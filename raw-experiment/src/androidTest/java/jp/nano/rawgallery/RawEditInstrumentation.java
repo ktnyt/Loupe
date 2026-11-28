@@ -74,7 +74,9 @@ public final class RawEditInstrumentation extends Instrumentation {
         phase = "curve.ui";
         RawEditCurveUiChecks.run(this);
       }
-      if (arguments != null && Boolean.parseBoolean(arguments.getString("full", "false"))) {
+      boolean full =
+          arguments != null && Boolean.parseBoolean(arguments.getString("full", "false"));
+      if (full) {
         phase = "full.source";
         RawEditSourceChecks.run(this);
         phase = "full.tiles";
@@ -83,8 +85,6 @@ public final class RawEditInstrumentation extends Instrumentation {
         RawEditFullSessionChecks.run(this);
         phase = "full.publish";
         RawEditPublishChecks.run(this);
-        phase = "full.paired.raw";
-        pairedRaw = pairedRawEditor() + "\n";
       }
       if (fullUiGate != null) {
         if (Boolean.parseBoolean(arguments.getString("fullstates", "false"))) {
@@ -94,6 +94,10 @@ public final class RawEditInstrumentation extends Instrumentation {
           phase = "full.ui";
           RawEditFullUiChecks.run(this, fullUiGate);
         }
+      }
+      if (full) {
+        phase = "full.paired.raw";
+        pairedRaw = pairedRawEditor() + "\n";
       }
       if (arguments != null && Boolean.parseBoolean(arguments.getString("cursor", "false"))) {
         phase = "cursor";

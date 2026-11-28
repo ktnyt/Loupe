@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Checks one synthetic CFA DNG and its real editor export in either installed app. */
 final class PairedRawEditorChecks implements AutoCloseable {
@@ -44,7 +45,40 @@ final class PairedRawEditorChecks implements AutoCloseable {
   private final Map<Long, Integer> baseline;
   private final Set<String> cacheBaseline;
   private RawEditActivity activity;
-  private boolean saving;
+  private final OutputClaim output = new OutputClaim();
+
+  // Before proof, failure preserves any row that could belong to a different export.
+  private static final class OutputClaim {
+    private boolean admitted, ambiguous;
+    private Long observed;
+    private String verifiedSha;
+
+    void admit() {
+      admitted = true;
+    }
+
+    Long published(Map<Long, Integer> rows) {
+      require(admitted, "paired RAW save was not admitted");
+      if (rows.size() > 1 || (observed != null && !rows.isEmpty() && !rows.containsKey(observed)))
+        ambiguous = true;
+      require(!ambiguous, "paired RAW ambiguous outputs retained");
+      if (rows.isEmpty()) return null;
+      if (observed == null) observed = rows.keySet().iterator().next();
+      return rows.get(observed) == 0 ? observed : null;
+    }
+
+    void verified(long id, String sha) {
+      require(
+          admitted && !ambiguous && observed != null && observed == id,
+          "paired RAW output proof does not match the observed save");
+      verifiedSha = sha;
+    }
+
+    Long cleanupId(Map<Long, Integer> rows) {
+      if (verifiedSha == null || ambiguous) return null;
+      return published(rows);
+    }
+  }
 
   PairedRawEditorChecks(Instrumentation test) {
     this.test = test;
@@ -98,9 +132,31 @@ final class PairedRawEditorChecks implements AutoCloseable {
     activity = opened;
   }
 
+  static void onMain(Consumer<Runnable> dispatch, Runnable action) {
+    Throwable[] failure = {null};
+    dispatch.accept(
+        () -> {
+          try {
+            action.run();
+          } catch (Throwable error) {
+            failure[0] = error;
+          }
+        });
+    if (failure[0] != null) rethrow(failure[0]);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void rethrow(Throwable error) throws T {
+    throw (T) error;
+  }
+
+  private void onMain(Runnable action) {
+    onMain(test::runOnMainSync, action);
+  }
+
   private boolean ui(BooleanSupplier predicate) {
     boolean[] result = {false};
-    test.runOnMainSync(() -> result[0] = predicate.getAsBoolean());
+    onMain(() -> result[0] = predicate.getAsBoolean());
     return result[0];
   }
 
@@ -188,7 +244,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
   private int presentedFrame() throws Exception {
     CountDownLatch presented = new CountDownLatch(1);
     int[] brightness = {0};
-    test.runOnMainSync(
+    onMain(
         () -> {
           RawEditImageView view = field(activity, "image", RawEditImageView.class);
           require(view.isHardwareAccelerated(), "paired RAW view has no hardware frame");
@@ -241,7 +297,6 @@ final class PairedRawEditorChecks implements AutoCloseable {
   private Map<Long, Integer> created() {
     Map<Long, Integer> current = outputs();
     current.keySet().removeAll(baseline.keySet());
-    require(current.size() <= 1, "paired RAW ambiguous outputs retained");
     return current;
   }
 
@@ -250,7 +305,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
         activity != null && context.getPackageName().equals(activity.getPackageName()),
         "paired RAW Activity belongs to a different app");
     await(() -> ui(this::ready), "paired RAW Activity did not render and prepare full source");
-    test.runOnMainSync(
+    onMain(
         () -> {
           RawEditFullSession session = field(activity, "fullSession", RawEditFullSession.class);
           RawEditSource source = field(session, "source", RawEditSource.class);
@@ -261,7 +316,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
               "paired RAW native full size differs");
         });
     int neutral = presentedFrame();
-    test.runOnMainSync(
+    onMain(
         () -> {
           Button brightness = button("明るさ");
           require(
@@ -284,7 +339,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
     require(edited > neutral + 4, "paired RAW exposure did not brighten preview");
     require(created().isEmpty(), "paired RAW output exists before saving");
 
-    test.runOnMainSync(() -> require(button("保存").performClick(), "paired RAW Save unavailable"));
+    onMain(() -> require(button("保存").performClick(), "paired RAW Save unavailable"));
     await(
         () ->
             ui(
@@ -293,8 +348,8 @@ final class PairedRawEditorChecks implements AutoCloseable {
                   return dialog != null && dialog.isShowing();
                 }),
         "paired RAW full-size Save confirmation missing");
-    saving = true;
-    test.runOnMainSync(
+    require(created().isEmpty(), "paired RAW output appeared before Save confirmation");
+    onMain(
         () -> {
           AlertDialog dialog = field(activity, "saveDialog", AlertDialog.class);
           TextView message = dialog.findViewById(android.R.id.message);
@@ -305,20 +360,28 @@ final class PairedRawEditorChecks implements AutoCloseable {
               dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick(),
               "paired RAW confirm Save unavailable");
         });
+    output.admit();
+    boolean[] acknowledged = {false};
+    Long[] publishedId = {null};
     await(
         () -> {
-          Map<Long, Integer> rows = created();
-          return rows.size() == 1
-              && rows.containsValue(0)
-              && ui(
-                  () ->
-                      field(activity, "saved", RawEditState.class).get(RawEditState.EXPOSURE)
-                              == EXPOSURE
-                          && !field(activity, "saving", Boolean.class));
+          acknowledged[0] |=
+              ui(
+                  () -> {
+                    Button saved = button("✓");
+                    return saved != null
+                        && saved.isShown()
+                        && field(activity, "saved", RawEditState.class).get(RawEditState.EXPOSURE)
+                            == EXPOSURE
+                        && !field(activity, "saving", Boolean.class);
+                  });
+          publishedId[0] = output.published(created());
+          return acknowledged[0] && publishedId[0] != null;
         },
-        "paired RAW JPEG publication did not complete");
+        "paired RAW JPEG publication or visible Save acknowledgement missing");
 
-    Uri uri = ContentUris.withAppendedId(IMAGES, created().keySet().iterator().next());
+    long id = publishedId[0];
+    Uri uri = ContentUris.withAppendedId(IMAGES, id);
     ContentResolver resolver = context.getContentResolver();
     byte[] first = read(resolver.openInputStream(uri));
     byte[] second = read(resolver.openInputStream(uri));
@@ -335,14 +398,19 @@ final class PairedRawEditorChecks implements AutoCloseable {
       require(
           jpeg.getWidth() == EDGE && jpeg.getHeight() == EDGE,
           "paired RAW published dimensions differ");
-      int output = average(jpeg);
+      int outputLuma = average(jpeg);
       require(
-          output > neutral + 4 && Math.abs(output - edited) <= 12,
+          outputLuma > neutral + 4 && Math.abs(outputLuma - edited) <= 12,
           "paired RAW JPEG does not preserve the visible exposure edit");
+      require(
+          Long.valueOf(id).equals(output.published(created())),
+          "paired RAW published row changed during verification");
+      String digest = sha(first);
+      output.verified(id, digest);
       return "dng_sha256="
           + INPUT_SHA
           + " dng_bytes=8374 output_sha256="
-          + sha(first)
+          + digest
           + " output_bytes="
           + first.length
           + " dimensions=64x64 preview_luma="
@@ -350,7 +418,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
           + " edited_luma="
           + edited
           + " output_luma="
-          + output;
+          + outputLuma;
     } finally {
       jpeg.recycle();
     }
@@ -360,7 +428,7 @@ final class PairedRawEditorChecks implements AutoCloseable {
   public void close() throws Exception {
     if (activity != null) {
       ExecutorService worker = field(activity, "worker", ExecutorService.class);
-      test.runOnMainSync(activity::finish);
+      onMain(activity::finish);
       await(() -> ui(activity::isDestroyed), "paired RAW Activity did not finish");
       require(
           worker.awaitTermination(10, TimeUnit.SECONDS), "paired RAW editor worker did not finish");
@@ -368,14 +436,15 @@ final class PairedRawEditorChecks implements AutoCloseable {
     await(
         () -> cacheBaseline.containsAll(editorCaches()),
         "paired RAW editor cache cleanup did not settle");
-    if (saving) {
-      Map<Long, Integer> remaining = created();
-      if (remaining.size() == 1) {
-        long id = remaining.keySet().iterator().next();
+    if (output.verifiedSha != null && !output.ambiguous) {
+      Long id = output.cleanupId(created());
+      if (id != null) {
+        Uri uri = ContentUris.withAppendedId(IMAGES, id);
+        ContentResolver resolver = context.getContentResolver();
         require(
-            context.getContentResolver().delete(ContentUris.withAppendedId(IMAGES, id), null, null)
-                == 1,
-            "paired RAW owned JPEG cleanup failed");
+            output.verifiedSha.equals(sha(read(resolver.openInputStream(uri)))),
+            "paired RAW output bytes changed before cleanup");
+        require(resolver.delete(uri, null, null) == 1, "paired RAW verified JPEG cleanup failed");
       }
       require(created().isEmpty(), "paired RAW owned output remains after cleanup");
     }

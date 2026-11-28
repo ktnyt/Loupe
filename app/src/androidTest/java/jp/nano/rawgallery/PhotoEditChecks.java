@@ -16,6 +16,7 @@ import android.widget.*;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -376,6 +377,24 @@ final class PhotoEditChecks {
     }
   }
 
+  private static File pairedShareFile(File directory, String uri, String name, Set<String> baseline)
+      throws IOException {
+    TagDetailChecks.require(
+        name != null
+            && name.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]dng")
+            && ("content://jp.nano.rawgallery.share/" + name).equals(uri)
+            && !baseline.contains(name),
+        "paired RAW main handoff identity differs");
+    File expectedDirectory = new File(directory.getParentFile().getCanonicalFile(), "shares");
+    File candidate = new File(expectedDirectory, name);
+    TagDetailChecks.require(
+        directory.getCanonicalFile().equals(expectedDirectory)
+            && Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS)
+            && candidate.getCanonicalFile().equals(candidate),
+        "paired RAW main share file is not a new regular file");
+    return candidate;
+  }
+
   private static String pairedRawEditor(
       Instrumentation t, MainActivity main, ExecutorService worker) throws Exception {
     byte[] input = PairedRawEditorChecks.source(t);
@@ -386,14 +405,27 @@ final class PhotoEditChecks {
         new PhotoRepository.Photo(
             Uri.fromFile(source), source.getName(), "/synthetic", input.length, 0, 0);
     File cached = new File(main.getCacheDir(), "originals/" + ArchiveStore.key(photo) + ".dng");
+    File shares = new File(main.getCacheDir(), "shares");
     File[] copy = {null};
     boolean cachePathWasAbsent = !cached.exists();
-    try (AutoCloseable cleanup =
+    try (AutoCloseable sourceCleanup = () -> Files.delete(source.toPath());
+        AutoCloseable cacheCleanup =
             () -> {
-              t.removeMonitor(monitor);
-              if (copy[0] != null) Files.deleteIfExists(copy[0].toPath());
               if (cachePathWasAbsent) Files.deleteIfExists(cached.toPath());
-              Files.delete(source.toPath());
+            };
+        AutoCloseable monitorCleanup = () -> t.removeMonitor(monitor);
+        AutoCloseable shareCleanup =
+            () -> {
+              File admitted = copy[0];
+              if (admitted == null || Files.notExists(admitted.toPath(), LinkOption.NOFOLLOW_LINKS))
+                return;
+              TagDetailChecks.require(
+                  Files.isRegularFile(admitted.toPath(), LinkOption.NOFOLLOW_LINKS)
+                      && admitted.getCanonicalFile().equals(admitted),
+                  "paired RAW share changed before cleanup");
+              PairedRawEditorChecks.verifySource(
+                  PairedRawEditorChecks.read(Files.newInputStream(admitted.toPath())));
+              Files.delete(admitted.toPath());
             };
         PairedRawEditorChecks verification = new PairedRawEditorChecks(t)) {
       TagDetailChecks.require(cachePathWasAbsent, "paired RAW main cache already present");
@@ -401,8 +433,13 @@ final class PhotoEditChecks {
       PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
       Fixture viewer =
           fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
-      TagDetailChecks.ui(
-          t,
+      String[] previousShares = shares.list();
+      TagDetailChecks.require(
+          previousShares != null || Files.notExists(shares.toPath(), LinkOption.NOFOLLOW_LINKS),
+          "paired RAW main share baseline unavailable");
+      Set<String> shareBaseline = previousShares == null ? Set.of() : Set.of(previousShares);
+      PairedRawEditorChecks.onMain(
+          t::runOnMainSync,
           () ->
               TagDetailChecks.require(
                   viewer.editor.button.performClick(), "paired RAW main Edit unavailable"));
@@ -412,16 +449,14 @@ final class PhotoEditChecks {
       RawEditActivity editor = (RawEditActivity) opened;
       verification.attach(editor);
       Uri handoff = editor.getIntent().getData();
-      TagDetailChecks.require(
-          handoff != null
-              && "content".equals(handoff.getScheme())
-              && "jp.nano.rawgallery.share".equals(handoff.getAuthority())
-              && handoff.getLastPathSegment() != null
-              && handoff.getLastPathSegment().matches("[0-9a-f-]{36}[.]dng"),
-          "paired RAW main handoff identity differs");
-      copy[0] = new File(main.getCacheDir(), "shares/" + handoff.getLastPathSegment());
+      TagDetailChecks.require(handoff != null, "paired RAW main handoff missing");
+      File candidate =
+          pairedShareFile(shares, handoff.toString(), handoff.getLastPathSegment(), shareBaseline);
       PairedRawEditorChecks.verifySource(
           PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(Files.newInputStream(candidate.toPath())));
+      copy[0] = candidate;
       PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
       String proof = verification.verifyEditor();
       PairedRawEditorChecks.verifySource(
