@@ -16,6 +16,7 @@ import android.widget.*;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -373,6 +374,96 @@ final class PhotoEditChecks {
         else if (cleanup instanceof Error) throw (Error) cleanup;
         else throw (Exception) cleanup;
       }
+    }
+  }
+
+  private static File pairedShareFile(File directory, String uri, String name, Set<String> baseline)
+      throws IOException {
+    TagDetailChecks.require(
+        name != null
+            && name.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]dng")
+            && ("content://jp.nano.rawgallery.share/" + name).equals(uri)
+            && !baseline.contains(name),
+        "paired RAW main handoff identity differs");
+    File expectedDirectory = new File(directory.getParentFile().getCanonicalFile(), "shares");
+    File candidate = new File(expectedDirectory, name);
+    TagDetailChecks.require(
+        directory.getCanonicalFile().equals(expectedDirectory)
+            && Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS)
+            && candidate.getCanonicalFile().equals(candidate),
+        "paired RAW main share file is not a new regular file");
+    return candidate;
+  }
+
+  private static String pairedRawEditor(
+      Instrumentation t, MainActivity main, ExecutorService worker) throws Exception {
+    byte[] input = PairedRawEditorChecks.source(t);
+    File source = File.createTempFile("paired-raw-main-", ".dng", main.getCacheDir());
+    Instrumentation.ActivityMonitor monitor =
+        t.addMonitor(RawEditActivity.class.getName(), null, false);
+    PhotoRepository.Photo photo =
+        new PhotoRepository.Photo(
+            Uri.fromFile(source), source.getName(), "/synthetic", input.length, 0, 0);
+    File cached = new File(main.getCacheDir(), "originals/" + ArchiveStore.key(photo) + ".dng");
+    File shares = new File(main.getCacheDir(), "shares");
+    File[] copy = {null};
+    boolean cachePathWasAbsent = !cached.exists();
+    try (AutoCloseable sourceCleanup = () -> Files.delete(source.toPath());
+        AutoCloseable cacheCleanup =
+            () -> {
+              if (cachePathWasAbsent) Files.deleteIfExists(cached.toPath());
+            };
+        AutoCloseable monitorCleanup = () -> t.removeMonitor(monitor);
+        AutoCloseable shareCleanup =
+            () -> {
+              File admitted = copy[0];
+              if (admitted == null || Files.notExists(admitted.toPath(), LinkOption.NOFOLLOW_LINKS))
+                return;
+              TagDetailChecks.require(
+                  Files.isRegularFile(admitted.toPath(), LinkOption.NOFOLLOW_LINKS)
+                      && admitted.getCanonicalFile().equals(admitted),
+                  "paired RAW share changed before cleanup");
+              PairedRawEditorChecks.verifySource(
+                  PairedRawEditorChecks.read(Files.newInputStream(admitted.toPath())));
+              Files.delete(admitted.toPath());
+            };
+        PairedRawEditorChecks verification = new PairedRawEditorChecks(t)) {
+      TagDetailChecks.require(cachePathWasAbsent, "paired RAW main cache already present");
+      Files.write(source.toPath(), input);
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
+      Fixture viewer =
+          fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
+      String[] previousShares = shares.list();
+      TagDetailChecks.require(
+          previousShares != null || Files.notExists(shares.toPath(), LinkOption.NOFOLLOW_LINKS),
+          "paired RAW main share baseline unavailable");
+      Set<String> shareBaseline = previousShares == null ? Set.of() : Set.of(previousShares);
+      PairedRawEditorChecks.onMain(
+          t::runOnMainSync,
+          () ->
+              TagDetailChecks.require(
+                  viewer.editor.button.performClick(), "paired RAW main Edit unavailable"));
+      Activity opened = monitor.waitForActivityWithTimeout(10000);
+      TagDetailChecks.require(
+          opened instanceof RawEditActivity, "paired RAW main Editor did not open");
+      RawEditActivity editor = (RawEditActivity) opened;
+      verification.attach(editor);
+      Uri handoff = editor.getIntent().getData();
+      TagDetailChecks.require(handoff != null, "paired RAW main handoff missing");
+      File candidate =
+          pairedShareFile(shares, handoff.toString(), handoff.getLastPathSegment(), shareBaseline);
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(Files.newInputStream(candidate.toPath())));
+      copy[0] = candidate;
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
+      String proof = verification.verifyEditor();
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
+      return "paired_raw_editor app=main " + proof + " source_unchanged=true owned_cleanup=true";
     }
   }
 
@@ -785,7 +876,19 @@ final class PhotoEditChecks {
         };
     File original = new File(a.getCacheDir(), "edit-synthetic-original.jpg");
     List<File> copies = new ArrayList<>();
-    try {
+    try (AutoCloseable cleanup =
+        () -> {
+          preferences
+              .edit()
+              .putString(PhotoEditor.DEFAULT_APP, previous)
+              .putStringSet(PhotoEditor.DEFAULT_CERTIFICATES, previousCertificates)
+              .commit();
+          t.removeMonitor(monitor);
+          worker.shutdownNow();
+          TagDetailChecks.ui(t, () -> a.finish());
+          original.delete();
+          for (File copy : copies) copy.delete();
+        }) {
       preferences
           .edit()
           .remove(PhotoEditor.DEFAULT_APP)
@@ -1062,18 +1165,10 @@ final class PhotoEditChecks {
       preferences.edit().putString(PhotoEditor.DEFAULT_APP, PhotoEditor.INTERNAL).commit();
       allowNative.set(true);
       internalEditor(t, a, worker, copies);
-      return "PASS real normal-tap internal Activity load, Mono dirty-Back cancel/recreation, confirmed MediaStore JPEG dimensions/tint/original unchanged, UI-observed saving Back cancellation/no remaining owned output (pending-stage cancellation not forced), scoped cleanup; first choice/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, duplicate names, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n";
-    } finally {
-      preferences
-          .edit()
-          .putString(PhotoEditor.DEFAULT_APP, previous)
-          .putStringSet(PhotoEditor.DEFAULT_CERTIFICATES, previousCertificates)
-          .commit();
-      t.removeMonitor(monitor);
-      worker.shutdownNow();
-      TagDetailChecks.ui(t, () -> a.finish());
-      original.delete();
-      for (File copy : copies) copy.delete();
+      String pairedRaw = pairedRawEditor(t, a, worker);
+      return "PASS real normal-tap internal Activity load, Mono dirty-Back cancel/recreation, confirmed MediaStore JPEG dimensions/tint/original unchanged, UI-observed saving Back cancellation/no remaining owned output (pending-stage cancellation not forced), scoped cleanup; first choice/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, duplicate names, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n"
+          + pairedRaw
+          + "\n";
     }
   }
 }
