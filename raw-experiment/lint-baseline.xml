@@ -40,7 +40,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_done_nothing&quot;>No new photos or videos (%d already imported)&lt;/string>"
         errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="15"
             column="5"/>
     </issue>
@@ -51,7 +51,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_deleted_suffix&quot;>. Deleted %d from the camera&lt;/string>"
         errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="21"
             column="5"/>
     </issue>
@@ -62,7 +62,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_resurrected_suffix&quot;>. %d previously deleted files have reappeared on the camera; they are already imported and will be skipped&lt;/string>"
         errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="24"
             column="5"/>
     </issue>
@@ -73,7 +73,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_delete_unverified_suffix&quot;>. Could not verify %1$d saved files; kept the camera originals&lt;/string>"
         errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="26"
             column="5"/>
     </issue>
@@ -227,7 +227,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_title&quot;>USB camera import&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="3"
             column="13"/>
     </issue>
@@ -238,7 +238,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_channel&quot;>Import&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="4"
             column="13"/>
     </issue>
@@ -249,7 +249,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_connecting&quot;>Connecting to camera…&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="5"
             column="13"/>
     </issue>
@@ -260,7 +260,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_attempting&quot;>Trying to connect to the camera (attempt %d, waiting up to 30 s)…&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="6"
             column="13"/>
     </issue>
@@ -271,7 +271,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_waiting_camera&quot;>Waiting for the camera to respond (attempt %d)…&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="7"
             column="13"/>
     </issue>
@@ -282,7 +282,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_waiting_busy&quot;>The camera is busy with another connection. Waiting for it to finish…&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="8"
             column="13"/>
     </issue>
@@ -293,7 +293,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_waiting_replug&quot;>Camera not responding. Replugging the cable often fixes this (waiting, attempt %d). The import will continue automatically&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="9"
             column="13"/>
     </issue>
@@ -304,7 +304,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_open_failed&quot;>Could not open the camera. Re-select the USB mode (PTP/MTP) on the camera; if that does not help, power-cycle the camera&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="10"
             column="13"/>
     </issue>
@@ -315,7 +315,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_stalled_all&quot;>The camera did not respond. Re-plug the cable or power-cycle the camera, then try again&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="11"
             column="13"/>
     </issue>
@@ -326,7 +326,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_usb_permission_denied&quot;>USB access was denied. Reconnect and allow access.&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="12"
             column="13"/>
     </issue>
@@ -337,7 +337,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_progress&quot;>%1$s: importing %2$d/%3$d&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="13"
             column="13"/>
     </issue>
@@ -348,7 +348,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_done&quot;>Imported %1$d, skipped %2$d (%3$.1f s)&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="14"
             column="13"/>
     </issue>
@@ -359,7 +359,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_done_nothing&quot;>No new photos or videos (%d already imported)&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="15"
             column="13"/>
     </issue>
@@ -370,7 +370,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_done_partial&quot;>Imported %1$d, failed %2$d&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="16"
             column="13"/>
     </issue>
@@ -381,7 +381,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_aborted&quot;>Cable disconnected. Imported %d — the rest will continue next time&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="17"
             column="13"/>
     </issue>
@@ -392,7 +392,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_read_error&quot;>Card read failed (imported %d). Reconnect the camera or check the connection, then try again&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="18"
             column="13"/>
     </issue>
@@ -403,7 +403,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_busy&quot;>An import is already running&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="19"
             column="13"/>
     </issue>
@@ -414,7 +414,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_detached_cancel&quot;>Cancelled because the camera was disconnected&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="20"
             column="13"/>
     </issue>
@@ -425,7 +425,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_deleted_suffix&quot;>. Deleted %d from the camera&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="21"
             column="13"/>
     </issue>
@@ -436,7 +436,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_delete_failed_suffix&quot;>. Could not delete from the camera&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="22"
             column="13"/>
     </issue>
@@ -447,7 +447,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_delete_remained_suffix&quot;>. %d of them still remain on the camera (some cameras do not persist deletions)&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="23"
             column="13"/>
     </issue>
@@ -458,7 +458,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_resurrected_suffix&quot;>. %d previously deleted files have reappeared on the camera; they are already imported and will be skipped&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="24"
             column="13"/>
     </issue>
@@ -469,7 +469,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_degraded_suffix&quot;>. Ran in degraded mode without some RAW queries; import again if RAW files are missing&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="25"
             column="13"/>
     </issue>
@@ -480,7 +480,7 @@
         errorLine1="    &lt;string name=&quot;camera_import_notif_delete_unverified_suffix&quot;>. Could not verify %1$d saved files; kept the camera originals&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/values/camera_import.xml"
+            file="../app/src/main/res/values/camera_import.xml"
             line="26"
             column="13"/>
     </issue>
@@ -491,7 +491,7 @@
         errorLine1="&lt;resources>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/xml/camera_import_devices.xml"
+            file="../app/src/main/res/xml/camera_import_devices.xml"
             line="2"
             column="1"/>
     </issue>
@@ -502,7 +502,7 @@
         errorLine1="&lt;data-extraction-rules>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/xml/data_extraction_rules.xml"
+            file="../app/src/main/res/xml/data_extraction_rules.xml"
             line="1"
             column="1"/>
     </issue>
@@ -513,7 +513,7 @@
         errorLine1="&lt;TextView xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/layout/ep7_photo_item.xml"
+            file="../app/src/main/res/layout/ep7_photo_item.xml"
             line="2"
             column="1"/>
     </issue>
@@ -524,7 +524,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M20,11H7.83l5.59,-5.59L12,4 4,12l8,8 1.41,-1.41L7.83,13H20z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_back.xml"
+            file="../app/src/main/res/drawable/ic_back.xml"
             line="1"
             column="1"/>
     </issue>
@@ -535,7 +535,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_camera_import_notification.xml"
+            file="../app/src/main/res/drawable/ic_camera_import_notification.xml"
             line="2"
             column="1"/>
     </issue>
@@ -546,7 +546,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_camera_usb.xml"
+            file="../app/src/main/res/drawable/ic_camera_usb.xml"
             line="1"
             column="1"/>
     </issue>
@@ -557,7 +557,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_close.xml"
+            file="../app/src/main/res/drawable/ic_close.xml"
             line="1"
             column="1"/>
     </issue>
@@ -568,7 +568,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;18dp&quot; android:height=&quot;18dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_confirmation_pause.xml"
+            file="../app/src/main/res/drawable/ic_confirmation_pause.xml"
             line="1"
             column="1"/>
     </issue>
@@ -579,7 +579,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M3,17h6v-2H3v2zM3,5v2h10V5H3zM13,19v-2h8v-2h-8v-2h-2v6h2zM7,9v2H3v2h4v2h2V9H7zM21,11V9H11v2h10zM15,9h2V7h4V5h-4V3h-2v6z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_filter.xml"
+            file="../app/src/main/res/drawable/ic_filter.xml"
             line="1"
             column="1"/>
     </issue>
@@ -590,7 +590,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;108dp&quot; android:height=&quot;108dp&quot; android:viewportWidth=&quot;108&quot; android:viewportHeight=&quot;108&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_gallery.xml"
+            file="../app/src/main/res/drawable/ic_gallery.xml"
             line="1"
             column="1"/>
     </issue>
@@ -599,7 +599,7 @@
         id="UnusedResources"
         message="The resource `R.drawable.ic_loupe` appears to be unused">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable-nodpi/ic_loupe.png"/>
+            file="../app/src/main/res/drawable-nodpi/ic_loupe.png"/>
     </issue>
 
     <issue
@@ -608,7 +608,7 @@
         errorLine1="&lt;layer-list xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_loupe_padded.xml"
+            file="../app/src/main/res/drawable/ic_loupe_padded.xml"
             line="2"
             column="1"/>
     </issue>
@@ -619,7 +619,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M12,8a2,2 0,1 0,0 -4a2,2 0,0 0,0 4zM12,14a2,2 0,1 0,0 -4a2,2 0,0 0,0 4zM12,20a2,2 0,1 0,0 -4a2,2 0,0 0,0 4z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_more.xml"
+            file="../app/src/main/res/drawable/ic_more.xml"
             line="1"
             column="1"/>
     </issue>
@@ -630,7 +630,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_nano_banana.xml"
+            file="../app/src/main/res/drawable/ic_nano_banana.xml"
             line="1"
             column="1"/>
     </issue>
@@ -641,7 +641,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_nav_albums.xml"
+            file="../app/src/main/res/drawable/ic_nav_albums.xml"
             line="1"
             column="1"/>
     </issue>
@@ -652,7 +652,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM5,19V5h14v14H5zM6,17h12l-4,-5 -3,4 -2,-3zM8.5,10A1.5,1.5 0,1 0,8.5 7a1.5,1.5 0,0 0,0 3z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_nav_photos.xml"
+            file="../app/src/main/res/drawable/ic_nav_photos.xml"
             line="1"
             column="1"/>
     </issue>
@@ -663,7 +663,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;14dp&quot; android:height=&quot;14dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_selection_cloud.xml"
+            file="../app/src/main/res/drawable/ic_selection_cloud.xml"
             line="1"
             column="1"/>
     </issue>
@@ -674,7 +674,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:pathData=&quot;M19.43,12.98c0.04,-0.32 0.07,-0.65 0.07,-0.98s-0.03,-0.66 -0.08,-0.98l2.11,-1.65 -2,-3.46 -2.49,1c-0.52,-0.4 -1.08,-0.73 -1.69,-0.98L15,3h-4l-0.35,2.93c-0.61,0.25 -1.17,0.59 -1.69,0.98l-2.49,-1 -2,3.46 2.11,1.65c-0.05,0.32 -0.08,0.66 -0.08,0.98s0.03,0.66 0.08,0.98l-2.11,1.65 2,3.46 2.49,-1c0.52,0.4 1.08,0.73 1.69,0.98L11,21h4l0.35,-2.93c0.61,-0.25 1.17,-0.59 1.69,-0.98l2.49,1 2,-3.46 -2.1,-1.65zM13,15.5A3.5,3.5 0,1 1,13 8a3.5,3.5 0,0 1,0 7.5z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_settings.xml"
+            file="../app/src/main/res/drawable/ic_settings.xml"
             line="1"
             column="1"/>
     </issue>
@@ -685,7 +685,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;18dp&quot; android:height=&quot;18dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:pathData=&quot;M12,4l9,15.5H3z M12,10v4.5 M12,17.2v0.1&quot; android:fillColor=&quot;@android:color/transparent&quot; android:strokeColor=&quot;#FF8A7A&quot; android:strokeWidth=&quot;1.8&quot; android:strokeLineCap=&quot;round&quot; android:strokeLineJoin=&quot;round&quot; />&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_share_failure.xml"
+            file="../app/src/main/res/drawable/ic_share_failure.xml"
             line="1"
             column="1"/>
     </issue>
@@ -696,7 +696,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;18dp&quot; android:height=&quot;18dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:pathData=&quot;M19.5,12a7.5,7.5 0,1 1,-2.2 -5.3 M19.5,4.5v4h-4&quot; android:fillColor=&quot;@android:color/transparent&quot; android:strokeColor=&quot;#111111&quot; android:strokeWidth=&quot;1.8&quot; android:strokeLineCap=&quot;round&quot; android:strokeLineJoin=&quot;round&quot; />&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_share_retry.xml"
+            file="../app/src/main/res/drawable/ic_share_retry.xml"
             line="1"
             column="1"/>
     </issue>
@@ -707,7 +707,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_video_play.xml"
+            file="../app/src/main/res/drawable/ic_video_play.xml"
             line="1"
             column="1"/>
     </issue>
@@ -718,7 +718,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_best.xml"
+            file="../app/src/main/res/drawable/ic_viewer_best.xml"
             line="1"
             column="1"/>
     </issue>
@@ -729,7 +729,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>&lt;path android:fillColor=&quot;#E2E2E9&quot; android:fillType=&quot;evenOdd&quot; android:pathData=&quot;M22,9.24l-7.19,-0.62L12,2 9.19,8.63 2,9.24l5.46,4.73L5.82,21 12,17.27 18.18,21 16.55,13.97 22,9.24zM12,15.4l-3.76,2.27 1,-4.28 -3.32,-2.88 4.38,-0.38L12,6.1l1.71,4.04 4.38,0.38 -3.32,2.88 1,4.28z&quot;/>&lt;/vector>"
         errorLine2="~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_best_outline.xml"
+            file="../app/src/main/res/drawable/ic_viewer_best_outline.xml"
             line="1"
             column="1"/>
     </issue>
@@ -740,7 +740,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_cloud.xml"
+            file="../app/src/main/res/drawable/ic_viewer_cloud.xml"
             line="1"
             column="1"/>
     </issue>
@@ -751,7 +751,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_edit.xml"
+            file="../app/src/main/res/drawable/ic_viewer_edit.xml"
             line="1"
             column="1"/>
     </issue>
@@ -762,7 +762,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_info.xml"
+            file="../app/src/main/res/drawable/ic_viewer_info.xml"
             line="1"
             column="1"/>
     </issue>
@@ -773,7 +773,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_next.xml"
+            file="../app/src/main/res/drawable/ic_viewer_next.xml"
             line="1"
             column="1"/>
     </issue>
@@ -784,7 +784,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_previous.xml"
+            file="../app/src/main/res/drawable/ic_viewer_previous.xml"
             line="1"
             column="1"/>
     </issue>
@@ -795,7 +795,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_share.xml"
+            file="../app/src/main/res/drawable/ic_viewer_share.xml"
             line="1"
             column="1"/>
     </issue>
@@ -806,7 +806,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_tag.xml"
+            file="../app/src/main/res/drawable/ic_viewer_tag.xml"
             line="1"
             column="1"/>
     </issue>
@@ -817,7 +817,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_untag.xml"
+            file="../app/src/main/res/drawable/ic_viewer_untag.xml"
             line="1"
             column="1"/>
     </issue>
@@ -828,7 +828,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_zoom_in.xml"
+            file="../app/src/main/res/drawable/ic_viewer_zoom_in.xml"
             line="1"
             column="1"/>
     </issue>
@@ -839,7 +839,7 @@
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/drawable/ic_viewer_zoom_out.xml"
+            file="../app/src/main/res/drawable/ic_viewer_zoom_out.xml"
             line="1"
             column="1"/>
     </issue>
@@ -850,7 +850,7 @@
         errorLine1="&lt;network-security-config>"
         errorLine2="^">
         <location
-            file="${:raw-experiment*debug*MAIN*sourceProvider*0*resDir*1}/xml/network_security_config.xml"
+            file="../app/src/main/res/xml/network_security_config.xml"
             line="2"
             column="1"/>
     </issue>
