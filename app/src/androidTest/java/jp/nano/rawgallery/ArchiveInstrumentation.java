@@ -500,6 +500,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("e2-transfer-watch-baseline".equals(mode)) {
+        results.putString("stream", E2TransferWatchChecks.run(this, cameraPilotArguments));
+        finish(-1, results);
+        return;
+      }
       if ("ranking-upgrade-seed".equals(mode)) {
         results.putString("stream", RankingUpgradeSeedChecks.run(this, cameraPilotArguments));
         finish(-1, results);
@@ -1110,7 +1115,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("diagnostic-local-export".equals(cameraPilotArguments.getString("mode"))) {
-        results.putString("stream", DiagnosticExportChecks.run(context));
+        results.putString("stream", DiagnosticExportChecks.run(this));
         finish(-1, results);
         return;
       }

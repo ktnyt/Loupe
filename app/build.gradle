@@ -125,6 +125,8 @@ android {
     }
     compileSdk 35
     sourceSets.androidTest.java.srcDir 'src/sharedTest/java'
+    sourceSets.androidTest.java.srcDir rootProject.file('tests/fixtures/paired-raw-java')
+    sourceSets.androidTest.assets.srcDir rootProject.file('tests/fixtures/paired-raw')
     sourceSets.test.java.srcDir 'src/sharedTest/java'
     testOptions.unitTests.all {
         useJUnitPlatform()

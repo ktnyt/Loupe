@@ -1,20 +1,33 @@
 package jp.nano.rawgallery;
 
 import android.content.*;
+import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.DatabaseErrorHandler;
+import android.database.MatrixCursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
 /** Uses isolated databases and synthetic records only; never opens the user's archive database. */
@@ -799,6 +812,325 @@ final class IndexSignatureChecks {
         "numbered RAW files with the same relative folder on different volumes stay separate");
   }
 
+  private static final String METADATA_FOLDER = "DCIM/index-metadata-fixture/";
+  private static final long PROVIDER_TAKEN = 4000;
+
+  private static final class MetadataProvider extends ContentProvider {
+    final File image;
+    int id = 11;
+    int opens;
+    boolean failOpen;
+
+    MetadataProvider(File image) {
+      this.image = image;
+    }
+
+    String name() {
+      return "metadata-" + id + ".jpg";
+    }
+
+    @Override
+    public boolean onCreate() {
+      return true;
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] projection, String where, String[] args, String order) {
+      check(uri.equals(MediaStore.Files.getContentUri("external")), "fixture enumeration URI");
+      var cursor = new MatrixCursor(projection);
+      if (id != 0)
+        cursor.addRow(
+            new Object[] {
+              id, name(), METADATA_FOLDER, image.length(), id, PROVIDER_TAKEN, 1, "external_primary"
+            });
+      return cursor;
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+      check(
+          uri.equals(ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id))
+              && "r".equals(mode),
+          "fixture opens its selected original only");
+      opens++;
+      if (failOpen) throw new SQLiteException("synthetic provider failure");
+      return ParcelFileDescriptor.open(image, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override
+    public String getType(Uri uri) {
+      return "image/jpeg";
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+      throw new AssertionError("unexpected insert");
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String where, String[] args) {
+      throw new AssertionError("unexpected update");
+    }
+
+    @Override
+    public int delete(Uri uri, String where, String[] args) {
+      throw new AssertionError("unexpected delete");
+    }
+  }
+
+  private static BooleanSupplier afterMetadataSnapshot(Runnable inject) {
+    return new BooleanSupplier() {
+      boolean invoked;
+
+      @Override
+      public boolean getAsBoolean() {
+        // The first check for a nonempty scan is in localIndexMetadata, after the snapshot.
+        if (!invoked) {
+          invoked = true;
+          inject.run();
+        }
+        return false;
+      }
+    };
+  }
+
+  private static List<String> savedIndex(Context context) {
+    List<String> rows = new ArrayList<>();
+    try (GalleryIndex index = new GalleryIndex(context)) {
+      var db = index.getReadableDatabase();
+      for (String query :
+          List.of(
+              "SELECT * FROM photos ORDER BY ordinal",
+              "SELECT * FROM albums ORDER BY folder",
+              "SELECT * FROM state ORDER BY id")) {
+        try (Cursor cursor = db.rawQuery(query, null)) {
+          while (cursor.moveToNext()) {
+            var row = new org.json.JSONArray();
+            for (int i = 0; i < cursor.getColumnCount(); i++) row.put(cursor.getString(i));
+            rows.add(row.toString());
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
+  private static PhotoRepository.Photo metadataPhoto(Context context) {
+    try (GalleryIndex index = new GalleryIndex(context)) {
+      var photos = index.load(METADATA_FOLDER, "すべて").photos;
+      check(photos.size() == 1, "isolated index holds exactly one photo");
+      return photos.get(0);
+    }
+  }
+
+  private static void checkMetadataFailureBoundaries(Context context) throws Exception {
+    check(
+        context.getContentResolver().getPersistedUriPermissions().isEmpty(),
+        "isolated metadata fixture requires no persisted tree grants");
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "index-metadata-").toFile();
+    String preferencesPrefix = root.getName() + "-";
+    var preferences = new java.util.HashSet<String>();
+    try (AutoCloseable cleanup =
+        () -> {
+          try (var paths = Files.walk(root.toPath())) {
+            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+          } finally {
+            for (String name : preferences) context.deleteSharedPreferences(name);
+          }
+        }) {
+      File image = new File(root, "source.jpg");
+      byte[] bytes = numberedJpeg(jpegPixels(), 3);
+      Files.write(image.toPath(), bytes);
+      var provider = new MetadataProvider(image);
+      var info = new ProviderInfo();
+      info.authority = "media";
+      provider.attachInfo(context, info);
+      ContentResolver resolver = ContentResolver.wrap(provider);
+      Context fixture =
+          new ContextWrapper(isolated(context, root)) {
+            @Override
+            public Context getApplicationContext() {
+              return this;
+            }
+
+            @Override
+            public ContentResolver getContentResolver() {
+              return resolver;
+            }
+
+            @Override
+            public File getCacheDir() {
+              return root;
+            }
+
+            @Override
+            public File getFilesDir() {
+              return root;
+            }
+
+            @Override
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+              String owned = preferencesPrefix + name;
+              preferences.add(owned);
+              return context.getSharedPreferences(owned, mode);
+            }
+          };
+      check(GalleryIndex.rebuild(fixture, true, () -> false), "publish initial valid index");
+      check(metadataPhoto(fixture).name.equals(provider.name()), "initial owned photo published");
+      List<String> saved = savedIndex(fixture);
+      provider.id = 22;
+      int opens = provider.opens;
+      try (ArchiveStore archive = new ArchiveStore(fixture)) {
+        SQLiteDatabase db = archive.getWritableDatabase();
+        boolean[] moved = {false};
+        try {
+          boolean published =
+              GalleryIndex.rebuild(
+                  fixture,
+                  true,
+                  afterMetadataSnapshot(
+                      () -> {
+                        db.execSQL("ALTER TABLE metadata RENAME TO fixture_held_metadata");
+                        moved[0] = true;
+                      }));
+          check(
+              published
+                  && moved[0]
+                  && provider.opens == opens
+                  && !savedIndex(fixture).equals(saved)
+                  && metadataPhoto(fixture).name.equals(provider.name()),
+              "did not reproduce the expected legacy publication");
+          throw new AssertionError(
+              "late metadata SQLite failure was swallowed and published a new index");
+        } catch (SQLiteException failure) {
+          check(
+              moved[0]
+                  && provider.opens == opens
+                  && failure.getMessage().contains("no such table: metadata"),
+              "real keyed local metadata query failed before opening source");
+          check(
+              savedIndex(fixture).equals(saved),
+              "database failure retained photos, albums and state");
+        } finally {
+          if (moved[0]) db.execSQL("ALTER TABLE fixture_held_metadata RENAME TO metadata");
+        }
+        provider.failOpen = true;
+        check(
+            GalleryIndex.rebuild(fixture, true, () -> false),
+            "source SQLite failure stays optional");
+        var fallback = metadataPhoto(fixture);
+        check(
+            provider.opens == opens + 1
+                && fallback.name.equals(provider.name())
+                && fallback.taken == PROVIDER_TAKEN
+                && archive.readMetadata(ArchiveStore.key(fallback)) == null,
+            "source failure retains provider time without caching missing metadata");
+        provider.failOpen = false;
+        check(
+            GalleryIndex.rebuild(fixture, true, () -> false),
+            "valid source retries after failures");
+        var retry = metadataPhoto(fixture);
+        var metadata = archive.readMetadata(ArchiveStore.key(retry));
+        check(
+            metadata != null
+                && metadata.taken > 0
+                && retry.taken == metadata.taken
+                && provider.opens > opens + 1
+                && Arrays.equals(bytes, Files.readAllBytes(image.toPath())),
+            "retry recovered EXIF time while preserving source bytes");
+        provider.id = 0;
+        checkLateLegacyReceipt(fixture, archive);
+      }
+    }
+    checkMetadataDiagnosticExport();
+  }
+
+  private static void checkLateLegacyReceipt(Context fixture, ArchiveStore archive)
+      throws Exception {
+    var db = archive.getWritableDatabase();
+    JSONObject receipt =
+        new JSONObject()
+            .put("key", "legacy")
+            .put("name", "archived.jpg")
+            .put("folder", METADATA_FOLDER)
+            .put("size", 99)
+            .put("modified", 12)
+            .put("taken", 5000)
+            .put("sha", "synthetic");
+    archive.put(receipt, "verified");
+    check(GalleryIndex.rebuild(fixture, true, () -> false), "publish valid legacy receipt");
+    List<String> saved = savedIndex(fixture);
+    var malformed = new ContentValues();
+    malformed.put("payload", "{");
+    boolean[] written = {false};
+    try {
+      try {
+        GalleryIndex.rebuild(
+            fixture,
+            true,
+            afterMetadataSnapshot(
+                () -> {
+                  check(
+                      db.update("photos", malformed, "key=?", new String[] {"legacy"}) == 1,
+                      "change only the scanned fixture receipt");
+                  written[0] = true;
+                }));
+        throw new AssertionError("late malformed stored receipt was swallowed");
+      } catch (org.json.JSONException failure) {
+        check(
+            written[0] && savedIndex(fixture).equals(saved),
+            "late receipt decode failure retained the published snapshot");
+      }
+    } finally {
+      if (written[0]) archive.put(receipt, "verified");
+    }
+    check(
+        GalleryIndex.rebuild(
+            fixture,
+            true,
+            afterMetadataSnapshot(
+                () ->
+                    check(
+                        db.delete("photos", "key=?", new String[] {"legacy"}) == 1,
+                        "delete only the scanned fixture receipt"))),
+        "a legitimately vanished receipt still permits publication");
+    check(metadataPhoto(fixture).taken == 5000, "missing late receipt keeps scanned fallback");
+  }
+
+  private static void checkMetadataDiagnosticExport() throws Exception {
+    String privateText = "synthetic-index-private-value";
+    String event =
+        new JSONObject()
+                .put("event", "operation.exception")
+                .put("session", UUID.randomUUID().toString())
+                .put("seq", 1)
+                .put("ns", 1)
+                .put("request", 0)
+                .put("phase", "index.archive_metadata")
+                .put("outcome", "failed")
+                .put("exception", SQLiteException.class.getName())
+                .put("path", privateText)
+                .put("message", privateText)
+                .toString()
+            + "\n";
+    byte[] exported =
+        DiagnosticExport.archive(Map.of("events.jsonl", event.getBytes(StandardCharsets.UTF_8)));
+    try (var zip = new ZipInputStream(new ByteArrayInputStream(exported))) {
+      var entry = zip.getNextEntry();
+      check(entry != null && entry.getName().equals("events.jsonl"), "index diagnostic exported");
+      String safe = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+      var row = new JSONObject(safe);
+      check(
+          "index.archive_metadata".equals(row.getString("phase"))
+              && "failed".equals(row.getString("outcome"))
+              && SQLiteException.class.getName().equals(row.getString("exception"))
+              && !safe.contains(privateText)
+              && zip.getNextEntry() == null,
+          "fixed phase, outcome and exception retained without arbitrary values");
+    }
+  }
+
   static byte[] jpegPixels() throws IOException {
     Bitmap bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888);
     bitmap.eraseColor(0xff486381);
@@ -818,12 +1150,14 @@ final class IndexSignatureChecks {
   static String run(Context context) throws Exception {
     checkBurstVolumes();
     checkE2IndexMetadata(context);
+    checkMetadataFailureBoundaries(context);
     StringBuilder observations = new StringBuilder();
     for (int version : new int[] {0, 1, 2, 3, 4}) observations.append(runVersion(context, version));
     String databaseEvidence = DatabaseAccessChecks.run(context);
     return "PASS archive schema 1/2/3/4 migration and fresh create preserve records; JPEG burst cache NULL/retry/zero, "
         + "original key/model/taken and competing winner preserved; JPEG signature, segment bounds, short reads, zero skip and stop-before-pixels checked; I/O and scan-limit failures propagated; "
         + "bounded metadata transaction rollback, retry, competing winner and deleted row preserved; "
+        + "local cache and receipt failures retain published index; provider failures and missing receipts fall back; "
         + "E2 batch ID, states, missing rows, logical aliases, cancellation and revision retry; "
         + "storage volumes stay separate and E2 legacy aliases fall back; archive revision stable across WAL switch, metadata and checkpoint; "
         + "photo insert/replace/update/delete invalidate; rollback atomic; isolated DBs removed.\n"

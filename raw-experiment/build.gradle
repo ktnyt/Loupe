@@ -14,6 +14,8 @@ android {
     }
     ndkVersion '27.0.12077973'
     externalNativeBuild { cmake { path file('../app/src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
+    sourceSets.androidTest.java.srcDir rootProject.file('tests/fixtures/paired-raw-java')
+    sourceSets.androidTest.assets.srcDir rootProject.file('tests/fixtures/paired-raw')
     sourceSets {
         main {
             java.srcDirs = [layout.buildDirectory.dir('generated/raw-editor/java')]

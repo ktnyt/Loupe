@@ -3,11 +3,14 @@ package jp.nano.rawgallery;
 import android.app.*;
 import android.content.*;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.*;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Core GPU/native and real UI gesture contracts; no user photo contents are emitted. */
@@ -59,6 +62,7 @@ public final class RawEditInstrumentation extends Instrumentation {
   public void onStart() {
     Bundle result = new Bundle();
     String phase = "core";
+    String pairedRaw = "";
     try {
       core();
       pad();
@@ -70,7 +74,9 @@ public final class RawEditInstrumentation extends Instrumentation {
         phase = "curve.ui";
         RawEditCurveUiChecks.run(this);
       }
-      if (arguments != null && Boolean.parseBoolean(arguments.getString("full", "false"))) {
+      boolean full =
+          arguments != null && Boolean.parseBoolean(arguments.getString("full", "false"));
+      if (full) {
         phase = "full.source";
         RawEditSourceChecks.run(this);
         phase = "full.tiles";
@@ -88,6 +94,10 @@ public final class RawEditInstrumentation extends Instrumentation {
           phase = "full.ui";
           RawEditFullUiChecks.run(this, fullUiGate);
         }
+      }
+      if (full) {
+        phase = "full.paired.raw";
+        pairedRaw = pairedRawEditor() + "\n";
       }
       if (arguments != null && Boolean.parseBoolean(arguments.getString("cursor", "false"))) {
         phase = "cursor";
@@ -107,7 +117,8 @@ public final class RawEditInstrumentation extends Instrumentation {
       }
       result.putString(
           "stream",
-          "PASS raw-editor GPU neutral/orientation/brightness/saturation/comparison; XY/edge independent; native\n");
+          "PASS raw-editor GPU neutral/orientation/brightness/saturation/comparison; XY/edge independent; native\n"
+              + pairedRaw);
       finish(Activity.RESULT_OK, result);
     } catch (Throwable error) {
       if ("full.viewport".equals(phase)) phase += "." + RawEditFullViewportChecks.diagnosticStage();
@@ -121,6 +132,59 @@ public final class RawEditInstrumentation extends Instrumentation {
               + (error instanceof AssertionError ? error.getMessage() : "core execution")
               + "\n");
       finish(Activity.RESULT_CANCELED, result);
+    }
+  }
+
+  private String pairedRawEditor() throws Exception {
+    Context context = getTargetContext();
+    ContentResolver resolver = context.getContentResolver();
+    byte[] input = PairedRawEditorChecks.source(this);
+    ContentValues row = new ContentValues();
+    row.put(MediaStore.Downloads.DISPLAY_NAME, "loupe-paired-raw-" + UUID.randomUUID() + ".dng");
+    row.put(MediaStore.Downloads.MIME_TYPE, "image/x-adobe-dng");
+    row.put(MediaStore.Downloads.RELATIVE_PATH, "Download/");
+    row.put(MediaStore.Downloads.IS_PENDING, 1);
+    Uri source =
+        resolver.insert(
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), row);
+    require(source != null, "paired RAW experiment source creation failed");
+    try (AutoCloseable cleanup =
+            () ->
+                require(
+                    resolver.delete(source, null, null) == 1,
+                    "paired RAW experiment source cleanup failed");
+        PairedRawEditorChecks verification = new PairedRawEditorChecks(this)) {
+      try (OutputStream sink = resolver.openOutputStream(source, "w")) {
+        require(sink != null, "paired RAW experiment source writer unavailable");
+        sink.write(input);
+      }
+      ContentValues published = new ContentValues();
+      published.put(MediaStore.Downloads.IS_PENDING, 0);
+      require(
+          resolver.update(source, published, null, null) == 1,
+          "paired RAW experiment source publication failed");
+      require(
+          "image/x-adobe-dng".equals(resolver.getType(source)),
+          "paired RAW experiment MIME differs");
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(resolver.openInputStream(source)));
+      RawEditActivity editor =
+          (RawEditActivity)
+              startActivitySync(
+                  new Intent(context, RawEditActivity.class)
+                      .setData(source)
+                      .addFlags(
+                          Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      verification.attach(editor);
+      require(
+          source.equals(editor.getIntent().getData()),
+          "paired RAW experiment Activity source differs");
+      String proof = verification.verifyEditor();
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(resolver.openInputStream(source)));
+      return "paired_raw_editor app=experiment "
+          + proof
+          + " source_unchanged=true owned_cleanup=true";
     }
   }
 
