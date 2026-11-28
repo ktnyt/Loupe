@@ -695,8 +695,12 @@ final class E2Panel {
         bytes = file.size();
         photos.export(file, destination);
         ok = true;
-      } catch (Exception ignored) {
-        // Report through the panel without disclosing the destination.
+      } catch (Exception failure) {
+        try {
+          DiagnosticLog.exception("e2.restore.export", "failed", failure);
+        } catch (RuntimeException | Error ignored) {
+          // Recorder failure cannot prevent the panel from reporting the failed export.
+        }
       } finally {
         E2Photos.discard(file.file());
       }

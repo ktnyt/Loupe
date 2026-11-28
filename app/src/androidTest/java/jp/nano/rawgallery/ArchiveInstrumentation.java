@@ -1110,7 +1110,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("diagnostic-local-export".equals(cameraPilotArguments.getString("mode"))) {
-        results.putString("stream", DiagnosticExportChecks.run(context));
+        results.putString("stream", DiagnosticExportChecks.run(this));
         finish(-1, results);
         return;
       }

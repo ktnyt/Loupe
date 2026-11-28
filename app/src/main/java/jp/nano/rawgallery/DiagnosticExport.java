@@ -234,6 +234,7 @@ final class DiagnosticExport {
                   "camera.sd_verify",
                   "index.e2_metadata",
                   "index.e2_metadata_row",
+                  "e2.restore.export",
                   "e2_cleanup.current_revision",
                   "e2_cleanup.plan",
                   "e2_cleanup.remove",
