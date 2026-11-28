@@ -41,6 +41,7 @@ public final class ZoomImageView extends View {
   private boolean multiTouch;
   private float zoom = 1, dx = 0, dy = 0, lastX, lastY;
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+  private final RectF drawDestination = new RectF();
   private final ScaleGestureDetector scale;
   private final GestureDetector gesture;
 
@@ -128,7 +129,8 @@ public final class ZoomImageView extends View {
         Math.max(
             -Math.max(0, (h - getHeight()) / 2), Math.min(Math.max(0, (h - getHeight()) / 2), dy));
     float x = (getWidth() - w) / 2 + dx, y = (getHeight() - h) / 2 + dy;
-    c.drawBitmap(bitmap, null, new RectF(x, y, x + w, y + h), paint);
+    drawDestination.set(x, y, x + w, y + h);
+    c.drawBitmap(bitmap, null, drawDestination, paint);
   }
 
   public boolean onTouchEvent(MotionEvent e) {
