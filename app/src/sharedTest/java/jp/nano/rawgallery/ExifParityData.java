@@ -23,11 +23,10 @@ final class ExifParityData {
   static byte[] embedded(int orientation, byte[] jpeg) {
     // A synthetic TIFF-shaped RAW preview fixture, not a camera RAW or a DNG mosaic.
     byte[] metadata = tiff(orientation, DATE, "+09:00");
-    return ByteBuffer.allocate(metadata.length + 19 + jpeg.length)
-        .put(metadata)
-        .position(metadata.length + 19)
-        .put(jpeg)
-        .array();
+    ByteBuffer out = ByteBuffer.allocate(metadata.length + 19 + jpeg.length);
+    out.put(metadata);
+    out.position(metadata.length + 19);
+    return out.put(jpeg).array();
   }
 
   private static byte[] tiff(int orientation, String date, String offset) {
@@ -54,7 +53,10 @@ final class ExifParityData {
   }
 
   private static void ascii(ByteBuffer out, int at, String text) {
-    if (text != null) out.position(at).put(text.getBytes(StandardCharsets.US_ASCII)).put((byte) 0);
+    if (text != null) {
+      out.position(at);
+      out.put(text.getBytes(StandardCharsets.US_ASCII)).put((byte) 0);
+    }
   }
 
   private static byte[] app1(byte[] jpeg, byte[] tiff, boolean fill) {
