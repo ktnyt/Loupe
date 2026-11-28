@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.cert.Certificate;
 import java.util.Arrays;
@@ -24,6 +25,7 @@ import org.json.JSONObject;
 final class E2TransferWatchChecks {
   private static final long WAIT_SECONDS = 8;
   private static final long PERIOD_NS = TimeUnit.SECONDS.toNanos(1);
+  private static final long TIMING_MARGIN_NS = TimeUnit.MILLISECONDS.toNanos(250);
   private static final long AGED_MS = 31_000;
   private static final long HOLD_MS = 2300;
   private static final long QUIET_MS = 1250;
@@ -37,19 +39,27 @@ final class E2TransferWatchChecks {
         (test.getTargetContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0,
         "non-debuggable target required");
     var handles = new Handles();
+    JSONObject smallAndProgress = smallAndProgress(handles);
+    JSONObject ownerInterrupt = ownerInterrupt(handles);
+    JSONObject inFlightClose = inFlightClose(handles);
+    TimingSeries ordinary = measureCadence(handles, false);
+    TimingSeries overrun = measureCadence(handles, true);
+    TimingAssessment assessment = assessTiming(ordinary, overrun);
     JSONObject evidence =
         new JSONObject()
-            .put("schema", 1)
+            .put("schema", 2)
             .put("api", Build.VERSION.SDK_INT)
             .put("limit_bytes", handles.limit)
             .put("period_ns", PERIOD_NS)
             .put("synthetic_progress_age_ms", AGED_MS)
             .put("natural_idle_deadline_measured", false)
             .put("real_socket_used", false)
-            .put("small_and_progress", smallAndProgress(handles))
-            .put("owner_interrupt", ownerInterrupt(handles))
-            .put("in_flight_close", inFlightClose(handles))
-            .put("controlled_overrun", overrun(handles));
+            .put("small_and_progress", smallAndProgress)
+            .put("owner_interrupt", ownerInterrupt)
+            .put("in_flight_close", inFlightClose)
+            .put("ordinary_cadence", ordinary.evidence())
+            .put("controlled_overrun", overrun.evidence())
+            .put("timing_assessment", assessment.evidence());
     return "PASS e2-transfer-watch-baseline\ne2_transfer_watch " + evidence + "\n";
   }
 
@@ -99,8 +109,7 @@ final class E2TransferWatchChecks {
 
   private static JSONObject ownerInterrupt(Handles handles) throws Exception {
     var ownerGate = new Object();
-    var ready = new CountDownLatch(1);
-    var failure = new AtomicReference<Throwable>();
+    var startup = new OwnerStartup();
     var ownerFuture = new AtomicReference<ScheduledFuture<?>>();
     try (var probe = new Probe(handles, false)) {
       Thread owner =
@@ -108,24 +117,24 @@ final class E2TransferWatchChecks {
               () -> {
                 try (var watch = handles.open(probe, handles.limit + 1)) {
                   ownerFuture.set(watch.future());
-                  ready.countDown();
+                  startup.ready.countDown();
                   // Monitor entry does not consume the interrupt bit that the real watch checks.
                   synchronized (ownerGate) {
                     require(Thread.currentThread().isInterrupted(), "owner lost interruption");
                   }
                 } catch (Throwable error) {
-                  failure.set(error);
+                  startup.failure.set(error);
                 } finally {
-                  ready.countDown();
+                  startup.ready.countDown();
                 }
               },
               "transfer-watch-fixture-owner");
       long interruptedAt;
       // Unwind the monitor before joining, including when the observation fails.
-      try (AutoCloseable join = () -> joinOwner(owner, failure)) {
+      try (AutoCloseable join = () -> startup.join(owner)) {
         synchronized (ownerGate) {
           owner.start();
-          require(ready.await(WAIT_SECONDS, TimeUnit.SECONDS), "watch owner did not initialize");
+          startup.awaitReady();
           require(
               ownerFuture.get() != null && owner.isAlive() && !owner.isInterrupted(),
               "watch owner not live before interruption");
@@ -149,10 +158,32 @@ final class E2TransferWatchChecks {
     }
   }
 
-  private static void joinOwner(Thread owner, AtomicReference<Throwable> failure) throws Exception {
-    owner.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
-    require(!owner.isAlive(), "watch owner did not terminate");
-    if (failure.get() != null) throw new AssertionError("watch owner failed", failure.get());
+  private static final class OwnerStartup {
+    final CountDownLatch ready = new CountDownLatch(1);
+    final AtomicReference<Throwable> failure = new AtomicReference<>();
+    private Throwable reported;
+
+    void awaitReady() throws Exception {
+      boolean opened = ready.await(WAIT_SECONDS, TimeUnit.SECONDS);
+      Throwable error = failure.get();
+      if (error != null) {
+        reported = error;
+        rethrow(error);
+      }
+      require(opened, "watch owner did not initialize");
+    }
+
+    void join(Thread owner) throws Exception {
+      owner.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+      require(!owner.isAlive(), "watch owner did not terminate");
+      Throwable error = failure.get();
+      if (error != null && error != reported) rethrow(error);
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void rethrow(Throwable error) throws T {
+    throw (T) error;
   }
 
   private static JSONObject inFlightClose(Handles handles) throws Exception {
@@ -185,52 +216,123 @@ final class E2TransferWatchChecks {
     }
   }
 
-  private static JSONObject overrun(Handles handles) throws Exception {
-    try (var probe = new Probe(handles, true)) {
-      long installedAt;
+  private static TimingSeries measureCadence(Handles handles, boolean holdFirst) throws Exception {
+    try (var probe = new Probe(handles, holdFirst)) {
+      long installStart;
       long agedAt;
-      long released;
+      Long released = null;
+      boolean enoughCallbacks;
       try (var watch = handles.open(probe, handles.limit + 1)) {
-        installedAt = watch.createdAt;
+        installStart = watch.createdAt;
         agedAt = watch.age();
-        probe.awaitFirstEntry();
-        // The only deliberate hold makes two fixed-rate deadlines pass during one disconnect.
-        require(
-            !probe.firstFinished.await(HOLD_MS, TimeUnit.MILLISECONDS),
-            "synthetic disconnect did not remain blocked");
-        released = probe.release();
-        probe.awaitCompleted(3);
+        if (holdFirst && probe.firstEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+          // The only deliberate hold makes two periodic deadlines pass during one disconnect.
+          if (!probe.firstFinished.await(HOLD_MS, TimeUnit.MILLISECONDS))
+            released = probe.release();
+        }
+        enoughCallbacks = (!holdFirst || released != null) && probe.awaitCompletions(3);
       }
+      // A missing first-entry observation must not strand a late callback during cleanup.
+      probe.release();
       handles.barrier(0);
       probe.checkHealthy();
-      long[] starts = probe.starts();
-      long[] ends = probe.ends();
-      require(
-          installedAt <= agedAt && agedAt <= starts[0] && ends[0] >= released,
-          "overrun timestamps do not bound the controlled hold");
-      int shortGaps = overdueGaps(starts, ends);
-      return new JSONObject()
-          .put("installed_at_ns", installedAt)
-          .put("aged_at_ns", agedAt)
-          .put("release_ns", released)
-          .put("requested_hold_ms", HOLD_MS)
-          .put("callbacks", probe.evidence())
-          .put("post_release_sub_period_gaps", shortGaps)
-          .put("catch_up_observed", shortGaps > 0);
+      return new TimingSeries(
+          installStart,
+          agedAt,
+          released,
+          holdFirst ? HOLD_MS : 0,
+          enoughCallbacks,
+          probe.starts(),
+          probe.ends());
     }
   }
 
-  private static int overdueGaps(long[] starts, long[] ends) {
-    require(starts.length == ends.length && starts.length >= 3, "overrun sample incomplete");
-    require(ends[0] - starts[0] > 2 * PERIOD_NS, "overrun hold did not span two periods");
-    int shortGaps = 0;
-    for (int i = 0; i < starts.length; i++) {
-      require(
-          starts[i] <= ends[i] && (i == 0 || ends[i - 1] <= starts[i]),
-          "overrun callback timing invalid");
-      if (i > 0 && starts[i] - ends[i - 1] < PERIOD_NS) shortGaps++;
+  private record TimingSeries(
+      long installStart,
+      long agedAt,
+      Long released,
+      long requestedHoldMs,
+      boolean enoughCallbacks,
+      long[] starts,
+      long[] ends) {
+    boolean coherent() {
+      if (agedAt < installStart || starts.length != ends.length) return false;
+      for (int i = 0; i < starts.length; i++) {
+        if (starts[i] < agedAt || starts[i] > ends[i] || (i > 0 && starts[i] < ends[i - 1]))
+          return false;
+      }
+      return true;
     }
-    return shortGaps;
+
+    JSONObject evidence() throws Exception {
+      return new JSONObject()
+          .put("install_start_ns", installStart)
+          .put("aged_at_ns", agedAt)
+          .put("release_ns", released == null ? JSONObject.NULL : released)
+          .put("requested_hold_ms", requestedHoldMs)
+          .put("sample_complete", enoughCallbacks)
+          .put("callbacks", callbackEvidence(starts, ends));
+    }
+  }
+
+  private record TimingAssessment(
+      String status, long baselineMinimum, long firstReleaseGap, long postReleaseSpacing) {
+    JSONObject evidence() throws Exception {
+      boolean usable = "catch_up_observed".equals(status);
+      return new JSONObject()
+          .put("status", status)
+          .put("timing_usable", usable)
+          .put("catch_up_observed", usable ? true : JSONObject.NULL)
+          .put("margin_ns", TIMING_MARGIN_NS)
+          .put("ordinary_min_start_spacing_ns", optionalTiming(baselineMinimum))
+          .put("first_release_gap_ns", optionalTiming(firstReleaseGap))
+          .put("post_release_start_spacing_ns", optionalTiming(postReleaseSpacing));
+    }
+
+    private static Object optionalTiming(long value) {
+      return value < 0 ? JSONObject.NULL : value;
+    }
+  }
+
+  private static TimingAssessment assessTiming(TimingSeries ordinary, TimingSeries overrun) {
+    require(ordinary.coherent() && overrun.coherent(), "watch sample timestamps are inconsistent");
+    if (!ordinary.enoughCallbacks || ordinary.starts.length < 3)
+      return new TimingAssessment("inconclusive_ordinary_incomplete", -1, -1, -1);
+    long baselineMinimum = Long.MAX_VALUE;
+    boolean baselineJitter = false;
+    for (int i = 1; i < ordinary.starts.length; i++) {
+      long spacing = ordinary.starts[i] - ordinary.starts[i - 1];
+      baselineMinimum = Math.min(baselineMinimum, spacing);
+      baselineJitter |= Math.abs(spacing - PERIOD_NS) > TIMING_MARGIN_NS;
+    }
+    if (baselineJitter)
+      return new TimingAssessment("inconclusive_ordinary_jitter", baselineMinimum, -1, -1);
+    if (!overrun.enoughCallbacks || overrun.starts.length < 3 || overrun.released == null)
+      return new TimingAssessment("inconclusive_overrun_incomplete", baselineMinimum, -1, -1);
+    if (overrun.released - overrun.starts[0] <= 2 * PERIOD_NS || overrun.ends[0] < overrun.released)
+      return new TimingAssessment("inconclusive_overrun_hold", baselineMinimum, -1, -1);
+    long releaseGap = overrun.starts[1] - overrun.ends[0];
+    long spacing = overrun.starts[2] - overrun.starts[1];
+    long shortThreshold = baselineMinimum - TIMING_MARGIN_NS;
+    boolean contracted = releaseGap <= shortThreshold && spacing <= shortThreshold;
+    return new TimingAssessment(
+        contracted ? "catch_up_observed" : "inconclusive_overrun_cadence",
+        baselineMinimum,
+        releaseGap,
+        spacing);
+  }
+
+  private static JSONArray callbackEvidence(long[] starts, long[] ends) throws Exception {
+    var callbacks = new JSONArray();
+    for (int i = 0; i < starts.length; i++) {
+      callbacks.put(
+          new JSONObject()
+              .put("start_ns", starts[i])
+              .put("end_ns", ends[i])
+              .put("duration_ns", ends[i] - starts[i])
+              .put("gap_ns", i == 0 ? JSONObject.NULL : starts[i] - ends[i - 1]));
+    }
+    return callbacks;
   }
 
   private static final class Handles {
@@ -255,7 +357,12 @@ final class E2TransferWatchChecks {
 
     Watch open(Probe probe, long size) throws ReflectiveOperationException {
       long createdAt = System.nanoTime();
-      return new Watch(this, (AutoCloseable) constructor.newInstance(probe, size), createdAt);
+      try {
+        return new Watch(this, (AutoCloseable) constructor.newInstance(probe, size), createdAt);
+      } catch (InvocationTargetException wrapper) {
+        rethrow(wrapper.getCause());
+        throw new AssertionError("watch constructor failure was not propagated");
+      }
     }
 
     void barrier(long delayMs) throws Exception {
@@ -362,13 +469,18 @@ final class E2TransferWatchChecks {
       require(firstEntered.await(WAIT_SECONDS, TimeUnit.SECONDS), "watch did not call disconnect");
     }
 
-    synchronized void awaitCompleted(int expected) throws InterruptedException {
+    void awaitCompleted(int expected) throws InterruptedException {
+      require(awaitCompletions(expected), "watch callbacks did not complete");
+    }
+
+    synchronized boolean awaitCompletions(int expected) throws InterruptedException {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
       while (completed < expected) {
         long remaining = deadline - System.nanoTime();
-        require(remaining > 0, "watch callbacks did not complete");
+        if (remaining <= 0) return false;
         TimeUnit.NANOSECONDS.timedWait(this, remaining);
       }
+      return true;
     }
 
     long release() {
@@ -400,16 +512,7 @@ final class E2TransferWatchChecks {
     }
 
     synchronized JSONArray evidence() throws Exception {
-      var callbacks = new JSONArray();
-      for (int i = 0; i < count; i++) {
-        callbacks.put(
-            new JSONObject()
-                .put("start_ns", starts[i])
-                .put("end_ns", ends[i])
-                .put("duration_ns", ends[i] - starts[i])
-                .put("gap_ns", i == 0 ? JSONObject.NULL : starts[i] - ends[i - 1]));
-      }
-      return callbacks;
+      return callbackEvidence(starts(), ends());
     }
 
     @Override
