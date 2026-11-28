@@ -21,7 +21,7 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Isolated timing and cancellation observations of the existing E2 transfer watcher. */
+/** Isolated timing and cancellation observations of the E2 transfer watcher. */
 final class E2TransferWatchChecks {
   private static final long WAIT_SECONDS = 8;
   private static final long PERIOD_NS = TimeUnit.SECONDS.toNanos(1);
@@ -47,7 +47,7 @@ final class E2TransferWatchChecks {
     TimingAssessment assessment = assessTiming(ordinary, overrun);
     JSONObject evidence =
         new JSONObject()
-            .put("schema", 2)
+            .put("schema", 3)
             .put("api", Build.VERSION.SDK_INT)
             .put("limit_bytes", handles.limit)
             .put("period_ns", PERIOD_NS)
@@ -226,7 +226,7 @@ final class E2TransferWatchChecks {
         installStart = watch.createdAt;
         agedAt = watch.age();
         if (holdFirst && probe.firstEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
-          // The only deliberate hold makes two periodic deadlines pass during one disconnect.
+          // The only deliberate hold keeps one disconnect in flight for more than two periods.
           if (!probe.firstFinished.await(HOLD_MS, TimeUnit.MILLISECONDS))
             released = probe.release();
         }
@@ -276,17 +276,23 @@ final class E2TransferWatchChecks {
   }
 
   private record TimingAssessment(
-      String status, long baselineMinimum, long firstReleaseGap, long postReleaseSpacing) {
+      String status,
+      long baselineMinimum,
+      long firstReleaseGap,
+      long postReleaseSpacing,
+      long postReleaseEndToStartGap) {
     JSONObject evidence() throws Exception {
-      boolean usable = "catch_up_observed".equals(status);
+      boolean caughtUp = "catch_up_observed".equals(status);
+      boolean usable = caughtUp || "fixed_delay_observed".equals(status);
       return new JSONObject()
           .put("status", status)
           .put("timing_usable", usable)
-          .put("catch_up_observed", usable ? true : JSONObject.NULL)
+          .put("catch_up_observed", usable ? caughtUp : JSONObject.NULL)
           .put("margin_ns", TIMING_MARGIN_NS)
           .put("ordinary_min_start_spacing_ns", optionalTiming(baselineMinimum))
           .put("first_release_gap_ns", optionalTiming(firstReleaseGap))
-          .put("post_release_start_spacing_ns", optionalTiming(postReleaseSpacing));
+          .put("post_release_start_spacing_ns", optionalTiming(postReleaseSpacing))
+          .put("post_release_end_to_start_gap_ns", optionalTiming(postReleaseEndToStartGap));
     }
 
     private static Object optionalTiming(long value) {
@@ -297,7 +303,7 @@ final class E2TransferWatchChecks {
   private static TimingAssessment assessTiming(TimingSeries ordinary, TimingSeries overrun) {
     require(ordinary.coherent() && overrun.coherent(), "watch sample timestamps are inconsistent");
     if (!ordinary.enoughCallbacks || ordinary.starts.length < 3)
-      return new TimingAssessment("inconclusive_ordinary_incomplete", -1, -1, -1);
+      return new TimingAssessment("inconclusive_ordinary_incomplete", -1, -1, -1, -1);
     long baselineMinimum = Long.MAX_VALUE;
     boolean baselineJitter = false;
     for (int i = 1; i < ordinary.starts.length; i++) {
@@ -306,20 +312,27 @@ final class E2TransferWatchChecks {
       baselineJitter |= Math.abs(spacing - PERIOD_NS) > TIMING_MARGIN_NS;
     }
     if (baselineJitter)
-      return new TimingAssessment("inconclusive_ordinary_jitter", baselineMinimum, -1, -1);
+      return new TimingAssessment("inconclusive_ordinary_jitter", baselineMinimum, -1, -1, -1);
     if (!overrun.enoughCallbacks || overrun.starts.length < 3 || overrun.released == null)
-      return new TimingAssessment("inconclusive_overrun_incomplete", baselineMinimum, -1, -1);
+      return new TimingAssessment("inconclusive_overrun_incomplete", baselineMinimum, -1, -1, -1);
     if (overrun.released - overrun.starts[0] <= 2 * PERIOD_NS || overrun.ends[0] < overrun.released)
-      return new TimingAssessment("inconclusive_overrun_hold", baselineMinimum, -1, -1);
+      return new TimingAssessment("inconclusive_overrun_hold", baselineMinimum, -1, -1, -1);
     long releaseGap = overrun.starts[1] - overrun.ends[0];
     long spacing = overrun.starts[2] - overrun.starts[1];
+    long nextGap = overrun.starts[2] - overrun.ends[1];
     long shortThreshold = baselineMinimum - TIMING_MARGIN_NS;
     boolean contracted = releaseGap <= shortThreshold && spacing <= shortThreshold;
-    return new TimingAssessment(
-        contracted ? "catch_up_observed" : "inconclusive_overrun_cadence",
-        baselineMinimum,
-        releaseGap,
-        spacing);
+    boolean firstPeriod = nearPeriod(releaseGap);
+    boolean secondPeriod = nearPeriod(nextGap);
+    String status = "inconclusive_overrun_cadence";
+    // Ordinary jitter can make the old contraction threshold overlap the fixed-delay band.
+    if (contracted && !firstPeriod && !secondPeriod) status = "catch_up_observed";
+    else if (!contracted && firstPeriod && secondPeriod) status = "fixed_delay_observed";
+    return new TimingAssessment(status, baselineMinimum, releaseGap, spacing, nextGap);
+  }
+
+  private static boolean nearPeriod(long interval) {
+    return interval >= PERIOD_NS - TIMING_MARGIN_NS && interval <= PERIOD_NS + TIMING_MARGIN_NS;
   }
 
   private static JSONArray callbackEvidence(long[] starts, long[] ends) throws Exception {

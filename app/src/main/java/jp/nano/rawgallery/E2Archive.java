@@ -563,7 +563,7 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
       check =
           size <= LIMIT
               ? null
-              : TRANSFER_WATCHER.scheduleAtFixedRate(
+              : TRANSFER_WATCHER.scheduleWithFixedDelay(
                   () -> {
                     if (owner.isInterrupted()
                         || SystemClock.elapsedRealtime() - lastProgress.get() > 30_000)
