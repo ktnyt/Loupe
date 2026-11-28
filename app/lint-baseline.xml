@@ -705,16 +705,6 @@
             column="23"/>
     </issue>
 
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    c.drawBitmap(bitmap, null, new RectF(x, y, x + w, y + h), paint);"
-        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ZoomImageView.java"
-            line="104"
-            column="32"/>
-    </issue>
 
     <issue
         id="ObsoleteSdkInt"
