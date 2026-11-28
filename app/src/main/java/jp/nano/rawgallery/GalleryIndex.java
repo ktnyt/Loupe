@@ -241,23 +241,22 @@ final class GalleryIndex extends SQLiteOpenHelper {
             ArchiveStore.RawMetadata meta = metadata.get(key);
             boolean insert = false;
             if (meta == null) {
-              try {
-                if (p.isArchived()) {
-                  meta =
-                      E2Cleanup.archived(p.uri)
-                          ? e2Metadata.get(p.uri.getHost())
-                          : ArchiveStore.RawMetadata.fromReceipt(store.get(p.uri.getHost()));
-                } else if (p.isVideo()) {
-                  meta = store.inspectMetadata(p);
-                } else {
-                  meta = store.readMetadata(key);
-                  if (meta == null) {
+              if (p.isArchived()) {
+                meta =
+                    E2Cleanup.archived(p.uri)
+                        ? e2Metadata.get(p.uri.getHost())
+                        : ArchiveStore.RawMetadata.fromReceipt(store.get(p.uri.getHost()));
+              } else {
+                // A concurrent producer can fill the cache after the initial snapshot.
+                if (!p.isVideo()) meta = store.readMetadata(key);
+                if (meta == null) {
+                  try {
                     meta = store.inspectMetadata(p);
-                    insert = true;
+                    insert = !p.isVideo();
+                  } catch (Exception unavailable) {
+                    // A vanished or unreadable original has no new metadata to cache.
                   }
                 }
-              } catch (Exception unavailable) {
-                // A vanished or unreadable original has no new metadata to cache.
               }
             }
             if (meta == null) continue;
@@ -295,6 +294,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
           metadata.putAll(committed);
           batch.clear();
         }
+      } catch (Exception failure) {
+        DiagnosticLog.exception("index.archive_metadata", "failed", failure);
+        throw failure;
       }
       DiagnosticLog.event(
           "index.burst_probe",

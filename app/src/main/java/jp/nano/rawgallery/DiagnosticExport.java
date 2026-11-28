@@ -232,6 +232,7 @@ final class DiagnosticExport {
                   "camera.wifi_profiles",
                   "camera.sd_status",
                   "camera.sd_verify",
+                  "index.archive_metadata",
                   "index.e2_metadata",
                   "index.e2_metadata_row",
                   "e2.restore.export",
