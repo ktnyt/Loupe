@@ -1,5 +1,6 @@
 package jp.nano.rawgallery;
 
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -37,7 +38,8 @@ final class DiagnosticExportChecks {
   private static final String PATH = "/sdcard/DCIM/private-photo.JPG";
   private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
 
-  static String run(Context context) throws Exception {
+  static String run(Instrumentation test) throws Exception {
+    Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));
     require((context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0);
     require(DiagnosticLog.currentRecorder() == null);
@@ -169,6 +171,7 @@ final class DiagnosticExportChecks {
         events.contains("556677889") && !events.contains("999999991") && !events.contains(PATH));
     checkRankingCleanupFailures();
     checkRankingPersistence(context);
+    E2ExportDiagnosticChecks.run(test);
     checkFailedRecording(context);
     checkOutput("write", false);
     checkOutput("close", false);
@@ -176,7 +179,7 @@ final class DiagnosticExportChecks {
     checkOutput("", false);
     return "PASS non-debuggable diagnostics, failed open, stop tail, E2 phases, legacy and expanded"
         + " crash redaction, ZIP output failures, failed recorder identity, and system-only"
-        + " picker, ranking persistence failures";
+        + " picker, ranking persistence failures, and synthetic E2 export";
   }
 
   private static void checkRankingPersistence(Context context) throws Exception {
@@ -840,7 +843,7 @@ final class DiagnosticExportChecks {
         .put("unknown", SECRET);
   }
 
-  private static Map<String, String> unzip(byte[] bytes) throws Exception {
+  static Map<String, String> unzip(byte[] bytes) throws Exception {
     Map<String, String> contents = new HashMap<>();
     try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
       for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
