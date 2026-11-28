@@ -845,12 +845,12 @@ final class PhotoEditChecks {
     dialog(t, PhotoEditor.PICKER_TITLE, app);
   }
 
-  private static String editorEvents(Activity activity, long sinceNs) {
+  private static String editorEvents(Context context, long sinceNs) {
     // DiagnosticExport already bounds and sanitizes the files. Emit only event names and request
     // IDs.
     List<String> events = new ArrayList<>();
     try (var zip =
-        new ZipInputStream(new ByteArrayInputStream(DiagnosticExport.capture(activity)))) {
+        new ZipInputStream(new ByteArrayInputStream(DiagnosticExport.capture(context)))) {
       for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (!entry.getName().equals("events.jsonl") && !entry.getName().equals("previous.jsonl"))
           continue;
@@ -870,6 +870,35 @@ final class PhotoEditChecks {
     return events.isEmpty() ? "none-captured" : String.join(",", events);
   }
 
+  private static String boundedEditorEvents(Context context, long sinceNs) {
+    if (Thread.currentThread().isInterrupted()) return "unavailable";
+    FutureTask<String> capture = new FutureTask<>(() -> editorEvents(context, sinceNs));
+    try {
+      Thread thread = new Thread(capture, "photo-edit-failure-trace");
+      thread.setDaemon(true);
+      thread.start();
+      return capture.get(250, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException ignored) {
+      Thread.currentThread().interrupt();
+    } catch (ExecutionException | RuntimeException | TimeoutException ignored) {
+    } finally {
+      capture.cancel(true);
+    }
+    return "unavailable";
+  }
+
+  private static String savedAppDiagnostic(SharedPreferences preferences, String testPackage) {
+    try {
+      Object value = preferences.getAll().get(PhotoEditor.DEFAULT_APP);
+      if (value == null) return "unset";
+      if (!(value instanceof String saved)) return "invalid-type";
+      if (testPackage.equals(saved)) return "expected";
+      return "jp.nano.rawgallery.synthetic.missing".equals(saved) ? "missing-sentinel" : "other";
+    } catch (RuntimeException ignored) {
+      return "unavailable";
+    }
+  }
+
   private static MissingAppFailure missingAppFailure(
       MainActivity activity,
       Fixture fixture,
@@ -879,15 +908,7 @@ final class PhotoEditChecks {
       long sinceNs,
       AssertionError cause) {
     int launchCount = launches.get();
-    String saved = preferences.getString(PhotoEditor.DEFAULT_APP, null);
-    String savedClass =
-        saved == null
-            ? "unset"
-            : saved.equals(testPackage)
-                ? "expected"
-                : saved.equals("jp.nano.rawgallery.synthetic.missing")
-                    ? "missing-sentinel"
-                    : "other";
+    String savedClass = savedAppDiagnostic(preferences, testPackage);
     FutureTask<String> snapshot =
         new FutureTask<>(
             () -> {
@@ -912,7 +933,7 @@ final class PhotoEditChecks {
                   + fixture.viewer.isAttachedToWindow()
                   + " viewerVisible="
                   + (fixture.viewer.getWindowVisibility() == View.VISIBLE)
-                  + " pickerActive="
+                  + " pickerFocused="
                   + (dialogButton(PhotoEditor.PICKER_TITLE, "閉じる") != null)
                   + " editor="
                   + editor;
@@ -935,7 +956,7 @@ final class PhotoEditChecks {
             + " "
             + ui
             + " editorEvents="
-            + editorEvents(activity, sinceNs),
+            + boundedEditorEvents(activity.getApplicationContext(), sinceNs),
         cause);
   }
 
