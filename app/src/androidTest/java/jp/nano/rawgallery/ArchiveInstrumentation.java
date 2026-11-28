@@ -1203,7 +1203,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
     if (failure == null || !seen.add(failure)) return;
     result.append(prefix).append(failure.getClass().getName());
     if (failure instanceof PhotoStorageChecks.CheckFailure
-        || failure instanceof PhotoEditChecks.MonoTintFailure)
+        || failure instanceof PhotoEditChecks.MonoTintFailure
+        || failure instanceof PhotoEditChecks.MissingAppFailure)
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);
