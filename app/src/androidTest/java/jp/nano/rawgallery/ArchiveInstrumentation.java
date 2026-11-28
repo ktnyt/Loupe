@@ -793,7 +793,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (photoEditTest) {
-        results.putString("stream", PhotoEditChecks.run(this, tagWidth, tagFont));
+        String exif = ExifParityChecks.run(context);
+        results.putString("stream", PhotoEditChecks.run(this, tagWidth, tagFont) + exif);
         finish(-1, results);
         return;
       }

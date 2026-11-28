@@ -4,6 +4,8 @@ import android.annotation.SuppressLint;
 import android.content.*;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
+import android.database.DatabaseErrorHandler;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -45,6 +47,7 @@ final class ExifParityChecks {
               Files.delete(path);
           }
         }) {
+      File databaseRoot = root.getCanonicalFile();
       var provider = new Sources();
       var info = new ProviderInfo();
       info.authority = AUTHORITY;
@@ -71,6 +74,46 @@ final class ExifParityChecks {
             public File getFilesDir() {
               return root;
             }
+
+            @Override
+            public File getDatabasePath(String name) {
+              if (name.isEmpty()
+                  || name.indexOf(File.separatorChar) >= 0
+                  || name.equals(".")
+                  || name.equals("..")) {
+                throw new IllegalArgumentException("Expected a fixture database filename");
+              }
+              File path = new File(databaseRoot, name);
+              try {
+                if (Files.isSymbolicLink(path.toPath()) || !path.equals(path.getCanonicalFile())) {
+                  throw new IllegalArgumentException("Fixture database must stay in its temp root");
+                }
+              } catch (IOException e) {
+                throw new UncheckedIOException(e);
+              }
+              return path;
+            }
+
+            @Override
+            public SQLiteDatabase openOrCreateDatabase(
+                String name, int mode, SQLiteDatabase.CursorFactory factory) {
+              return target.openOrCreateDatabase(getDatabasePath(name).getPath(), mode, factory);
+            }
+
+            @Override
+            public SQLiteDatabase openOrCreateDatabase(
+                String name,
+                int mode,
+                SQLiteDatabase.CursorFactory factory,
+                DatabaseErrorHandler handler) {
+              return target.openOrCreateDatabase(
+                  getDatabasePath(name).getPath(), mode, factory, handler);
+            }
+
+            @Override
+            public boolean deleteDatabase(String name) {
+              return SQLiteDatabase.deleteDatabase(getDatabasePath(name));
+            }
           };
       var repository = new PhotoRepository(context);
       byte[] pixels = image();
@@ -78,6 +121,11 @@ final class ExifParityChecks {
       long offsetMillis = CAPTURE.toInstant(ZoneOffset.ofHours(9)).toEpochMilli();
 
       try (ArchiveStore store = new ArchiveStore(context)) {
+        require(
+            new File(store.getWritableDatabase().getPath())
+                .getCanonicalFile()
+                .equals(new File(databaseRoot, "archive.db")),
+            "archive database is under the fixture temp root");
         for (int orientation = 1; orientation <= 8; orientation++) {
           verifyJpeg(
               provider,
