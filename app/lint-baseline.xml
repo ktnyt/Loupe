@@ -56,104 +56,11 @@
             column="103"/>
     </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="        android.media.ExifInterface exif = new android.media.ExifInterface(in);"
-        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ArchiveStore.java"
-            line="97"
-            column="9"/>
-    </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="        android.media.ExifInterface exif = new android.media.ExifInterface(in);"
-        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ArchiveStore.java"
-            line="97"
-            column="48"/>
-    </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="        String model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL);"
-        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ArchiveStore.java"
-            line="98"
-            column="42"/>
-    </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="            exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL),"
-        errorLine2="                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ArchiveStore.java"
-            line="100"
-            column="31"/>
-    </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="            exif.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL));"
-        errorLine2="                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ArchiveStore.java"
-            line="101"
-            column="31"/>
-    </issue>
 
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="import android.media.ExifInterface"
-        errorLine2="       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/camera/CameraImportLegacy.kt"
-            line="5"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="import android.media.ExifInterface;"
-        errorLine2="       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/PhotoRepository.java"
-            line="6"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="import android.media.ExifInterface;"
-        errorLine2="       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditSource.java"
-            line="5"
-            column="8"/>
-    </issue>
-
-    <issue
-        id="ExifInterface"
-        message="Avoid using `android.media.ExifInterface`; use `androidx.exifinterface.media.ExifInterface` instead"
-        errorLine1="import android.media.ExifInterface;"
-        errorLine2="       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/SharePreparation.java"
-            line="4"
-            column="8"/>
-    </issue>
 
     <issue
         id="InlinedApi"
@@ -705,16 +612,6 @@
             column="23"/>
     </issue>
 
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    c.drawBitmap(bitmap, null, new RectF(x, y, x + w, y + h), paint);"
-        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ZoomImageView.java"
-            line="104"
-            column="32"/>
-    </issue>
 
     <issue
         id="ObsoleteSdkInt"

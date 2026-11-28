@@ -154,6 +154,7 @@ kotlin { jvmToolchain(17) }
 dependencies {
     implementation libs.mediapipe.tasks.vision
     implementation libs.material
+    implementation libs.exifinterface
     implementation libs.zxing.embedded
     implementation libs.kotlinx.coroutines.android
     testImplementation platform(libs.junit.bom)

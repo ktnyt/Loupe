@@ -2,8 +2,8 @@ package jp.nano.rawgallery;
 
 import android.content.Context;
 import android.graphics.*;
-import android.media.ExifInterface;
 import android.net.Uri;
+import androidx.exifinterface.media.ExifInterface;
 import java.io.*;
 import java.nio.*;
 

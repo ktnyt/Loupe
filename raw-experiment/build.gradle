@@ -40,6 +40,9 @@ def syncRawEditorSources = tasks.register('syncRawEditorSources', Sync) {
 tasks.named('preBuild').configure { dependsOn syncRawEditorSources }
 tasks.configureEach { if (name.startsWith('lint') || name.contains('Lint')) dependsOn syncRawEditorSources }
 
-dependencies { implementation libs.material }
+dependencies {
+    implementation libs.material
+    implementation libs.exifinterface
+}
 
 apply from: rootProject.file('gradle/native-licenses.gradle')

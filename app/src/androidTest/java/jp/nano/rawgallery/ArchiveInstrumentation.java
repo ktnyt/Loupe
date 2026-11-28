@@ -495,6 +495,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
+      if ("exif-parity".equals(mode)) {
+        results.putString("stream", ExifParityChecks.run(context));
+        finish(-1, results);
+        return;
+      }
       if ("diagnostic-log-write-cost".equals(mode)) {
         results.putString("stream", LogWriteCostChecks.run(this, cameraPilotArguments));
         finish(-1, results);
@@ -788,7 +793,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (photoEditTest) {
-        results.putString("stream", PhotoEditChecks.run(this, tagWidth, tagFont));
+        String exif = ExifParityChecks.run(context);
+        results.putString("stream", PhotoEditChecks.run(this, tagWidth, tagFont) + exif);
         finish(-1, results);
         return;
       }
