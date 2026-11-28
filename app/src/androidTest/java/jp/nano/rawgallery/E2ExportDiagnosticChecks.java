@@ -31,6 +31,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.json.JSONObject;
 
 /** The real panel worker with a local, in-process synthetic document resolver. */
@@ -38,6 +40,9 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
   private static final String AUTHORITY = "com.android.externalstorage.documents";
   private static final String TOKEN = "synthetic-e2-document-no-diagnostic";
   private static final String DETAILS = "synthetic-e2-exception-text-no-diagnostic";
+  private static final String RECORDING_OCCUPIED = "another diagnostic recorder is active";
+  private static final String OPEN_DENIED = "java.io.FileNotFoundException";
+  private static final String NONEMPTY_REJECTED = "java.io.IOException";
   private static final String PHASE = "e2.restore.export";
   private static final String FAILED = "復元先にオリジナルを書き出せませんでした";
   private static final byte[] ORIGINAL = {15, 75, -24, 16, 23, 66, 91};
@@ -65,6 +70,10 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
   private DiagnosticLog.Recorder recorder;
 
   static void run(Instrumentation test) throws Exception {
+    checkCaseAttribution();
+    try (var fixture = new E2ExportDiagnosticChecks(test)) {
+      fixture.checkIndependentCleanup();
+    }
     try (var fixture = new E2ExportDiagnosticChecks(test)) {
       fixture.verify();
     }
@@ -140,41 +149,102 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
     previousPhotos = (E2Photos) photos.get(panel);
     onMain(() -> photos.set(panel, fixturePhotos));
     photosSubstituted = true;
-    boolean started;
-    try {
-      started = DiagnosticLog.startRecording(isolated);
-    } finally {
-      recorder = DiagnosticLog.currentRecorder();
-    }
-    require(started && recorder != null, "synthetic export recorder start");
+    checkRecorderOwnership();
 
-    select("cancel", null, "復元先の選択を中止しました");
+    List<String> previous = List.of();
+    previous = recordCase(previous, "cancel", null, "復元先の選択を中止しました", List.of());
     require(provider.accesses().isEmpty(), "picker cancellation never opened a document");
-    select("write-denied", DENIED, FAILED);
+    previous = recordCase(previous, "write-denied", DENIED, FAILED, List.of(OPEN_DENIED));
     require(
         provider.accesses().equals(List.of("denied:rw")) && Files.size(empty.toPath()) == 0,
         "denied export reached the real write open without a publication");
 
-    select("success", READY, "オリジナルを復元しました");
+    previous = recordCase(previous, "success", READY, "オリジナルを復元しました", List.of());
     require(
         provider.accesses().equals(List.of("denied:rw", "ready:rw", "ready:r"))
             && Arrays.equals(ORIGINAL, Files.readAllBytes(empty.toPath())),
         "successful export writes and reopens identical bytes");
 
-    select("nonempty", OCCUPIED, FAILED);
+    previous = recordCase(previous, "nonempty", OCCUPIED, FAILED, List.of(NONEMPTY_REJECTED));
     require(
         provider.accesses().equals(List.of("denied:rw", "ready:rw", "ready:r", "occupied:rw"))
             && Arrays.equals(EXISTING, Files.readAllBytes(occupied.toPath())),
         "existing document is rejected before write or readback");
-    stopRecording();
     require(!new File(root, "diagnostics/previous.jsonl").exists(), "unexpected fixture rotation");
-    String raw = new String(Files.readAllBytes(events.toPath()), StandardCharsets.UTF_8);
     String safe =
         DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated)).get("events.jsonl");
-    var classes = List.of("java.io.FileNotFoundException", "java.io.IOException");
+    require(exceptions(safe).equals(previous), "sanitized ZIP retains the exact verified events");
+  }
+
+  private static void acquireRecorder(Context isolated, Consumer<DiagnosticLog.Recorder> capture)
+      throws ReflectiveOperationException {
+    // startRecording treats an already-active recorder as success. Bind only a new one under
+    // CONFIG.
+    Object config = field(DiagnosticLog.class, "CONFIG").get(null);
+    synchronized (config) {
+      require(DiagnosticLog.currentRecorder() == null, RECORDING_OCCUPIED);
+      boolean started;
+      try {
+        started = DiagnosticLog.startRecording(isolated);
+      } finally {
+        var current = DiagnosticLog.currentRecorder();
+        if (current != null) capture.accept(current);
+      }
+      require(
+          started && DiagnosticLog.currentRecorder() != null, "synthetic export recorder start");
+    }
+  }
+
+  private void checkRecorderOwnership() throws Exception {
+    acquireRecorder(isolated, acquired -> recorder = acquired);
+    var owner = recorder;
+    var borrowed = new AtomicReference<DiagnosticLog.Recorder>();
+    boolean refused = false;
+    try {
+      acquireRecorder(isolated, borrowed::set);
+    } catch (AssertionError failure) {
+      if (!RECORDING_OCCUPIED.equals(failure.getMessage())) throw failure;
+      refused = true;
+    }
     require(
-        exceptions(raw).equals(classes) && exceptions(safe).equals(classes),
-        "exactly one safe event per failed worker, none on cancellation or success");
+        refused
+            && borrowed.get() == null
+            && DiagnosticLog.currentRecorder() == owner
+            && isolated
+                .getSharedPreferences("diagnostics", Context.MODE_PRIVATE)
+                .getBoolean("record", false),
+        "pre-existing recorder remains with its owner");
+    stopRecording();
+  }
+
+  private List<String> recordCase(
+      List<String> previous, String name, Uri uri, String message, List<String> delta)
+      throws Exception {
+    acquireRecorder(isolated, acquired -> recorder = acquired);
+    select(name, uri, message);
+    stopRecording(); // Joins this writer before reading the cumulative fixture log.
+    String raw = new String(Files.readAllBytes(events.toPath()), StandardCharsets.UTF_8);
+    List<String> actual = exceptions(raw);
+    require(matchesCase(previous, actual, delta), "diagnostic delta differs: " + name);
+    return actual;
+  }
+
+  private static boolean matchesCase(
+      List<String> previous, List<String> actual, List<String> delta) {
+    return actual.size() == previous.size() + delta.size()
+        && actual.subList(0, previous.size()).equals(previous)
+        && actual.subList(previous.size(), actual.size()).equals(delta);
+  }
+
+  private static void checkCaseAttribution() {
+    List<String> misplaced = List.of(OPEN_DENIED);
+    List<String> finalPair = List.of(OPEN_DENIED, NONEMPTY_REJECTED);
+    require(
+        matchesCase(List.of(), finalPair, finalPair), "aggregate control has the expected pair");
+    require(
+        !matchesCase(List.of(), misplaced, List.of()), "misplaced cancellation event must fail");
+    require(
+        !matchesCase(misplaced, misplaced, List.of(OPEN_DENIED)), "missing denial event must fail");
   }
 
   private List<String> exceptions(String text) throws Exception {
@@ -225,8 +295,21 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
     onMain(
         () -> {
           require(picker.open(file, "image/jpeg", "Synthetic.jpg", intent -> {}), "stage picker");
-          if (destination == null) panel.result(702, Activity.RESULT_CANCELED, null);
-          else panel.result(702, Activity.RESULT_OK, new Intent().setData(destination));
+          if (destination == null) {
+            panel.result(702, Activity.RESULT_CANCELED, null);
+            require(
+                !picker.isWaiting() && panel.retainedState() == null,
+                "cancel consumed picker without starting an export");
+          } else {
+            panel.result(702, Activity.RESULT_OK, new Intent().setData(destination));
+            require(
+                !picker.isWaiting()
+                    && panel.retainedState() != null
+                    && busy.getBoolean(panel)
+                    && "オリジナルを書き出しています".contentEquals(status.getText())
+                    && panel.confirmBack(),
+                "selected destination immediately enters the retained busy export state");
+          }
         });
     long deadline = SystemClock.elapsedRealtime() + 10_000;
     boolean[] completed = {false};
@@ -267,7 +350,7 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
   private void stopRecording() throws IOException {
     if (recorder == null) return;
     if (!DiagnosticLog.stopRecording(isolated, recorder)
-        || DiagnosticLog.currentRecorder() != null) {
+        || DiagnosticLog.currentRecorder() == recorder) {
       throw new IOException("E2 export recorder stop unconfirmed");
     }
     recorder = null;
@@ -287,26 +370,107 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
           "E2 panel worker did not terminate");
     }
     stopRecording();
-    require(DiagnosticLog.currentRecorder() == null, "fixture recorder still running");
-    if (photosSubstituted) previousPhotos.close();
-    else if (fixturePhotos != null) fixturePhotos.close();
+    cleanupOwned(context);
+  }
+
+  private void cleanupOwned(Context prefOwner) throws Exception {
+    var steps = new ArrayList<UiStep>();
+    if (photosSubstituted) steps.add(previousPhotos::close);
+    else if (fixturePhotos != null) steps.add(fixturePhotos::close);
     for (String name : List.of("diagnostics", "e2_connection", "e2_restored")) {
-      String owned = preferences(name);
-      File prefs = new File(context.getDataDir(), "shared_prefs");
-      File xml = new File(prefs, owned + ".xml");
-      File backup = new File(prefs, owned + ".xml.bak");
-      if (!absent(xml, backup)) {
-        require(
-            context.deleteSharedPreferences(owned) && absent(xml, backup),
-            "could not remove synthetic export preferences");
-      }
+      steps.add(() -> deleteOwnedPreference(prefOwner, name));
     }
     for (String name : List.of("cancel", "write-denied", "success", "nonempty")) {
-      File dir = new File(root, name);
-      if (dir.isDirectory()) E2Photos.discard(new File(dir, "original"));
+      steps.add(
+          () -> {
+            File dir = new File(root, name);
+            if (dir.isDirectory()) E2Photos.discard(new File(dir, "original"));
+            require(
+                Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS), "staged fixture remains");
+          });
     }
-    for (File path : List.of(empty, occupied, events, new File(root, "diagnostics"), root)) {
-      Files.deleteIfExists(path.toPath());
+    for (File path :
+        List.of(
+            empty,
+            occupied,
+            new File(root, "diagnostics/previous.jsonl"),
+            events,
+            new File(root, "diagnostics"),
+            root)) {
+      steps.add(() -> Files.deleteIfExists(path.toPath()));
+    }
+    cleanupAll(steps);
+  }
+
+  private void deleteOwnedPreference(Context prefOwner, String name) throws IOException {
+    String owned = preferences(name);
+    File prefs = new File(context.getDataDir(), "shared_prefs");
+    File xml = new File(prefs, owned + ".xml");
+    File backup = new File(prefs, owned + ".xml.bak");
+    if (!absent(xml, backup)
+        && (!prefOwner.deleteSharedPreferences(owned) || !absent(xml, backup))) {
+      throw new IOException("could not remove synthetic export preferences: " + name);
+    }
+  }
+
+  private static void cleanupAll(List<UiStep> steps) throws Exception {
+    Throwable primary = null;
+    for (UiStep step : steps) {
+      try {
+        step.run();
+      } catch (Exception | Error failure) {
+        if (primary == null) primary = failure;
+        else if (primary != failure) primary.addSuppressed(failure);
+      }
+    }
+    if (primary instanceof Exception failure) throw failure;
+    if (primary instanceof Error failure) throw failure;
+  }
+
+  private void checkIndependentCleanup() throws Exception {
+    for (String name : List.of("diagnostics", "e2_connection")) {
+      require(
+          context
+              .getSharedPreferences(preferences(name), Context.MODE_PRIVATE)
+              .edit()
+              .putBoolean("synthetic", true)
+              .commit(),
+          "write owned cleanup-control preference");
+    }
+    File staged =
+        new File(Files.createDirectory(new File(root, "cancel").toPath()).toFile(), "original");
+    Files.write(staged.toPath(), ORIGINAL);
+    File blocker = new File(Files.createDirectory(empty.toPath()).toFile(), "fixture-child");
+    Files.write(blocker.toPath(), ORIGINAL);
+    Files.write(occupied.toPath(), EXISTING);
+    var attempts = new ArrayList<String>();
+    Context denying =
+        new ContextWrapper(context) {
+          @Override
+          public boolean deleteSharedPreferences(String owned) {
+            attempts.add(owned);
+            return !owned.equals(preferences("diagnostics"))
+                && super.deleteSharedPreferences(owned);
+          }
+        };
+    try {
+      try {
+        cleanupOwned(denying);
+        throw new AssertionError("preference cleanup failure was lost");
+      } catch (IOException expected) {
+        require(
+            "could not remove synthetic export preferences: diagnostics"
+                    .equals(expected.getMessage())
+                && expected.getSuppressed().length >= 1
+                && attempts.equals(
+                    List.of(preferences("diagnostics"), preferences("e2_connection")))
+                && !staged.exists()
+                && !occupied.exists(),
+            "preference failure retained while later preference, stage and document cleanup"
+                + " continued");
+      }
+    } finally {
+      Files.deleteIfExists(blocker.toPath());
     }
   }
 
