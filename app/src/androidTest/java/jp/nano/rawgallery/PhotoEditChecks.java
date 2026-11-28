@@ -376,6 +376,62 @@ final class PhotoEditChecks {
     }
   }
 
+  private static String pairedRawEditor(
+      Instrumentation t, MainActivity main, ExecutorService worker) throws Exception {
+    byte[] input = PairedRawEditorChecks.source(t);
+    File source = File.createTempFile("paired-raw-main-", ".dng", main.getCacheDir());
+    Instrumentation.ActivityMonitor monitor =
+        t.addMonitor(RawEditActivity.class.getName(), null, false);
+    PhotoRepository.Photo photo =
+        new PhotoRepository.Photo(
+            Uri.fromFile(source), source.getName(), "/synthetic", input.length, 0, 0);
+    File cached = new File(main.getCacheDir(), "originals/" + ArchiveStore.key(photo) + ".dng");
+    File[] copy = {null};
+    boolean cachePathWasAbsent = !cached.exists();
+    try (AutoCloseable cleanup =
+            () -> {
+              t.removeMonitor(monitor);
+              if (copy[0] != null) Files.deleteIfExists(copy[0].toPath());
+              if (cachePathWasAbsent) Files.deleteIfExists(cached.toPath());
+              Files.delete(source.toPath());
+            };
+        PairedRawEditorChecks verification = new PairedRawEditorChecks(t)) {
+      TagDetailChecks.require(cachePathWasAbsent, "paired RAW main cache already present");
+      Files.write(source.toPath(), input);
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
+      Fixture viewer =
+          fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
+      TagDetailChecks.ui(
+          t,
+          () ->
+              TagDetailChecks.require(
+                  viewer.editor.button.performClick(), "paired RAW main Edit unavailable"));
+      Activity opened = monitor.waitForActivityWithTimeout(10000);
+      TagDetailChecks.require(
+          opened instanceof RawEditActivity, "paired RAW main Editor did not open");
+      RawEditActivity editor = (RawEditActivity) opened;
+      verification.attach(editor);
+      Uri handoff = editor.getIntent().getData();
+      TagDetailChecks.require(
+          handoff != null
+              && "content".equals(handoff.getScheme())
+              && "jp.nano.rawgallery.share".equals(handoff.getAuthority())
+              && handoff.getLastPathSegment() != null
+              && handoff.getLastPathSegment().matches("[0-9a-f-]{36}[.]dng"),
+          "paired RAW main handoff identity differs");
+      copy[0] = new File(main.getCacheDir(), "shares/" + handoff.getLastPathSegment());
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
+      String proof = verification.verifyEditor();
+      PairedRawEditorChecks.verifySource(
+          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
+      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
+      return "paired_raw_editor app=main " + proof + " source_unchanged=true owned_cleanup=true";
+    }
+  }
+
   private static void internalEditor(
       Instrumentation t, MainActivity main, ExecutorService worker, List<File> copies)
       throws Exception {
@@ -785,7 +841,19 @@ final class PhotoEditChecks {
         };
     File original = new File(a.getCacheDir(), "edit-synthetic-original.jpg");
     List<File> copies = new ArrayList<>();
-    try {
+    try (AutoCloseable cleanup =
+        () -> {
+          preferences
+              .edit()
+              .putString(PhotoEditor.DEFAULT_APP, previous)
+              .putStringSet(PhotoEditor.DEFAULT_CERTIFICATES, previousCertificates)
+              .commit();
+          t.removeMonitor(monitor);
+          worker.shutdownNow();
+          TagDetailChecks.ui(t, () -> a.finish());
+          original.delete();
+          for (File copy : copies) copy.delete();
+        }) {
       preferences
           .edit()
           .remove(PhotoEditor.DEFAULT_APP)
@@ -1062,18 +1130,10 @@ final class PhotoEditChecks {
       preferences.edit().putString(PhotoEditor.DEFAULT_APP, PhotoEditor.INTERNAL).commit();
       allowNative.set(true);
       internalEditor(t, a, worker, copies);
-      return "PASS real normal-tap internal Activity load, Mono dirty-Back cancel/recreation, confirmed MediaStore JPEG dimensions/tint/original unchanged, UI-observed saving Back cancellation/no remaining owned output (pending-stage cancellation not forced), scoped cleanup; first choice/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, duplicate names, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n";
-    } finally {
-      preferences
-          .edit()
-          .putString(PhotoEditor.DEFAULT_APP, previous)
-          .putStringSet(PhotoEditor.DEFAULT_CERTIFICATES, previousCertificates)
-          .commit();
-      t.removeMonitor(monitor);
-      worker.shutdownNow();
-      TagDetailChecks.ui(t, () -> a.finish());
-      original.delete();
-      for (File copy : copies) copy.delete();
+      String pairedRaw = pairedRawEditor(t, a, worker);
+      return "PASS real normal-tap internal Activity load, Mono dirty-Back cancel/recreation, confirmed MediaStore JPEG dimensions/tint/original unchanged, UI-observed saving Back cancellation/no remaining owned output (pending-stage cancellation not forced), scoped cleanup; first choice/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, duplicate names, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n"
+          + pairedRaw
+          + "\n";
     }
   }
 }
