@@ -4,6 +4,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.*;
 import android.net.Uri;
+import androidx.exifinterface.media.ExifInterface;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
@@ -109,12 +110,12 @@ final class ArchiveStore extends SQLiteOpenHelper {
     if (p.isJpeg()) {
       try (InputStream in = context.getContentResolver().openInputStream(p.uri)) {
         if (in == null) throw new IOException("JPEGを開けません");
-        android.media.ExifInterface exif = new android.media.ExifInterface(in);
-        String model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL);
+        ExifInterface exif = new ExifInterface(in);
+        String model = exif.getAttribute(ExifInterface.TAG_MODEL);
         long taken =
             RawPreview.captureTime(
-                exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL),
-                exif.getAttribute(android.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL));
+                exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+                exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL));
         return new RawMetadata(model == null ? "JPEG" : model, taken);
       }
     } else {
