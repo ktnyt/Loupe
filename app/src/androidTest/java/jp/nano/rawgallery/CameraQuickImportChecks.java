@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import jp.nano.rawgallery.camera.CameraCredentialStore;
+import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraQrCredentials;
 import jp.nano.rawgallery.camera.SdSourceRegistrationChecks;
 
@@ -81,6 +82,9 @@ final class CameraQuickImportChecks {
       require(launches.get() == 0, "setup SD action opens only picker");
       finish(t, screen);
       screen = null;
+      sdStatusRefreshesAfterStagedIo(t);
+      sdPriorityWhileTransferring(t, sdPickers);
+      sdPriorityWhileReaderRemounts(t, sdPickers);
       first = true;
       try (var c = CameraQrCredentials.parse(QR)) {
         store.save(c);
@@ -124,7 +128,7 @@ final class CameraQuickImportChecks {
           CameraCredentialStore.profileId("BLE-TESS")
               .equals(captured.get().getStringExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID)),
           "explicit camera selected");
-      return "PASS source check cancellation/timeout/stale results, SD registration migration/rollback and mounted-source filtering, quick-import local directory presence/missing/file/error/cancel, empty setup direct SD picker/unique/multiple QR routing, opaque-only Intent, recreation no replay; radio Activity blocked (dedicated emulator).";
+      return "PASS staged-to-SD UI priority handoff, passive status refresh after staged I/O, source check cancellation/timeout/stale results, SD registration migration/rollback and mounted-source filtering, quick-import local directory presence/missing/file/error/cancel, empty setup direct SD picker/unique/multiple QR routing, opaque-only Intent, recreation no replay; radio Activity blocked (dedicated emulator).";
     } finally {
       if (screen != null) finish(t, screen);
       t.removeMonitor(monitor);
@@ -132,6 +136,151 @@ final class CameraQuickImportChecks {
       if (first) store.remove("BLE-TEST");
       if (priorTree == null) prefs.edit().remove("sd_tree_uri").commit();
       else prefs.edit().putString("sd_tree_uri", priorTree).commit();
+    }
+  }
+
+  private static void sdPriorityWhileTransferring(Instrumentation test, AtomicInteger pickers) {
+    var context = test.getTargetContext();
+    Activity screen =
+        test.startActivitySync(
+            new Intent(context, CameraImportActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    try {
+      test.waitForIdleSync();
+      int initial = pickers.get();
+      try (var lease = CameraImportGate.tryAcquireBackgroundTransfer()) {
+        require(lease != null, "background transfer fixture owns camera gate");
+        test.runOnMainSync(
+            () -> {
+              var button = screen.getWindow().getDecorView().findViewWithTag("sd-import-start");
+              require(
+                  button != null && button.isEnabled() && button.performClick(),
+                  "tap the real SD import control during transfer");
+            });
+        require(lease.shouldYield(), "foreground tap reserves priority and revokes staged copy");
+        SystemClock.sleep(3_250);
+        require(
+            pickers.get() == initial,
+            "source I/O stays behind the transfer; lookup deadline has not dropped its request");
+      }
+      awaitCount(pickers, initial + 1);
+    } finally {
+      finish(test, screen);
+    }
+  }
+
+  private static void sdStatusRefreshesAfterStagedIo(Instrumentation test) {
+    Activity screen = null;
+    var active = new AtomicReference<CameraImportGate.BackgroundTransfer>();
+    try {
+      test.runOnMainSync(() -> active.set(CameraImportGate.tryAcquireBackgroundTransfer()));
+      require(active.get() != null, "staged copy fixture owns the camera gate");
+      screen =
+          test.startActivitySync(
+              new Intent(test.getTargetContext(), CameraImportActivity.class)
+                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      awaitSdStatus(test, screen, CameraQuickImportSources.SdState.BUSY);
+      require(!active.get().shouldYield(), "passive status does not preempt staged copy");
+      test.runOnMainSync(
+          () -> {
+            active.getAndSet(null).close();
+            // A second file acquires the gate before the posted first-file refresh can run.
+            active.set(CameraImportGate.tryAcquireBackgroundTransfer());
+          });
+      require(active.get() != null, "second staged file owns the gate before passive refresh");
+      test.waitForIdleSync();
+      awaitSdStatus(test, screen, CameraQuickImportSources.SdState.BUSY);
+      require(!active.get().shouldYield(), "passive retry does not preempt the next staged file");
+      test.runOnMainSync(() -> active.getAndSet(null).close());
+      awaitSdStatus(test, screen, CameraQuickImportSources.SdState.UNREGISTERED);
+    } finally {
+      test.runOnMainSync(
+          () -> {
+            var lease = active.getAndSet(null);
+            if (lease != null) lease.close();
+          });
+      if (screen != null) finish(test, screen);
+    }
+  }
+
+  private static void awaitSdStatus(
+      Instrumentation test, Activity screen, CameraQuickImportSources.SdState expected) {
+    long end = SystemClock.uptimeMillis() + 6000;
+    var matches = new java.util.concurrent.atomic.AtomicBoolean();
+    do {
+      test.runOnMainSync(
+          () -> {
+            var status =
+                (android.widget.TextView)
+                    screen.getWindow().getDecorView().findViewWithTag("sd-import-status");
+            matches.set(status != null && expected.message.contentEquals(status.getText()));
+          });
+      if (matches.get()) return;
+      SystemClock.sleep(50);
+    } while (SystemClock.uptimeMillis() < end);
+    throw new AssertionError("expected SD status after staged camera I/O: " + expected);
+  }
+
+  private static void sdPriorityWhileReaderRemounts(Instrumentation test, AtomicInteger pickers)
+      throws Exception {
+    var context = test.getTargetContext();
+    CameraImportActivity screen =
+        (CameraImportActivity)
+            test.startActivitySync(
+                new Intent(context, CameraImportActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    var volumeChanged =
+        jp.nano.rawgallery.camera.MountedCameraCard.class.getDeclaredMethod(
+            "volumeChanged", String.class, String.class);
+    volumeChanged.setAccessible(true);
+    try {
+      test.waitForIdleSync();
+      awaitSdStatus(test, screen, CameraQuickImportSources.SdState.UNREGISTERED);
+      int initial = pickers.get();
+      var lookups = new AtomicInteger();
+      test.runOnMainSync(
+          () -> {
+            var inspect = screen.sdDiscovery;
+            screen.sdDiscovery =
+                (lookupContext, sdOnly, cancellation) -> {
+                  if (lookups.incrementAndGet() == 1) {
+                    // The first lookup already captured its mount generation. Deliver the
+                    // reader's delayed events now, after its reservation has closed.
+                    test.runOnMainSync(
+                        () -> publishMountCycle(volumeChanged, List.of("checking", "mounted")));
+                  }
+                  return inspect.inspect(lookupContext, sdOnly, cancellation);
+                };
+          });
+      try (var reader = CameraImportGate.tryReserveBackgroundPreparation()) {
+        require(reader != null, "staged reader refresh fixture owns preparation reservation");
+        test.runOnMainSync(
+            () -> {
+              var button = screen.getWindow().getDecorView().findViewWithTag("sd-import-start");
+              require(
+                  button != null && button.isEnabled() && button.performClick(),
+                  "tap the real SD control while the staged reader is refreshing");
+              require(
+                  reader.shouldYield(), "SD tap revokes the staged reader before metadata lookup");
+              publishMountCycle(volumeChanged, List.of("unmounted", "checking", "mounted"));
+            });
+        require(
+            pickers.get() == initial,
+            "fresh source is not resolved before the staged reader closes");
+      }
+      awaitCount(pickers, initial + 1);
+      require(lookups.get() == 2, "one fresh discovery after the delayed staged remount");
+    } finally {
+      finish(test, screen);
+    }
+  }
+
+  private static void publishMountCycle(
+      java.lang.reflect.Method volumeChanged, List<String> states) {
+    try {
+      for (String state : states) volumeChanged.invoke(null, "feed-face", state);
+    } catch (ReflectiveOperationException error) {
+      throw new AssertionError("Cannot deliver owned staged mount change", error);
     }
   }
 

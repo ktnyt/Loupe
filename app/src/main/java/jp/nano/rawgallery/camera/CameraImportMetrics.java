@@ -10,7 +10,17 @@ public final class CameraImportMetrics {
   private final long start = android.os.SystemClock.elapsedRealtime();
   public long sourceBytes, destinationBytes, legacyBytes, listingMs = -1, historyMs = -1;
   private long firstSavedMs = -1;
-  public int listed = -1, checked, known, candidates = -1, processed, saved, matches, indexPending;
+  boolean stagedPhases;
+  long sourcePrepareNs, internalPublishNs;
+  public int listed = -1,
+      checked,
+      known,
+      candidates = -1,
+      processed,
+      saved,
+      matches,
+      indexPending,
+      savedOffline;
   public int attempt;
 
   /** Classification belongs to the current attempt; committed saves and body bytes span retries. */
@@ -23,6 +33,7 @@ public final class CameraImportMetrics {
     processed = 0;
     matches = 0;
     indexPending = 0;
+    savedOffline = 0;
     listingMs = -1;
     historyMs = -1;
   }
@@ -112,6 +123,8 @@ public final class CameraImportMetrics {
             + known
             + " needsContent="
             + candidates
+            + " savedOffline="
+            + savedOffline
             + " processed="
             + processed
             + " saved="
@@ -133,6 +146,12 @@ public final class CameraImportMetrics {
             + " elapsedMs="
             + (android.os.SystemClock.elapsedRealtime() - start);
     if ("saf-sd".equals(route)) line += " firstSavedMs=" + firstSavedMs;
+    if (stagedPhases)
+      line +=
+          " phaseScope=operation source_prepare_ns="
+              + sourcePrepareNs
+              + " internal_publish_ns="
+              + internalPublishNs;
     android.util.Log.i("CameraImportMetrics", line);
     context
         .getSharedPreferences("camera_import_metrics", 0)

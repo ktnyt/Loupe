@@ -18,6 +18,8 @@ CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEの
 
 `camera-pilot-sd-usb-reprobe` はUSB機器を接続していない専用エミュレータで、手動で開く操作と長押し、再認識の表示、USB許可の保留・拒否、フォルダ選択、取り込みとの排他を検査する。実機やUSBパススルーでは実行を拒否する。実際のUSB許可、マウント中のリーダーの取得と解放、カードの再認識と転送は別途実機で確認する。[SD再認識の契約](sd-usb-reprobe.md)
 
+`camera-pilot-staged-transfer` verifies synthetic staged publication, durable queue recovery and verified relocation. `camera-pilot-staged-transfer-ui` captures distinct intake/external-transfer states on a USB-free emulator. Its `ui_profile narrow` variant uses an actual 320dp display width and font1.3, then restores the previous display overrides. The `width 320` and `font 1.3` variants also cover 320dp/font1.0 and 400dp/font1.3. These checks never authorize physical USB refresh or original-card writes. Real-card intake, source-absent background continuation, destination identity and readback are separate device checks. See [the staged transfer contract](staged-sd-transfer.md).
+
 ## 専用の準備が必要なモード
 
 | モード | 必要な準備と確認先 |

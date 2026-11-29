@@ -366,6 +366,8 @@ public final class CameraDocumentSource {
     CameraPhotoPublisher.check(cancelled);
     CancellationSignal signal = new CancellationSignal();
     long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+    var read = CameraImportGate.tryBeginMetadataRead();
+    if (read == null) throw new ListingException(ListingException.Reason.LOADING);
     FutureTask<T> pending =
         new FutureTask<>(
             () -> {
@@ -373,7 +375,14 @@ public final class CameraDocumentSource {
               if (SystemClock.elapsedRealtime() >= deadline)
                 throw new ListingException(ListingException.Reason.TIMEOUT);
               return query.query(signal);
-            });
+            }) {
+          @Override
+          public void run() {
+            try (read) {
+              super.run();
+            }
+          }
+        };
     boolean submitted = false;
     try {
       try {
@@ -419,6 +428,7 @@ public final class CameraDocumentSource {
       if (failed.getCause() instanceof Error error) throw error;
       throw unavailable();
     } finally {
+      if (!submitted) read.close();
       if (pending.cancel(true) && submitted) {
         try {
           CANCELLATIONS.execute(signal::cancel);

@@ -453,7 +453,7 @@ final class E2Cleanup {
 
       if (!E2SyncJob.ORIGINALS.tryLock()) return false;
       try {
-        if (!allowed(c, bucket, stopped)) return false;
+        if (!allowed(c, bucket, stopped) || PhotoMove.protectsStaged(c, photo.uri)) return false;
         E2AutoSync.requireCurrentRevision(c, candidate);
         try (InputStream source = PhotoRepository.original(c, photo)) {
           if (!record.getString("sha").equals(E2Archive.readHash(source, null, photo.size)))
@@ -463,7 +463,8 @@ final class E2Cleanup {
         synchronized (E2Settings.DESTINATION_LOCK) {
           if (!allowed(c, bucket, stopped)
               || days(c) != retention
-              || recentlyRestored(c, record.getString("sha"), retention)) return false;
+              || recentlyRestored(c, record.getString("sha"), retention)
+              || PhotoMove.protectsStaged(c, photo.uri)) return false;
           E2AutoSync.requireCurrentRevision(c, candidate);
           record
               .put("cleanupVolume", candidate.volume())

@@ -185,7 +185,7 @@ public final class PhotoMoveService extends Service {
     var gate = CameraImportGate.lock;
     PhotoMoveStore.Batch batch = null;
     String message = "取り込みが終わってからもう一度お試しください。";
-    if (gate.tryLock()) {
+    if (CameraImportGate.tryLockAfterBackground(request.cancellation()::requested)) {
       try (PhotoMove mover = new PhotoMove(this)) {
         try {
           if (request.abandon()) {

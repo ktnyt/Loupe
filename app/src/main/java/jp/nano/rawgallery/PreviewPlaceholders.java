@@ -39,7 +39,7 @@ final class PreviewPlaceholders extends SQLiteOpenHelper {
   }
 
   static String key(PhotoRepository.Photo p) {
-    return p.uri + ":" + p.size + ":" + p.modified;
+    return p.snapshotCacheKey();
   }
 
   boolean has(PhotoRepository.Photo p) {

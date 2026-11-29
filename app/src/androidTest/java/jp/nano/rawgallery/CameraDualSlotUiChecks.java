@@ -38,14 +38,15 @@ final class CameraDualSlotUiChecks {
       List.of("jp.nano.rawgallery.sd162", "jp.nano.rawgallery.sd166");
   private static final String SOURCE_ID = "166A-0001";
   private static final String TARGET_ID = "166B-0002";
-  private static final String TITLE = "SDカード間の取り込み";
+  private static final String TITLE = "SDカードから取り込む";
   private static final String WARNING = "この方法では動画を取り込めません。";
   private static final String CONFIRM = "取り込む";
   private static final String CANCEL = "キャンセル";
   private static final String SOURCE_LABEL = "取り込み元　USBストレージ（" + SOURCE_ID + "）";
-  private static final String TARGET_LABEL = "保存先　USBストレージ（" + TARGET_ID + "）";
+  private static final String TARGET_LABEL = "取り込み先　内部ストレージ\n転送先　USBストレージ（" + TARGET_ID + "）";
   private static final String LONG_SOURCE = "取り込み元　旅行とカメラの写真を保存した長い名前のUSBストレージ（" + SOURCE_ID + "）";
-  private static final String LONG_TARGET = "保存先　家族の写真を整理する長い名前のUSBストレージ（" + TARGET_ID + "）";
+  private static final String LONG_TARGET =
+      "取り込み先　内部ストレージ\n転送先　家族の写真を整理する長い名前のUSBストレージ（" + TARGET_ID + "）";
   private static final Uri TREE =
       DocumentsContract.buildTreeDocumentUri(
           "com.android.externalstorage.documents", SOURCE_ID + ":DCIM");

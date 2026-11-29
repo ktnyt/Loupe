@@ -1,0 +1,642 @@
+package jp.nano.rawgallery;
+
+import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
+
+import android.app.Instrumentation;
+import android.content.ContentValues;
+import android.content.Context;
+import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.MediaStore;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import jp.nano.rawgallery.camera.CameraImportFile;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.HistoryDb;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
+
+final class StagedTransferChecks {
+  static final String MODE = "camera-pilot-staged-transfer";
+  private static final int COLOR = 0xff3489b3;
+
+  static String run(Instrumentation instrumentation) throws Exception {
+    Context context = instrumentation.getTargetContext();
+    require(
+        BuildConfig.DEBUG
+            && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
+            && context.getSystemService(UsbManager.class).getDeviceList().isEmpty(),
+        "Staged transfer checks require a debug emulator with no physical USB devices");
+    validatesAbsenceCursor();
+    String target = PhotoStorageChecks.secondaryVolume(context);
+    PhotoStorageChecks.checkJournalUpgrades(context, target);
+    for (var boundary :
+        List.of(
+            CameraPhotoPublisher.Boundary.FILE_VERIFIED,
+            CameraPhotoPublisher.Boundary.PUBLISHED,
+            CameraPhotoPublisher.Boundary.RECEIPT_SAVED)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        recoverPublication(fixture, boundary);
+      }
+    }
+    for (var boundary : PhotoMove.Boundary.values()) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        recoverMove(fixture, boundary);
+      }
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      byte[] prior = PhotoStorageChecks.jpeg(COLOR);
+      byte[] incoming = PhotoStorageChecks.jpeg(0xffb13829);
+      StagedLedgerChecks.defersOffline(
+          fixture.isolatedContext(),
+          ledger,
+          target,
+          fixture.id,
+          fixture.source("sd-usb:", "PRIOR.JPG", prior),
+          prior,
+          fixture.source("sd-usb:", "INCOMING.JPG", incoming),
+          incoming);
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      byte[] expected = PhotoStorageChecks.jpeg(COLOR);
+      byte[] wrong = Arrays.copyOf(expected, expected.length);
+      wrong[wrong.length - 5] ^= 1;
+      Uri corrupt = fixture.insert(target, "CHANGED.JPG", wrong);
+      StagedLedgerChecks.requiresIntegrity(
+          fixture.isolatedContext(),
+          ledger,
+          target,
+          fixture.id,
+          fixture.source("sd-usb:", "CHANGED.JPG", expected),
+          expected,
+          corrupt);
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+      protectsAndRejectsMismatches(fixture);
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      StagedLedgerChecks.rejectsCapacity(
+          fixture.isolatedContext(),
+          ledger,
+          target,
+          new CameraImportFile(
+              "sd-usb:" + fixture.id, "DCIM/100CAM/TOO-LARGE.JPG", 1024, fixture.id, 0));
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+      cancelsAndRejectsChangedTarget(fixture);
+    }
+    for (var interruptedAt : List.of(PhotoMove.Boundary.ATTACHED, PhotoMove.Boundary.VERIFIED)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        recoversPurgedPartialTarget(fixture, interruptedAt);
+      }
+    }
+    for (boolean corrupt : List.of(false, true)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        resumesPartialCopy(fixture, corrupt);
+      }
+    }
+    StagedLedgerChecks.requiresPositiveOfflineInventory();
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      byte[] prior = PhotoStorageChecks.jpeg(COLOR);
+      Uri verified = fixture.insert(PhotoStorage.PRIMARY, "LEGACY-RETRY.JPG", prior);
+      StagedLedgerChecks.preservesStorageRetry(
+          fixture.isolatedContext(),
+          ledger,
+          fixture.source("wifi:", "LEGACY-RETRY.JPG", prior),
+          prior,
+          verified);
+    }
+    StagedReadSafetyChecks.run(instrumentation, target);
+    StagedSafChecks.run(instrumentation, target);
+    return "PASS staged transfer: publication/outbox restart, every move interruption, exact identity/bytes,"
+        + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation";
+  }
+
+  private static void validatesAbsenceCursor() throws Exception {
+    var projection = PhotoMove.class.getDeclaredField("COLUMNS");
+    projection.setAccessible(true);
+    String[] columns = (String[]) projection.get(null);
+    try (var empty = new android.database.MatrixCursor(columns)) {
+      require(
+          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMove.FailureReason.TARGET_PIN),
+          "Complete zero-row lookup proves absence");
+    }
+    for (boolean isSource : List.of(false, true)) {
+      PhotoMove.FailureReason reason =
+          isSource ? PhotoMove.FailureReason.SOURCE_IDENTITY : PhotoMove.FailureReason.TARGET_PIN;
+      try (var incomplete = new android.database.MatrixCursor(new String[] {"_id"})) {
+        rejectsAbsenceProof(incomplete, reason);
+      }
+      try (var loading = new android.database.MatrixCursor(columns)) {
+        var extras = new android.os.Bundle();
+        extras.putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true);
+        loading.setExtras(extras);
+        rejectsAbsenceProof(loading, reason);
+      }
+      try (var contradictory =
+          new android.database.MatrixCursor(columns) {
+            @Override
+            public int getCount() {
+              return 1;
+            }
+
+            @Override
+            public boolean onMove(int previous, int next) {
+              return false;
+            }
+          }) {
+        rejectsAbsenceProof(contradictory, reason);
+      }
+    }
+  }
+
+  private static void rejectsAbsenceProof(
+      android.database.Cursor partial, PhotoMove.FailureReason reason) throws IOException {
+    try {
+      PhotoMove.moveToOnlyMediaRow(partial, reason);
+      require(false, "Incomplete or contradictory lookup cannot authorize staged absence");
+    } catch (PhotoMove.Failure expected) {
+      require(expected.reason.equals(reason.code()), "Keep the staged lookup failure reason");
+    }
+  }
+
+  private static void recoverPublication(
+      PhotoStorageChecks.Fixture fixture, CameraPhotoPublisher.Boundary boundary) throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    var source = fixture.source("sd-usb:", "RESTART.JPG", bytes);
+    try (var ledger = fixture.ledger()) {
+      StagedLedgerChecks.publishInterrupted(
+          context, ledger, fixture.secondary, fixture.path, source, bytes, boundary);
+      boolean committed = boundary == CameraPhotoPublisher.Boundary.RECEIPT_SAVED;
+      require(
+          ledger.stagedCounts().pending() == (committed ? 1 : 0)
+              && ledger.receiptCount() == (committed ? 1 : 0),
+          "Receipt and queue must commit together");
+      if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED) {
+        Uri visible = Uri.parse(ledger.pending().get(0).uri);
+        var listed = fixture.photo(visible);
+        try (var history = fixture.history();
+            var reader =
+                new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {})) {
+          try {
+            reader.stagedRead(listed);
+            require(false, "Visible publication without a committed outbox must fail closed");
+          } catch (PhotoMove.Failure expected) {
+            require(
+                PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+                "Visible but uncommitted publication cannot fall back to ordinary reads");
+          }
+        }
+      }
+    }
+    try (var reopened = fixture.ledger()) {
+      CameraPhotoPublisher.recoverStaged(context, reopened, () -> false);
+      CameraPhotoPublisher.recoverStaged(context, reopened, () -> false);
+      require(
+          reopened.pending().isEmpty()
+              && reopened.stagedCounts().pending() == 1
+              && reopened.receiptCount() == 1,
+          "Restart restores exactly one committed staged item");
+      var work = reopened.stagedTransfers().get(0);
+      require(
+          work.sourceKey().equals(source.sourceKey())
+              && work.volume().equals(fixture.secondary)
+              && work.storedSha().equals(StagedLedgerChecks.hash(bytes))
+              && work.bytes() == bytes.length
+              && "feed-face".equals(work.sourceVolume())
+              && work.epoch() != null
+              && PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(Uri.parse(work.sourceUri())))
+              && Arrays.equals(fixture.read(Uri.parse(work.sourceUri())), bytes),
+          "Durable receipt binds internal original and its pinned target");
+    }
+  }
+
+  private static void recoverMove(PhotoStorageChecks.Fixture fixture, PhotoMove.Boundary boundary)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    var source = fixture.source("sd-usb:", "MOVE.JPG", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history()) {
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      var retained = fixture.photo(origin);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {
+                if (point == boundary) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected interruption at " + boundary);
+        } catch (SimulatedStop expected) {
+          require(
+              ledger.stagedCounts().pending() == 1, "Queue must stay durable during interruption");
+        }
+      }
+      if (boundary != PhotoMove.Boundary.DELETED) {
+        require(
+            Arrays.equals(bytes, fixture.read(origin)),
+            "Source remains exact before final deletion: " + boundary);
+        require(
+            new PhotoRepository(context)
+                    .scan("すべて").stream().filter(photo -> fixture.path.equals(photo.folder)).count()
+                == 1,
+            "Exactly one visible album item while transfer recovers: " + boundary);
+      }
+      if (boundary == PhotoMove.Boundary.PUBLISHED || boundary == PhotoMove.Boundary.REMAPPED)
+        refusesFalseAbsence(fixture, ledger, history, item, source, origin, bytes, boundary);
+      try (var mover =
+              new PhotoMove(
+                  context, ledger, history, new PhotoMoveStore(context, true), point -> {});
+          var journal = new PhotoMoveStore(context, true)) {
+        mover.prepareStaged(item, () -> true);
+        require(
+            mover.run(() -> false, batch -> {}).done() == 1 && journal.next() == null,
+            "Staged journal reaches DONE after " + boundary);
+        Uri target = Uri.parse(ledger.known(source).uri);
+        require(
+            fixture.secondary.equals(PhotoStorage.volumeOf(target))
+                && Arrays.equals(bytes, fixture.read(target))
+                && fixture.rows(PhotoStorage.PRIMARY).isEmpty()
+                && fixture.rows(fixture.secondary).size() == 1,
+            "Only the verified replacement survives");
+        try (var oldReference = PhotoRepository.original(context, retained)) {
+          require(
+              Arrays.equals(bytes, oldReference.readAllBytes()),
+              "Retained reference resolves exact bytes");
+        }
+        var replacement = fixture.photo(target);
+        require(
+            retained.folder.equals(replacement.folder)
+                && ArchiveStore.key(retained).equals(ArchiveStore.key(replacement))
+                && TagStore.source(retained).equals(TagStore.source(replacement)),
+            "Album, archive and tag identity must survive relocation");
+        ledger.acknowledgeStaged(item);
+        ledger.acknowledgeStaged(item);
+        require(
+            ledger.stagedCounts().pending() == 0 && ledger.stagedCounts().moved() == 1,
+            "Acknowledgement is idempotent");
+        journal.finish();
+      }
+    }
+  }
+
+  private static void refusesFalseAbsence(
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      HistoryDb history,
+      CameraImportLedger.StagedTransfer transfer,
+      CameraImportFile source,
+      Uri origin,
+      byte[] bytes,
+      PhotoMove.Boundary interruptedAt)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    try (var journal = new PhotoMoveStore(context, true)) {
+      var before = journal.next();
+      Uri target = Uri.parse(before.target());
+      String receipt = ledger.known(source).uri;
+      boolean remapped = interruptedAt == PhotoMove.Boundary.REMAPPED;
+      require(
+          fixture.rows(fixture.secondary).size() == 1 && !fixture.row(target).pending(),
+          "Recovery fixture already has exactly one published target");
+      var queried = new AtomicBoolean();
+      PhotoMove.MediaQuery incomplete =
+          (uri, columns, args) -> {
+            if (!uri.equals(remapped ? origin : target))
+              return fixture.resolver.query(uri, columns, args, null);
+            queried.set(true);
+            if (remapped) {
+              return new android.database.MatrixCursor(columns) {
+                @Override
+                public int getCount() {
+                  return 1;
+                }
+
+                @Override
+                public boolean onMove(int previous, int next) {
+                  return false;
+                }
+              };
+            }
+            var loading = new android.database.MatrixCursor(columns);
+            var extras = new android.os.Bundle();
+            extras.putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true);
+            loading.setExtras(extras);
+            return loading;
+          };
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              fixture.resolver::openInputStream,
+              fixture.resolver::openFileDescriptor,
+              () -> {},
+              incomplete)) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          require(false, "An incomplete exact lookup must stop move recovery");
+        } catch (PhotoMove.Failure expected) {
+          var reason =
+              remapped
+                  ? PhotoMove.FailureReason.SOURCE_IDENTITY
+                  : PhotoMove.FailureReason.TARGET_PIN;
+          require(
+              expected.reason.equals(reason.code()) && queried.get(),
+              "Use the injected, incomplete lookup at the intended recovery boundary");
+        }
+      }
+      require(
+          before.equals(journal.next())
+              && journal.batch().done() == 0
+              && ledger.stagedCounts().pending() == 1
+              && receipt.equals(ledger.known(source).uri)
+              && fixture.rows(fixture.secondary).size() == 1
+              && Arrays.equals(bytes, fixture.read(target))
+              && Arrays.equals(bytes, fixture.read(origin)),
+          "Incomplete evidence preserves the queued receipt and both exact physical rows");
+    }
+  }
+
+  private static void protectsAndRejectsMismatches(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] staged = PhotoStorageChecks.jpeg(COLOR);
+    byte[] manual = PhotoStorageChecks.jpeg(0xffad552b);
+    var source = fixture.source("sd-usb:", "STAGED.JPG", staged);
+    var old = fixture.source("wifi:", "MANUAL.JPG", manual);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var stagedJournal = new PhotoMoveStore(context, true);
+        var mover =
+            new PhotoMove(
+                context, ledger, history, new PhotoMoveStore(context, true), point -> {});
+        var manualMover =
+            new PhotoMove(context, ledger, history, new PhotoMoveStore(context), point -> {})) {
+      Uri origin =
+          StagedLedgerChecks.stage(
+              context, ledger, fixture.secondary, fixture.path, source, staged);
+      Uri manualUri = fixture.insert(PhotoStorage.PRIMARY, "MANUAL.JPG", manual);
+      String manualHash = StagedLedgerChecks.hash(manual);
+      ledger.adopt(
+          old, manualHash, manualHash, manual.length, manualUri.toString(), "JPEG", "fixture");
+      require(
+          ledger.protectsStagedPhoto(origin.toString()),
+          "Waiting original is protected before a move journal exists");
+      require(
+          PhotoStorage.select(context, fixture.secondary), "Set a scoped manual move destination");
+      var plan = manualMover.plan(fixture.secondary);
+      require(
+          plan.items().size() == 1 && plan.items().get(0).source().equals(manualUri.toString()),
+          "Manual planner excludes staged original and keeps unrelated item");
+      manualMover.begin(plan);
+      var item = ledger.stagedTransfers().get(0);
+      try {
+        mover.prepareStaged(item, () -> false);
+        throw new AssertionError("Wrong target accepted");
+      } catch (PhotoMove.Failure expected) {
+        require(
+            stagedJournal.batch() == null && fixture.rows(fixture.secondary).isEmpty(),
+            "Wrong target must never receive an allocation");
+      }
+      ContentValues changed = new ContentValues();
+      changed.put(MediaStore.MediaColumns.DISPLAY_NAME, "STAGED-RENAMED.JPG");
+      require(
+          fixture.resolver.update(origin, changed, null, null) == 1,
+          "Change only generated original revision");
+      try {
+        mover.prepareStaged(item, () -> true);
+        throw new AssertionError("Changed origin revision accepted");
+      } catch (PhotoMove.Failure expected) {
+        require(
+            ledger.stagedCounts().pending() == 1
+                && manualMover.batch().total() == 1
+                && fixture.rows(fixture.secondary).isEmpty()
+                && Arrays.equals(staged, fixture.read(origin)),
+            "Changed origin keeps its bytes, receipt and separate manual batch");
+      }
+    }
+  }
+
+  private static void cancelsAndRejectsChangedTarget(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    var cancelled = new AtomicBoolean();
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      Uri origin =
+          StagedLedgerChecks.stage(
+              context,
+              ledger,
+              fixture.secondary,
+              fixture.path,
+              fixture.source("sd-usb:", "CANCELLED.JPG", bytes),
+              bytes);
+      var item = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == PhotoMove.Boundary.COPIED) cancelled.set(true);
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(cancelled::get, batch -> {});
+          throw new AssertionError("Transfer ignored cancellation");
+        } catch (InterruptedIOException expected) {
+          require(
+              journal.next().stage() == PhotoMoveStore.COPYING
+                  && Arrays.equals(bytes, fixture.read(origin)),
+              "Cancellation preserves the source and a resumable exact pending target");
+        }
+      }
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary != PhotoMove.Boundary.BEFORE_SOURCE_DELETE) return;
+                ContentValues unrelatedRevision = new ContentValues();
+                unrelatedRevision.put(MediaStore.MediaColumns.DISPLAY_NAME, "TARGET-RENAMED.JPG");
+                require(
+                    fixture.resolver.update(
+                            Uri.parse(journal.next().target()), unrelatedRevision, null, null)
+                        == 1,
+                    "Change generated target row");
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Source deletion followed a changed target witness");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              ledger.stagedCounts().pending() == 1 && Arrays.equals(bytes, fixture.read(origin)),
+              "Changed target retains the exact original and queue");
+        }
+      }
+    }
+  }
+
+  private static void recoversPurgedPartialTarget(
+      PhotoStorageChecks.Fixture fixture, PhotoMove.Boundary interruptedAt) throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      var source = fixture.source("sd-usb:", "RECOPY.JPG", bytes);
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == interruptedAt) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected interruption before publication");
+        } catch (SimulatedStop expected) {
+          var partial = fixture.row(Uri.parse(journal.next().target()));
+          int stage =
+              interruptedAt == PhotoMove.Boundary.VERIFIED
+                  ? PhotoMoveStore.VERIFIED
+                  : PhotoMoveStore.COPYING;
+          require(
+              partial.pending() && journal.next().stage() == stage,
+              "Only the expected unpublished target may be purged");
+          fixture.removeOwned(partial);
+        }
+      }
+      require(
+          Arrays.equals(bytes, fixture.read(origin)) && fixture.rows(fixture.secondary).isEmpty(),
+          "The purged partial target cannot affect the exact internal original");
+      try (var mover =
+          new PhotoMove(
+              context, ledger, history, new PhotoMoveStore(context, true), boundary -> {})) {
+        mover.prepareStaged(item, () -> true);
+        require(
+            mover.run(() -> false, batch -> {}).done() == 1
+                && Arrays.equals(bytes, fixture.read(Uri.parse(ledger.known(source).uri)))
+                && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
+            "Previously purged work converges");
+      }
+      ledger.acknowledgeStaged(item);
+      journal.finish();
+    }
+  }
+
+  private static void resumesPartialCopy(PhotoStorageChecks.Fixture fixture, boolean corrupt)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      var source = fixture.source("sd-usb:", "PREFIX.JPG", bytes);
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == PhotoMove.Boundary.ATTACHED) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected an interrupted copy");
+        } catch (SimulatedStop expected) {
+          require(journal.next().stage() == PhotoMoveStore.COPYING, "Keep the unfinished copy");
+        }
+      }
+      Uri pending = Uri.parse(journal.next().target());
+      byte[] prefix = Arrays.copyOf(bytes, bytes.length / 2);
+      if (corrupt) prefix[0] ^= 1;
+      fixture.write(pending, prefix);
+      var skipped = new java.util.concurrent.atomic.AtomicLong();
+      PhotoMove.OriginalOpen observingSource =
+          uri -> {
+            var stream = fixture.resolver.openInputStream(uri);
+            if (!origin.getPath().equals(uri.getPath())) return stream;
+            return new java.io.FilterInputStream(stream) {
+              @Override
+              public long skip(long count) throws IOException {
+                long actual = super.skip(count);
+                skipped.addAndGet(actual);
+                return actual;
+              }
+            };
+          };
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              observingSource)) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1 && !corrupt,
+              "Valid prefix resumes, corrupt prefix must fail the full hash");
+        } catch (PhotoMove.Failure failure) {
+          require(
+              corrupt
+                  && Arrays.equals(bytes, fixture.read(origin))
+                  && fixture.row(pending).pending()
+                  && fixture.read(pending).length == 0,
+              "Only the corrupt pending target resets while the original remains intact");
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1,
+              "Recover from an invalid partial prefix using the exact pending target");
+        }
+      }
+      require(
+          skipped.get() == prefix.length
+              && Arrays.equals(bytes, fixture.read(Uri.parse(ledger.known(source).uri))),
+          "Copy advancement is retained across interruptions and verified in full");
+      ledger.acknowledgeStaged(item);
+      journal.finish();
+    }
+  }
+
+  private static final class SimulatedStop extends RuntimeException {}
+}

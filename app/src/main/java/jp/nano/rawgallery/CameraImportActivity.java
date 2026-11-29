@@ -98,6 +98,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   private TextView sdSettingsStatus;
   private androidx.appcompat.app.AlertDialog sdSettingsDialog;
   private android.os.CancellationSignal sdStatusCancellation;
+  private Runnable sdStatusIdleListener;
   private Runnable removeMountObserver;
   private androidx.appcompat.app.AlertDialog sdConfirmation;
   private ProgressBar progress;
@@ -204,6 +205,7 @@ public final class CameraImportActivity extends AppCompatActivity {
           java.util.concurrent.TimeUnit.SECONDS,
           new java.util.concurrent.SynchronousQueue<>());
   private final CameraSourceCheck sourceCheck = new CameraSourceCheck(handler, SOURCE_IO);
+  private boolean discoveringUnboundSource;
   private static final java.util.concurrent.Executor SOURCE_STATUS_IO =
       new java.util.concurrent.ThreadPoolExecutor(
           0,
@@ -358,6 +360,10 @@ public final class CameraImportActivity extends AppCompatActivity {
               PROGRESS.requestStop();
               renderStatus();
             });
+    StagedTransferStatusView transfer = new StagedTransferStatusView(this, false);
+    LinearLayout.LayoutParams transferLayout = new LinearLayout.LayoutParams(-1, -2);
+    transferLayout.topMargin = dp(12);
+    root.addView(transfer, transferLayout);
     importSettings = new LinearLayout(this);
     importSettings.setOrientation(LinearLayout.VERTICAL);
     importSettings.setTag("import-settings");
@@ -657,6 +663,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   @Override
   protected void onPostResume() {
     super.onPostResume();
+    StagedPhotoTransfer.kick(this);
     quickResumed = true;
     wifiLaunching = false;
     sdReprobe.resume(removeMountObserver != null);
@@ -705,7 +712,6 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void retrySdReprobe() {
     if (!sdObserversReady()) return;
-    usbObservation = observeUsb(this);
     requestSdReprobe(true, this::showRestoredSdSource);
   }
 
@@ -713,7 +719,13 @@ public final class CameraImportActivity extends AppCompatActivity {
       boolean explicitRetry,
       java.util.function.Consumer<SdUsbReprobeController.Restoration> restored) {
     return sdReprobe.request(
-        explicitRetry, usbObservation.available(), removeMountObserver != null, restored);
+        explicitRetry,
+        () -> {
+          usbObservation = observeUsb(this);
+          return usbObservation.available();
+        },
+        removeMountObserver != null,
+        restored);
   }
 
   private void showRestoredSdSource(SdUsbReprobeController.Restoration restored) {
@@ -769,6 +781,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     abandonSdSubmission();
     cancelSdStatusLoad();
     if (sourceCheck.cancel()) {
+      discoveringUnboundSource = false;
       starting = false;
       connectionFailure = "取り込み元の確認を中止しました。もう一度長押ししてください。";
     }
@@ -784,7 +797,7 @@ public final class CameraImportActivity extends AppCompatActivity {
         && !isFinishing()
         && !isDestroyed()
         && !PROGRESS.getActive()
-        && !CameraImportGate.lock.isLocked()
+        && !CameraImportGate.isForegroundIoLocked()
         && !migrating
         && submittedSd == null;
   }
@@ -794,45 +807,51 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private void discoverQuickSource(boolean manualSd, String attachedSdTarget, SdStartMode mode) {
+    discoverQuickSource(manualSd, attachedSdTarget, mode, null);
+  }
+
+  private void discoverQuickSource(
+      boolean manualSd, String attachedSdTarget, SdStartMode mode, String retryDestination) {
     if (!quickAvailable()
         || starting
         || sourceCheck.isPending()
         || sdConfirmation != null
         || removeMountObserver == null) return;
-    UsbObservation observation = observeUsb(this);
-    if (!observation.available()) {
-      showSdFailure(USB_OBSERVATION_UNAVAILABLE);
+    var reservation = CameraImportGate.tryReservePreparation();
+    if (reservation == null) {
+      showSdFailure(IMPORT_NOT_STARTED);
       return;
     }
-    String destination = PhotoStorage.selected(this);
-    UsbDevice usb = observation.device();
-    String expectedTarget =
-        attachedSdTarget != null
-            ? attachedSdTarget
-            : manualSd ? observedSdTarget(observation, destination) : guardedSdTarget(usb);
-    if (!manualSd && expectedTarget == null && usb != null) {
-      startFromScreen(true);
-      return;
-    }
-    var lookup =
-        new SourceLookup(
-            destination, expectedTarget, MountedCameraCard.detachGeneration(), manualSd);
+    boolean retryAfterRemount =
+        retryDestination == null && reservation.getInterruptedStagedReader();
     starting = true;
-    if (lookup.sdOnly()) {
-      cancelSdStatusLoad();
+    discoveringUnboundSource = true;
+    cancelSdStatusLoad();
+    if (manualSd || attachedSdTarget != null) {
       renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     }
     connectionFailure = "取り込み元を確認しています…";
     renderStatus();
-    sourceCheck.start(
-        cancellation -> lookUpSource(lookup, usb, cancellation),
-        result -> showDiscoveredSource(lookup, mode, result),
+    sourceCheck.startAdmitted(
+        reservation,
+        cancellation -> lookUpSource(manualSd, attachedSdTarget, cancellation),
+        result -> {
+          discoveringUnboundSource = false;
+          if (result == null) {
+            starting = false;
+            showSdFailure(USB_OBSERVATION_UNAVAILABLE);
+          } else {
+            finishSourceLookup(result, mode, retryDestination, retryAfterRemount);
+          }
+        },
         () -> {
+          discoveringUnboundSource = false;
           starting = false;
           showSdFailure("取り込み元を確認できませんでした。接続を確認してからやり直してください。");
         },
         busy -> {
           DiagnosticLog.exception("camera.source_lookup", "busy", busy);
+          discoveringUnboundSource = false;
           starting = false;
           showSdFailure(IMPORT_NOT_STARTED);
         });
@@ -845,18 +864,41 @@ public final class CameraImportActivity extends AppCompatActivity {
     }
   }
 
-  private record SourceLookupResult(CameraQuickImportSources.Sources sources, String kinds) {}
+  private record SourceLookupResult(
+      SourceLookup lookup, CameraQuickImportSources.Sources sources, String kinds) {}
+
+  interface SdDiscovery {
+    CameraQuickImportSources.Sources inspect(
+        Context context, boolean sdOnly, android.os.CancellationSignal cancellation)
+        throws IOException;
+  }
+
+  SdDiscovery sdDiscovery =
+      (context, sdOnly, cancellation) ->
+          sdOnly
+              ? CameraQuickImportSources.Sources.fromSd(
+                  CameraQuickImportSources.inspectSd(context, cancellation), List.of())
+              : CameraQuickImportSources.resolve(context, cancellation);
 
   private SourceLookupResult lookUpSource(
-      SourceLookup lookup, UsbDevice usb, android.os.CancellationSignal cancellation) {
+      boolean manualSd, String attachedSdTarget, android.os.CancellationSignal cancellation) {
+    UsbObservation observation = observeUsb(this);
+    if (!observation.available()) return null;
+    String destination = PhotoStorage.selected(this);
+    UsbDevice usb = observation.device();
+    String expectedTarget =
+        attachedSdTarget != null
+            ? attachedSdTarget
+            : manualSd
+                ? observedSdTarget(observation, destination)
+                : guardedSdTarget(usb, destination);
+    SourceLookup lookup =
+        new SourceLookup(
+            destination, expectedTarget, MountedCameraCard.detachGeneration(), manualSd);
+    if (!lookup.sdOnly() && usb != null) return new SourceLookupResult(lookup, null, null);
     CameraQuickImportSources.Sources sources = null;
     try {
-      if (lookup.sdOnly()) {
-        var selected = CameraQuickImportSources.inspectSd(getApplicationContext(), cancellation);
-        sources = CameraQuickImportSources.Sources.fromSd(selected, List.of());
-      } else {
-        sources = CameraQuickImportSources.resolve(getApplicationContext(), cancellation);
-      }
+      sources = sdDiscovery.inspect(getApplicationContext(), lookup.sdOnly(), cancellation);
     } catch (IOException | RuntimeException unavailable) {
       DiagnosticLog.exception(
           "camera.source_lookup", cancellation.isCanceled() ? "cancelled" : "failed", unavailable);
@@ -867,18 +909,28 @@ public final class CameraImportActivity extends AppCompatActivity {
     } else {
       kinds = lookup.manualSd() ? "JPEG,RAW" : null;
     }
-    return new SourceLookupResult(sources, kinds);
+    return new SourceLookupResult(lookup, sources, kinds);
   }
 
-  private void showDiscoveredSource(
-      SourceLookup lookup, SdStartMode mode, SourceLookupResult result) {
+  private void finishSourceLookup(
+      SourceLookupResult result,
+      SdStartMode mode,
+      String retryDestination,
+      boolean retryAfterRemount) {
+    SourceLookup lookup = result.lookup();
     starting = false;
     if (!quickAvailable()) return;
     if (!lookup.destination().equals(PhotoStorage.selected(this))
-        || lookup.detachGeneration() != MountedCameraCard.detachGeneration()
+        || retryDestination != null && !retryDestination.equals(lookup.destination())
         || lookup.expectedTarget() != null
             && !lookup.expectedTarget().equals(lookup.destination())) {
       showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
+      return;
+    }
+    if (lookup.detachGeneration() != MountedCameraCard.detachGeneration()) {
+      if (retryAfterRemount && lookup.sdOnly())
+        discoverQuickSource(lookup.manualSd(), lookup.expectedTarget(), mode, lookup.destination());
+      else showSdFailure("カードの接続が変わりました。取り込み元を確認してください。");
       return;
     }
     UsbObservation observation = observeUsb(this);
@@ -1660,6 +1712,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void discardSdStatusForReprobe() {
     cancelSdStatusLoad();
+    discoveringUnboundSource = false;
     if (sourceCheck.cancel()) starting = false;
     clearPendingSdStart();
     sdSourceState = null;
@@ -1690,6 +1743,9 @@ public final class CameraImportActivity extends AppCompatActivity {
   private void cancelSdStatusLoad() {
     if (sdStatusCancellation != null) sdStatusCancellation.cancel();
     sdStatusCancellation = null;
+    if (sdStatusIdleListener != null)
+      CameraImportGate.removeBackgroundIdleListener(sdStatusIdleListener);
+    sdStatusIdleListener = null;
   }
 
   private void refreshSdSource() {
@@ -1697,6 +1753,8 @@ public final class CameraImportActivity extends AppCompatActivity {
     cancelSdStatusLoad();
     var cancellation = new android.os.CancellationSignal();
     sdStatusCancellation = cancellation;
+    Runnable backgroundIdle = () -> handler.post(() -> refreshSdAfterBackground(cancellation));
+    sdStatusIdleListener = backgroundIdle;
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     Runnable timeout =
         () -> {
@@ -1709,8 +1767,13 @@ public final class CameraImportActivity extends AppCompatActivity {
       SOURCE_STATUS_IO.execute(
           () -> {
             CameraQuickImportSources.SdSource source;
-            try {
-              source = CameraQuickImportSources.inspectSd(getApplicationContext(), cancellation);
+            try (var read =
+                CameraImportGate.tryBeginPassiveMetadataRead(
+                    cancellation::isCanceled, backgroundIdle)) {
+              source =
+                  read == null
+                      ? null
+                      : CameraQuickImportSources.inspectSd(getApplicationContext(), cancellation);
             } catch (android.os.OperationCanceledException stopped) {
               DiagnosticLog.exception("camera.sd_status", "cancelled", stopped);
               return;
@@ -1724,8 +1787,12 @@ public final class CameraImportActivity extends AppCompatActivity {
                   handler.removeCallbacks(timeout);
                   if (sdStatusCancellation != cancellation || isFinishing() || isDestroyed())
                     return;
-                  sdStatusCancellation = null;
-                  renderSdSource(CameraQuickImportSources.recheckSd(this, source).state());
+                  if (source != null) {
+                    cancelSdStatusLoad();
+                    renderSdSource(CameraQuickImportSources.recheckSd(this, source).state());
+                    return;
+                  }
+                  renderSdSource(CameraQuickImportSources.SdState.BUSY);
                 });
           });
     } catch (java.util.concurrent.RejectedExecutionException busy) {
@@ -1736,13 +1803,24 @@ public final class CameraImportActivity extends AppCompatActivity {
     }
   }
 
+  private void refreshSdAfterBackground(android.os.CancellationSignal cancellation) {
+    if (sdStatusCancellation != cancellation) return;
+    cancelSdStatusLoad();
+    if (quickAvailable()
+        && !starting
+        && !sdReprobe.busy()
+        && sdPicker == null
+        && sdConfirmation == null
+        && pendingSdStart == null) refreshSdSource();
+  }
+
   private void onSdMountChange(MountedCameraCard.MountChange change) {
     if (change.detached()) {
       boolean pending =
           sdConfirmation != null
               || pendingSdStart != null
               || sdPicker != null
-              || sourceCheck.isPending()
+              || sourceCheck.isPending() && !discoveringUnboundSource
               || submittedSd != null;
       abandonSdSubmission();
       if (sdConfirmation != null) sdConfirmation.dismiss();
@@ -1750,7 +1828,9 @@ public final class CameraImportActivity extends AppCompatActivity {
         sdPicker = null;
         finishActivity(PICK_SD_TREE);
       }
-      if (sourceCheck.cancel()) starting = false;
+      // An unbound discovery has no captured source to invalidate. It takes the real mount
+      // generation after the lower-priority USB session closes, then validates it normally.
+      if (!discoveringUnboundSource && sourceCheck.cancel()) starting = false;
       clearPendingSdStart();
       if (pending) showSdFailure("カードの接続が変わりました。取り込み元を確認してください。");
     }
@@ -1796,22 +1876,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void startSd(SdStartMode mode) {
     if (!canStartSourceAction() || !sdObserversReady()) return;
-    UsbObservation observation = observeUsb(this);
-    if (!observation.available()) {
-      showSdFailure(USB_OBSERVATION_UNAVAILABLE);
-      return;
-    }
-    if (sdSourceState == CameraQuickImportSources.SdState.AMBIGUOUS) {
-      String target = observedSdTarget(observation, PhotoStorage.selected(this));
-      UsbDevice device = observation.device();
-      String kinds =
-          target == null
-              ? "JPEG,RAW"
-              : requestedUsbKinds(guardedSdTarget(device) != null ? device : null);
-      pickSdTree(target, kinds, false, mode);
-    } else {
-      discoverQuickSource(true, null, mode);
-    }
+    discoverQuickSource(true, null, mode);
   }
 
   private String requestedUsbKinds(UsbDevice device) {
@@ -1898,8 +1963,11 @@ public final class CameraImportActivity extends AppCompatActivity {
         source,
         "取り込み元　"
             + (source == null ? "選んだSDカード" : exactCardLabel(source))
-            + "\n保存先　"
-            + exactCardLabel(request.destination()));
+            + (PhotoStorage.PRIMARY.equals(request.destination())
+                ? "\n保存先　" + exactCardLabel(request.destination())
+                : "\n取り込み先　内部ストレージ\n転送先　"
+                    + exactCardLabel(request.destination())
+                    + "\n取り込み後もバックグラウンドで転送します。"));
   }
 
   void confirmSdSource(SdStart request, boolean registrationOnly) {
@@ -1941,20 +2009,25 @@ public final class CameraImportActivity extends AppCompatActivity {
         || migrating
         || sourceCheck.isPending()
         || submittedSd != null) return;
-    if (!stillSelected(request)) {
-      showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
-      return;
-    }
     if (!CameraDocumentSource.isImportTree(request.tree(), !request.picked())) {
       showSdFailure("取り込み元のSDカードのDCIMフォルダを選んでください。");
+      return;
+    }
+    var reservation = CameraImportGate.tryReservePreparation();
+    if (reservation == null) {
+      showSdFailure(registrationOnly ? SD_REGISTRATION_NOT_SAVED : IMPORT_NOT_STARTED);
       return;
     }
     starting = true;
     cancelSdStatusLoad();
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     renderStatus();
-    sourceCheck.start(
-        cancellation -> probeSdSource(request, reselectMode, cancellation),
+    sourceCheck.startAdmitted(
+        reservation,
+        cancellation ->
+            stillSelected(request)
+                ? probeSdSource(request, reselectMode, cancellation)
+                : new SdProbeResult(null, "カードの接続または保存先が変わりました。取り込み元を確認してください。", false),
         result -> {
           starting = false;
           if (isFinishing() || isDestroyed()) return;
@@ -2082,7 +2155,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     content.addView(raw);
     var dialog =
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(request.target() == null ? "SDカードから取り込む" : "SDカード間の取り込み")
+            .setTitle("SDカードから取り込む")
             .setView(content)
             .setNegativeButton("キャンセル", (ignored, which) -> refreshSdSource())
             .setPositiveButton("取り込む", null)

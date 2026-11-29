@@ -28,6 +28,7 @@ public final class SdUsbReprobeTest {
     runPaths();
     transitionalInventoryKeepsPermission();
     mountCycleAttribution();
+    stagedMountCycleExpiresAfterAmbiguousDetach();
     unavailableObservation();
     topology();
     System.out.println("SdUsbReprobeTest passed");
@@ -228,7 +229,8 @@ public final class SdUsbReprobeTest {
             true));
     require(
         run(fake, new ReentrantLock(), () -> false, 5) == State.READY,
-        "Missing and partial inventories after release are retried while the known connection remains");
+        "Missing and partial inventories after release are retried while the known connection"
+            + " remains");
     fake = new Fake();
     fake.restored = pending;
     require(
@@ -279,7 +281,8 @@ public final class SdUsbReprobeTest {
         transitional.admission() == State.UNSUPPORTED
             && transitional.permitted()
             && !transitional.sourceUnavailable(SOURCE),
-        "A transitional null UUID neither admits a claim nor invents permission loss or source removal");
+        "A transitional null UUID neither admits a claim nor invents permission loss or source"
+            + " removal");
 
     String remountedSource = "7400-d209";
     var source = new SdUsbReprobe.VisibleVolume(remountedSource, "mounted", false, false, true);
@@ -334,7 +337,8 @@ public final class SdUsbReprobeTest {
         "An anonymous detach needs a trustworthy inventory");
     require(
         cycle.expired(TARGET_ONLY, true, null),
-        "After verified restoration, an anonymous detach and target-only inventory allow reinsertion");
+        "After verified restoration, an anonymous detach and target-only inventory allow"
+            + " reinsertion");
     require(
         cycle.expired(new Snapshot(null, null, List.of(), false), false, null),
         "A different connection ends attribution");
@@ -349,7 +353,8 @@ public final class SdUsbReprobeTest {
     cycle.finish(null);
     require(
         !cycle.expired(TARGET_ONLY, true, SOURCE) && cycle.suppresses(SOURCE, MOUNTED),
-        "When cancellation leaves restoration unverified, own delayed unmount and remount are suppressed");
+        "When cancellation leaves restoration unverified, own delayed unmount and remount are"
+            + " suppressed");
     require(
         !cycle.expired(TARGET_ONLY, true, null) && cycle.suppresses(different, newSource),
         "A timeout or uncertain claim with no verified restoration also preserves attribution");
@@ -359,6 +364,25 @@ public final class SdUsbReprobeTest {
             new Snapshot(
                 new Reader(READER.name(), 15, 8644, 45152, 0), TARGET, MOUNTED.volumes(), true)),
         "Unverified attribution cannot suppress another reader/target connection");
+  }
+
+  private static void stagedMountCycleExpiresAfterAmbiguousDetach() {
+    var now = new AtomicLong();
+    var initial = new Snapshot(READER, TARGET, List.of(new Volume(SOURCE, "mounted")), true);
+    var cycle = new SdUsbReprobe.MountCycle(initial, SOURCE, now::get, 14_000);
+    cycle.finishStaged(MOUNTED, 2_000);
+    var connectionOnly = Snapshot.connectionOnly(READER, TARGET);
+    now.set(1_999);
+    require(
+        !cycle.expired(connectionOnly, true, SOURCE) && cycle.suppresses(SOURCE, MOUNTED),
+        "An ambiguous detach during the brief grace can still be part of the staged handoff");
+    now.set(90_000);
+    require(
+        cycle.expired(connectionOnly, true, SOURCE),
+        "An ambiguous detach cannot keep staged attribution after its grace");
+    require(
+        cycle.expired(MOUNTED, false, null) && !cycle.suppresses(SOURCE, MOUNTED),
+        "The genuine same-reader reinsertion must be eligible for automatic import");
   }
 
   private static void unavailableObservation() {

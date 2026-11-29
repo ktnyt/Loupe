@@ -44,9 +44,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       TargetPin targetPin) {
     Item {
       if (archiveProof != null && sourceProof != null
-          || (pendingCompletion != null || targetPin != null)
-              && archiveProof == null
-              && sourceProof == null)
+          || pendingCompletion != null && archiveProof == null && sourceProof == null)
         throw new IllegalArgumentException("Conflicting historical move proof");
     }
 
@@ -286,8 +284,17 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
+  private final String batches;
+  private final String items;
+
   PhotoMoveStore(Context context) {
-    super(context.getApplicationContext(), "photo-moves.db", null, 4);
+    this(context, false);
+  }
+
+  PhotoMoveStore(Context context, boolean staged) {
+    super(context.getApplicationContext(), "photo-moves.db", null, 6);
+    batches = staged ? "staged_batch" : "batch";
+    items = staged ? "staged_items" : "items";
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -296,13 +303,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE batch (id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL, "
             + "total INTEGER NOT NULL, skipped INTEGER NOT NULL)");
-    db.execSQL(
-        "CREATE TABLE items (source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL, expected_sha TEXT, legacy_ids TEXT NOT NULL, "
-            + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
-            + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
-            + String.join(",", ARCHIVE_COLUMNS)
-            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT)");
-    db.execSQL("CREATE INDEX items_stage ON items(stage)");
+    createItems(db, "items");
+    createStagedJournal(db);
     createCompleted(db);
     PhotoIdentityIndex.create(db);
     db.execSQL(
@@ -310,9 +312,40 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.execSQL("INSERT INTO revision VALUES(1,0)");
   }
 
+  private static void createStagedJournal(SQLiteDatabase db) {
+    db.execSQL(
+        "CREATE TABLE staged_batch(id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL,"
+            + " total INTEGER NOT NULL, skipped INTEGER NOT NULL, intake_id TEXT NOT NULL)");
+    createItems(db, "staged_items");
+    db.execSQL(
+        "CREATE TABLE staged_aliases(source_location TEXT NOT NULL, source_version TEXT NOT NULL,"
+            + " source_uri TEXT NOT NULL, source_epoch TEXT NOT NULL, source_added INTEGER NOT NULL,"
+            + " source_modified INTEGER NOT NULL, target_uri TEXT NOT NULL, target_pin TEXT NOT NULL,"
+            + " bytes INTEGER, sha TEXT, target_path TEXT,"
+            + " PRIMARY KEY(source_location,source_version))");
+    addStagedReadIndexes(db);
+  }
+
+  private static void addStagedReadIndexes(SQLiteDatabase db) {
+    db.execSQL("CREATE INDEX staged_alias_target ON staged_aliases(target_uri)");
+    db.execSQL("CREATE INDEX staged_alias_target_path ON staged_aliases(target_path)");
+  }
+
+  private static void createItems(SQLiteDatabase db, String name) {
+    db.execSQL(
+        "CREATE TABLE "
+            + name
+            + " (source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL, expected_sha TEXT, legacy_ids TEXT NOT NULL, "
+            + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
+            + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
+            + String.join(",", ARCHIVE_COLUMNS)
+            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT)");
+    db.execSQL("CREATE INDEX " + name + "_stage ON " + name + "(stage)");
+  }
+
   @Override
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
-    if (from < 1 || from > 3 || to != 4)
+    if (from < 1 || from > 5 || to != 6)
       throw new IllegalStateException("Unsupported move journal upgrade");
     if (from == 1) upgradeIdentities(db);
     if (from < 3) {
@@ -321,7 +354,14 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       db.execSQL("ALTER TABLE items ADD COLUMN proof_completion TEXT");
       createCompleted(db);
     }
-    db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
+    if (from < 4) db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
+    if (from < 5) createStagedJournal(db);
+    else {
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN bytes INTEGER");
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN sha TEXT");
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN target_path TEXT");
+      addStagedReadIndexes(db);
+    }
   }
 
   private static void createCompleted(SQLiteDatabase db) {
@@ -415,9 +455,12 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     try (Cursor row =
         getReadableDatabase()
             .rawQuery(
-                "SELECT volume,total,skipped,(SELECT COUNT(*) FROM items WHERE stage="
+                "SELECT volume,total,skipped,(SELECT COUNT(*) FROM "
+                    + items
+                    + " WHERE stage="
                     + DONE
-                    + ") FROM batch",
+                    + ") FROM "
+                    + batches,
                 null)) {
       return row.moveToFirst()
           ? new Batch(row.getString(0), row.getInt(1), row.getInt(2), row.getInt(3))
@@ -426,15 +469,45 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   void begin(String volume, List<Item> items, int skipped) {
+    begin(volume, items, skipped, null);
+  }
+
+  void beginStaged(String id, String volume, Item item) {
+    begin(volume, List.of(item), 0, id);
+  }
+
+  String stagedId() {
+    try (Cursor row = getReadableDatabase().rawQuery("SELECT intake_id FROM staged_batch", null)) {
+      return row.moveToFirst() ? row.getString(0) : null;
+    }
+  }
+
+  boolean stagedProtects(String uri) {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM staged_items WHERE source=? OR target=? LIMIT 1",
+                new String[] {uri, uri})) {
+      return row.moveToFirst();
+    }
+  }
+
+  private void begin(String volume, List<Item> planned, int skipped, String intakeId) {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
       if (batch() != null) throw new IllegalStateException("A move is already waiting");
-      db.execSQL("INSERT INTO batch VALUES(1,?,?,?)", new Object[] {volume, items.size(), skipped});
-      for (Item item : items) {
+      if (intakeId == null)
+        db.execSQL(
+            "INSERT INTO batch VALUES(1,?,?,?)", new Object[] {volume, planned.size(), skipped});
+      else
+        db.execSQL("INSERT INTO staged_batch VALUES(1,?,1,0,?)", new Object[] {volume, intakeId});
+      for (Item item : planned) {
         ArchiveProof proof = item.archiveProof();
         db.execSQL(
-            "INSERT INTO items(source,source_alias,version,expected_sha,legacy_ids,bytes,"
+            "INSERT INTO "
+                + items
+                + "(source,source_alias,version,expected_sha,legacy_ids,bytes,"
                 + ARCHIVE_FIELDS
                 + ",proof_previous) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             new Object[] {
@@ -465,7 +538,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             .rawQuery(
                 "SELECT source,source_alias,version,expected_sha,legacy_ids,bytes,token,target,sha,stage,archive_key,tag_source,sort_time,"
                     + ARCHIVE_FIELDS
-                    + ",proof_previous,proof_completion,target_pin FROM items "
+                    + ",proof_previous,proof_completion,target_pin FROM "
+                    + items
+                    + " "
                     + "WHERE stage<"
                     + DONE
                     + " ORDER BY stage DESC,rowid LIMIT 1",
@@ -726,7 +801,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   long remainingBytes() {
     try (Cursor row =
         getReadableDatabase()
-            .rawQuery("SELECT COALESCE(SUM(bytes),0) FROM items WHERE stage=0", null)) {
+            .rawQuery("SELECT COALESCE(SUM(bytes),0) FROM " + items + " WHERE stage=0", null)) {
       row.moveToFirst();
       return row.getLong(0);
     }
@@ -738,6 +813,24 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     values.put("stage", COPYING);
     values.put("target_pin", encodeTargetPin(pin));
     update(item, values);
+  }
+
+  void restartStagedCopy(Item item, String token, TargetPin pin) {
+    ContentValues values = new ContentValues();
+    values.put("token", token);
+    values.putNull("target");
+    values.putNull("sha");
+    values.put("stage", COPYING);
+    values.put("target_pin", encodeTargetPin(pin));
+    if (!"staged_items".equals(items)
+        || item.stage() != COPYING && item.stage() != VERIFIED
+        || getWritableDatabase()
+                .update(
+                    items,
+                    values,
+                    "source=? AND stage=? AND target=?",
+                    new String[] {item.source(), Integer.toString(item.stage()), item.target()})
+            != 1) throw new IllegalStateException("Staged copy allocation changed");
   }
 
   void attach(Item item, String target, TargetPin pin) {
@@ -770,6 +863,10 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   private static String encodeTargetPin(TargetPin pin) {
+    return encodeTargetPin(pin, 0);
+  }
+
+  private static String encodeTargetPin(TargetPin pin, long fileModified) {
     if (pin == null) return null;
     try {
       JSONObject value =
@@ -779,6 +876,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               .put("added", pin.generationAdded())
               .put("modified", pin.generationModified())
               .put("version", pin.version());
+      if (fileModified > 0) value.put("fileModified", fileModified);
       var witness = pin.binding();
       if (witness != null) {
         value.put(
@@ -798,40 +896,127 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   private static TargetPin decodeTargetPin(String payload) {
     if (payload == null) return null;
     try {
-      JSONObject pin = new JSONObject(payload);
-      BindingWitness witness = null;
-      if (!pin.isNull("binding")) {
-        JSONObject binding = pin.getJSONObject("binding");
-        witness =
-            new BindingWitness(
-                binding.getLong("rowId"),
-                binding.getString("location"),
-                binding.getString("mediaVersion"),
-                binding.getString("moveUri"));
-      }
-      return new TargetPin(
-          pin.getString("volume"),
-          pin.getString("epoch"),
-          pin.isNull("added") ? null : pin.getLong("added"),
-          pin.isNull("modified") ? null : pin.getLong("modified"),
-          pin.isNull("version") ? null : pin.getString("version"),
-          witness);
+      return decodeTargetPin(new JSONObject(payload));
     } catch (JSONException invalid) {
       throw new IllegalStateException("Malformed target pin", invalid);
     }
   }
 
+  private static TargetPin decodeTargetPin(JSONObject pin) throws JSONException {
+    BindingWitness witness = null;
+    if (!pin.isNull("binding")) {
+      JSONObject binding = pin.getJSONObject("binding");
+      witness =
+          new BindingWitness(
+              binding.getLong("rowId"),
+              binding.getString("location"),
+              binding.getString("mediaVersion"),
+              binding.getString("moveUri"));
+    }
+    return new TargetPin(
+        pin.getString("volume"),
+        pin.getString("epoch"),
+        pin.isNull("added") ? null : pin.getLong("added"),
+        pin.isNull("modified") ? null : pin.getLong("modified"),
+        pin.isNull("version") ? null : pin.getString("version"),
+        witness);
+  }
+
   void remapped(Item item, PhotoRepository.Photo target, Identity identity)
+      throws PhotoMove.Failure {
+    remapped(item, target, identity, List.of(), null, 0);
+  }
+
+  record StagedAlias(
+      String source,
+      String sourceEpoch,
+      long sourceAdded,
+      long sourceModified,
+      String target,
+      TargetPin pin,
+      long bytes,
+      String sha,
+      long fileModified) {}
+
+  private static final String STAGED_ALIAS_FIELDS =
+      "source_uri,source_epoch,source_added,source_modified,target_uri,target_pin,bytes,sha";
+
+  private static StagedAlias stagedAlias(Cursor row) {
+    try {
+      JSONObject pin = new JSONObject(row.getString(5));
+      return new StagedAlias(
+          row.getString(0),
+          row.getString(1),
+          row.getLong(2),
+          row.getLong(3),
+          row.getString(4),
+          decodeTargetPin(pin),
+          row.getLong(6),
+          row.getString(7),
+          pin.optLong("fileModified", 0));
+    } catch (JSONException invalid) {
+      throw new IllegalStateException("Malformed staged alias pin", invalid);
+    }
+  }
+
+  StagedAlias stagedAlias(PhotoRepository.Photo photo) {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT "
+                    + STAGED_ALIAS_FIELDS
+                    + " FROM staged_aliases "
+                    + "WHERE source_location=? AND source_version=?",
+                new String[] {PhotoIdentityIndex.location(photo), stagedAliasVersion(photo)})) {
+      return row.moveToFirst() ? stagedAlias(row) : null;
+    }
+  }
+
+  List<StagedAlias> stagedDestinations(String canonicalUri, String managedPath) {
+    List<StagedAlias> matches = new ArrayList<>();
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT DISTINCT "
+                    + STAGED_ALIAS_FIELDS
+                    + " FROM staged_aliases WHERE "
+                    + (canonicalUri == null ? "target_path=?" : "target_uri=?"),
+                new String[] {canonicalUri == null ? managedPath : canonicalUri})) {
+      while (row.moveToNext()) matches.add(stagedAlias(row));
+    }
+    return matches;
+  }
+
+  private static String stagedAliasVersion(PhotoRepository.Photo photo) {
+    return PhotoRepository.isPrimaryStagedDocument(photo)
+        ? photo.uri.toString()
+        : PhotoIdentityIndex.mediaVersion(photo);
+  }
+
+  void remapped(
+      Item item,
+      PhotoRepository.Photo target,
+      Identity identity,
+      List<PhotoRepository.Photo> stagedSources,
+      jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged,
+      long fileModified)
       throws PhotoMove.Failure {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
       String moveUri = target.uri.toString();
-      if (item.hasHistoricalProof()) requireUnusedBinding(db, target);
-      PhotoIdentityIndex.save(db, target, identity, moveUri);
+      String version =
+          staged == null
+              ? PhotoIdentityIndex.mediaVersion(target)
+              : PhotoIdentityIndex.stagedBirth(
+                  Uri.parse(item.target()),
+                  item.targetPin().epoch(),
+                  item.targetPin().generationAdded());
+      if (item.hasHistoricalProof() || staged != null) requireUnusedBinding(db, target, version);
+      PhotoIdentityIndex.save(db, target, identity, moveUri, version);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
-      if (item.hasHistoricalProof()) {
-        var witness = bindingWitness(db, target, moveUri);
+      if (item.hasHistoricalProof() || staged != null) {
+        var witness = bindingWitness(db, target, moveUri, version);
         ContentValues values = new ContentValues();
         values.put("stage", REMAPPED);
         values.put("target_pin", encodeTargetPin(item.targetPin().remapped(witness)));
@@ -839,28 +1024,65 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       } else {
         setStage(item, REMAPPED);
       }
+      for (PhotoRepository.Photo old : stagedSources)
+        db.execSQL(
+            "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            new Object[] {
+              PhotoIdentityIndex.location(old),
+              stagedAliasVersion(old),
+              item.source(),
+              staged.epoch(),
+              staged.added(),
+              staged.modified(),
+              item.target(),
+              encodeTargetPin(item.targetPin(), fileModified),
+              staged.bytes(),
+              staged.storedSha(),
+              staged.volume() + ":" + target.folder + target.name
+            });
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
     }
   }
 
-  private static void requireUnusedBinding(SQLiteDatabase db, PhotoRepository.Photo target)
-      throws PhotoMove.Failure {
+  boolean stagedBindingCurrent(Item item) {
+    BindingWitness witness = item.targetPin().binding();
+    Identity identity = item.identity();
+    if (witness == null || identity == null) return false;
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM local_photos WHERE rowid=? AND location=? AND media_version=? "
+                    + "AND move_uri=? AND archive_key=? AND tag_source=? AND sort_time=?",
+                new String[] {
+                  Long.toString(witness.rowId()),
+                  witness.location(),
+                  witness.mediaVersion(),
+                  witness.moveUri(),
+                  identity.archiveKey(),
+                  identity.tagSource(),
+                  Long.toString(identity.sortTime())
+                })) {
+      return row.moveToFirst();
+    }
+  }
+
+  private static void requireUnusedBinding(
+      SQLiteDatabase db, PhotoRepository.Photo target, String version) throws PhotoMove.Failure {
     try (Cursor row =
         db.rawQuery(
-            "SELECT 1 FROM local_photos WHERE location=? AND media_version=?",
+            "SELECT 1 FROM local_photos WHERE location=? AND media_version IN (?,?)",
             new String[] {
-              PhotoIdentityIndex.location(target), PhotoIdentityIndex.mediaVersion(target)
+              PhotoIdentityIndex.location(target), PhotoIdentityIndex.mediaVersion(target), version
             })) {
       if (row.moveToFirst()) throw new PhotoMove.Failure("移動先に既存の写真の関連付けがあります。元の写真を保持しました。");
     }
   }
 
   private static BindingWitness bindingWitness(
-      SQLiteDatabase db, PhotoRepository.Photo target, String moveUri) {
+      SQLiteDatabase db, PhotoRepository.Photo target, String moveUri, String mediaVersion) {
     String location = PhotoIdentityIndex.location(target);
-    String mediaVersion = PhotoIdentityIndex.mediaVersion(target);
     try (Cursor row =
         db.rawQuery(
             "SELECT rowid FROM local_photos WHERE location=? AND media_version=? AND move_uri=?",
@@ -956,9 +1178,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
-  private static void clearBatch(SQLiteDatabase db) {
-    db.delete("items", null, null);
-    db.delete("batch", null, null);
+  private void clearBatch(SQLiteDatabase db) {
+    db.delete(items, null, null);
+    db.delete(batches, null, null);
   }
 
   long revision() {
@@ -975,7 +1197,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   private void update(Item item, ContentValues values) {
-    if (getWritableDatabase().update("items", values, "source=?", new String[] {item.source()})
-        != 1) throw new IllegalStateException("Move journal entry is missing");
+    if (getWritableDatabase().update(items, values, "source=?", new String[] {item.source()}) != 1)
+      throw new IllegalStateException("Move journal entry is missing");
   }
 }

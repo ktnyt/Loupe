@@ -67,6 +67,40 @@ case ",$abi," in
   *,arm64-v8a,*) ;;
   *) echo "The emulator cannot install the arm64-v8a Loupe APK (ABIs: $abi)." >&2; exit 1 ;;
 esac
+if [[ "$segment" != before-camera ]]; then
+  # Only the new loop disk of this invocation's fresh emulator may be partitioned.
+  hardware=$("$adb" -s "$serial" shell getprop ro.hardware | tr -d '\r')
+  case "$hardware" in
+    ranchu|goldfish) ;;
+    *) echo 'Virtual transfer storage requires the owned emulator.' >&2; exit 1 ;;
+  esac
+  "$adb" -s "$serial" shell sm list-disks | tr -d '\r' | sort > "$work/disks-before.txt"
+  "$adb" -s "$serial" shell sm set-virtual-disk true
+  virtual_disk=
+  deadline=$((SECONDS + 30))
+  until [[ -n "$virtual_disk" ]]; do
+    "$adb" -s "$serial" shell sm list-disks | tr -d '\r' | sort > "$work/disks-after.txt"
+    virtual_disk=$(comm -13 "$work/disks-before.txt" "$work/disks-after.txt")
+    if [[ -n "$virtual_disk" ]]; then break; fi
+    if (( SECONDS >= deadline )); then
+      echo 'The owned virtual disk did not appear.' >&2; exit 1
+    fi
+    sleep 1
+  done
+  if [[ ! "$virtual_disk" =~ ^disk:7,[0-9]+$ ]]; then
+    echo 'Refusing to partition anything except one newly created emulator loop disk.' >&2; exit 1
+  fi
+  "$adb" -s "$serial" shell sm partition "$virtual_disk" public
+  virtual_volume="public:7,$(( ${virtual_disk##*,} + 1 ))"
+  deadline=$((SECONDS + 30))
+  until "$adb" -s "$serial" shell sm list-volumes public | tr -d '\r' |
+      awk -v expected="$virtual_volume" '$1 == expected && $2 == "mounted" && $3 != "null" {ok=1} END {exit !ok}'; do
+    if (( SECONDS >= deadline )); then
+      echo 'The owned virtual destination did not mount.' >&2; exit 1
+    fi
+    sleep 1
+  done
+fi
 "$adb" -s "$serial" shell svc power stayon true
 "$adb" -s "$serial" shell wm dismiss-keyguard
 "$adb" -s "$serial" install -g app/build/outputs/apk/debug/app-debug.apk

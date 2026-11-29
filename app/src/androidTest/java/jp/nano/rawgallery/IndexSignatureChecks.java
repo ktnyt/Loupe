@@ -838,11 +838,27 @@ final class IndexSignatureChecks {
     public Cursor query(Uri uri, String[] projection, String where, String[] args, String order) {
       check(uri.equals(MediaStore.Files.getContentUri("external")), "fixture enumeration URI");
       var cursor = new MatrixCursor(projection);
-      if (id != 0)
-        cursor.addRow(
-            new Object[] {
-              id, name(), METADATA_FOLDER, image.length(), id, PROVIDER_TAKEN, 1, "external_primary"
-            });
+      if (id != 0) {
+        var row = cursor.newRow();
+        for (String column : projection) {
+          row.add(
+              switch (column) {
+                case MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED ->
+                    id;
+                case MediaStore.MediaColumns.DISPLAY_NAME -> name();
+                case MediaStore.MediaColumns.RELATIVE_PATH -> METADATA_FOLDER;
+                case MediaStore.MediaColumns.SIZE -> image.length();
+                case MediaStore.Images.ImageColumns.DATE_TAKEN -> PROVIDER_TAKEN;
+                case MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.GENERATION_ADDED ->
+                    1;
+                case MediaStore.MediaColumns.VOLUME_NAME -> MediaStore.VOLUME_EXTERNAL_PRIMARY;
+                default ->
+                    throw new AssertionError("Unexpected metadata fixture column: " + column);
+              });
+        }
+      }
       return cursor;
     }
 

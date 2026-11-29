@@ -3,6 +3,7 @@ package jp.nano.rawgallery.camera;
 import android.content.Context;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -30,13 +31,18 @@ public final class CameraPhotoImporter {
 
   public static final class Result {
     public final Uri uri;
-    public final boolean imported, contentChecked;
+    public final boolean imported, contentChecked, savedOffline;
     public final long sourceBytesRead;
 
     Result(Uri uri, boolean imported, boolean checked, long bytes) {
+      this(uri, imported, checked, bytes, false);
+    }
+
+    private Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
       this.uri = uri;
       this.imported = imported;
       this.contentChecked = checked;
+      this.savedOffline = savedOffline;
       this.sourceBytesRead = bytes;
     }
   }
@@ -45,11 +51,20 @@ public final class CameraPhotoImporter {
   private final CameraImportLedger ledger;
   private final CameraPhotoPublisher publisher;
   private final String defaultFolder;
+  private final boolean staged;
+  private final IntakeSpace intakeSpace;
+
+  @FunctionalInterface
+  interface IntakeSpace {
+    void require(long bytes) throws IOException;
+  }
+
   private final java.util.function.LongConsumer savedReadObserver;
   private CameraImportMetrics metrics;
 
   public void setMetrics(CameraImportMetrics metrics) {
     this.metrics = metrics;
+    if (staged && metrics != null) metrics.stagedPhases = true;
     publisher.setReadCounter(
         n -> {
           if (this.metrics != null) this.metrics.destinationBytes += n;
@@ -73,9 +88,41 @@ public final class CameraPhotoImporter {
       CameraImportLedger ledger,
       String volume,
       java.util.function.LongConsumer savedReadObserver) {
+    this(context, ledger, volume, savedReadObserver, null, null);
+  }
+
+  CameraPhotoImporter(
+      Context context, CameraImportLedger ledger, CameraImportLedger.StagingTarget target) {
+    this(
+        context,
+        ledger,
+        target,
+        bytes -> PhotoStorage.requireSpace(context, PhotoStorage.PRIMARY, bytes));
+  }
+
+  CameraPhotoImporter(
+      Context context,
+      CameraImportLedger ledger,
+      CameraImportLedger.StagingTarget target,
+      IntakeSpace intakeSpace) {
+    this(context, ledger, PhotoStorage.PRIMARY, count -> {}, target, intakeSpace);
+  }
+
+  private CameraPhotoImporter(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      java.util.function.LongConsumer savedReadObserver,
+      CameraImportLedger.StagingTarget target,
+      IntakeSpace intakeSpace) {
     this.context = context.getApplicationContext();
     this.ledger = ledger;
-    this.publisher = new CameraPhotoPublisher(this.context, ledger, volume, b -> {});
+    this.staged = target != null;
+    this.intakeSpace = intakeSpace;
+    this.publisher =
+        staged
+            ? new CameraPhotoPublisher(this.context, ledger, target, b -> {})
+            : new CameraPhotoPublisher(this.context, ledger, volume, b -> {});
     this.defaultFolder = HistoryDb.Companion.get(this.context).defaultPhotoFolder();
     this.savedReadObserver = savedReadObserver;
   }
@@ -98,6 +145,7 @@ public final class CameraPhotoImporter {
     requireLibraryPermission();
     CameraImportLedger.Content content = ledger.known(source);
     if (content == null) return false;
+    if (savedOffline(content)) return false;
     SdSavedPhotoRevision proof = ledger.sdRevision(content.sourceSha);
     if (proof == null || !proof.matchesContent(content)) return false;
     requireMappedSource.check();
@@ -179,6 +227,63 @@ public final class CameraPhotoImporter {
     return new IOException("Saved photo changed");
   }
 
+  enum ReceiptStorage {
+    HISTORY,
+    ABSENT,
+    VERIFY
+  }
+
+  boolean staged() {
+    return staged;
+  }
+
+  private boolean savedOffline(CameraImportLedger.Content content) {
+    return staged && content != null && receiptStorage().apply(content) == ReceiptStorage.ABSENT;
+  }
+
+  java.util.function.Function<CameraImportLedger.Content, ReceiptStorage> receiptStorage() {
+    if (!staged) return content -> ReceiptStorage.HISTORY;
+    var storage = context.getSystemService(android.os.storage.StorageManager.class);
+    if (storage == null) return content -> ReceiptStorage.VERIFY;
+    try {
+      var visible =
+          storage.getStorageVolumes().stream()
+              .map(SdUsbReprobeController::visible)
+              .collect(java.util.stream.Collectors.toList());
+      var indexed = android.provider.MediaStore.getExternalVolumeNames(context);
+      var classify = receiptStorage(visible, indexed);
+      return content -> classify.apply(content.uri);
+    } catch (RuntimeException unavailable) {
+      return content -> ReceiptStorage.VERIFY;
+    }
+  }
+
+  static java.util.function.Function<String, ReceiptStorage> receiptStorage(
+      java.util.List<SdUsbReprobe.VisibleVolume> visible, java.util.Set<String> indexed) {
+    var portable = SdUsbReprobe.portableLayout(visible);
+    var observed = new java.util.HashMap<String, String>();
+    if (portable != null) for (var volume : portable) observed.put(volume.uuid(), volume.state());
+    boolean complete =
+        portable != null
+            && indexed.contains(PhotoStorage.PRIMARY)
+            && indexed.stream()
+                .allMatch(name -> PhotoStorage.PRIMARY.equals(name) || observed.containsKey(name));
+    return text -> {
+      if (!CameraImportHistoryPlan.validUri(text)) return ReceiptStorage.VERIFY;
+      String volume = android.provider.MediaStore.getVolumeName(Uri.parse(text));
+      if (PhotoStorage.PRIMARY.equals(volume)
+          || android.provider.MediaStore.VOLUME_EXTERNAL.equals(volume)
+          || android.provider.MediaStore.VOLUME_INTERNAL.equals(volume))
+        return ReceiptStorage.HISTORY;
+      if (!complete) return ReceiptStorage.VERIFY;
+      if (!observed.containsKey(volume)) return ReceiptStorage.ABSENT;
+      String state = observed.get(volume);
+      return indexed.contains(volume) && ("mounted".equals(state) || "mounted_ro".equals(state))
+          ? ReceiptStorage.HISTORY
+          : ReceiptStorage.VERIFY;
+    };
+  }
+
   private static boolean sameFile(StructStat before, StructStat after) {
     return OsConstants.S_ISREG(after.st_mode)
         && before.st_dev == after.st_dev
@@ -258,19 +363,35 @@ public final class CameraPhotoImporter {
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
       CameraImportLedger.Content known = ledger.known(source);
+      if (savedOffline(known)) {
+        beforeCommit.check();
+        return new Result(Uri.parse(known.uri), false, false, 0, true);
+      }
       if (known != null && available(known, cancelled, seedSd, sdProofs, beforeCommit)) {
         beforeCommit.check();
         return new Result(Uri.parse(known.uri), false, sdProofs, 0);
       }
       attempt.firstMissing = known;
     }
-    try (CameraImportCopy.Prepared prepared =
-        CameraImportCopy.prepare(
-            context.getCacheDir(),
-            source,
-            metrics == null ? copy : metrics.countSource(copy),
-            cancelled)) {
+    if (staged) {
+      // Intake needs its verified temporary copy and the durable MediaStore original together.
+      intakeSpace.require(source.bytes * 2);
+    }
+    CameraImportMetrics phases = staged ? metrics : null;
+    var countedCopy = metrics == null ? copy : metrics.countSource(copy);
+    CameraImportCopy.Prepared prepared;
+    long preparing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
+    try {
+      prepared = CameraImportCopy.prepare(context.getCacheDir(), source, countedCopy, cancelled);
+    } finally {
+      if (phases != null) phases.sourcePrepareNs += SystemClock.elapsedRealtimeNanos() - preparing;
+    }
+    try (prepared) {
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
+      if (savedOffline(existing)) {
+        beforeCommit.check();
+        return new Result(Uri.parse(existing.uri), false, false, source.bytes, true);
+      }
       CameraImportLedger.Content missing = null;
       CameraImportLedger.Content firstMissing = attempt.firstMissing;
       if (firstMissing != null) {
@@ -286,6 +407,8 @@ public final class CameraPhotoImporter {
         attempt.firstMissing = existing;
         existing = null;
       }
+      if (missing != null && ledger.hasStagedContent(missing.sourceSha))
+        throw new SavedPhotoConflict("外部ストレージへの転送記録が残っています。保存先を確認してください。");
       CameraImportLegacy.Evidence adopted =
           existing == null
               ? CameraImportLegacy.existing(
@@ -337,17 +460,25 @@ public final class CameraPhotoImporter {
               ? (defaultFolder == null ? metadata.getModel() : defaultFolder)
               : folderHint;
       if (metrics != null) metrics.saving();
-      Uri uri =
-          publisher.publish(
-              eventSource,
-              prepared.file,
-              prepared.sourceSha256,
-              kind,
-              CameraPhotoPublisher.folder(folder, kind.equals("RAW")),
-              group,
-              cancelled,
-              beforeCommit,
-              missing);
+      String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
+      long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
+      Uri uri;
+      try {
+        uri =
+            publisher.publish(
+                eventSource,
+                prepared.file,
+                prepared.sourceSha256,
+                kind,
+                destinationFolder,
+                group,
+                cancelled,
+                beforeCommit,
+                missing);
+      } finally {
+        if (phases != null)
+          phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;
+      }
       return new Result(uri, true, true, source.bytes);
     }
   }

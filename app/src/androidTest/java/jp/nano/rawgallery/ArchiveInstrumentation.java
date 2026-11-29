@@ -25,9 +25,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
     if (nanoBackgroundTest) NanoBananaBackgroundChecks.activityCreated(activity);
     boolean dualSlotUi =
         (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode)
-                || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
-                || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode))
-            && activity instanceof CameraImportActivity;
+                    || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
+                    || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)
+                    || StagedTransferUiChecks.MODE.equals(cameraPilotMode))
+                && activity instanceof CameraImportActivity
+            || StagedTransferUiChecks.MODE.equals(cameraPilotMode)
+                && (activity instanceof MainActivity || activity instanceof PhotoStorageActivity);
     if (amazonRetirementUi
         && (activity instanceof MainActivity || activity instanceof E2SyncActivity)) {
       var config =
@@ -383,9 +386,15 @@ public final class ArchiveInstrumentation extends Instrumentation {
       cameraPilotMode = null;
     if (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode)
         || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
-        || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)) {
+        || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)
+        || StagedTransferUiChecks.MODE.equals(cameraPilotMode)) {
       tagWidth = Integer.parseInt(args.getString("width", "400"));
       tagFont = Float.parseFloat(args.getString("font", "1.0"));
+    }
+    if (StagedTransferUiChecks.MODE.equals(cameraPilotMode)
+        && "narrow".equals(args.getString("ui_profile"))) {
+      tagWidth = 320;
+      tagFont = 1.3f;
     }
     if (("camera-pilot-qr-ui".equals(cameraPilotMode)
         || (("camera-pilot-wifi-quick".equals(cameraPilotMode)
@@ -954,6 +963,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
           result = CameraSdSwapChecks.run(this, tagWidth, tagFont);
         else if (CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode))
           result = CameraSdUsbReprobeChecks.run(this, tagWidth, tagFont);
+        else if (StagedTransferChecks.MODE.equals(cameraPilotMode))
+          result = StagedTransferChecks.run(this);
+        else if (StagedTransferBackgroundChecks.MODE.equals(cameraPilotMode))
+          result = StagedTransferBackgroundChecks.run(this);
+        else if (StagedTransferUiChecks.MODE.equals(cameraPilotMode))
+          result = StagedTransferUiChecks.run(this, tagWidth, tagFont);
         else if (cameraPilotMode.equals("camera-pilot-import-progress"))
           result = CameraImportProgressChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-import-history"))
@@ -1204,7 +1219,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
     result.append(prefix).append(failure.getClass().getName());
     if (failure instanceof PhotoStorageChecks.CheckFailure
         || failure instanceof PhotoEditChecks.MonoTintFailure
-        || failure instanceof PhotoEditChecks.MissingAppFailure)
+        || failure instanceof PhotoEditChecks.MissingAppFailure
+        || failure instanceof jp.nano.rawgallery.camera.StagedLedgerChecks.CheckFailure)
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);

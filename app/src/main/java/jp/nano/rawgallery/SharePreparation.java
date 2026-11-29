@@ -129,7 +129,7 @@ final class SharePreparation {
       boolean raw,
       File destination)
       throws Exception {
-    PhotoRepository.Photo original = OriginalCache.obtain(context, photo);
+    PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
     if (raw || photo.isJpeg()) {
       try (InputStream in = PhotoRepository.original(context, original);
           OutputStream out = new FileOutputStream(destination)) {

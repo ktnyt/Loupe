@@ -1,0 +1,560 @@
+package jp.nano.rawgallery;
+
+import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.SystemClock;
+import android.provider.DocumentsContract;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.function.Predicate;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.HistoryDb;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
+
+/** Exercises real persisted folder grants on the debug emulator's generated CameraSync folders. */
+final class StagedSafChecks {
+  private static final String AUTHORITY = "com.android.externalstorage.documents";
+
+  private StagedSafChecks() {}
+
+  static void run(Instrumentation test, String target) throws Exception {
+    require(!Environment.isExternalStorageManager(), "SAF checks require ordinary photo access");
+    try (var fixture = new PhotoStorageChecks.Fixture(test.getTargetContext(), target);
+        var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(fixture.isolatedContext(), true)) {
+      var context = fixture.isolatedContext();
+      byte[] firstJpeg = PhotoStorageChecks.jpeg(0xff1a9977);
+      byte[] different = PhotoStorageChecks.jpeg(0xff7612c4);
+      byte[] bytes = Arrays.copyOf(firstJpeg, Math.max(firstJpeg.length, different.length) + 1024);
+      var source = fixture.source("sd-usb:", "HELD.JPG", bytes);
+      Uri incoming = StagedLedgerChecks.stage(context, ledger, target, fixture.path, source, bytes);
+      fixture.insert(target, "EXTERNAL.JPG", different);
+      String leaf = fixture.path.substring(0, fixture.path.length() - 1);
+      Activity activity = launch(test);
+      Uri primaryTree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "primary:" + leaf);
+      String storageUuid =
+          PhotoStorage.volumes(context).stream()
+              .filter(volume -> target.equals(volume.getMediaStoreVolumeName()))
+              .findFirst()
+              .orElseThrow()
+              .getUuid();
+      Uri targetTree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, storageUuid + ":" + leaf);
+      try {
+        grant(test, activity, primaryTree, fixture.id, "HELD.JPG");
+        grant(test, activity, targetTree, fixture.id, "EXTERNAL.JPG");
+        var repository = new PhotoRepository(context);
+        var retained =
+            repository.scan("すべて").stream()
+                .filter(
+                    photo ->
+                        photo.name.equals(source.name) && fixture.path.equals(photo.albumFolder()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing exact primary SAF photo"));
+        require(AUTHORITY.equals(retained.uri.getAuthority()), "Gallery emits primary SAF URI");
+        require(GalleryIndex.rebuild(context, true, () -> false), "Build test gallery index");
+        try (var index = new GalleryIndex(context)) {
+          var albums =
+              index.albums().stream().filter(album -> album.folder.contains(fixture.id)).toList();
+          var members = index.load(fixture.path, "すべて").photos;
+          require(
+              albums.size() == 1
+                  && albums.get(0).count == 2
+                  && members.size() == 2
+                  && index.load(storageUuid + ":" + fixture.path, "すべて").photos.size() == 2
+                  && members.stream()
+                      .anyMatch(
+                          photo ->
+                              photo.folder.startsWith(
+                                      target.toUpperCase(java.util.Locale.ROOT) + ":")
+                                  || photo.folder.startsWith(target + ":")),
+              "One logical album and exact filter preserve the SAF physical folder");
+        }
+        var mediaReference =
+            new PhotoRepository.Photo(
+                PhotoMove.galleryUri(incoming),
+                retained.name,
+                fixture.path,
+                retained.size,
+                retained.modified,
+                retained.taken);
+        rejectUnprovedDocument(context, mediaReference, uri -> null);
+        rejectUnprovedDocument(
+            context,
+            mediaReference,
+            uri -> {
+              throw new SecurityException("simulated document-provider refusal");
+            });
+        require(
+            Arrays.equals(bytes, fixture.read(incoming)),
+            "Missing provider evidence leaves the original openable");
+        var replacement =
+            java.io.File.createTempFile("staged-SAF-swap", ".tmp", context.getCacheDir());
+        try {
+          byte[] changed = bytes.clone();
+          changed[changed.length - 1] ^= 1;
+          java.nio.file.Files.write(replacement.toPath(), changed);
+          try (var reader =
+              new PhotoMove(
+                  context,
+                  ledger,
+                  history,
+                  new PhotoMoveStore(context),
+                  point -> {},
+                  fixture.resolver::openInputStream,
+                  (uri, mode) -> {
+                    require(uri.equals(retained.uri), "Open the exact registered SAF document");
+                    return android.os.ParcelFileDescriptor.open(
+                        replacement, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                  })) {
+            var proof = reader.stagedRead(retained);
+            require(
+                proof != null && incoming.equals(proof.canonical()),
+                "Primary SAF document is protected before permanent aliases exist");
+            try {
+              var wrong = reader.openStagedRead(proof);
+              wrong.descriptor().close();
+              require(
+                  false, "Same-size SAF replacement cannot pass the MediaStore descriptor proof");
+            } catch (StagedFileWitness.Changed expected) {
+              // The provider row remains normal; the actual document descriptor differs.
+            }
+          }
+        } finally {
+          java.nio.file.Files.deleteIfExists(replacement.toPath());
+        }
+        var request = ledger.stagedTransfers().get(0);
+        try (var mover =
+            new PhotoMove(
+                context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+          mover.prepareStaged(request, () -> true);
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1,
+              "Move while both SAF grants are active");
+        }
+        Uri relocated = Uri.parse(ledger.known(source).uri);
+        require(
+            !relocated.equals(incoming)
+                && PhotoRepository.currentMediaUri(context, retained).equals(relocated),
+            "Retained SAF reference resolves exact moved MediaStore row");
+        try (var original = PhotoRepository.original(context, retained)) {
+          require(
+              Arrays.equals(bytes, original.readAllBytes()),
+              "Retained SAF reference opens exact bytes");
+        }
+        var thumbnail = repository.thumbnail(retained, 64, () -> false);
+        require(thumbnail != null, "Retained SAF thumbnail reads the exact moved original");
+        thumbnail.recycle();
+        fixture.insert(PhotoStorage.PRIMARY, source.name, different);
+        try (var unexpected = PhotoRepository.original(context, retained)) {
+          throw new AssertionError(
+              "Old SAF reference resolved after a different file reused its path");
+        } catch (IOException refused) {
+          require(
+              Arrays.equals(bytes, fixture.read(relocated)),
+              "Reused SAF path is refused without changing replacement");
+        }
+        try {
+          repository.thumbnail(retained, 64, () -> false).recycle();
+          require(false, "A recycled SAF path cannot supply a stale thumbnail");
+        } catch (IOException expected) {
+          // The stale bitmap is not returned to the caller's cache.
+        }
+        ledger.acknowledgeStaged(request);
+        journal.finish();
+        var previousExternal = findExternalDocument(repository, targetTree, source.name);
+        require(
+            repository.readProof(previousExternal) != null, "Old external SAF version is staged");
+        var retainedDocumentOnly = documentOnlySnapshot(context, previousExternal);
+        require(
+            fixture.resolver.delete(relocated, null, null) == 1,
+            "Replace the external staged test file at its original path");
+        SystemClock.sleep(2200); // Advance even a removable filesystem with two-second times.
+        byte[] sameSize = Arrays.copyOf(different, bytes.length);
+        Uri sameSizeRow = fixture.insert(target, source.name, sameSize);
+        var freshDocumentOnly =
+            documentOnlySnapshot(
+                context, findExternalDocument(repository, targetTree, source.name));
+        require(
+            freshDocumentOnly.uri.equals(retainedDocumentOnly.uri)
+                && freshDocumentOnly.size == retainedDocumentOnly.size
+                && freshDocumentOnly.modified != retainedDocumentOnly.modified
+                && freshDocumentOnly.mediaRevision == null,
+            "SAF-only selection sees equal length and a distinguishable modified time");
+        require(
+            repository.readProof(freshDocumentOnly) == null,
+            "Refreshed SAF-only metadata can distinguish an equal-length replacement");
+        try (var unexpected = PhotoRepository.original(context, retainedDocumentOnly)) {
+          require(false, "Retained SAF-only selection cannot follow the equal-length replacement");
+        } catch (IOException expected) {
+          // There is no retained MediaStore row or new MediaStore revision in this selection.
+        }
+        StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshDocumentOnly, sameSize);
+        require(
+            fixture.resolver.delete(sameSizeRow, null, null) == 1, "Clear exact same-size fixture");
+        byte[] replacementBytes =
+            Arrays.copyOf(different, Math.max(different.length, bytes.length) + 1024);
+        fixture.insert(target, source.name, replacementBytes);
+        var freshExternal = findExternalDocument(repository, targetTree, source.name);
+        require(
+            freshExternal.uri.equals(previousExternal.uri)
+                && freshExternal.size == replacementBytes.length
+                && freshExternal.size != previousExternal.size,
+            "Freshly selected SAF file reused the exact tree path with different indexed size");
+        try (var unexpected = PhotoRepository.original(context, previousExternal)) {
+          require(false, "Retained external SAF photo cannot follow a reused path");
+        } catch (IOException expected) {
+          // An independently selected current document can still be opened below.
+        }
+        require(
+            repository.readProof(freshExternal) == null,
+            "Fresh external SAF bypasses obsolete alias");
+        StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshExternal, replacementBytes);
+        verifiesCollidedPublication(
+            fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.FILE_VERIFIED);
+        verifiesCollidedPublication(
+            fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.PUBLISHED);
+        damagedReadyDoesNotBlockSibling(fixture, ledger, history, primaryTree);
+      } finally {
+        release(context.getContentResolver(), targetTree);
+        release(context.getContentResolver(), primaryTree);
+        test.runOnMainSync(
+            () -> {
+              activity.finishActivity(2);
+              activity.finish();
+            });
+      }
+    }
+  }
+
+  private static void verifiesCollidedPublication(
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      HistoryDb history,
+      Uri tree,
+      CameraPhotoPublisher.Boundary interruptedAt)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    boolean visibleBeforeCommit = interruptedAt == CameraPhotoPublisher.Boundary.PUBLISHED;
+    String requestedName = visibleBeforeCommit ? "COLLISION-PUBLISHED.JPG" : "COLLISION-READY.JPG";
+    byte[] existing = PhotoStorageChecks.jpeg(visibleBeforeCommit ? 0xff122458 : 0xffdd773c);
+    byte[] incoming = PhotoStorageChecks.jpeg(visibleBeforeCommit ? 0xff76339c : 0xff22aa55);
+    Uri unrelated = fixture.insert(PhotoStorage.PRIMARY, requestedName, existing);
+    var repository =
+        new PhotoRepository(
+            context,
+            false,
+            () -> new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {}));
+    var requestedDocument = findExternalDocument(repository, tree, requestedName);
+    var source = fixture.source("sd-usb:", requestedName, incoming);
+    StagedLedgerChecks.publishInterrupted(
+        context, ledger, fixture.secondary, fixture.path, source, incoming, interruptedAt);
+    Uri stagedUri = Uri.parse(ledger.pending().get(0).uri);
+    assertUnrelatedDocument(repository, requestedDocument, existing);
+    if (visibleBeforeCommit) {
+      String observed = observedName(fixture, stagedUri);
+      require(!requestedName.equals(observed), "MediaStore disambiguates the colliding final name");
+      var allocatedDocument = findExternalDocument(repository, tree, observed);
+      try {
+        repository.readProof(allocatedDocument);
+        require(false, "Actual published SAF pathname cannot bypass precommit staging proof");
+      } catch (PhotoMove.Failure expected) {
+        require(
+            PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+            "Refuse only the uncommitted actual staged row");
+      }
+    }
+    CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+    String publishedName = observedName(fixture, stagedUri);
+    require(
+        !publishedName.equals(requestedName) && Arrays.equals(existing, fixture.read(unrelated)),
+        "Provider keeps both distinct files after recovery");
+    assertUnrelatedDocument(repository, requestedDocument, existing);
+    var published = findExternalDocument(repository, tree, publishedName);
+    var proof = repository.readProof(published);
+    require(
+        proof != null
+            && proof.canonical().equals(stagedUri)
+            && proof.sha().equals(StagedLedgerChecks.hash(incoming)),
+        "Committed outbox joins exact observed SAF path to intake proof");
+    try (var stream = repository.original(published, proof)) {
+      require(
+          Arrays.equals(incoming, stream.readAllBytes()), "Open the exact collision-renamed bytes");
+    }
+  }
+
+  private static void damagedReadyDoesNotBlockSibling(
+      PhotoStorageChecks.Fixture fixture, CameraImportLedger ledger, HistoryDb history, Uri tree)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] intact = PhotoStorageChecks.jpeg(0xff62399c);
+    byte[] incoming = PhotoStorageChecks.jpeg(0xff315405);
+    String name = "INTACT-SIBLING.JPG";
+    fixture.insert(PhotoStorage.PRIMARY, name, intact);
+    var repository =
+        new PhotoRepository(
+            context,
+            false,
+            () -> new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {}));
+    var sibling = findExternalDocument(repository, tree, name);
+    var source = fixture.source("sd-usb:", "DAMAGED-READY.JPG", incoming);
+    StagedLedgerChecks.publishInterrupted(
+        context,
+        ledger,
+        fixture.secondary,
+        fixture.path,
+        source,
+        incoming,
+        CameraPhotoPublisher.Boundary.FILE_VERIFIED);
+    var pending = ledger.pending().get(0);
+    Uri damaged = Uri.parse(pending.uri);
+    try (var writer =
+        fixture.resolver.openFileDescriptor(
+            android.provider.MediaStore.setRequireOriginal(damaged), "rw")) {
+      require(writer != null, "Open only the synthetic READY row for truncation");
+      android.system.Os.ftruncate(writer.getFileDescriptor(), incoming.length / 2);
+      android.system.Os.fsync(writer.getFileDescriptor());
+    }
+    assertUnrelatedDocument(repository, sibling, intact);
+    try {
+      CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+      require(false, "Recovery must not publish a shortened READY file");
+    } catch (IOException expected) {
+      var retained = ledger.pending(pending.token);
+      require(
+          retained != null
+              && retained.ready
+              && damaged.toString().equals(retained.uri)
+              && ledger.known(source) == null
+              && fixture.row(damaged).pending()
+              && fixture.read(damaged).length == incoming.length / 2,
+          "Damaged original remains unpublished and without a receipt");
+    }
+    assertUnrelatedDocument(repository, sibling, intact);
+  }
+
+  private static String observedName(PhotoStorageChecks.Fixture fixture, Uri row) {
+    try (var cursor =
+        fixture.resolver.query(
+            row,
+            new String[] {android.provider.MediaStore.MediaColumns.DISPLAY_NAME},
+            null,
+            null,
+            null)) {
+      require(
+          cursor != null && cursor.moveToFirst() && cursor.getCount() == 1,
+          "Read actual MediaStore published basename");
+      return cursor.getString(0);
+    }
+  }
+
+  private static void assertUnrelatedDocument(
+      PhotoRepository repository, PhotoRepository.Photo photo, byte[] expected) throws IOException {
+    require(
+        repository.readProof(photo) == null,
+        "The selected SAF file is unrelated to the pending or staged publication");
+    try (var stream = repository.original(photo, null)) {
+      require(
+          Arrays.equals(expected, stream.readAllBytes()),
+          "Unrelated original remains selectable and opens its own bytes");
+    }
+  }
+
+  private static PhotoRepository.Photo documentOnlySnapshot(
+      android.content.Context context, PhotoRepository.Photo selected) throws IOException {
+    String[] columns = {
+      DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED
+    };
+    try (var row = context.getContentResolver().query(selected.uri, columns, null, null, null)) {
+      require(
+          row != null && row.moveToFirst() && row.getCount() == 1,
+          "Read selected snapshot from the real SAF provider without MediaStore metadata");
+      return new PhotoRepository.Photo(
+          selected.uri,
+          selected.name,
+          selected.folder,
+          row.getLong(0),
+          row.getLong(1) / 1000,
+          selected.taken);
+    }
+  }
+
+  private static PhotoRepository.Photo findExternalDocument(
+      PhotoRepository repository, Uri tree, String name) throws IOException {
+    return repository.scan("すべて").stream()
+        .filter(
+            photo ->
+                AUTHORITY.equals(photo.uri.getAuthority())
+                    && photo.name.equals(name)
+                    && DocumentsContract.getTreeDocumentId(tree)
+                        .equals(DocumentsContract.getTreeDocumentId(photo.uri)))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("Missing exact external SAF fixture"));
+  }
+
+  private static void rejectUnprovedDocument(
+      android.content.Context context,
+      PhotoRepository.Photo photo,
+      PhotoRepository.DocumentRow query) {
+    try {
+      PhotoRepository.stagedSourceReferences(context, photo, query);
+      require(false, "An applicable but unreadable SAF grant cannot authorize source removal");
+    } catch (IOException expected) {
+      // The relocation's strict proof path propagates this failure before committing remap.
+    }
+  }
+
+  private static Activity launch(Instrumentation test) {
+    var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
+    android.util.Log.i("LoupeStagedSafFixture", "Launching the gallery for fixture folder grants");
+    try {
+      var context = test.getTargetContext();
+      context.startActivity(
+          new Intent(context, MainActivity.class)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      Activity activity = test.waitForMonitorWithTimeout(monitor, 10_000);
+      require(activity != null, "Gallery launch was not delivered for the SAF fixture");
+      android.util.Log.i("LoupeStagedSafFixture", "Gallery launched");
+      return activity;
+    } finally {
+      test.removeMonitor(monitor);
+    }
+  }
+
+  private static void grant(
+      Instrumentation test, Activity activity, Uri tree, String folder, String child)
+      throws Exception {
+    String doc = DocumentsContract.getTreeDocumentId(tree);
+    Uri initial = DocumentsContract.buildDocumentUri(AUTHORITY, doc);
+    Instrumentation.ActivityMonitor monitor =
+        new Instrumentation.ActivityMonitor() {
+          @Override
+          public Instrumentation.ActivityResult onStartActivity(Intent request) {
+            if (Intent.ACTION_OPEN_DOCUMENT_TREE.equals(request.getAction()))
+              request.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial);
+            return null;
+          }
+        };
+    var choose = MainActivity.class.getDeclaredMethod("chooseFolder");
+    choose.setAccessible(true);
+    var resolver = activity.getContentResolver();
+    var before =
+        resolver.getPersistedUriPermissions().stream()
+            .map(android.content.UriPermission::getUri)
+            .collect(java.util.stream.Collectors.toSet());
+    test.addMonitor(monitor);
+    try {
+      test.runOnMainSync(
+          () -> {
+            try {
+              choose.invoke(activity);
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError("Cannot launch the folder picker", failure);
+            }
+          });
+      click(
+          test,
+          "folder",
+          node -> String.valueOf(node.getText()).contains(child),
+          node -> {
+            String id = node.getViewIdResourceName();
+            return id != null && (id.endsWith(":id/pick_button") || id.equals("android:id/button1"))
+                || "Use this folder".equalsIgnoreCase(String.valueOf(node.getText()));
+          });
+      click(
+          test,
+          "permission dialog",
+          node -> {
+            String id = node.getViewIdResourceName();
+            return id != null
+                && id.endsWith(":id/alertTitle")
+                && String.valueOf(node.getText()).contains(folder);
+          },
+          node -> "android:id/button1".equals(node.getViewIdResourceName()));
+      long until = SystemClock.elapsedRealtime() + 10_000;
+      while (SystemClock.elapsedRealtime() < until && !granted(resolver, tree))
+        SystemClock.sleep(50);
+      if (!granted(resolver, tree)) {
+        var created =
+            resolver.getPersistedUriPermissions().stream()
+                .filter(permission -> !before.contains(permission.getUri()))
+                .toList();
+        android.util.Log.e(
+            "LoupeStagedSafFixture",
+            "Missing expected grant: "
+                + tree
+                + " new grants="
+                + created
+                + " activityFinishing="
+                + activity.isFinishing());
+        require(false, "Persisted grant for exact generated folder");
+      }
+    } finally {
+      test.removeMonitor(monitor);
+    }
+  }
+
+  private static void click(
+      Instrumentation test,
+      String phase,
+      Predicate<AccessibilityNodeInfo> marker,
+      Predicate<AccessibilityNodeInfo> matches) {
+    long until = SystemClock.elapsedRealtime() + 10_000;
+    while (SystemClock.elapsedRealtime() < until) {
+      var screen = test.getUiAutomation().getRootInActiveWindow();
+      if (screen != null
+          && String.valueOf(screen.getPackageName()).contains("documentsui")
+          && find(screen, marker) != null) {
+        var button =
+            find(screen, node -> node.isClickable() && node.isEnabled() && matches.test(node));
+        if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+          android.util.Log.i(
+              "LoupeStagedSafFixture",
+              "Clicked "
+                  + phase
+                  + " id="
+                  + button.getViewIdResourceName()
+                  + " label="
+                  + button.getText());
+          return;
+        }
+      }
+      SystemClock.sleep(50);
+    }
+    var screen = test.getUiAutomation().getRootInActiveWindow();
+    android.util.Log.e(
+        "LoupeStagedSafFixture",
+        "No button for " + phase + " package=" + (screen == null ? null : screen.getPackageName()));
+    require(false, "DocumentsUI did not show the expected generated-folder confirmation");
+  }
+
+  private static AccessibilityNodeInfo find(
+      AccessibilityNodeInfo root, Predicate<AccessibilityNodeInfo> matches) {
+    if (matches.test(root)) return root;
+    for (int child = 0; child < root.getChildCount(); child++) {
+      var node = root.getChild(child);
+      if (node != null) {
+        var found = find(node, matches);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  private static boolean granted(android.content.ContentResolver resolver, Uri tree) {
+    return resolver.getPersistedUriPermissions().stream()
+        .anyMatch(grant -> grant.isReadPermission() && grant.getUri().equals(tree));
+  }
+
+  private static void release(android.content.ContentResolver resolver, Uri tree) {
+    if (granted(resolver, tree))
+      resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+  }
+}

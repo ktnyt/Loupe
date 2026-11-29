@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -59,6 +60,14 @@
         <activity android:name=".PhotoStorageActivity" android:exported="false" />
         <activity android:name=".PhotoStorageInventoryActivity" android:exported="false" />
         <service android:name=".PhotoMoveService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".StagedPhotoTransferService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".StagedPhotoTransferJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <receiver android:name=".StagedPhotoTransfer$DestinationMounted" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_MOUNTED" />
+                <data android:scheme="file" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".CameraImportActivity" android:exported="false" />
         <activity android:name=".RawEditActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".DashboardActivity" android:exported="false" />

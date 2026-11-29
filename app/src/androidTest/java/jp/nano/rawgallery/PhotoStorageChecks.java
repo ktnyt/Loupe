@@ -118,8 +118,7 @@ final class PhotoStorageChecks {
     if (!"photo-storage".equals(mode)) return detach(base, mode, secondary);
     PhotoStorage.requireWritable(base, secondary);
 
-    for (JournalFixture schema : JournalFixture.values())
-      checkJournalUpgrade(base, secondary, schema);
+    checkJournalUpgrades(base, secondary);
     try (Fixture fixture = new Fixture(base, secondary)) {
       moveImportedPhotos(fixture);
     }
@@ -644,6 +643,11 @@ final class PhotoStorageChecks {
     return "PASS photo storage import guard: imports proceed before a move mutates history and stop while history updates";
   }
 
+  static void checkJournalUpgrades(Context context, String secondary) throws Exception {
+    for (JournalFixture schema : JournalFixture.values())
+      checkJournalUpgrade(context, secondary, schema);
+  }
+
   private enum JournalFixture {
     EARLY_QUEUED,
     LATER_CLAIMS,
@@ -758,7 +762,10 @@ final class PhotoStorageChecks {
       try (PhotoMoveStore store = new PhotoMoveStore(fixture)) {
         SQLiteDatabase updated = store.getWritableDatabase();
         require(
-            updated.getVersion() == 4
+            updated.getVersion() == 6
+                && journalTable(updated, "staged_batch")
+                && journalTable(updated, "staged_items")
+                && journalTable(updated, "staged_aliases")
                 && new PhotoMoveStore.Batch(secondary, 1, 2, allDone ? 1 : 0).equals(store.batch())
                 && store.revision() == 13,
             "v1 upgrade preserves batch counts and advances the revision");

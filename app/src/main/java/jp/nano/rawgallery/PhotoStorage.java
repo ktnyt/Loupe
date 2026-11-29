@@ -79,6 +79,12 @@ public final class PhotoStorage {
     }
   }
 
+  public static final class Capacity extends Unavailable {
+    Capacity(String message) {
+      super(message);
+    }
+  }
+
   public static File requireWritable(Context context, String volume) throws Unavailable {
     File directory = directoryIfWritable(context, volume);
     if (directory == null)
@@ -88,7 +94,7 @@ public final class PhotoStorage {
 
   public static void requireSpace(Context context, String volume, long bytes) throws Unavailable {
     if (requireWritable(context, volume).getUsableSpace() < bytes)
-      throw new Unavailable(label(context, volume) + "の空き容量が足りません。");
+      throw new Capacity(label(context, volume) + "の空き容量が足りません。");
   }
 
   public static String volumeOf(Uri uri) {
