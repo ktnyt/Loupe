@@ -1,0 +1,88 @@
+package jp.nano.rawgallery;
+
+import android.app.job.JobParameters;
+import android.app.job.JobService;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Bounded retry and crash recovery when Android cannot start a foreground transfer. */
+public final class StagedPhotoTransferJob extends JobService {
+  private static final long BUDGET_MS = 120_000;
+  private final Handler main = new Handler(Looper.getMainLooper());
+  private final ExecutorService worker = Executors.newSingleThreadExecutor();
+  private Attempt current;
+  private Runnable unobserve = () -> {};
+
+  private static final class Attempt {
+    final JobParameters params;
+    final long deadline = SystemClock.elapsedRealtime() + BUDGET_MS;
+    final long pauseRevision = StagedPhotoTransfer.pauseRevision();
+    volatile boolean stopped;
+
+    Attempt(JobParameters params) {
+      this.params = params;
+    }
+
+    boolean cancelled() {
+      return stopped
+          || pauseRevision != StagedPhotoTransfer.pauseRevision()
+          || SystemClock.elapsedRealtime() >= deadline;
+    }
+  }
+
+  @Override
+  public boolean onStartJob(JobParameters params) {
+    if (current != null) current.stopped = true;
+    Attempt attempt = new Attempt(params);
+    current = attempt;
+    unobserve.run();
+    unobserve =
+        StagedPhotoTransfer.observe(
+            this,
+            () -> {
+              if (current == attempt && !StagedPhotoTransferService.isForeground())
+                StagedPhotoTransfer.notice(this);
+            });
+    worker.execute(() -> run(attempt));
+    return true;
+  }
+
+  private void run(Attempt attempt) {
+    var result = StagedPhotoTransfer.Step.CONTINUE;
+    while (!attempt.cancelled() && result == StagedPhotoTransfer.Step.CONTINUE) {
+      result = StagedPhotoTransfer.step(this, attempt::cancelled);
+      if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
+          && !StagedPhotoTransferService.isForeground()) StagedPhotoTransfer.notice(this);
+    }
+    boolean retry =
+        result != StagedPhotoTransfer.Step.EMPTY && result != StagedPhotoTransfer.Step.PAUSED;
+    main.post(
+        () -> {
+          if (current != attempt || attempt.stopped) return;
+          current = null;
+          unobserve.run();
+          jobFinished(attempt.params, retry);
+        });
+  }
+
+  @Override
+  public boolean onStopJob(JobParameters params) {
+    if (current != null && current.params.getJobId() == params.getJobId()) {
+      current.stopped = true;
+      current = null;
+      unobserve.run();
+    }
+    return true;
+  }
+
+  @Override
+  public void onDestroy() {
+    if (current != null) current.stopped = true;
+    unobserve.run();
+    worker.shutdownNow();
+    super.onDestroy();
+  }
+}

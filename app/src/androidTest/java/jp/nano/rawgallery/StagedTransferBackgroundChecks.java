@@ -1,0 +1,573 @@
+package jp.nano.rawgallery;
+
+import static android.provider.MediaStore.MediaColumns.*;
+import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.hardware.usb.UsbManager;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.MediaStore;
+import android.view.View;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.camera.CameraImportFile;
+import jp.nano.rawgallery.camera.CameraImportGate;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.SdSourceRegistrations;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
+
+/** Actual activity-to-service and persisted-job handoffs on a debug emulator's virtual disk. */
+final class StagedTransferBackgroundChecks {
+  static final String MODE = "camera-pilot-staged-background";
+  private static final String SOURCE_VOLUME = "feed-face";
+  private static final long CAPTURE_SECONDS = 1_700_000_000L;
+  private static final String[] MEDIA_FIELDS = {
+    _ID,
+    OWNER_PACKAGE_NAME,
+    RELATIVE_PATH,
+    DISPLAY_NAME,
+    MIME_TYPE,
+    SIZE,
+    DATE_TAKEN,
+    DATE_MODIFIED,
+    DATE_ADDED,
+    IS_PENDING,
+    IS_TRASHED
+  };
+
+  private StagedTransferBackgroundChecks() {}
+
+  static String run(Instrumentation test) throws Exception {
+    Context app = test.getTargetContext().getApplicationContext();
+    String destination = guardedVirtualVolume(test, app);
+    String absent = absentVolume(app);
+    var ledger = CameraImportLedger.get(app);
+    var baseline = ledger.stagedCounts();
+    require(
+        baseline.pending() == 0 && !ledger.hasStagedPublication(), "Requires an idle staged queue");
+    require(
+        !StagedPhotoTransferService.isForeground() && jobs(app).isEmpty(),
+        "Requires no active staged service or job");
+    try (var journal = new PhotoMoveStore(app, true)) {
+      require(journal.stagedId() == null, "Requires no existing staged journal");
+    }
+
+    var preferences = app.getSharedPreferences("staged_sd_transfer", Context.MODE_PRIVATE);
+    boolean hadPause = preferences.contains("paused");
+    boolean wasPaused = StagedPhotoTransfer.paused(app);
+    Activity activity = null;
+    Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
+    Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+    try {
+      StagedPhotoTransfer.pause(app);
+      require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
+      activity =
+          test.startActivitySync(
+              new Intent(app, PhotoStorageActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      Activity visible = activity;
+      await("storage activity in front", 5000, () -> focused(test, visible));
+
+      try (var capture = CameraImportGate.tryReservePreparation()) {
+        require(capture != null, "Hold transfer until the activity moves to background");
+        moved.stage();
+        require(persistedJob(app), "Durable recovery was scheduled before publication");
+        require(StagedPhotoTransfer.paused(app), "Publishing does not resume paused work");
+        StagedPhotoTransfer.kick(app);
+        await("paused retry control is visible", 5000, () -> retryVisible(test, visible));
+        test.runOnMainSync(
+            () -> {
+              View retry =
+                  visible.getWindow().getDecorView().findViewWithTag("staged-transfer-retry");
+              require(
+                  retry != null && retry.isShown() && retry.isEnabled(),
+                  "Visible foreground retry control");
+              require(retry.performClick(), "Explicit foreground retry was delivered");
+            });
+        await("actual service in foreground", 8000, StagedPhotoTransferService::isForeground);
+        test.runOnMainSync(() -> require(visible.moveTaskToBack(true), "Leave the app task"));
+        await("activity went behind launcher", 8000, () -> !focused(test, visible));
+        require(
+            StagedPhotoTransferService.isForeground(),
+            "Service remains foreground while the task is background");
+        cancelJobs(app);
+        require(jobs(app).isEmpty(), "Recovery Job cannot take over the held fixture");
+        moved.requireInternal();
+      }
+
+      await(
+          "foreground-service transfer and receipt acknowledgement",
+          25_000,
+          () -> ledger.stagedCounts().pending() == 0 && ledger.stagedCounts().moved() == 1);
+      require(!focused(test, visible), "Relocation finished with the app task backgrounded");
+      moved.requireMoved();
+      await("foreground service stopped", 8000, () -> !StagedPhotoTransferService.isForeground());
+      require(jobs(app).isEmpty(), "Completed service left no retry job");
+
+      try (var capture = CameraImportGate.tryReservePreparation()) {
+        require(capture != null, "Admit isolated offline fixture publication");
+        waiting.stage();
+        require(persistedJob(app), "Offline fixture has a persisted recovery Job");
+      }
+      await(
+          "OS Job reached absent destination state",
+          50_000,
+          () ->
+              StagedPhotoTransfer.state(app).phase()
+                  == StagedPhotoTransfer.Phase.WAITING_DESTINATION);
+      require(
+          !focused(test, visible) && !StagedPhotoTransferService.isForeground(),
+          "Offline wait came from the real background Job without an active service");
+      waiting.requireInternal();
+      require(
+          waiting.rows(destination).isEmpty(),
+          "Absent pin never falls back to the available different disk");
+      require(persistedJob(app), "Waiting Job retains retry admission");
+
+      return "PASS staged background: foreground retry, activity left before I/O, actual service"
+          + " relocation and exact receipt/album/identity/readback, background Job"
+          + " absent-pin retention";
+    } finally {
+      Activity visible = activity;
+      try {
+        if (visible != null) test.runOnMainSync(visible::finish);
+        StagedPhotoTransfer.pause(app);
+        cancelJobs(app);
+        try (var cleanup = CameraImportGate.tryReservePreparation()) {
+          require(cleanup != null, "Cleanup requires exclusive staged fixture admission");
+          long deadline = SystemClock.elapsedRealtime() + 8000;
+          require(
+              CameraImportGate.tryLockAfterBackground(
+                  () -> SystemClock.elapsedRealtime() >= deadline),
+              "Fixture workers must close their I/O before cleanup");
+          try {
+            try {
+              waiting.clean();
+            } finally {
+              moved.clean();
+            }
+            require(
+                ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
+                "No fixture work remains");
+            ContentValues count = new ContentValues();
+            count.put("moved", baseline.moved());
+            require(
+                ledger.getWritableDatabase().update("staged_transfer_summary", count, null, null)
+                    == 1,
+                "Restore previous transfer summary");
+            StagedPhotoTransfer.clearNotice(app);
+          } finally {
+            CameraImportGate.lock.unlock();
+          }
+        }
+      } finally {
+        var restore = preferences.edit();
+        if (hadPause) restore.putBoolean("paused", wasPaused);
+        else restore.remove("paused");
+        require(restore.commit(), "Restore exact paused preference");
+        StagedPhotoTransfer.kick(app);
+      }
+    }
+  }
+
+  private static String guardedVirtualVolume(Instrumentation test, Context app) throws Exception {
+    require(
+        BuildConfig.DEBUG
+            && (app.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)
+                != 0,
+        "Background test requires a debuggable app");
+    require(
+        "ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE),
+        "Emulator hardware only");
+    UsbManager usb = app.getSystemService(UsbManager.class);
+    require(usb != null && usb.getDeviceList().isEmpty(), "No USB devices are allowed");
+    String inventory;
+    try (var input =
+        new ParcelFileDescriptor.AutoCloseInputStream(
+            test.getUiAutomation().executeShellCommand("sm list-volumes public"))) {
+      inventory = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    var mounted = inventory.lines().filter(line -> line.contains(" mounted ")).toList();
+    require(
+        mounted.size() == 1
+            && mounted.get(0).matches("public:7,[0-9]+ mounted [0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"),
+        "Exactly one mounted vold loop-backed public volume is required");
+    String uuid = mounted.get(0).split(" ")[2].toLowerCase(Locale.ROOT);
+    StorageManager manager = app.getSystemService(StorageManager.class);
+    var matches =
+        manager.getStorageVolumes().stream()
+            .filter(
+                volume ->
+                    !volume.isPrimary()
+                        && !volume.isEmulated()
+                        && volume.isRemovable()
+                        && Environment.MEDIA_MOUNTED.equals(volume.getState())
+                        && uuid.equals(SdSourceRegistrations.normalizeVolumeUuid(volume.getUuid()))
+                        && uuid.equals(volume.getMediaStoreVolumeName()))
+            .toList();
+    require(matches.size() == 1, "Exact loop UUID must be an Android writable removable volume");
+    File root = PhotoStorage.requireWritable(app, uuid);
+    require(
+        root.equals(matches.get(0).getDirectory())
+            && root.getParentFile() != null
+            && "/storage".equals(root.getParentFile().getAbsolutePath()),
+        "MediaStore points to the guarded virtual mount");
+    require(
+        !SOURCE_VOLUME.equals(uuid)
+            && manager.getStorageVolumes().stream()
+                .noneMatch(
+                    volume ->
+                        SOURCE_VOLUME.equals(
+                            SdSourceRegistrations.normalizeVolumeUuid(volume.getUuid()))),
+        "Synthetic camera SD volume is absent");
+    return uuid;
+  }
+
+  private static String absentVolume(Context app) {
+    var media = MediaStore.getExternalVolumeNames(app);
+    var visible =
+        app.getSystemService(StorageManager.class).getStorageVolumes().stream()
+            .map(StorageVolume::getUuid)
+            .map(SdSourceRegistrations::normalizeVolumeUuid)
+            .toList();
+    String value;
+    do {
+      value = UUID.randomUUID().toString().substring(0, 9);
+    } while (value.equals(SOURCE_VOLUME) || media.contains(value) || visible.contains(value));
+    return value;
+  }
+
+  private static List<JobInfo> jobs(Context context) {
+    return context.getSystemService(JobScheduler.class).getAllPendingJobs().stream()
+        .filter(
+            info ->
+                info.getService().getPackageName().equals(context.getPackageName())
+                    && info.getService()
+                        .getClassName()
+                        .equals(StagedPhotoTransferJob.class.getName()))
+        .toList();
+  }
+
+  private static boolean persistedJob(Context context) {
+    var scheduled = jobs(context);
+    return scheduled.size() == 1 && scheduled.get(0).isPersisted();
+  }
+
+  private static void cancelJobs(Context context) {
+    var scheduler = context.getSystemService(JobScheduler.class);
+    // The preflight refused existing jobs for this component. This run can cancel only its own.
+    for (JobInfo job : jobs(context)) scheduler.cancel(job.getId());
+  }
+
+  private static boolean retryVisible(Instrumentation test, Activity activity) {
+    var visible = new AtomicBoolean();
+    test.runOnMainSync(
+        () -> {
+          View retry = activity.getWindow().getDecorView().findViewWithTag("staged-transfer-retry");
+          visible.set(retry != null && retry.isShown() && retry.isEnabled());
+        });
+    return visible.get();
+  }
+
+  private static boolean focused(Instrumentation test, Activity activity) {
+    var focused = new AtomicBoolean();
+    test.runOnMainSync(() -> focused.set(activity.hasWindowFocus()));
+    return focused.get();
+  }
+
+  private static void await(String label, long timeout, BooleanSupplier condition) {
+    long deadline = SystemClock.elapsedRealtime() + timeout;
+    while (!condition.getAsBoolean()) {
+      require(SystemClock.elapsedRealtime() < deadline, "Timed out: " + label);
+      SystemClock.sleep(50);
+    }
+  }
+
+  private record Media(
+      Uri uri,
+      String owner,
+      String folder,
+      String name,
+      String mime,
+      long size,
+      long taken,
+      long modified,
+      long added,
+      boolean pending,
+      boolean trashed) {
+    PhotoRepository.Photo photo() {
+      String volume = PhotoStorage.volumeOf(uri);
+      Uri files =
+          MediaStore.Files.getContentUri(PhotoStorage.PRIMARY.equals(volume) ? "external" : volume);
+      return new PhotoRepository.Photo(
+          ContentUris.withAppendedId(files, ContentUris.parseId(uri)),
+          name,
+          folder,
+          size,
+          modified,
+          taken,
+          SyncPolicy.secondsToMillis(added),
+          0);
+    }
+  }
+
+  private static final class Fixture {
+    final Context app;
+    final CameraImportLedger ledger;
+    final String mounted, pinned, folder, hash;
+    final byte[] bytes;
+    final CameraImportFile source;
+    Uri original;
+    CameraImportLedger.StagedTransfer item;
+    Media initial;
+    PhotoMoveStore.Identity identity;
+
+    Fixture(Context app, CameraImportLedger ledger, String mounted, String pinned, int color)
+        throws Exception {
+      this.app = app;
+      this.ledger = ledger;
+      this.mounted = mounted;
+      this.pinned = pinned;
+      String id = UUID.randomUUID().toString();
+      folder = "Pictures/CameraSync/LoupeStagedBackground/" + id + "/";
+      File image = File.createTempFile("loupe-staged-" + id, ".jpg", app.getCacheDir());
+      try {
+        Files.write(image.toPath(), PhotoStorageChecks.jpeg(color));
+        var exif = new ExifInterface(image.getPath());
+        exif.setAttribute(ExifInterface.TAG_USER_COMMENT, id);
+        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2023:11:14 22:13:20");
+        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+00:00");
+        exif.saveAttributes();
+        bytes = Files.readAllBytes(image.toPath());
+      } finally {
+        Files.deleteIfExists(image.toPath());
+      }
+      hash = StagedLedgerChecks.hash(bytes);
+      source =
+          new CameraImportFile(
+              "sd-usb:loupe-staged-background/" + id,
+              "DCIM/100CAM/" + id + ".jpg",
+              bytes.length,
+              id,
+              CAPTURE_SECONDS);
+    }
+
+    void stage() throws Exception {
+      require(
+          rows(PhotoStorage.PRIMARY).isEmpty() && rows(mounted).isEmpty(),
+          "Generated album is unused");
+      StagedPhotoTransfer.prepareIntake(app);
+      CameraImportGate.lock.lock();
+      try {
+        original = StagedLedgerChecks.stage(app, ledger, pinned, folder, source, bytes);
+        item =
+            ledger.stagedTransfers().stream()
+                .filter(candidate -> source.sourceKey().equals(candidate.sourceKey()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing fixture outbox"));
+        require(
+            item.sourceUri().equals(original.toString())
+                && item.volume().equals(pinned)
+                && SOURCE_VOLUME.equals(item.sourceVolume())
+                && item.bytes() == bytes.length
+                && item.sourceSha().equals(hash)
+                && item.storedSha().equals(hash),
+            "Exact pinned outbox receipt");
+        initial = requireInternal();
+        try (var journal = new PhotoMoveStore(app)) {
+          identity = PhotoRepository.moveIdentity(app, journal, initial.photo());
+        }
+      } finally {
+        CameraImportGate.lock.unlock();
+      }
+    }
+
+    Media requireInternal() throws Exception {
+      var primary = rows(PhotoStorage.PRIMARY);
+      require(
+          item != null
+              && ledger.stagedTransfers().stream().anyMatch(value -> value.equals(item))
+              && ledger.stagedReceiptAt(item, original.toString()),
+          "Durable queued internal receipt");
+      require(
+          primary.size() == 1 && primary.get(0).uri().equals(original),
+          "One exact internal original");
+      Media entry = primary.get(0);
+      metadata(entry);
+      require(Arrays.equals(bytes, read(entry.uri())), "Internal original bytes and hash");
+      return entry;
+    }
+
+    void requireMoved() throws Exception {
+      var external = rows(mounted);
+      require(
+          rows(PhotoStorage.PRIMARY).isEmpty() && external.size() == 1,
+          "Exactly one photo in the same relative folder across internal and external storage");
+      Media replacement = external.get(0);
+      metadata(replacement);
+      require(
+          replacement.name().equals(initial.name()) && replacement.taken() == initial.taken(),
+          "Published destination preserves display name and capture time");
+      require(
+          ledger.stagedTransfers().stream().noneMatch(value -> value.id().equals(item.id()))
+              && ledger.stagedReceiptAt(item, replacement.uri().toString()),
+          "Receipt remapped to exact external row");
+      byte[] actual = read(replacement.uri());
+      require(
+          Arrays.equals(bytes, actual) && hash.equals(StagedLedgerChecks.hash(actual)),
+          "External original matches bytes and SHA-256");
+      try (var input = PhotoRepository.original(app, initial.photo());
+          var journal = new PhotoMoveStore(app)) {
+        require(
+            Arrays.equals(bytes, input.readAllBytes()),
+            "Retained app reference follows exact remap");
+        require(
+            identity.equals(PhotoRepository.moveIdentity(app, journal, replacement.photo())),
+            "Archive, tag and sorting identity are unchanged");
+      }
+    }
+
+    private byte[] read(Uri uri) throws IOException {
+      try (var input =
+          app.getContentResolver().openInputStream(MediaStore.setRequireOriginal(uri))) {
+        if (input == null) throw new IOException("Cannot read synthetic photo");
+        return input.readAllBytes();
+      }
+    }
+
+    private void metadata(Media media) {
+      require(
+          app.getPackageName().equals(media.owner())
+              && folder.equals(media.folder())
+              && "image/jpeg".equals(media.mime())
+              && !media.pending()
+              && !media.trashed()
+              && media.size() == bytes.length
+              && media.taken() == CAPTURE_SECONDS * 1000,
+          "Owned published photo preserves exact folder, MIME, size and capture timestamp");
+    }
+
+    List<Media> rows(String volume) throws IOException {
+      Uri root = MediaStore.Images.Media.getContentUri(volume);
+      Bundle args = includedRows();
+      args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, RELATIVE_PATH + "=?");
+      args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[] {folder});
+      List<Media> result = new ArrayList<>();
+      try (var cursor = app.getContentResolver().query(root, MEDIA_FIELDS, args, null)) {
+        if (cursor == null) throw new IOException("Cannot query exact generated album");
+        while (cursor.moveToNext())
+          result.add(
+              new Media(
+                  ContentUris.withAppendedId(root, cursor.getLong(0)),
+                  cursor.getString(1),
+                  cursor.getString(2),
+                  cursor.getString(3),
+                  cursor.getString(4),
+                  cursor.getLong(5),
+                  cursor.getLong(6),
+                  cursor.getLong(7),
+                  cursor.getLong(8),
+                  cursor.getInt(9) != 0,
+                  cursor.getInt(10) != 0));
+      }
+      return result;
+    }
+
+    void clean() throws Exception {
+      var ownedRows = new ArrayList<Media>();
+      ownedRows.addAll(rows(PhotoStorage.PRIMARY));
+      ownedRows.addAll(rows(mounted));
+      try (var journal = new PhotoMoveStore(app, true)) {
+        String active = journal.stagedId();
+        String intake = item == null ? null : item.id();
+        if (active != null && active.equals(intake)) {
+          var entry = journal.next();
+          require(
+              entry == null || original != null && original.toString().equals(entry.source()),
+              "Cleanup of an active move must match our original URI");
+          journal.finish();
+        }
+        var db = journal.getWritableDatabase();
+        if (original != null)
+          db.delete("staged_aliases", "source_uri=?", new String[] {original.toString()});
+        if (initial != null) removeIdentity(journal, initial);
+        for (Media row : ownedRows) {
+          require(
+              app.getPackageName().equals(row.owner()) && folder.equals(row.folder()),
+              "Cleanup may touch only exact owned synthetic album rows");
+          removeIdentity(journal, row);
+          require(
+              app.getContentResolver().delete(row.uri(), includedRows()) == 1,
+              "Remove exact synthetic media row");
+        }
+      }
+      var db = ledger.getWritableDatabase();
+      db.beginTransaction();
+      try {
+        db.delete(
+            "staged_transfers",
+            "source_key=? AND source_sha=?",
+            new String[] {source.sourceKey(), hash});
+        db.delete(
+            "pending",
+            "source_id=? AND source_sha=? AND relative_folder=?",
+            new String[] {source.sourceId, hash, folder});
+        db.delete(
+            "receipts", "source_key=? AND source_sha=?", new String[] {source.sourceKey(), hash});
+        db.delete(
+            "contents",
+            "source_sha=? AND NOT EXISTS(SELECT 1 FROM receipts WHERE source_sha=?)",
+            new String[] {hash, hash});
+        db.setTransactionSuccessful();
+      } finally {
+        db.endTransaction();
+      }
+      require(
+          rows(PhotoStorage.PRIMARY).isEmpty() && rows(mounted).isEmpty(),
+          "Synthetic media rows were cleaned up");
+    }
+
+    private void removeIdentity(PhotoMoveStore journal, Media row) {
+      var photo = row.photo();
+      journal
+          .getWritableDatabase()
+          .delete(
+              "local_photos",
+              "location=? AND media_version=?",
+              new String[] {
+                PhotoIdentityIndex.location(photo), PhotoIdentityIndex.mediaVersion(photo)
+              });
+    }
+
+    private static Bundle includedRows() {
+      var args = new Bundle();
+      args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+      args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+      return args;
+    }
+  }
+}

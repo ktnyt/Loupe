@@ -25,10 +25,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
     if (nanoBackgroundTest) NanoBananaBackgroundChecks.activityCreated(activity);
     boolean dualSlotUi =
         (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode)
-                || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
-                || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)
-                || StagedTransferUiChecks.MODE.equals(cameraPilotMode))
-            && activity instanceof CameraImportActivity;
+                    || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
+                    || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)
+                    || StagedTransferUiChecks.MODE.equals(cameraPilotMode))
+                && activity instanceof CameraImportActivity
+            || StagedTransferUiChecks.MODE.equals(cameraPilotMode)
+                && (activity instanceof MainActivity || activity instanceof PhotoStorageActivity);
     if (amazonRetirementUi
         && (activity instanceof MainActivity || activity instanceof E2SyncActivity)) {
       var config =
@@ -963,6 +965,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
           result = CameraSdUsbReprobeChecks.run(this, tagWidth, tagFont);
         else if (StagedTransferChecks.MODE.equals(cameraPilotMode))
           result = StagedTransferChecks.run(this);
+        else if (StagedTransferBackgroundChecks.MODE.equals(cameraPilotMode))
+          result = StagedTransferBackgroundChecks.run(this);
         else if (StagedTransferUiChecks.MODE.equals(cameraPilotMode))
           result = StagedTransferUiChecks.run(this, tagWidth, tagFont);
         else if (cameraPilotMode.equals("camera-pilot-import-progress"))

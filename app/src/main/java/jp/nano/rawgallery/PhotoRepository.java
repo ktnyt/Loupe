@@ -188,10 +188,6 @@ public final class PhotoRepository {
 
   public List<Photo> scan(String filter) throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
-    PhotoMoveStore.Item moving;
-    try (PhotoMoveStore store = new PhotoMoveStore(context)) {
-      moving = store.next();
-    }
     String[] cols = {
       MediaStore.Files.FileColumns._ID,
       MediaStore.Files.FileColumns.DISPLAY_NAME,
@@ -244,12 +240,20 @@ public final class PhotoRepository {
     } catch (SecurityException e) {
       /* Explicit document grants still work without media access. */
     }
-    String hiddenMoveLocation = null;
-    if (moving != null && moving.target() != null) {
-      String source = findMovedPath(result, moving.source());
-      String target = findMovedPath(result, moving.target());
-      if (source != null && target != null) {
-        hiddenMoveLocation = moving.stage() == PhotoMoveStore.REMAPPED ? source : target;
+    // Read the relocation journal after the media snapshot, so a just-published replacement
+    // cannot become visible because this scan started before its journal entry was attached.
+    PhotoMoveStore.Item moving;
+    PhotoMoveStore.Item staged;
+    try (PhotoMoveStore store = new PhotoMoveStore(context);
+        PhotoMoveStore stagedStore = new PhotoMoveStore(context, true)) {
+      moving = store.next();
+      staged = stagedStore.next();
+    }
+    String hiddenMoveLocation = hiddenMoveLocation(result, moving);
+    String hiddenStagedLocation = hiddenMoveLocation(result, staged);
+    if (hiddenStagedLocation != null) {
+      try (PhotoMove mover = new PhotoMove(context)) {
+        if (!mover.currentStagedPair(staged)) hiddenStagedLocation = null;
       }
     }
     Map<String, Photo> media = new HashMap<>(result);
@@ -262,6 +266,7 @@ public final class PhotoRepository {
         }
       }
     if (hiddenMoveLocation != null) result.remove(hiddenMoveLocation);
+    if (hiddenStagedLocation != null) result.remove(hiddenStagedLocation);
     try (PhotoMoveStore store = new PhotoMoveStore(context)) {
       PhotoIdentityIndex.resolve(context, store, result, media);
     }
@@ -384,6 +389,14 @@ public final class PhotoRepository {
     Photo photo = visible.get(path);
     return new PhotoMoveStore.Identity(
         ArchiveStore.key(photo), TagStore.source(photo), photo.sortTime());
+  }
+
+  private static String hiddenMoveLocation(Map<String, Photo> photos, PhotoMoveStore.Item move) {
+    if (move == null || move.target() == null) return null;
+    String source = findMovedPath(photos, move.source());
+    String target = findMovedPath(photos, move.target());
+    if (source == null || target == null) return null;
+    return move.stage() == PhotoMoveStore.REMAPPED ? source : target;
   }
 
   private static String findMovedPath(Map<String, Photo> photos, String imageUri) {
@@ -772,7 +785,7 @@ public final class PhotoRepository {
       }
     }
     try (DescriptorSource source =
-        new DescriptorSource(context.getContentResolver(), p.uri, p.size)) {
+        new DescriptorSource(context.getContentResolver(), currentMediaUri(context, p), p.size)) {
       RawPreview.Result r;
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("raw.inspect")) {
         r = RawPreview.inspect(source);
@@ -803,16 +816,37 @@ public final class PhotoRepository {
 
   /** Fail closed if Android cannot provide the unredacted original bytes. */
   static InputStream original(Context c, Photo p) throws IOException {
-    Uri uri = "media".equals(p.uri.getAuthority()) ? MediaStore.setRequireOriginal(p.uri) : p.uri;
-    InputStream in = c.getContentResolver().openInputStream(uri);
+    Uri current = currentMediaUri(c, p);
+    InputStream in;
+    try {
+      in = openOriginal(c, current);
+    } catch (java.io.FileNotFoundException movedConcurrently) {
+      Uri relocated = currentMediaUri(c, p);
+      if (relocated.equals(current)) throw movedConcurrently;
+      in = openOriginal(c, relocated);
+    }
     if (in == null) throw new IOException("オリジナルを開けません");
     return in;
+  }
+
+  private static InputStream openOriginal(Context context, Uri uri) throws IOException {
+    Uri original = "media".equals(uri.getAuthority()) ? MediaStore.setRequireOriginal(uri) : uri;
+    return context.getContentResolver().openInputStream(original);
+  }
+
+  static Uri currentMediaUri(Context context, Photo photo) throws IOException {
+    if (!"media".equals(photo.uri.getAuthority())
+        || !photo.folder.startsWith("Pictures/CameraSync/")
+        || !PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri))) return photo.uri;
+    try (PhotoMove mover = new PhotoMove(context)) {
+      return mover.resolveStagedAlias(photo);
+    }
   }
 
   private static final int JPEG_BOUNDS_REWIND_BYTES = 64 * 1024;
 
   private InputStream openJpegStream(Photo p) throws IOException {
-    InputStream in = context.getContentResolver().openInputStream(p.uri);
+    InputStream in = context.getContentResolver().openInputStream(currentMediaUri(context, p));
     if (in == null) throw new IOException("JPEGを開けません");
     return in;
   }

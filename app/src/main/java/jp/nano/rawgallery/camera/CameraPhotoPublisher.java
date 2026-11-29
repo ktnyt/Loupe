@@ -43,6 +43,7 @@ public final class CameraPhotoPublisher {
 
   private final MetadataQuery metadataQuery;
   private final String volume;
+  private final CameraImportLedger.StagingTarget stagingTarget;
   private java.util.function.LongConsumer readCounter = n -> {};
 
   public void setReadCounter(java.util.function.LongConsumer counter) {
@@ -76,12 +77,37 @@ public final class CameraPhotoPublisher {
       String volume,
       Faults faults,
       MetadataQuery metadataQuery) {
+    this(context, ledger, volume, faults, metadataQuery, null);
+  }
+
+  CameraPhotoPublisher(
+      Context context,
+      CameraImportLedger ledger,
+      CameraImportLedger.StagingTarget staged,
+      Faults faults) {
+    this(
+        context,
+        ledger,
+        PhotoStorage.PRIMARY,
+        faults,
+        metadata(context.getApplicationContext().getContentResolver()),
+        staged);
+  }
+
+  private CameraPhotoPublisher(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      Faults faults,
+      MetadataQuery metadataQuery,
+      CameraImportLedger.StagingTarget stagingTarget) {
     this.context = context.getApplicationContext();
     this.resolver = this.context.getContentResolver();
     this.ledger = ledger;
     this.volume = volume;
     this.faults = faults;
     this.metadataQuery = metadataQuery;
+    this.stagingTarget = stagingTarget;
   }
 
   static void check(BooleanSupplier cancelled) throws IOException {
@@ -153,7 +179,8 @@ public final class CameraPhotoPublisher {
             kind,
             group,
             volume,
-            replacement);
+            replacement,
+            stagingTarget);
     faults.after(Boundary.ALLOCATED);
     try {
       ContentValues values = new ContentValues();
@@ -188,12 +215,12 @@ public final class CameraPhotoPublisher {
         out.getFD().sync();
       }
       check(cancelled);
-      verify(p, target, true, cancelled);
+      Revision verified = verify(p, target, true, cancelled);
       requirePublicationContent(p);
       // READY is the durable admission to publication. A refused source check must leave
       // the row unready so recovery can only discard it, never publish it later.
       beforeCommit.check();
-      ledger.ready(p.token);
+      ledger.ready(p.token, stagingTarget == null ? null : verified.publication());
       p = ledger.pending(p.token);
       faults.after(Boundary.FILE_VERIFIED);
       // An admitted publication must finish or recover with its receipt, even after a stop.
@@ -224,7 +251,12 @@ public final class CameraPhotoPublisher {
       long generationAdded,
       long generationModified) {}
 
-  private record Revision(State row, String epoch) {}
+  private record Revision(State row, String epoch) {
+    CameraImportLedger.PublicationRevision publication() {
+      return new CameraImportLedger.PublicationRevision(
+          epoch, row.generationAdded(), row.generationModified());
+    }
+  }
 
   private static void requireComplete(Cursor cursor) throws IOException {
     if (cursor == null) throw new IOException("Photo status could not be read");
@@ -619,6 +651,8 @@ public final class CameraPhotoPublisher {
     if (current.pending()) {
       requirePublicationContent(p);
       verifiedPending = verify(p, uri, true, cancelled);
+      if (p.stagingTarget != null && !verifiedPending.publication().equals(p.stagingRevision))
+        throw new IOException("Staged publication revision changed");
       if (!verifiedPending.epoch().equals(epoch(p.volume)))
         throw new IOException("Publication target volume changed");
       ContentValues values = new ContentValues();
@@ -643,7 +677,7 @@ public final class CameraPhotoPublisher {
     if (!published.row().equals(requirePublicationRow(p, uri, false))
         || !published.epoch().equals(epoch(p.volume)))
       throw new IOException("Published photo changed before receipt");
-    ledger.commit(p.token);
+    ledger.commit(p.token, p.stagingTarget == null ? null : published.publication());
     faults.after(Boundary.RECEIPT_SAVED);
   }
 
@@ -693,6 +727,8 @@ public final class CameraPhotoPublisher {
 
   private void requireReplacementWitness(CameraImportLedger.Pending p) throws IOException {
     if (p.replacement == null) return;
+    if (ledger.hasStagedContent(p.sourceSha))
+      throw new CameraPhotoImporter.SavedPhotoConflict("外部ストレージへの転送記録が残っています。保存先を確認してください。");
     CameraImportLedger.Content current = ledger.find(p.sourceSha, p.source.bytes);
     if (!p.replacement.sameRow(current))
       throw new CameraPhotoImporter.SavedPhotoConflict("以前の取り込み先が変わりました。保存先を確認してください。");
@@ -702,7 +738,18 @@ public final class CameraPhotoPublisher {
 
   /** Run under CameraImportGate before accepting another file. Never deletes a published photo. */
   public void recover(BooleanSupplier cancelled) throws IOException {
+    recover(cancelled, false);
+  }
+
+  public static void recoverStaged(
+      Context context, CameraImportLedger ledger, BooleanSupplier cancelled) throws IOException {
+    new CameraPhotoPublisher(context, ledger, PhotoStorage.PRIMARY, boundary -> {})
+        .recover(cancelled, true);
+  }
+
+  private void recover(BooleanSupplier cancelled, boolean stagedOnly) throws IOException {
     for (CameraImportLedger.Pending initial : ledger.pending()) {
+      if (stagedOnly && initial.stagingTarget == null) continue;
       check(cancelled);
       // A detached card is not missing media. Leave its journal for the same card.
       if (!MediaStore.getExternalVolumeNames(context).contains(initial.volume)) continue;

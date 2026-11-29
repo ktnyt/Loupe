@@ -90,9 +90,11 @@ final class StagedTransferStatusView extends LinearLayout {
     unsubscribe =
         StagedPhotoTransfer.observe(
             activity,
-            () -> post(() -> {
-              if (isAttachedToWindow()) render(StagedPhotoTransfer.state(activity));
-            }));
+            () ->
+                post(
+                    () -> {
+                      if (isAttachedToWindow()) render(StagedPhotoTransfer.state(activity));
+                    }));
     render(StagedPhotoTransfer.state(activity));
   }
 
@@ -136,7 +138,8 @@ final class StagedTransferStatusView extends LinearLayout {
   private void retry() {
     if (requestingPermission || activity.isFinishing() || activity.isDestroyed()) return;
     permissionFailure = null;
-    if (StagedPhotoTransfer.state(activity).phase() != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) {
+    if (StagedPhotoTransfer.state(activity).phase()
+        != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) {
       StagedPhotoTransfer.retry(activity);
       render(StagedPhotoTransfer.state(activity));
       return;
@@ -148,14 +151,16 @@ final class StagedTransferStatusView extends LinearLayout {
       permission =
           StagedDestinationProbe.requestPermission(
               activity,
-              granted -> post(() -> {
-                if (request != permissionRequest || !isAttachedToWindow()) return;
-                closePermission();
-                requestingPermission = false;
-                if (granted) StagedPhotoTransfer.retry(activity);
-                else permissionFailure = "USBへのアクセスが許可されていません。";
-                render(StagedPhotoTransfer.state(activity));
-              }));
+              granted ->
+                  post(
+                      () -> {
+                        if (request != permissionRequest || !isAttachedToWindow()) return;
+                        closePermission();
+                        requestingPermission = false;
+                        if (granted) StagedPhotoTransfer.retry(activity);
+                        else permissionFailure = "USBへのアクセスが許可されていません。";
+                        render(StagedPhotoTransfer.state(activity));
+                      }));
     } catch (IOException | RuntimeException unavailable) {
       closePermission();
       requestingPermission = false;

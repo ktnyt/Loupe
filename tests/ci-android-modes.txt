@@ -67,6 +67,7 @@ camera-pilot-qr-image
 camera-pilot-sd-source-synthetic
 camera-pilot-sd-usb-reprobe
 camera-pilot-staged-transfer
+camera-pilot-staged-background
 camera-pilot-staged-transfer-ui
 camera-pilot-staged-transfer-ui ui_profile narrow
 camera-pilot-sd-original

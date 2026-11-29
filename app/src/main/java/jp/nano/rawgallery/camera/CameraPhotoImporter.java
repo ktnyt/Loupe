@@ -30,13 +30,18 @@ public final class CameraPhotoImporter {
 
   public static final class Result {
     public final Uri uri;
-    public final boolean imported, contentChecked;
+    public final boolean imported, contentChecked, savedOffline;
     public final long sourceBytesRead;
 
     Result(Uri uri, boolean imported, boolean checked, long bytes) {
+      this(uri, imported, checked, bytes, false);
+    }
+
+    private Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
       this.uri = uri;
       this.imported = imported;
       this.contentChecked = checked;
+      this.savedOffline = savedOffline;
       this.sourceBytesRead = bytes;
     }
   }
@@ -45,6 +50,7 @@ public final class CameraPhotoImporter {
   private final CameraImportLedger ledger;
   private final CameraPhotoPublisher publisher;
   private final String defaultFolder;
+  private final boolean staged;
   private final java.util.function.LongConsumer savedReadObserver;
   private CameraImportMetrics metrics;
 
@@ -73,9 +79,27 @@ public final class CameraPhotoImporter {
       CameraImportLedger ledger,
       String volume,
       java.util.function.LongConsumer savedReadObserver) {
+    this(context, ledger, volume, savedReadObserver, null);
+  }
+
+  CameraPhotoImporter(
+      Context context, CameraImportLedger ledger, CameraImportLedger.StagingTarget target) {
+    this(context, ledger, PhotoStorage.PRIMARY, count -> {}, target);
+  }
+
+  private CameraPhotoImporter(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      java.util.function.LongConsumer savedReadObserver,
+      CameraImportLedger.StagingTarget target) {
     this.context = context.getApplicationContext();
     this.ledger = ledger;
-    this.publisher = new CameraPhotoPublisher(this.context, ledger, volume, b -> {});
+    this.staged = target != null;
+    this.publisher =
+        staged
+            ? new CameraPhotoPublisher(this.context, ledger, target, b -> {})
+            : new CameraPhotoPublisher(this.context, ledger, volume, b -> {});
     this.defaultFolder = HistoryDb.Companion.get(this.context).defaultPhotoFolder();
     this.savedReadObserver = savedReadObserver;
   }
@@ -98,6 +122,7 @@ public final class CameraPhotoImporter {
     requireLibraryPermission();
     CameraImportLedger.Content content = ledger.known(source);
     if (content == null) return false;
+    if (savedOffline(content)) return false;
     SdSavedPhotoRevision proof = ledger.sdRevision(content.sourceSha);
     if (proof == null || !proof.matchesContent(content)) return false;
     requireMappedSource.check();
@@ -179,6 +204,37 @@ public final class CameraPhotoImporter {
     return new IOException("Saved photo changed");
   }
 
+  // An exact prior removable volume can be absent during staged intake. Don't claim a
+  // successful comparison or replace the receipt just because its bytes are offline.
+  private boolean savedOffline(CameraImportLedger.Content content) {
+    return staged && content != null && offlineReceipts().test(content);
+  }
+
+  java.util.function.Predicate<CameraImportLedger.Content> offlineReceipts() {
+    if (!staged) return content -> false;
+    android.os.storage.StorageManager storage =
+        context.getSystemService(android.os.storage.StorageManager.class);
+    if (storage == null) return content -> false;
+    var available =
+        new java.util.HashSet<>(android.provider.MediaStore.getExternalVolumeNames(context));
+    available.add(PhotoStorage.PRIMARY);
+    available.add(android.provider.MediaStore.VOLUME_EXTERNAL);
+    available.add(android.provider.MediaStore.VOLUME_INTERNAL);
+    for (var mounted : storage.getStorageVolumes()) {
+      if (android.os.Environment.MEDIA_MOUNTED.equals(mounted.getState())
+          || android.os.Environment.MEDIA_MOUNTED_READ_ONLY.equals(mounted.getState())) {
+        if (mounted.getUuid() != null)
+          available.add(mounted.getUuid().toLowerCase(java.util.Locale.ROOT));
+        if (mounted.getMediaStoreVolumeName() != null)
+          available.add(mounted.getMediaStoreVolumeName());
+      }
+    }
+    return content ->
+        CameraImportHistoryPlan.validUri(content.uri)
+            && !available.contains(
+                android.provider.MediaStore.getVolumeName(Uri.parse(content.uri)));
+  }
+
   private static boolean sameFile(StructStat before, StructStat after) {
     return OsConstants.S_ISREG(after.st_mode)
         && before.st_dev == after.st_dev
@@ -258,11 +314,22 @@ public final class CameraPhotoImporter {
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
       CameraImportLedger.Content known = ledger.known(source);
+      if (savedOffline(known)) {
+        beforeCommit.check();
+        return new Result(Uri.parse(known.uri), false, false, 0, true);
+      }
       if (known != null && available(known, cancelled, seedSd, sdProofs, beforeCommit)) {
         beforeCommit.check();
         return new Result(Uri.parse(known.uri), false, sdProofs, 0);
       }
       attempt.firstMissing = known;
+    }
+    if (staged) {
+      // Intake needs its verified temporary copy and the durable MediaStore original together.
+      PhotoStorage.requireSpace(
+          context,
+          PhotoStorage.PRIMARY,
+          source.bytes > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : source.bytes * 2);
     }
     try (CameraImportCopy.Prepared prepared =
         CameraImportCopy.prepare(
@@ -271,6 +338,10 @@ public final class CameraPhotoImporter {
             metrics == null ? copy : metrics.countSource(copy),
             cancelled)) {
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
+      if (savedOffline(existing)) {
+        beforeCommit.check();
+        return new Result(Uri.parse(existing.uri), false, false, source.bytes, true);
+      }
       CameraImportLedger.Content missing = null;
       CameraImportLedger.Content firstMissing = attempt.firstMissing;
       if (firstMissing != null) {
@@ -286,6 +357,8 @@ public final class CameraPhotoImporter {
         attempt.firstMissing = existing;
         existing = null;
       }
+      if (missing != null && ledger.hasStagedContent(missing.sourceSha))
+        throw new SavedPhotoConflict("外部ストレージへの転送記録が残っています。保存先を確認してください。");
       CameraImportLegacy.Evidence adopted =
           existing == null
               ? CameraImportLegacy.existing(

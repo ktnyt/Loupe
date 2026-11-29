@@ -13,9 +13,11 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import jp.nano.rawgallery.CameraImportActivity;
 import jp.nano.rawgallery.ImportHistoryGuard;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.StagedPhotoTransfer;
 
 /** Read-only Wi-Fi and mounted SD imports, serialized with the existing USB importer. */
 public final class CameraDifferentialService extends Service {
@@ -159,9 +161,11 @@ public final class CameraDifferentialService extends Service {
       return;
     }
     var delivery = CameraOperationDelivery.prepare(request, admission, null);
-    if (delivery != null
-        && confirmation.attachDelivery(delivery)
-        && !delivery.start(context, request)) confirmation.complete(BUSY);
+    if (delivery != null && confirmation.attachDelivery(delivery)) {
+      if (!delivery.start(context, request)) confirmation.complete(BUSY);
+      else if (!registerOnly && !PhotoStorage.PRIMARY.equals(destination))
+        StagedPhotoTransfer.promote(context);
+    }
   }
 
   private static SdConfirmation confirmationOf(Intent request) {
@@ -343,6 +347,10 @@ public final class CameraDifferentialService extends Service {
                       CameraImportOperationGate.runIfAvailable(
                           CameraImportGate.lock,
                           () ->
+                              CameraImportGate.tryLockAfterBackground(
+                                  () ->
+                                      destroyed || confirmation != null && !confirmation.isOpen()),
+                          () ->
                               runOwnedRequest(
                                   request,
                                   confirmation,
@@ -453,7 +461,8 @@ public final class CameraDifferentialService extends Service {
           }
         }
       }
-      if (!registerOnly) PhotoStorage.requireWritable(this, volume);
+      boolean staged = sdRequest && !PhotoStorage.PRIMARY.equals(volume);
+      if (!registerOnly) PhotoStorage.requireWritable(this, staged ? PhotoStorage.PRIMARY : volume);
       if (confirmation != null) {
         String mountedSource = source;
         if (!claimSd(
@@ -478,8 +487,13 @@ public final class CameraDifferentialService extends Service {
       }
       BooleanSupplier stopped =
           sdRequest ? sdStopped(tree, volume, generation, cancelled) : cancelled;
+      CameraImportLedger ledger = CameraImportLedger.get(this);
+      if (staged) StagedPhotoTransfer.prepareIntake(this);
       CameraPhotoImporter importer =
-          new CameraPhotoImporter(this, CameraImportLedger.get(this), volume);
+          staged
+              ? new CameraPhotoImporter(
+                  this, ledger, new CameraImportLedger.StagingTarget(volume, source))
+              : new CameraPhotoImporter(this, ledger, volume);
       importer.setMetrics(runMetrics);
       importer.recover(stopped);
       if (sdRequest)
@@ -525,6 +539,9 @@ public final class CameraDifferentialService extends Service {
       }
       android.util.Log.w(
           "CameraDifferential", "Import failed: " + failure.getClass().getSimpleName());
+    } finally {
+      if (sdRequest && !PhotoStorage.PRIMARY.equals(queuedVolume))
+        StagedPhotoTransfer.intakeFinished(this);
     }
   }
 
@@ -801,6 +818,7 @@ public final class CameraDifferentialService extends Service {
       } catch (CameraDocumentSource.OriginalAccessException
           | CameraDocumentSource.ListingException
           | MountedCameraCard.Unavailable
+          | PhotoStorage.Unavailable
           | CameraPhotoImporter.SavedPhotoConflict e) {
         throw e;
       } catch (IOException e) {
@@ -951,6 +969,27 @@ public final class CameraDifferentialService extends Service {
       CameraPhotoPublisher.CommitCheck requireFreshSource,
       Runnable notifyProgress)
       throws IOException {
+    return classifySd(
+        selected,
+        useHistory,
+        stopped,
+        metrics,
+        readHistory,
+        requireFreshSource,
+        notifyProgress,
+        receipt -> false);
+  }
+
+  static List<CameraDocumentSource.Entry> classifySd(
+      List<CameraDocumentSource.Entry> selected,
+      boolean useHistory,
+      BooleanSupplier stopped,
+      CameraImportMetrics metrics,
+      Function<String, Map<String, CameraImportLedger.Content>> readHistory,
+      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      Runnable notifyProgress,
+      Predicate<CameraImportLedger.Content> offline)
+      throws IOException {
     long historyStart = SystemClock.elapsedRealtime();
     var candidates = new ArrayList<CameraDocumentSource.Entry>();
     try {
@@ -969,8 +1008,12 @@ public final class CameraDifferentialService extends Service {
                 ? history.get(file.sourceKey())
                 : null;
         // A source receipt records an import. The old destination's current state is independent.
-        if (receipt != null && receipt.sourceBytes == file.bytes) metrics.known++;
-        else candidates.add(entry);
+        if (receipt != null && receipt.sourceBytes == file.bytes) {
+          if (offline.test(receipt)) metrics.savedOffline++;
+          else metrics.known++;
+        } else {
+          candidates.add(entry);
+        }
         metrics.checked++;
       }
       CameraPhotoPublisher.check(stopped);
@@ -1021,6 +1064,7 @@ public final class CameraDifferentialService extends Service {
       try {
         CameraPhotoImporter.Result result = importer.importEntry(entry);
         if (result.imported) metrics.savedPhoto();
+        else if (result.savedOffline) metrics.savedOffline++;
         else if (result.contentChecked) metrics.matches++;
         metrics.processed++;
       } catch (CameraDocumentSource.OriginalAccessException failure) {
@@ -1112,7 +1156,8 @@ public final class CameraDifferentialService extends Service {
               runMetrics,
               importer::sourceSnapshot,
               requireDeferralAllowed,
-              this::notifyProgress);
+              this::notifyProgress,
+              !verify && stable ? importer.offlineReceipts() : receipt -> false);
       var indexRecovery = new SdIndexRecovery(this, tree, sourceVolume);
       SdImport importOriginal =
           entry -> {
@@ -1163,7 +1208,7 @@ public final class CameraDifferentialService extends Service {
       // belongs to the next import, not the outcome of this completed batch.
       CameraPhotoPublisher.check(bindingStopped);
       requireSdBinding(tree, sourceVolume, target, generation);
-      finishSd(selected.size(), start);
+      finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
     } catch (InterruptedIOException interrupted) {
       if (!cancelled.getAsBoolean()) {
         requireSdBinding(tree, sourceVolume, target, generation);
@@ -1180,15 +1225,19 @@ public final class CameraDifferentialService extends Service {
             notification(jp.nano.rawgallery.ImportProgressPresentation.current().accessibility()));
   }
 
-  private void finishSd(int count, long start) {
+  private void finishSd(int count, long start, boolean staged) {
+    String offline =
+        runMetrics.savedOffline == 0
+            ? ""
+            : "。保存先が未接続のため既存の" + runMetrics.savedOffline + "枚は照合を保留しました";
     boolean pending = runMetrics.indexPending > 0;
     if (pending) {
-      runMetrics.terminal("index_pending", SD_INDEX_RETRY);
+      runMetrics.terminal("index_pending", SD_INDEX_RETRY + offline);
     } else {
       String matches = runMetrics.matches > 0 ? "・内容一致 " + runMetrics.matches + "枚" : "";
       String history = runMetrics.known > 0 ? "・取り込み履歴あり " + runMetrics.known + "枚" : "";
-      runMetrics.terminal(
-          "complete", runMetrics.saved + "枚追加" + history + matches + "。カメラへカードを戻しましたか");
+      String saved = runMetrics.saved + (staged ? "枚を内部ストレージに保存" : "枚追加");
+      runMetrics.terminal("complete", saved + history + matches + offline + "。カメラへカードを戻しましたか");
     }
     logResult(runMetrics.saved, count, runMetrics.sourceBytes, start);
     var notification =
@@ -1203,7 +1252,12 @@ public final class CameraDifferentialService extends Service {
           .setContentText(SD_INDEX_RETRY)
           .setStyle(new Notification.BigTextStyle().bigText(presentation.secondary));
     } else {
-      notification.setContentTitle("カメラへカードを戻しましたか").setContentText("SDカードの取り込みが完了しました");
+      notification
+          .setContentTitle("SDカードの取り込みが完了しました")
+          .setContentText(
+              staged && runMetrics.saved > 0
+                  ? runMetrics.saved + "枚を内部ストレージに保存しました" + offline
+                  : "カメラへカードを戻しましたか" + offline);
     }
     getSystemService(NotificationManager.class).notify(782, notification.build());
   }

@@ -3,6 +3,7 @@ package jp.nano.rawgallery.camera;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import java.util.*;
@@ -28,7 +29,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
   }
 
   public CameraImportLedger(Context context, String name) {
-    super(context, name, null, 4);
+    super(context, name, null, 5);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -48,6 +49,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE pending (token TEXT PRIMARY KEY,source_id TEXT NOT NULL,relative_path TEXT NOT NULL,source_bytes INTEGER NOT NULL,source_stamp TEXT NOT NULL,capture_seconds INTEGER NOT NULL,source_sha TEXT NOT NULL UNIQUE,stored_sha TEXT NOT NULL,stored_bytes INTEGER NOT NULL,kind TEXT NOT NULL,capture_group TEXT NOT NULL,pending_name TEXT NOT NULL,final_name TEXT NOT NULL,relative_folder TEXT NOT NULL,target_uri TEXT,ready INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,volume TEXT NOT NULL,replacement_witness TEXT)");
     createSdRevisions(db);
+    createStagedTransfers(db);
   }
 
   @Override
@@ -58,7 +60,69 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
     if (oldVersion < 3) db.execSQL("ALTER TABLE pending ADD COLUMN replacement_witness TEXT");
     if (oldVersion < 4) createSdRevisions(db);
+    if (oldVersion < 5) createStagedTransfers(db);
   }
+
+  private static void createStagedTransfers(SQLiteDatabase db) {
+    db.execSQL("ALTER TABLE pending ADD COLUMN staged_volume TEXT");
+    db.execSQL("ALTER TABLE pending ADD COLUMN staged_source_volume TEXT");
+    db.execSQL("ALTER TABLE pending ADD COLUMN staged_revision TEXT");
+    db.execSQL(
+        "CREATE TABLE staged_transfers (id TEXT PRIMARY KEY,source_key TEXT NOT NULL,"
+            + "source_sha TEXT NOT NULL,source_uri TEXT NOT NULL UNIQUE,stored_sha TEXT NOT NULL,"
+            + "bytes INTEGER NOT NULL,volume TEXT NOT NULL,sd_volume TEXT,"
+            + "epoch TEXT NOT NULL,generation_added INTEGER NOT NULL,"
+            + "generation_modified INTEGER NOT NULL)");
+    db.execSQL("CREATE TABLE staged_transfer_summary (moved INTEGER NOT NULL)");
+    db.execSQL("INSERT INTO staged_transfer_summary VALUES(0)");
+  }
+
+  record StagingTarget(String volume, String sourceVolume) {
+    StagingTarget {
+      if (volume == null
+          || !volume.matches("[a-z0-9][a-z0-9-]{0,63}")
+          || volume.equals("external")
+          || volume.equals("internal")
+          || volume.equals(sourceVolume))
+        throw new IllegalArgumentException("Invalid staged destination");
+    }
+  }
+
+  record PublicationRevision(String epoch, long added, long modified) {
+    PublicationRevision {
+      if (epoch == null || epoch.isEmpty() || added < 0 || modified < added)
+        throw new IllegalArgumentException("Invalid publication revision");
+    }
+
+    String encode() {
+      return added + "\n" + modified + "\n" + epoch;
+    }
+
+    static PublicationRevision decode(String encoded) {
+      if (encoded == null) return null;
+      String[] parts = encoded.split("\n", 3);
+      return new PublicationRevision(parts[2], Long.parseLong(parts[0]), Long.parseLong(parts[1]));
+    }
+
+    boolean sameBirth(PublicationRevision current) {
+      return current != null && added == current.added && epoch.equals(current.epoch);
+    }
+  }
+
+  public record StagedTransfer(
+      String id,
+      String sourceKey,
+      String sourceSha,
+      String sourceUri,
+      String storedSha,
+      long bytes,
+      String volume,
+      String sourceVolume,
+      String epoch,
+      long added,
+      long modified) {}
+
+  public record StagedCounts(int pending, int moved) {}
 
   private static void createSdRevisions(SQLiteDatabase db) {
     db.execSQL(
@@ -203,6 +267,8 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     public final long storedBytes;
     public final boolean ready;
     final Content replacement;
+    final StagingTarget stagingTarget;
+    final PublicationRevision stagingRevision;
 
     Pending(Cursor c) {
       token = c.getString(0);
@@ -221,13 +287,15 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       ready = c.getInt(15) != 0;
       volume = c.getString(16);
       replacement = c.isNull(17) ? null : new Content(c.getString(17));
+      stagingTarget = c.isNull(18) ? null : new StagingTarget(c.getString(18), c.getString(19));
+      stagingRevision = PublicationRevision.decode(c.getString(20));
     }
   }
 
   private static final String CONTENT_FIELDS =
       "source_sha,source_bytes,stored_sha,stored_bytes,dest_uri,kind,capture_group,created_at";
   private static final String PENDING_FIELDS =
-      "token,source_id,relative_path,source_bytes,source_stamp,capture_seconds,source_sha,stored_sha,stored_bytes,kind,capture_group,pending_name,final_name,relative_folder,target_uri,ready,volume,replacement_witness";
+      "token,source_id,relative_path,source_bytes,source_stamp,capture_seconds,source_sha,stored_sha,stored_bytes,kind,capture_group,pending_name,final_name,relative_folder,target_uri,ready,volume,replacement_witness,staged_volume,staged_source_volume,staged_revision";
 
   private static void hash(String value) {
     if (value == null || !value.matches("[0-9a-f]{64}"))
@@ -358,6 +426,8 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         return;
       }
     } else {
+      if (hasStagedContent(db, raw))
+        throw new IllegalStateException("A staged transfer already owns the saved content");
       hash(raw);
       hash(stored);
       if (!raw.equals(missing.sourceSha)
@@ -457,6 +527,32 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       String group,
       String volume,
       Content replacement) {
+    return allocate(
+        source,
+        raw,
+        stored,
+        storedBytes,
+        finalName,
+        folder,
+        kind,
+        group,
+        volume,
+        replacement,
+        null);
+  }
+
+  synchronized Pending allocate(
+      CameraImportFile source,
+      String raw,
+      String stored,
+      long storedBytes,
+      String finalName,
+      String folder,
+      String kind,
+      String group,
+      String volume,
+      Content replacement,
+      StagingTarget stagingTarget) {
     hash(raw);
     hash(stored);
     if (storedBytes <= 0
@@ -488,6 +584,12 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     v.put("relative_folder", folder);
     v.put("created_at", System.currentTimeMillis());
     if (replacement != null) v.put("replacement_witness", replacement.encodeWitness());
+    if (stagingTarget != null) {
+      if (!"external_primary".equals(volume))
+        throw new IllegalArgumentException("Staged publication must be internal");
+      v.put("staged_volume", stagingTarget.volume());
+      v.put("staged_source_volume", stagingTarget.sourceVolume());
+    }
     getWritableDatabase().insertOrThrow("pending", null, v);
     return pending(token);
   }
@@ -502,8 +604,13 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
   }
 
   public synchronized void ready(String token) {
+    ready(token, null);
+  }
+
+  synchronized void ready(String token, PublicationRevision revision) {
     ContentValues v = new ContentValues();
     v.put("ready", 1);
+    if (revision != null) v.put("staged_revision", revision.encode());
     if (getWritableDatabase()
             .update("pending", v, "token=? AND target_uri IS NOT NULL", new String[] {token})
         != 1) throw new IllegalStateException("Missing verified publication");
@@ -535,6 +642,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
    * The caller first verifies that this owned URI is published with exactly the journaled bytes.
    */
   public synchronized void commit(String token) {
+    commit(token, null);
+  }
+
+  synchronized void commit(String token, PublicationRevision published) {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
@@ -551,7 +662,155 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
           p.kind,
           p.captureGroup,
           p.replacement);
+      if (p.stagingTarget != null) enqueueStaged(db, p, published);
       db.delete("pending", "token=?", new String[] {token});
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
+  }
+
+  private static void enqueueStaged(SQLiteDatabase db, Pending p, PublicationRevision published) {
+    if (p.stagingRevision == null || !p.stagingRevision.sameBirth(published))
+      throw new IllegalStateException("Staged publication revision changed");
+    if (DatabaseUtils.queryNumEntries(db, "staged_transfers") == 0)
+      db.execSQL("UPDATE staged_transfer_summary SET moved=0");
+    ContentValues values = new ContentValues();
+    values.put("id", p.token);
+    values.put("source_key", p.source.sourceKey());
+    values.put("source_sha", p.sourceSha);
+    values.put("source_uri", p.uri);
+    values.put("stored_sha", p.storedSha);
+    values.put("bytes", p.storedBytes);
+    values.put("volume", p.stagingTarget.volume());
+    values.put("sd_volume", p.stagingTarget.sourceVolume());
+    values.put("epoch", published.epoch());
+    values.put("generation_added", published.added());
+    values.put("generation_modified", published.modified());
+    db.insertOrThrow("staged_transfers", null, values);
+  }
+
+  public synchronized StagedCounts stagedCounts() {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT (SELECT COUNT(*) FROM staged_transfers), moved FROM staged_transfer_summary",
+                null)) {
+      if (!row.moveToFirst()) throw new IllegalStateException("Missing staged transfer summary");
+      return new StagedCounts(row.getInt(0), row.getInt(1));
+    }
+  }
+
+  public synchronized List<StagedTransfer> stagedTransfers() {
+    List<StagedTransfer> transfers = new ArrayList<>();
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT id,source_key,source_sha,source_uri,stored_sha,bytes,volume,sd_volume,epoch,"
+                    + "generation_added,generation_modified FROM staged_transfers ORDER BY rowid",
+                null)) {
+      while (row.moveToNext())
+        transfers.add(
+            new StagedTransfer(
+                row.getString(0),
+                row.getString(1),
+                row.getString(2),
+                row.getString(3),
+                row.getString(4),
+                row.getLong(5),
+                row.getString(6),
+                row.getString(7),
+                row.getString(8),
+                row.getLong(9),
+                row.getLong(10)));
+    }
+    return transfers;
+  }
+
+  synchronized boolean hasStagedContent(String raw) {
+    return hasStagedContent(getReadableDatabase(), raw);
+  }
+
+  private static boolean hasStagedContent(SQLiteDatabase db, String raw) {
+    return DatabaseUtils.queryNumEntries(db, "staged_transfers", "source_sha=?", new String[] {raw})
+        != 0;
+  }
+
+  public synchronized boolean hasStagedPublication() {
+    return DatabaseUtils.queryNumEntries(
+            getReadableDatabase(), "pending", "staged_volume IS NOT NULL")
+        != 0;
+  }
+
+  public synchronized boolean protectsStagedPhoto(String uri) {
+    String[] arguments = {uri, uri, uri};
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM staged_transfers t JOIN contents c ON t.source_sha=c.source_sha "
+                    + "WHERE t.source_uri=? OR c.dest_uri=? "
+                    + "UNION ALL SELECT 1 FROM pending WHERE staged_volume IS NOT NULL AND target_uri=? LIMIT 1",
+                arguments)) {
+      return row.moveToFirst();
+    }
+  }
+
+  private static String stagedReceiptMatch() {
+    return "source_sha=? AND stored_sha=? AND stored_bytes=? "
+        + "AND EXISTS(SELECT 1 FROM receipts WHERE source_key=? AND source_sha=contents.source_sha)";
+  }
+
+  private static String[] stagedReceiptArgs(StagedTransfer transfer, String uri) {
+    return new String[] {
+      transfer.sourceSha(),
+      transfer.storedSha(),
+      Long.toString(transfer.bytes()),
+      transfer.sourceKey(),
+      uri
+    };
+  }
+
+  public synchronized boolean stagedReceiptAt(StagedTransfer transfer, String uri) {
+    return stagedReceiptAt(getReadableDatabase(), transfer, uri);
+  }
+
+  private static boolean stagedReceiptAt(SQLiteDatabase db, StagedTransfer transfer, String uri) {
+    return DatabaseUtils.queryNumEntries(
+            db,
+            "contents",
+            stagedReceiptMatch() + " AND dest_uri=?",
+            stagedReceiptArgs(transfer, uri))
+        == 1;
+  }
+
+  /** Idempotent only for this receipt and the same destination already proven by PhotoMove. */
+  public synchronized boolean relocateStaged(StagedTransfer transfer, String destination) {
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      ContentValues values = new ContentValues();
+      values.put("dest_uri", destination);
+      boolean moved =
+          db.update(
+                      "contents",
+                      values,
+                      stagedReceiptMatch() + " AND dest_uri=?",
+                      stagedReceiptArgs(transfer, transfer.sourceUri()))
+                  == 1
+              || stagedReceiptAt(db, transfer, destination);
+      db.setTransactionSuccessful();
+      return moved;
+    } finally {
+      db.endTransaction();
+    }
+  }
+
+  public synchronized void acknowledgeStaged(StagedTransfer transfer) {
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      if (db.delete("staged_transfers", "id=?", new String[] {transfer.id()}) == 1)
+        db.execSQL("UPDATE staged_transfer_summary SET moved=moved+1");
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();

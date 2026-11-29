@@ -758,7 +758,10 @@ final class PhotoStorageChecks {
       try (PhotoMoveStore store = new PhotoMoveStore(fixture)) {
         SQLiteDatabase updated = store.getWritableDatabase();
         require(
-            updated.getVersion() == 4
+            updated.getVersion() == 5
+                && journalTable(updated, "staged_batch")
+                && journalTable(updated, "staged_items")
+                && journalTable(updated, "staged_aliases")
                 && new PhotoMoveStore.Batch(secondary, 1, 2, allDone ? 1 : 0).equals(store.batch())
                 && store.revision() == 13,
             "v1 upgrade preserves batch counts and advances the revision");

@@ -1,0 +1,149 @@
+package jp.nano.rawgallery;
+
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Active transfer started through a foreground-eligible SD import or retry. */
+public final class StagedPhotoTransferService extends Service {
+  private static final int NOTICE = 2045;
+  private static final long WAKE_LIMIT_MS = 180_000;
+  private static final long WAKE_RENEW_MS = 60_000;
+  private static volatile boolean foreground;
+  private final Object wakeMonitor = new Object();
+  private PowerManager.WakeLock wake;
+  private volatile long renewWakeAfter = Long.MAX_VALUE;
+  private final Handler main = new Handler(Looper.getMainLooper());
+  private final ExecutorService worker = Executors.newSingleThreadExecutor();
+  private Runnable unobserve = () -> {};
+  private volatile boolean destroyed;
+  private boolean working;
+  private int latestStart;
+
+  static boolean isForeground() {
+    return foreground;
+  }
+
+  @Override
+  public void onCreate() {
+    super.onCreate();
+    wake =
+        getSystemService(PowerManager.class)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":staged-transfer");
+    wake.setReferenceCounted(false);
+  }
+
+  @Override
+  public IBinder onBind(Intent intent) {
+    return null;
+  }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int startId) {
+    latestStart = startId;
+    startForeground(NOTICE, StagedPhotoTransfer.notification(this, true));
+    foreground = true;
+    if (working) return START_NOT_STICKY;
+    working = true;
+    StagedPhotoTransfer.clearNotice(this);
+    unobserve =
+        StagedPhotoTransfer.observe(
+            this,
+            () -> {
+              if (!destroyed && working)
+                getSystemService(NotificationManager.class)
+                    .notify(NOTICE, StagedPhotoTransfer.notification(this, true));
+            });
+    long pauseRevision = StagedPhotoTransfer.pauseRevision();
+    worker.execute(() -> drain(pauseRevision, startId));
+    return START_NOT_STICKY;
+  }
+
+  private void drain(long pauseRevision, int startId) {
+    java.util.function.BooleanSupplier stopped =
+        () -> {
+          if (destroyed || StagedPhotoTransfer.pauseRevision() != pauseRevision) return true;
+          if (SystemClock.elapsedRealtime() >= renewWakeAfter) keepAwake();
+          return false;
+        };
+    long waitStart = SystemClock.elapsedRealtime();
+    try {
+      while (!stopped.getAsBoolean()) {
+        StagedPhotoTransfer.Step result;
+        try {
+          result = StagedPhotoTransfer.step(this, stopped, this::keepAwake);
+        } finally {
+          releaseWake();
+        }
+        if (result == StagedPhotoTransfer.Step.CONTINUE) {
+          waitStart = SystemClock.elapsedRealtime();
+          continue;
+        }
+        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
+            || SystemClock.elapsedRealtime() - waitStart > 600_000) return;
+        Thread.sleep(500);
+      }
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+    } finally {
+      main.post(
+          () -> {
+            if (destroyed) return;
+            if (startId != latestStart && !StagedPhotoTransfer.paused(this)) {
+              int nextStart = latestStart;
+              worker.execute(() -> drain(StagedPhotoTransfer.pauseRevision(), nextStart));
+              return;
+            }
+            working = false;
+            foreground = false;
+            unobserve.run();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            StagedPhotoTransfer.notice(this);
+            StagedPhotoTransfer.kick(this);
+            stopSelf(latestStart);
+          });
+    }
+  }
+
+  private void keepAwake() {
+    synchronized (wakeMonitor) {
+      if (destroyed) return;
+      long now = SystemClock.elapsedRealtime();
+      if (wake.isHeld() && now < renewWakeAfter) return;
+      wake.acquire(WAKE_LIMIT_MS);
+      renewWakeAfter = now + WAKE_RENEW_MS;
+    }
+  }
+
+  private void releaseWake() {
+    synchronized (wakeMonitor) {
+      renewWakeAfter = Long.MAX_VALUE;
+      if (wake.isHeld()) wake.release();
+    }
+  }
+
+  @Override
+  public void onTimeout(int startId, int type) {
+    destroyed = true;
+    releaseWake();
+    StagedPhotoTransfer.kick(this);
+    stopSelf(startId);
+  }
+
+  @Override
+  public void onDestroy() {
+    destroyed = true;
+    foreground = false;
+    releaseWake();
+    unobserve.run();
+    worker.shutdownNow();
+    super.onDestroy();
+  }
+}

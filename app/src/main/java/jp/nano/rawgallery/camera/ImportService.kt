@@ -95,7 +95,7 @@ class ImportService : Service() {
                     val lock = CameraImportGate.lock
                     try {
                         if (cancelled.get()) return@launch
-                        if (lock.tryLock()) {
+                        if (CameraImportGate.tryLockAfterBackground { cancelled.get() }) {
                             try {
                                 succeeded = runImport(usbDevice, requestedKinds, allowDeletion, expectedVolume, admission)
                             } finally {

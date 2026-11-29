@@ -44,9 +44,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       TargetPin targetPin) {
     Item {
       if (archiveProof != null && sourceProof != null
-          || (pendingCompletion != null || targetPin != null)
-              && archiveProof == null
-              && sourceProof == null)
+          || pendingCompletion != null && archiveProof == null && sourceProof == null)
         throw new IllegalArgumentException("Conflicting historical move proof");
     }
 
@@ -286,8 +284,17 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
+  private final String batches;
+  private final String items;
+
   PhotoMoveStore(Context context) {
-    super(context.getApplicationContext(), "photo-moves.db", null, 4);
+    this(context, false);
+  }
+
+  PhotoMoveStore(Context context, boolean staged) {
+    super(context.getApplicationContext(), "photo-moves.db", null, 5);
+    batches = staged ? "staged_batch" : "batch";
+    items = staged ? "staged_items" : "items";
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -296,13 +303,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE batch (id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL, "
             + "total INTEGER NOT NULL, skipped INTEGER NOT NULL)");
-    db.execSQL(
-        "CREATE TABLE items (source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL, expected_sha TEXT, legacy_ids TEXT NOT NULL, "
-            + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
-            + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
-            + String.join(",", ARCHIVE_COLUMNS)
-            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT)");
-    db.execSQL("CREATE INDEX items_stage ON items(stage)");
+    createItems(db, "items");
+    createStagedJournal(db);
     createCompleted(db);
     PhotoIdentityIndex.create(db);
     db.execSQL(
@@ -310,9 +312,33 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.execSQL("INSERT INTO revision VALUES(1,0)");
   }
 
+  private static void createStagedJournal(SQLiteDatabase db) {
+    db.execSQL(
+        "CREATE TABLE staged_batch(id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL,"
+            + " total INTEGER NOT NULL, skipped INTEGER NOT NULL, intake_id TEXT NOT NULL)");
+    createItems(db, "staged_items");
+    db.execSQL(
+        "CREATE TABLE staged_aliases(source_location TEXT NOT NULL, source_version TEXT NOT NULL,"
+            + " source_uri TEXT NOT NULL, source_epoch TEXT NOT NULL, source_added INTEGER NOT NULL,"
+            + " source_modified INTEGER NOT NULL, target_uri TEXT NOT NULL, target_pin TEXT NOT NULL,"
+            + " PRIMARY KEY(source_location,source_version))");
+  }
+
+  private static void createItems(SQLiteDatabase db, String name) {
+    db.execSQL(
+        "CREATE TABLE "
+            + name
+            + " (source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL, expected_sha TEXT, legacy_ids TEXT NOT NULL, "
+            + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
+            + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
+            + String.join(",", ARCHIVE_COLUMNS)
+            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT)");
+    db.execSQL("CREATE INDEX " + name + "_stage ON " + name + "(stage)");
+  }
+
   @Override
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
-    if (from < 1 || from > 3 || to != 4)
+    if (from < 1 || from > 4 || to != 5)
       throw new IllegalStateException("Unsupported move journal upgrade");
     if (from == 1) upgradeIdentities(db);
     if (from < 3) {
@@ -321,7 +347,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       db.execSQL("ALTER TABLE items ADD COLUMN proof_completion TEXT");
       createCompleted(db);
     }
-    db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
+    if (from < 4) db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
+    createStagedJournal(db);
   }
 
   private static void createCompleted(SQLiteDatabase db) {
@@ -415,9 +442,12 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     try (Cursor row =
         getReadableDatabase()
             .rawQuery(
-                "SELECT volume,total,skipped,(SELECT COUNT(*) FROM items WHERE stage="
+                "SELECT volume,total,skipped,(SELECT COUNT(*) FROM "
+                    + items
+                    + " WHERE stage="
                     + DONE
-                    + ") FROM batch",
+                    + ") FROM "
+                    + batches,
                 null)) {
       return row.moveToFirst()
           ? new Batch(row.getString(0), row.getInt(1), row.getInt(2), row.getInt(3))
@@ -426,15 +456,45 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   void begin(String volume, List<Item> items, int skipped) {
+    begin(volume, items, skipped, null);
+  }
+
+  void beginStaged(String id, String volume, Item item) {
+    begin(volume, List.of(item), 0, id);
+  }
+
+  String stagedId() {
+    try (Cursor row = getReadableDatabase().rawQuery("SELECT intake_id FROM staged_batch", null)) {
+      return row.moveToFirst() ? row.getString(0) : null;
+    }
+  }
+
+  boolean stagedProtects(String uri) {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM staged_items WHERE source=? OR target=? LIMIT 1",
+                new String[] {uri, uri})) {
+      return row.moveToFirst();
+    }
+  }
+
+  private void begin(String volume, List<Item> planned, int skipped, String intakeId) {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
       if (batch() != null) throw new IllegalStateException("A move is already waiting");
-      db.execSQL("INSERT INTO batch VALUES(1,?,?,?)", new Object[] {volume, items.size(), skipped});
-      for (Item item : items) {
+      if (intakeId == null)
+        db.execSQL(
+            "INSERT INTO batch VALUES(1,?,?,?)", new Object[] {volume, planned.size(), skipped});
+      else
+        db.execSQL("INSERT INTO staged_batch VALUES(1,?,1,0,?)", new Object[] {volume, intakeId});
+      for (Item item : planned) {
         ArchiveProof proof = item.archiveProof();
         db.execSQL(
-            "INSERT INTO items(source,source_alias,version,expected_sha,legacy_ids,bytes,"
+            "INSERT INTO "
+                + items
+                + "(source,source_alias,version,expected_sha,legacy_ids,bytes,"
                 + ARCHIVE_FIELDS
                 + ",proof_previous) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             new Object[] {
@@ -465,7 +525,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             .rawQuery(
                 "SELECT source,source_alias,version,expected_sha,legacy_ids,bytes,token,target,sha,stage,archive_key,tag_source,sort_time,"
                     + ARCHIVE_FIELDS
-                    + ",proof_previous,proof_completion,target_pin FROM items "
+                    + ",proof_previous,proof_completion,target_pin FROM "
+                    + items
+                    + " "
                     + "WHERE stage<"
                     + DONE
                     + " ORDER BY stage DESC,rowid LIMIT 1",
@@ -726,7 +788,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   long remainingBytes() {
     try (Cursor row =
         getReadableDatabase()
-            .rawQuery("SELECT COALESCE(SUM(bytes),0) FROM items WHERE stage=0", null)) {
+            .rawQuery("SELECT COALESCE(SUM(bytes),0) FROM " + items + " WHERE stage=0", null)) {
       row.moveToFirst();
       return row.getLong(0);
     }
@@ -823,14 +885,54 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   void remapped(Item item, PhotoRepository.Photo target, Identity identity)
       throws PhotoMove.Failure {
+    remapped(item, target, identity, null, null);
+  }
+
+  record StagedAlias(
+      String source,
+      String sourceEpoch,
+      long sourceAdded,
+      long sourceModified,
+      String target,
+      TargetPin pin) {}
+
+  StagedAlias stagedAlias(PhotoRepository.Photo photo) {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT source_uri,source_epoch,source_added,source_modified,target_uri,target_pin "
+                    + "FROM staged_aliases "
+                    + "WHERE source_location=? AND source_version=?",
+                new String[] {
+                  PhotoIdentityIndex.location(photo), PhotoIdentityIndex.mediaVersion(photo)
+                })) {
+      return row.moveToFirst()
+          ? new StagedAlias(
+              row.getString(0),
+              row.getString(1),
+              row.getLong(2),
+              row.getLong(3),
+              row.getString(4),
+              decodeTargetPin(row.getString(5)))
+          : null;
+    }
+  }
+
+  void remapped(
+      Item item,
+      PhotoRepository.Photo target,
+      Identity identity,
+      PhotoRepository.Photo stagedSource,
+      jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged)
+      throws PhotoMove.Failure {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
       String moveUri = target.uri.toString();
-      if (item.hasHistoricalProof()) requireUnusedBinding(db, target);
+      if (item.hasHistoricalProof() || stagedSource != null) requireUnusedBinding(db, target);
       PhotoIdentityIndex.save(db, target, identity, moveUri);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
-      if (item.hasHistoricalProof()) {
+      if (item.hasHistoricalProof() || stagedSource != null) {
         var witness = bindingWitness(db, target, moveUri);
         ContentValues values = new ContentValues();
         values.put("stage", REMAPPED);
@@ -839,9 +941,44 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       } else {
         setStage(item, REMAPPED);
       }
+      if (stagedSource != null)
+        db.execSQL(
+            "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?)",
+            new Object[] {
+              PhotoIdentityIndex.location(stagedSource),
+              PhotoIdentityIndex.mediaVersion(stagedSource),
+              item.source(),
+              staged.epoch(),
+              staged.added(),
+              staged.modified(),
+              item.target(),
+              encodeTargetPin(item.targetPin())
+            });
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
+    }
+  }
+
+  boolean stagedBindingCurrent(Item item) {
+    BindingWitness witness = item.targetPin().binding();
+    Identity identity = item.identity();
+    if (witness == null || identity == null) return false;
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM local_photos WHERE rowid=? AND location=? AND media_version=? "
+                    + "AND move_uri=? AND archive_key=? AND tag_source=? AND sort_time=?",
+                new String[] {
+                  Long.toString(witness.rowId()),
+                  witness.location(),
+                  witness.mediaVersion(),
+                  witness.moveUri(),
+                  identity.archiveKey(),
+                  identity.tagSource(),
+                  Long.toString(identity.sortTime())
+                })) {
+      return row.moveToFirst();
     }
   }
 
@@ -956,9 +1093,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
-  private static void clearBatch(SQLiteDatabase db) {
-    db.delete("items", null, null);
-    db.delete("batch", null, null);
+  private void clearBatch(SQLiteDatabase db) {
+    db.delete(items, null, null);
+    db.delete(batches, null, null);
   }
 
   long revision() {
@@ -975,7 +1112,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   private void update(Item item, ContentValues values) {
-    if (getWritableDatabase().update("items", values, "source=?", new String[] {item.source()})
-        != 1) throw new IllegalStateException("Move journal entry is missing");
+    if (getWritableDatabase().update(items, values, "source=?", new String[] {item.source()}) != 1)
+      throw new IllegalStateException("Move journal entry is missing");
   }
 }

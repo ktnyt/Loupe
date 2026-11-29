@@ -1903,8 +1903,11 @@ public final class CameraImportActivity extends AppCompatActivity {
         source,
         "取り込み元　"
             + (source == null ? "選んだSDカード" : exactCardLabel(source))
-            + "\n保存先　"
-            + exactCardLabel(request.destination()));
+            + (PhotoStorage.PRIMARY.equals(request.destination())
+                ? "\n保存先　" + exactCardLabel(request.destination())
+                : "\n取り込み先　内部ストレージ\n転送先　"
+                    + exactCardLabel(request.destination())
+                    + "\n取り込み後もバックグラウンドで転送します。"));
   }
 
   void confirmSdSource(SdStart request, boolean registrationOnly) {
@@ -2087,7 +2090,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     content.addView(raw);
     var dialog =
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(request.target() == null ? "SDカードから取り込む" : "SDカード間の取り込み")
+            .setTitle("SDカードから取り込む")
             .setView(content)
             .setNegativeButton("キャンセル", (ignored, which) -> refreshSdSource())
             .setPositiveButton("取り込む", null)
