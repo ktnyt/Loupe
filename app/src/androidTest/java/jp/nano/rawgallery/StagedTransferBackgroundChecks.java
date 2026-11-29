@@ -567,15 +567,28 @@ final class StagedTransferBackgroundChecks {
       require(
           Arrays.equals(bytes, actual) && hash.equals(StagedLedgerChecks.hash(actual)),
           "External original matches bytes and SHA-256");
-      try (var input = PhotoRepository.original(app, initial.photo());
-          var journal = new PhotoMoveStore(app)) {
+      try (var input = PhotoRepository.original(app, initial.photo())) {
         require(
             Arrays.equals(bytes, input.readAllBytes()),
             "Retained app reference follows exact remap");
-        require(
-            identity.equals(PhotoRepository.moveIdentity(app, journal, replacement.photo())),
-            "Archive, tag and sorting identity are unchanged");
       }
+      String replacementPath = PhotoIdentityIndex.path(replacement.photo());
+      var fresh =
+          new PhotoRepository(app)
+              .scan("すべて").stream()
+                  .filter(photo -> replacementPath.equals(PhotoIdentityIndex.path(photo)))
+                  .findFirst()
+                  .orElseThrow(
+                      () -> new AssertionError("Moved photo missing from fresh gallery scan"));
+      require(
+          fresh.mediaRevision != null && replacement.uri().equals(fresh.mediaRevision.canonical()),
+          "Fresh gallery resolves the exact immutable destination birth");
+      require(
+          fresh.movedIdentity != null
+              && identity.equals(
+                  new PhotoMoveStore.Identity(
+                      ArchiveStore.key(fresh), TagStore.source(fresh), fresh.sortTime())),
+          "Archive, tag and sorting identity are unchanged");
     }
 
     private byte[] read(Uri uri) throws IOException {
@@ -684,9 +697,11 @@ final class StagedTransferBackgroundChecks {
           .getWritableDatabase()
           .delete(
               "local_photos",
-              "location=? AND media_version=?",
+              "location=? AND (media_version=? OR move_uri=?)",
               new String[] {
-                PhotoIdentityIndex.location(photo), PhotoIdentityIndex.mediaVersion(photo)
+                PhotoIdentityIndex.location(photo),
+                PhotoIdentityIndex.mediaVersion(photo),
+                photo.uri.toString()
               });
     }
 

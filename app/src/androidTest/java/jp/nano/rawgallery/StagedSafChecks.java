@@ -221,6 +221,7 @@ final class StagedSafChecks {
             fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.FILE_VERIFIED);
         verifiesCollidedPublication(
             fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.PUBLISHED);
+        damagedReadyDoesNotBlockSibling(fixture, ledger, history, primaryTree);
       } finally {
         release(context.getContentResolver(), targetTree);
         release(context.getContentResolver(), primaryTree);
@@ -256,7 +257,7 @@ final class StagedSafChecks {
     StagedLedgerChecks.publishInterrupted(
         context, ledger, fixture.secondary, fixture.path, source, incoming, interruptedAt);
     Uri stagedUri = Uri.parse(ledger.pending().get(0).uri);
-    assertOrdinaryCollisionOriginal(repository, requestedDocument, existing);
+    assertUnrelatedDocument(repository, requestedDocument, existing);
     if (visibleBeforeCommit) {
       String observed = observedName(fixture, stagedUri);
       require(!requestedName.equals(observed), "MediaStore disambiguates the colliding final name");
@@ -275,7 +276,7 @@ final class StagedSafChecks {
     require(
         !publishedName.equals(requestedName) && Arrays.equals(existing, fixture.read(unrelated)),
         "Provider keeps both distinct files after recovery");
-    assertOrdinaryCollisionOriginal(repository, requestedDocument, existing);
+    assertUnrelatedDocument(repository, requestedDocument, existing);
     var published = findExternalDocument(repository, tree, publishedName);
     var proof = repository.readProof(published);
     require(
@@ -287,6 +288,56 @@ final class StagedSafChecks {
       require(
           Arrays.equals(incoming, stream.readAllBytes()), "Open the exact collision-renamed bytes");
     }
+  }
+
+  private static void damagedReadyDoesNotBlockSibling(
+      PhotoStorageChecks.Fixture fixture, CameraImportLedger ledger, HistoryDb history, Uri tree)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] intact = PhotoStorageChecks.jpeg(0xff62399c);
+    byte[] incoming = PhotoStorageChecks.jpeg(0xff315405);
+    String name = "INTACT-SIBLING.JPG";
+    fixture.insert(PhotoStorage.PRIMARY, name, intact);
+    var repository =
+        new PhotoRepository(
+            context,
+            false,
+            () -> new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {}));
+    var sibling = findExternalDocument(repository, tree, name);
+    var source = fixture.source("sd-usb:", "DAMAGED-READY.JPG", incoming);
+    StagedLedgerChecks.publishInterrupted(
+        context,
+        ledger,
+        fixture.secondary,
+        fixture.path,
+        source,
+        incoming,
+        CameraPhotoPublisher.Boundary.FILE_VERIFIED);
+    var pending = ledger.pending().get(0);
+    Uri damaged = Uri.parse(pending.uri);
+    try (var writer =
+        fixture.resolver.openFileDescriptor(
+            android.provider.MediaStore.setRequireOriginal(damaged), "rw")) {
+      require(writer != null, "Open only the synthetic READY row for truncation");
+      android.system.Os.ftruncate(writer.getFileDescriptor(), incoming.length / 2);
+      android.system.Os.fsync(writer.getFileDescriptor());
+    }
+    assertUnrelatedDocument(repository, sibling, intact);
+    try {
+      CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+      require(false, "Recovery must not publish a shortened READY file");
+    } catch (IOException expected) {
+      var retained = ledger.pending(pending.token);
+      require(
+          retained != null
+              && retained.ready
+              && damaged.toString().equals(retained.uri)
+              && ledger.known(source) == null
+              && fixture.row(damaged).pending()
+              && fixture.read(damaged).length == incoming.length / 2,
+          "Damaged original remains unpublished and without a receipt");
+    }
+    assertUnrelatedDocument(repository, sibling, intact);
   }
 
   private static String observedName(PhotoStorageChecks.Fixture fixture, Uri row) {
@@ -304,14 +355,15 @@ final class StagedSafChecks {
     }
   }
 
-  private static void assertOrdinaryCollisionOriginal(
+  private static void assertUnrelatedDocument(
       PhotoRepository repository, PhotoRepository.Photo photo, byte[] expected) throws IOException {
     require(
-        repository.readProof(photo) == null, "Requested basename belongs to an unrelated photo");
+        repository.readProof(photo) == null,
+        "The selected SAF file is unrelated to the pending or staged publication");
     try (var stream = repository.original(photo, null)) {
       require(
           Arrays.equals(expected, stream.readAllBytes()),
-          "Original collision file remains selectable");
+          "Unrelated original remains selectable and opens its own bytes");
     }
   }
 

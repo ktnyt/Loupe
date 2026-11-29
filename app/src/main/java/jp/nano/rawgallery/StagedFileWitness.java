@@ -11,13 +11,18 @@ import java.io.IOException;
 record StagedFileWitness(
     long device, long inode, long size, StructTimespec changed, StructTimespec modified) {
   static StagedFileWitness read(ParcelFileDescriptor descriptor, long bytes) throws IOException {
+    var witness = readLinked(descriptor);
+    if (witness.size() != bytes) throw unavailable();
+    return witness;
+  }
+
+  static StagedFileWitness readLinked(ParcelFileDescriptor descriptor) throws IOException {
     if (descriptor == null) throw unavailable();
     try {
       var stat = Os.fstat(descriptor.getFileDescriptor());
       if (!OsConstants.S_ISREG(stat.st_mode)
           || stat.st_ino <= 0
           || stat.st_nlink <= 0
-          || stat.st_size != bytes
           || stat.st_ctim == null
           || stat.st_mtim == null) throw unavailable();
       return new StagedFileWitness(

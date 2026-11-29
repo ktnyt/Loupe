@@ -2301,10 +2301,13 @@ final class PhotoMove implements AutoCloseable {
       try (var pendingFile =
               resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
           var selectedFile = resolver.openFileDescriptor(photo.uri, "r")) {
-        var pendingWitness = StagedFileWitness.read(pendingFile, pending.bytes());
+        var pendingWitness = StagedFileWitness.readLinked(pendingFile);
         var selectedWitness = StagedFileWitness.read(selectedFile, photo.size);
         if (pendingWitness.device() == selectedWitness.device()
-            && pendingWitness.inode() == selectedWitness.inode()) return true;
+            && pendingWitness.inode() == selectedWitness.inode()) {
+          if (pendingWitness.size() != pending.bytes()) throw stagedReadChanged();
+          return true;
+        }
         var current = requireOwned(canonical, FailureReason.SOURCE_IDENTITY);
         if (path.equals(current.path() + current.name())) return true;
         if (!row.version().equals(current.version())
