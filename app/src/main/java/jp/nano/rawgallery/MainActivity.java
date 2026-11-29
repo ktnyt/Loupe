@@ -612,6 +612,7 @@ public final class MainActivity extends DiagnosticActivity {
           v -> startActivity(CameraImportActivity.showProgressIntent(this)));
       root.addView(cameraImportBand);
       refreshCameraImportBand.run();
+      root.addView(new StagedTransferStatusView(this, true));
     }
     collectListHeader();
     body = vertical();
@@ -2107,6 +2108,7 @@ public final class MainActivity extends DiagnosticActivity {
             "アルバム",
             LibraryUi.icon(this, R.drawable.ic_settings, "設定とその他", this::libraryMenu)));
     root.addView(LibraryUi.metadata(this, subtitle, listStatus));
+    root.addView(new StagedTransferStatusView(this, true));
     collectListHeader();
     body = vertical();
     root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -2374,6 +2376,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   protected void onResume() {
     super.onResume();
+    StagedPhotoTransfer.kick(this);
     rankingForeground = true;
     watchRankings();
     quickImportOpening = false;

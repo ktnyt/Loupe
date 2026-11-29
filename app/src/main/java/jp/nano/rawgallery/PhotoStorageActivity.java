@@ -119,6 +119,10 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     scroll.addView(content);
     destination = label();
     choose = button("保存先を変更", this::choose);
+    StagedTransferStatusView transfer = new StagedTransferStatusView(this, false);
+    LinearLayout.LayoutParams transferLayout = new LinearLayout.LayoutParams(-1, -2);
+    transferLayout.topMargin = dp(12);
+    content.addView(transfer, transferLayout);
     TextView section = label();
     section.setText("取り込み済みの写真");
     section.setTextSize(20);
@@ -167,6 +171,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
   @Override
   public void onResume() {
     super.onResume();
+    StagedPhotoTransfer.kick(this);
     visible = true;
     getSystemService(StorageManager.class)
         .registerStorageVolumeCallback(getMainExecutor(), volumeChanges);

@@ -358,6 +358,10 @@ public final class CameraImportActivity extends AppCompatActivity {
               PROGRESS.requestStop();
               renderStatus();
             });
+    StagedTransferStatusView transfer = new StagedTransferStatusView(this, false);
+    LinearLayout.LayoutParams transferLayout = new LinearLayout.LayoutParams(-1, -2);
+    transferLayout.topMargin = dp(12);
+    root.addView(transfer, transferLayout);
     importSettings = new LinearLayout(this);
     importSettings.setOrientation(LinearLayout.VERTICAL);
     importSettings.setTag("import-settings");
@@ -657,6 +661,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   @Override
   protected void onPostResume() {
     super.onPostResume();
+    StagedPhotoTransfer.kick(this);
     quickResumed = true;
     wifiLaunching = false;
     sdReprobe.resume(removeMountObserver != null);

@@ -1,0 +1,191 @@
+package jp.nano.rawgallery;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
+import java.io.Closeable;
+import java.io.IOException;
+import jp.nano.rawgallery.camera.StagedDestinationProbe;
+
+/** Shows durable external transfer separately from the completed SD intake. */
+final class StagedTransferStatusView extends LinearLayout {
+  private final Activity activity;
+  private final boolean compact;
+  private final TextView message, counts;
+  private final LinearProgressIndicator progress;
+  private final MaterialButton retry, pause;
+  private Runnable unsubscribe;
+  private Closeable permission;
+  private int permissionRequest;
+  private boolean requestingPermission;
+  private String permissionFailure;
+
+  StagedTransferStatusView(Activity activity, boolean compact) {
+    super(activity);
+    this.activity = activity;
+    this.compact = compact;
+    setOrientation(VERTICAL);
+    setTag(compact ? "staged-transfer-banner" : "staged-transfer-status");
+    setPadding(dp(16), dp(12), dp(16), dp(12));
+    if (compact) {
+      setMinimumHeight(dp(48));
+      setGravity(Gravity.CENTER_VERTICAL);
+      setOnClickListener(
+          v -> activity.startActivity(new Intent(activity, PhotoStorageActivity.class)));
+    } else {
+      GradientDrawable background = new GradientDrawable();
+      background.setColor(GalleryUi.PANEL);
+      background.setCornerRadius(dp(20));
+      setBackground(background);
+      TextView title = text("外部ストレージへの転送", 16, GalleryUi.TEXT);
+      title.setTypeface(null, Typeface.BOLD);
+      title.setAccessibilityHeading(true);
+      addView(title);
+    }
+    message = text("", 14, GalleryUi.TEXT);
+    message.setTag("staged-transfer-message");
+    message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    addView(message);
+    counts = text("", 13, GalleryUi.MUTED);
+    counts.setTag("staged-transfer-counts");
+    if (!compact) addView(counts);
+    progress = new LinearProgressIndicator(activity);
+    progress.setIndeterminate(true);
+    progress.setContentDescription("外部ストレージへの転送中");
+    if (!compact) addView(progress, new LayoutParams(-1, -2));
+    retry = MaterialUi.button(activity);
+    retry.setTag("staged-transfer-retry");
+    retry.setText("再試行");
+    MaterialUi.filled(retry);
+    retry.setOnClickListener(v -> retry());
+    pause = MaterialUi.button(activity);
+    pause.setTag("staged-transfer-pause");
+    pause.setText("一時停止");
+    pause.setOnClickListener(
+        v -> {
+          StagedPhotoTransfer.pause(activity);
+          render(StagedPhotoTransfer.state(activity));
+        });
+    if (!compact) {
+      // Stack actions so labels and 48dp targets also fit 320dp at enlarged font sizes.
+      LayoutParams actions = new LayoutParams(-1, -2);
+      actions.topMargin = dp(8);
+      addView(retry, actions);
+      addView(pause, new LayoutParams(-1, -2));
+    }
+    render(StagedPhotoTransfer.state(activity));
+  }
+
+  @Override
+  protected void onAttachedToWindow() {
+    super.onAttachedToWindow();
+    unsubscribe =
+        StagedPhotoTransfer.observe(
+            activity,
+            () -> post(() -> {
+              if (isAttachedToWindow()) render(StagedPhotoTransfer.state(activity));
+            }));
+    render(StagedPhotoTransfer.state(activity));
+  }
+
+  @Override
+  protected void onDetachedFromWindow() {
+    if (unsubscribe != null) unsubscribe.run();
+    unsubscribe = null;
+    ++permissionRequest;
+    closePermission();
+    requestingPermission = false;
+    super.onDetachedFromWindow();
+  }
+
+  void render(StagedPhotoTransfer.State state) {
+    boolean pending = state.pending() > 0;
+    setVisibility(pending || !compact && state.moved() > 0 ? VISIBLE : GONE);
+    if (state.phase() != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) permissionFailure = null;
+    String current = permissionFailure != null ? permissionFailure : state.message();
+    if (!TextUtils.equals(message.getText(), current)) message.setText(current);
+    if (compact) {
+      setContentDescription(current + "。転送状況を開く");
+      return;
+    }
+    String count = "転送済み " + state.moved() + "枚 · 待ち " + state.pending() + "枚";
+    if (!TextUtils.equals(counts.getText(), count)) counts.setText(count);
+    boolean active = state.phase() == StagedPhotoTransfer.Phase.TRANSFERRING;
+    progress.setVisibility(active ? VISIBLE : GONE);
+    retry.setVisibility(pending && !active ? VISIBLE : GONE);
+    retry.setEnabled(!requestingPermission);
+    retry.setText(
+        requestingPermission
+            ? "確認しています"
+            : state.phase() == StagedPhotoTransfer.Phase.PERMISSION_NEEDED
+                ? "USBアクセスを許可"
+                : state.phase() == StagedPhotoTransfer.Phase.PAUSED ? "転送を再開" : "再試行");
+    pause.setVisibility(
+        pending && state.phase() != StagedPhotoTransfer.Phase.PAUSED ? VISIBLE : GONE);
+    pause.setEnabled(!requestingPermission);
+  }
+
+  private void retry() {
+    if (requestingPermission || activity.isFinishing() || activity.isDestroyed()) return;
+    permissionFailure = null;
+    if (StagedPhotoTransfer.state(activity).phase() != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) {
+      StagedPhotoTransfer.retry(activity);
+      render(StagedPhotoTransfer.state(activity));
+      return;
+    }
+    requestingPermission = true;
+    int request = ++permissionRequest;
+    render(StagedPhotoTransfer.state(activity));
+    try {
+      permission =
+          StagedDestinationProbe.requestPermission(
+              activity,
+              granted -> post(() -> {
+                if (request != permissionRequest || !isAttachedToWindow()) return;
+                closePermission();
+                requestingPermission = false;
+                if (granted) StagedPhotoTransfer.retry(activity);
+                else permissionFailure = "USBへのアクセスが許可されていません。";
+                render(StagedPhotoTransfer.state(activity));
+              }));
+    } catch (IOException | RuntimeException unavailable) {
+      closePermission();
+      requestingPermission = false;
+      permissionFailure = "USBの許可を確認できませんでした。もう一度お試しください。";
+      render(StagedPhotoTransfer.state(activity));
+    }
+  }
+
+  private void closePermission() {
+    Closeable old = permission;
+    permission = null;
+    if (old != null) {
+      try {
+        old.close();
+      } catch (IOException ignored) {
+        // The receiver no longer owns a UI request; a later explicit retry may register again.
+      }
+    }
+  }
+
+  private TextView text(String value, int size, int color) {
+    TextView view = new TextView(activity);
+    view.setText(value);
+    view.setTextSize(size);
+    view.setTextColor(color);
+    view.setPadding(0, dp(4), 0, dp(4));
+    return view;
+  }
+
+  private int dp(int value) {
+    return Math.round(value * getResources().getDisplayMetrics().density);
+  }
+}
