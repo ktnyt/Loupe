@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import jp.nano.rawgallery.camera.CameraCredentialStore;
+import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraQrCredentials;
 import jp.nano.rawgallery.camera.SdSourceRegistrationChecks;
 
@@ -81,6 +82,7 @@ final class CameraQuickImportChecks {
       require(launches.get() == 0, "setup SD action opens only picker");
       finish(t, screen);
       screen = null;
+      sdPriorityWhileTransferring(t, sdPickers);
       first = true;
       try (var c = CameraQrCredentials.parse(QR)) {
         store.save(c);
@@ -124,7 +126,7 @@ final class CameraQuickImportChecks {
           CameraCredentialStore.profileId("BLE-TESS")
               .equals(captured.get().getStringExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID)),
           "explicit camera selected");
-      return "PASS source check cancellation/timeout/stale results, SD registration migration/rollback and mounted-source filtering, quick-import local directory presence/missing/file/error/cancel, empty setup direct SD picker/unique/multiple QR routing, opaque-only Intent, recreation no replay; radio Activity blocked (dedicated emulator).";
+      return "PASS staged-to-SD UI priority handoff, source check cancellation/timeout/stale results, SD registration migration/rollback and mounted-source filtering, quick-import local directory presence/missing/file/error/cancel, empty setup direct SD picker/unique/multiple QR routing, opaque-only Intent, recreation no replay; radio Activity blocked (dedicated emulator).";
     } finally {
       if (screen != null) finish(t, screen);
       t.removeMonitor(monitor);
@@ -132,6 +134,36 @@ final class CameraQuickImportChecks {
       if (first) store.remove("BLE-TEST");
       if (priorTree == null) prefs.edit().remove("sd_tree_uri").commit();
       else prefs.edit().putString("sd_tree_uri", priorTree).commit();
+    }
+  }
+
+  private static void sdPriorityWhileTransferring(Instrumentation test, AtomicInteger pickers) {
+    var context = test.getTargetContext();
+    Activity screen =
+        test.startActivitySync(
+            new Intent(context, CameraImportActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    try {
+      test.waitForIdleSync();
+      int initial = pickers.get();
+      try (var lease = CameraImportGate.tryAcquireBackgroundTransfer()) {
+        require(lease != null, "background transfer fixture owns camera gate");
+        test.runOnMainSync(
+            () -> {
+              var button = screen.getWindow().getDecorView().findViewWithTag("sd-import-start");
+              require(
+                  button != null && button.isEnabled() && button.performClick(),
+                  "tap the real SD import control during transfer");
+            });
+        require(lease.shouldYield(), "foreground tap reserves priority and revokes staged copy");
+        SystemClock.sleep(3_250);
+        require(
+            pickers.get() == initial,
+            "source I/O stays behind the transfer; lookup deadline has not dropped its request");
+      }
+      awaitCount(pickers, initial + 1);
+    } finally {
+      finish(test, screen);
     }
   }
 

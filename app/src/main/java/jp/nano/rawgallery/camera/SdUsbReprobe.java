@@ -190,7 +190,7 @@ final class SdUsbReprobe {
     }
   }
 
-  /** Suppresses automatic imports from a handoff until another mount cycle is observable. */
+  /** Attributes automatic mounts to a handoff within its foreground or staged lifetime. */
   static final class MountCycle {
     private record StagedSource(String expected, LongSupplier now) {}
 
@@ -198,25 +198,25 @@ final class SdUsbReprobe {
     private final StagedSource staged;
     private volatile String restoredSource;
     private volatile boolean verifiedTargetOnly;
-    private volatile long unresolvedUntil;
+    private volatile long stagedUntil;
 
     MountCycle(Snapshot initial) {
       this(initial, null, 0);
     }
 
-    MountCycle(Snapshot initial, String expectedSource, LongSupplier now, long unresolvedUntil) {
-      this(initial, new StagedSource(expectedSource, now), unresolvedUntil);
+    MountCycle(Snapshot initial, String expectedSource, LongSupplier now, long stagedUntil) {
+      this(initial, new StagedSource(expectedSource, now), stagedUntil);
     }
 
-    private MountCycle(Snapshot initial, StagedSource staged, long unresolvedUntil) {
+    private MountCycle(Snapshot initial, StagedSource staged, long stagedUntil) {
       this.initial = initial;
       this.staged = staged;
-      this.unresolvedUntil = unresolvedUntil;
+      this.stagedUntil = stagedUntil;
     }
 
     void finishStaged(Snapshot restored, long graceUntil) {
       finish(restored);
-      unresolvedUntil = Math.min(unresolvedUntil, graceUntil);
+      stagedUntil = Math.min(stagedUntil, graceUntil);
     }
 
     void finish(Snapshot restored) {
@@ -237,14 +237,17 @@ final class SdUsbReprobe {
       return !initial.sameConnection(current);
     }
 
+    private boolean stagedGraceExpired() {
+      return staged != null && staged.now().getAsLong() >= stagedUntil;
+    }
+
     boolean suppresses(String notifiedSource, Snapshot current) {
-      if (connectionChanged(current)) return false;
+      if (connectionChanged(current) || stagedGraceExpired()) return false;
       String source = restoredSource;
       if (staged == null) {
         return !current.complete() || source == null || source.equals(notifiedSource);
       }
       if (source != null && source.equals(notifiedSource)) return true;
-      if (staged.now().getAsLong() >= unresolvedUntil) return false;
       if (matchesDestination(notifiedSource)) return true;
       return source == null
           && (staged.expected() == null
@@ -253,9 +256,8 @@ final class SdUsbReprobe {
     }
 
     boolean expired(Snapshot current, boolean detachObserved, String detachedSource) {
-      if (connectionChanged(current)) return true;
+      if (connectionChanged(current) || stagedGraceExpired()) return true;
       String source = restoredSource;
-      if (staged != null && source == null) return staged.now().getAsLong() >= unresolvedUntil;
       // When restoration is unverified, a detach on this connection can still be our own
       // delayed handoff. A new explicit refresh or a connection change can replace the cycle.
       return detachObserved

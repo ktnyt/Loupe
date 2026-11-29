@@ -1294,6 +1294,11 @@ final class PhotoMove implements AutoCloseable {
       faults.after(Boundary.ALLOCATED);
       item = store.next();
     }
+    if (staged != null
+        && item.stage() == PhotoMoveStore.VERIFIED
+        && find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null) {
+      item = restartAbsentStagedTarget(item, requireSource(item), volume, stopped);
+    }
     if (item.stage() == PhotoMoveStore.COPYING) {
       Media original = requireSource(item);
       long started = SystemClock.elapsedRealtimeNanos();
@@ -1349,8 +1354,12 @@ final class PhotoMove implements AutoCloseable {
         else requirePinnedMetadata(source, replacement, volume);
       }
       Media checked =
-          verifyTarget(target, item.bytes(), item.sha(), !replacement.pending(), stopped, metrics);
+          staged != null && !replacement.pending()
+              ? replacement
+              : verifyTarget(
+                  target, item.bytes(), item.sha(), !replacement.pending(), stopped, metrics);
       if (replacement.pending()) {
+        check(stopped);
         ContentValues values = new ContentValues();
         values.put(DISPLAY_NAME, source.name());
         values.put(DATE_TAKEN, source.taken());
@@ -1391,9 +1400,13 @@ final class PhotoMove implements AutoCloseable {
       source = requireSource(item);
       var pin = item.targetPin();
       if (pinned) {
-        // A crash may leave publication ahead of the journal. Verify the published bytes of that
-        // same row.
-        Media published = verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics);
+        // For a staged item the exact published revision is durable before its next full read.
+        // UPDATING_HISTORY verifies those bytes before any receipt or alias changes.
+        Media published =
+            staged == null
+                ? verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics)
+                : requireOwned(target);
+        if (published.pending()) throw targetChanged();
         requireTargetBirth(item, published, volume);
         requirePinnedMetadata(source, published, volume);
         pin = pin.verified(published.generationModified(), published.version());
@@ -1502,7 +1515,7 @@ final class PhotoMove implements AutoCloseable {
       check(stopped);
       started = SystemClock.elapsedRealtimeNanos();
       try {
-        if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(String[]::new))) != 1
+        if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(new String[0]))) != 1
             || find(sourceUri, FailureReason.SOURCE_IDENTITY) != null)
           throw new Failure("移動元の写真を削除できません。");
       } finally {
@@ -1707,6 +1720,32 @@ final class PhotoMove implements AutoCloseable {
         ContentUris.parseId(image));
   }
 
+  private PhotoMoveStore.Item restartAbsentStagedTarget(
+      PhotoMoveStore.Item item, Media source, String volume, BooleanSupplier stopped)
+      throws IOException {
+    // Before history changes, a missing allocation can be replaced on the same authorized
+    // volume. Recheck absence after proving the exact original and never touch a recycled row.
+    requireTargetAllocation(item, volume);
+    verify(
+        source.uri(),
+        item.bytes(),
+        staged.storedSha(),
+        true,
+        stopped,
+        FailureReason.SOURCE_IDENTITY);
+    requireSource(item);
+    requireTargetAllocation(item, volume);
+    if (find(Uri.parse(item.target()), FailureReason.TARGET_PIN) != null) throw targetChanged();
+    if (!ledger.stagedReceiptAt(staged, item.source()))
+      throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
+    check(stopped);
+    store.restartStagedCopy(
+        item,
+        moveToken(source),
+        new PhotoMoveStore.TargetPin(volume, item.targetPin().epoch(), null, null, null));
+    return store.next();
+  }
+
   private static String moveToken(Media original) {
     return "__loupe_move_"
         + UUID.randomUUID()
@@ -1728,24 +1767,8 @@ final class PhotoMove implements AutoCloseable {
         return target;
       }
       if (staged != null) {
-        // Storage may clear an unpublished row while the card is offline. Reallocate only after
-        // an exact mounted query proves absence; a recycled URI above is rejected as a mismatch.
-        requireTargetAllocation(item, volume);
-        verify(
-            source.uri(),
-            item.bytes(),
-            staged.storedSha(),
-            true,
-            stopped,
-            FailureReason.SOURCE_IDENTITY);
-        requireSource(item);
-        requireTargetAllocation(item, volume);
-        if (!ledger.stagedReceiptAt(staged, item.source()))
-          throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
-        check(stopped);
-        pin = new PhotoMoveStore.TargetPin(volume, pin.epoch(), null, null, null);
-        store.restartStagedCopy(item, moveToken(source), pin);
-        item = store.next();
+        item = restartAbsentStagedTarget(item, source, volume, stopped);
+        pin = item.targetPin();
       } else if (pinned) {
         throw targetChanged();
       }

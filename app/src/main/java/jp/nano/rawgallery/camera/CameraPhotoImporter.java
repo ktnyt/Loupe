@@ -245,7 +245,9 @@ public final class CameraPhotoImporter {
     if (storage == null) return content -> ReceiptStorage.VERIFY;
     try {
       var visible =
-          storage.getStorageVolumes().stream().map(SdUsbReprobeController::visible).toList();
+          storage.getStorageVolumes().stream()
+              .map(SdUsbReprobeController::visible)
+              .collect(java.util.stream.Collectors.toList());
       var indexed = android.provider.MediaStore.getExternalVolumeNames(context);
       var classify = receiptStorage(visible, indexed);
       return content -> classify.apply(content.uri);

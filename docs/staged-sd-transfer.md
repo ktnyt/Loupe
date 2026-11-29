@@ -27,6 +27,8 @@ SD intake has priority. Reserve that priority before requesting transfer cancell
 
 Active long transfers use an eligible notification-backed foreground service. Persist state and handle its timeout/cancellation. Background jobs perform bounded work/reconciliation under their own permitted lifecycle; they do not assume an exemption for starting another foreground service.
 
+Resume only the owned pending copy, and verify the completed bytes before publication. Keep publication and published-content verification at separate durable boundaries so a bounded retry need not repeat both reads. A user-started foreground transfer remains eligible while a prior background worker closes its I/O; the Job yields before the service takes over.
+
 Find the exact writable pinned destination first. With a positively observed complete USB/storage inventory, a supported known reader, existing permission, and exclusive idle admission, a bounded background claim/release may refresh a missing destination. Known source SD presence is allowed after its intake is idle; source absence is normal. Ambiguous/malformed/unavailable inventories never prove absence or authorize a claim.
 
 Mounted/writable directory observation is eligibility only; real opens, row identity and content verification protect publication and deletion. No raw filesystem fallback, Shizuku, permission bypass, format or repair.

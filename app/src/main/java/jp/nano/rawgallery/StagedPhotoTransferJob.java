@@ -28,6 +28,7 @@ public final class StagedPhotoTransferJob extends JobService {
 
     boolean cancelled() {
       return stopped
+          || StagedPhotoTransferService.isForeground()
           || pauseRevision != StagedPhotoTransfer.pauseRevision()
           || SystemClock.elapsedRealtime() >= deadline;
     }

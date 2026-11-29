@@ -362,11 +362,36 @@ public final class PhotoRepository {
   /** Resolve the same granted document representation the old gallery used for tags. */
   static Photo preferredDocument(Context context, Photo photo) {
     if (Environment.isExternalStorageManager()) return photo;
-    List<Photo> documents = grantedDocuments(context, photo);
-    return documents.isEmpty() ? photo : documents.get(documents.size() - 1);
+    try {
+      List<Photo> documents =
+          grantedDocuments(context, photo, uri -> queryDocument(context, uri), false);
+      return documents.isEmpty() ? photo : documents.get(documents.size() - 1);
+    } catch (IOException | RuntimeException unavailable) {
+      return photo;
+    }
   }
 
-  static List<Photo> grantedDocuments(Context context, Photo photo) {
+  @FunctionalInterface
+  interface DocumentRow {
+    Cursor query(Uri document);
+  }
+
+  private static Cursor queryDocument(Context context, Uri document) {
+    return context
+        .getContentResolver()
+        .query(
+            document,
+            new String[] {
+              DocumentsContract.Document.COLUMN_SIZE,
+              DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            },
+            null,
+            null,
+            null);
+  }
+
+  private static List<Photo> grantedDocuments(
+      Context context, Photo photo, DocumentRow documentRows, boolean required) throws IOException {
     String volume = PhotoStorage.volumeOf(photo.uri);
     String volumeId = PhotoStorage.PRIMARY.equals(volume) ? "primary" : volume;
     String path = photo.folder + photo.name;
@@ -383,37 +408,37 @@ public final class PhotoRepository {
       if (!directory.isEmpty() && !path.startsWith(directory + "/")) continue;
       String prefix = root.substring(0, colon + 1);
       Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, prefix + path);
-      try (Cursor row =
-          context
-              .getContentResolver()
-              .query(
-                  document,
-                  new String[] {
-                    DocumentsContract.Document.COLUMN_SIZE,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
-                  },
-                  null,
-                  null,
-                  null)) {
-        if (row != null && row.moveToFirst() && row.getLong(0) == photo.size) {
-          String folder =
-              PhotoStorage.PRIMARY.equals(volume) ? photo.folder : prefix + photo.folder;
-          Photo representation =
-              new Photo(
-                  document, photo.name, folder, photo.size, row.getLong(1) / 1000, photo.taken);
-          if (!row.moveToNext()) documents.add(representation);
+      try (Cursor row = documentRows.query(document)) {
+        if (row == null
+            || !row.moveToFirst()
+            || row.isNull(0)
+            || row.getLong(0) != photo.size
+            || required && (row.isNull(1) || !completeDocumentListing(row))) {
+          if (required) throw new IOException("移動前のフォルダの写真を確認できません。");
+          continue;
         }
+        String folder = PhotoStorage.PRIMARY.equals(volume) ? photo.folder : prefix + photo.folder;
+        Photo representation =
+            new Photo(document, photo.name, folder, photo.size, row.getLong(1) / 1000, photo.taken);
+        if (!row.moveToNext()) documents.add(representation);
+        else if (required) throw new IOException("移動前のフォルダの写真を一意に確認できません。");
       } catch (RuntimeException unavailable) {
-        // The media row remains the source if the saved tree grant is inaccessible.
+        if (required) throw new IOException("移動前のフォルダの写真を確認できません。", unavailable);
+        // The media row remains the normal visible source if its optional grant is inaccessible.
       }
     }
     return documents;
   }
 
   static List<Photo> stagedSourceReferences(Context context, Photo media) throws IOException {
+    return stagedSourceReferences(context, media, uri -> queryDocument(context, uri));
+  }
+
+  static List<Photo> stagedSourceReferences(Context context, Photo media, DocumentRow documentRows)
+      throws IOException {
     List<Photo> references = new ArrayList<>();
     references.add(media);
-    List<Photo> documents = grantedDocuments(context, media);
+    List<Photo> documents = grantedDocuments(context, media, documentRows, true);
     if (documents.isEmpty()) return references;
     ContentResolver resolver = context.getContentResolver();
     try (var file = resolver.openFileDescriptor(MediaStore.setRequireOriginal(media.uri), "r")) {
@@ -456,11 +481,7 @@ public final class PhotoRepository {
               null,
               null)) {
         if (children == null) throw new IOException("移動前のフォルダを確認できません。");
-        var extras = children.getExtras();
-        if (extras == null
-            || extras.getBoolean(DocumentsContract.EXTRA_LOADING)
-            || extras.containsKey(DocumentsContract.EXTRA_ERROR))
-          throw new IOException("移動前のフォルダを確認できません。");
+        if (!completeDocumentListing(children)) throw new IOException("移動前のフォルダを確認できません。");
         while (children.moveToNext()) {
           if (children.isNull(0)) throw new IOException("移動前のフォルダを確認できません。");
           if (document.equals(children.getString(0))) return true;
@@ -470,6 +491,13 @@ public final class PhotoRepository {
     } catch (IllegalArgumentException | SecurityException unavailable) {
       throw new IOException("移動前のフォルダを確認できません。", unavailable);
     }
+  }
+
+  private static boolean completeDocumentListing(Cursor rows) {
+    var extras = rows.getExtras();
+    return extras != null
+        && !extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+        && !extras.containsKey(DocumentsContract.EXTRA_ERROR);
   }
 
   void stabilizeLocalIdentities(Map<String, Photo> local) throws IOException {
@@ -590,20 +618,27 @@ public final class PhotoRepository {
   Bitmap thumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
       throws IOException {
     checkPreparation(cancelled);
-    if ("media".equals(p.uri.getAuthority())) {
+    Uri actual = currentMediaUri(context, p);
+    if ("media".equals(actual.getAuthority())) {
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("thumbnail.provider")) {
         Bitmap bitmap =
             context
                 .getContentResolver()
-                .loadThumbnail(p.uri, new android.util.Size(edge, edge), null);
+                .loadThumbnail(actual, new android.util.Size(edge, edge), null);
         if (bitmap == null) throw new IOException("No provider thumbnail");
-        if (cancelled.getAsBoolean()) {
-          bitmap.recycle();
+        boolean verified = false;
+        try {
           checkPreparation(cancelled);
+          if (!actual.equals(currentMediaUri(context, p)))
+            throw new IOException("サムネイルの参照が変わりました。");
+          verified = true;
+          return bitmap;
+        } finally {
+          if (!verified) bitmap.recycle();
         }
-        return bitmap;
       } catch (IOException | RuntimeException e) {
         checkPreparation(cancelled);
+        currentMediaUri(context, p);
       }
     }
     if (p.isVideo()) return videoThumbnail(p, edge, cancelled);

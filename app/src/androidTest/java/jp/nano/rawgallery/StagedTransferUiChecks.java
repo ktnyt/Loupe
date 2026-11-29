@@ -146,6 +146,13 @@ final class StagedTransferUiChecks {
                 library.getWindow().getDecorView().findViewWithTag("staged-transfer-banner");
             require(banner != null && banner.getGlobalVisibleRect(link), "Visible library link");
             require(link.height() >= GalleryUi.dp(library, 48), "Library link touch height");
+            View details = banner.findViewWithTag("staged-transfer-open");
+            require(
+                details != null
+                    && details.isShown()
+                    && details.getAccessibilityLiveRegion()
+                        == View.ACCESSIBILITY_LIVE_REGION_POLITE,
+                "Visible library transfer status is a polite live region");
           });
       CameraSdUsbReprobeChecks.capture(
           test, library.getWindow(), directory, width, font, "library-link");

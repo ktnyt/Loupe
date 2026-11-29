@@ -807,14 +807,16 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     values.put("token", token);
     values.putNull("target");
     values.putNull("sha");
+    values.put("stage", COPYING);
     values.put("target_pin", encodeTargetPin(pin));
     if (!"staged_items".equals(items)
+        || item.stage() != COPYING && item.stage() != VERIFIED
         || getWritableDatabase()
                 .update(
                     items,
                     values,
                     "source=? AND stage=? AND target=?",
-                    new String[] {item.source(), Integer.toString(COPYING), item.target()})
+                    new String[] {item.source(), Integer.toString(item.stage()), item.target()})
             != 1) throw new IllegalStateException("Staged copy allocation changed");
   }
 

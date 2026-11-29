@@ -7,6 +7,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import jp.nano.rawgallery.camera.CameraImportGate;
 
 /** Owns the pending request for the two user-initiated source checks in CameraImportActivity. */
 @MainThread
@@ -53,20 +54,54 @@ final class CameraSourceCheck {
       Consumer<T> onResult,
       Runnable onTimeout,
       Consumer<RejectedExecutionException> onBusy) {
+    startAdmitted(null, check, onResult, onTimeout, onBusy);
+  }
+
+  <T> void startAdmitted(
+      CameraImportGate.Reservation reservation,
+      Function<CancellationSignal, T> check,
+      Consumer<T> onResult,
+      Runnable onTimeout,
+      Consumer<RejectedExecutionException> onBusy) {
     if (isPending()) throw new IllegalStateException("A camera source check is already pending");
     Request request = new Request(onTimeout);
     pending = request;
-    main.postDelayed(request.timeout, TIMEOUT_MILLIS);
+    if (reservation == null) main.postDelayed(request.timeout, TIMEOUT_MILLIS);
     try {
       worker.execute(
           () -> {
-            T result = check.apply(request.cancellation);
+            T result;
+            if (reservation == null) {
+              result = check.apply(request.cancellation);
+            } else {
+              try (reservation) {
+                if (!CameraImportGate.tryLockAfterBackground(request.cancellation::isCanceled)) {
+                  main.post(
+                      () -> {
+                        if (clear(request)) onTimeout.run();
+                      });
+                  return;
+                }
+                try {
+                  // The lookup gets its full budget after an accepted foreground request has
+                  // waited for the staged file or the USB claim to close.
+                  main.post(
+                      () -> {
+                        if (pending == request) main.postDelayed(request.timeout, TIMEOUT_MILLIS);
+                      });
+                  result = check.apply(request.cancellation);
+                } finally {
+                  CameraImportGate.lock.unlock();
+                }
+              }
+            }
             main.post(
                 () -> {
                   if (clear(request)) onResult.accept(result);
                 });
           });
     } catch (RejectedExecutionException busy) {
+      if (reservation != null) reservation.close();
       clear(request);
       request.cancellation.cancel();
       onBusy.accept(busy);

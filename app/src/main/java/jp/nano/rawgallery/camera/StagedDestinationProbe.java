@@ -68,7 +68,10 @@ public final class StagedDestinationProbe implements AutoCloseable {
 
     Proof proof(String pinned) {
       if (writableDirectory == null) return null;
-      var matching = visible.stream().filter(volume -> pinned.equals(volume.uuid())).toList();
+      var matching =
+          visible.stream()
+              .filter(volume -> pinned.equals(volume.uuid()))
+              .collect(java.util.stream.Collectors.toList());
       if (matching.size() != 1) return null;
       var target = matching.get(0);
       if (target.primary()

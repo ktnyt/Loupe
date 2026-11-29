@@ -73,6 +73,24 @@ final class StagedSafChecks {
                                   || photo.folder.startsWith(target + ":")),
               "One logical album and exact filter preserve the SAF physical folder");
         }
+        var mediaReference =
+            new PhotoRepository.Photo(
+                PhotoMove.galleryUri(incoming),
+                retained.name,
+                fixture.path,
+                retained.size,
+                retained.modified,
+                retained.taken);
+        rejectUnprovedDocument(context, mediaReference, uri -> null);
+        rejectUnprovedDocument(
+            context,
+            mediaReference,
+            uri -> {
+              throw new SecurityException("simulated document-provider refusal");
+            });
+        require(
+            Arrays.equals(bytes, fixture.read(incoming)),
+            "Missing provider evidence leaves the original openable");
         var request = ledger.stagedTransfers().get(0);
         try (var mover =
             new PhotoMove(
@@ -92,6 +110,9 @@ final class StagedSafChecks {
               Arrays.equals(bytes, original.readAllBytes()),
               "Retained SAF reference opens exact bytes");
         }
+        var thumbnail = repository.thumbnail(retained, 64, () -> false);
+        require(thumbnail != null, "Retained SAF thumbnail reads the exact moved original");
+        thumbnail.recycle();
         fixture.insert(PhotoStorage.PRIMARY, source.name, different);
         try (var unexpected = PhotoRepository.original(context, retained)) {
           throw new AssertionError(
@@ -100,6 +121,12 @@ final class StagedSafChecks {
           require(
               Arrays.equals(bytes, fixture.read(relocated)),
               "Reused SAF path is refused without changing replacement");
+        }
+        try {
+          repository.thumbnail(retained, 64, () -> false).recycle();
+          require(false, "A recycled SAF path cannot supply a stale thumbnail");
+        } catch (IOException expected) {
+          // The stale bitmap is not returned to the caller's cache.
         }
         ledger.acknowledgeStaged(request);
         journal.finish();
@@ -112,6 +139,18 @@ final class StagedSafChecks {
               activity.finish();
             });
       }
+    }
+  }
+
+  private static void rejectUnprovedDocument(
+      android.content.Context context,
+      PhotoRepository.Photo photo,
+      PhotoRepository.DocumentRow query) {
+    try {
+      PhotoRepository.stagedSourceReferences(context, photo, query);
+      require(false, "An applicable but unreadable SAF grant cannot authorize source removal");
+    } catch (IOException expected) {
+      // The relocation's strict proof path propagates this failure before committing remap.
     }
   }
 

@@ -88,8 +88,10 @@ final class StagedTransferChecks {
     try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
       cancelsAndRejectsChangedTarget(fixture);
     }
-    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
-      recoversPurgedPartialTarget(fixture);
+    for (var interruptedAt : List.of(PhotoMove.Boundary.ATTACHED, PhotoMove.Boundary.VERIFIED)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        recoversPurgedPartialTarget(fixture, interruptedAt);
+      }
     }
     for (boolean corrupt : List.of(false, true)) {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
@@ -350,8 +352,8 @@ final class StagedTransferChecks {
     }
   }
 
-  private static void recoversPurgedPartialTarget(PhotoStorageChecks.Fixture fixture)
-      throws Exception {
+  private static void recoversPurgedPartialTarget(
+      PhotoStorageChecks.Fixture fixture, PhotoMove.Boundary interruptedAt) throws Exception {
     Context context = fixture.isolatedContext();
     byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
     try (var ledger = fixture.ledger();
@@ -368,15 +370,21 @@ final class StagedTransferChecks {
               history,
               new PhotoMoveStore(context, true),
               boundary -> {
-                if (boundary == PhotoMove.Boundary.ATTACHED) throw new SimulatedStop();
+                if (boundary == interruptedAt) throw new SimulatedStop();
               })) {
         mover.prepareStaged(item, () -> true);
         try {
           mover.run(() -> false, batch -> {});
-          throw new AssertionError("Expected interruption after target attachment");
+          throw new AssertionError("Expected interruption before publication");
         } catch (SimulatedStop expected) {
           var partial = fixture.row(Uri.parse(journal.next().target()));
-          require(partial.pending(), "Only an unpublished target may be purged");
+          int stage =
+              interruptedAt == PhotoMove.Boundary.VERIFIED
+                  ? PhotoMoveStore.VERIFIED
+                  : PhotoMoveStore.COPYING;
+          require(
+              partial.pending() && journal.next().stage() == stage,
+              "Only the expected unpublished target may be purged");
           fixture.removeOwned(partial);
         }
       }

@@ -47,6 +47,7 @@ public final class StagedPhotoTransfer {
     EMPTY,
     CONTINUE,
     PRIORITY_WAIT,
+    HANDOFF_WAIT,
     RETRY,
     PAUSED
   }
@@ -225,7 +226,8 @@ public final class StagedPhotoTransfer {
   }
 
   static Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
-    if (cancelled.getAsBoolean() || !EXECUTION.tryLock()) return Step.PRIORITY_WAIT;
+    if (cancelled.getAsBoolean()) return Step.PRIORITY_WAIT;
+    if (!EXECUTION.tryLock()) return Step.HANDOFF_WAIT;
     try {
       CameraImportLedger ledger = CameraImportLedger.get(context);
       if (CameraImportGate.hasAcceptedTransfer()) {

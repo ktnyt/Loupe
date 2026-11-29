@@ -99,6 +99,9 @@ object CameraImportGate {
     }
 
     @JvmStatic
+    fun isForegroundIoLocked(): Boolean = synchronized(monitor) { lock.isLocked && staged == null && backgroundPreparation == null }
+
+    @JvmStatic
     fun isPreparationReserved(): Boolean = synchronized(monitor) { preparation != null }
 
     class Admission internal constructor() : AutoCloseable {

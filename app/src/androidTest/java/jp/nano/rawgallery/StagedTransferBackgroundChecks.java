@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportGate;
@@ -83,6 +84,7 @@ final class StagedTransferBackgroundChecks {
     boolean wasPaused = StagedPhotoTransfer.paused(app);
     Activity activity = null;
     Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
+    Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
     Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
     try {
       StagedPhotoTransfer.pause(app);
@@ -98,36 +100,11 @@ final class StagedTransferBackgroundChecks {
         moved.stage();
         require(persistedJob(app), "Durable recovery was scheduled before publication");
         require(StagedPhotoTransfer.paused(app), "Publishing does not resume paused work");
-        StagedPhotoTransfer.kick(app);
-        await("paused retry control is visible", 5000, () -> retryVisible(test, visible));
-        test.runOnMainSync(
-            () -> {
-              View retry =
-                  visible.getWindow().getDecorView().findViewWithTag("staged-transfer-retry");
-              require(
-                  retry != null && retry.isShown() && retry.isEnabled(),
-                  "Visible foreground retry control");
-              require(retry.performClick(), "Explicit foreground retry was delivered");
-            });
-        await("actual service in foreground", 8000, StagedPhotoTransferService::isForeground);
-        test.runOnMainSync(() -> require(visible.moveTaskToBack(true), "Leave the app task"));
-        await("activity went behind launcher", 8000, () -> !focused(test, visible));
-        require(
-            StagedPhotoTransferService.isForeground(),
-            "Service remains foreground while the task is background");
-        cancelJobs(app);
-        require(jobs(app).isEmpty(), "Recovery Job cannot take over the held fixture");
-        moved.requireInternal();
+        beginForegroundRetry(test, visible, moved);
       }
 
-      await(
-          "foreground-service transfer and receipt acknowledgement",
-          25_000,
-          () -> ledger.stagedCounts().pending() == 0 && ledger.stagedCounts().moved() == 1);
-      require(!focused(test, visible), "Relocation finished with the app task backgrounded");
-      moved.requireMoved();
-      await("foreground service stopped", 8000, () -> !StagedPhotoTransferService.isForeground());
-      require(jobs(app).isEmpty(), "Completed service left no retry job");
+      awaitForegroundMove(test, visible, moved);
+      verifyExecutionHandoff(test, handoff);
 
       try (var capture = CameraImportGate.tryReservePreparation()) {
         require(capture != null, "Admit isolated offline fixture publication");
@@ -145,8 +122,8 @@ final class StagedTransferBackgroundChecks {
       require(persistedJob(app), "Waiting Job retains retry admission");
 
       return "PASS staged background: foreground retry, activity left before I/O, actual service"
-          + " relocation and exact receipt/album/identity/readback, background Job"
-          + " absent-pin retention";
+          + " relocation and exact receipt/album/identity/readback, synthetic execution handoff"
+          + " held beyond 10s, natural background Job absent-pin retention";
     } finally {
       Activity visible = activity;
       try {
@@ -164,7 +141,11 @@ final class StagedTransferBackgroundChecks {
             try {
               waiting.clean();
             } finally {
-              moved.clean();
+              try {
+                handoff.clean();
+              } finally {
+                moved.clean();
+              }
             }
             require(
                 ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
@@ -188,6 +169,94 @@ final class StagedTransferBackgroundChecks {
         StagedPhotoTransfer.kick(app);
       }
     }
+  }
+
+  /** The lock owner is synthetic. Android still starts and runs the real foreground service. */
+  private static void verifyExecutionHandoff(Instrumentation test, Fixture fixture)
+      throws Exception {
+    Context app = fixture.app;
+    StagedPhotoTransfer.pause(app);
+    require(
+        StagedPhotoTransfer.paused(app), "Pause while installing the synthetic handoff fixture");
+    Activity activity =
+        test.startActivitySync(
+            new Intent(app, PhotoStorageActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    try {
+      await("handoff retry activity in front", 5000, () -> focused(test, activity));
+      var field = StagedPhotoTransfer.class.getDeclaredField("EXECUTION");
+      field.setAccessible(true);
+      var execution = (ReentrantLock) field.get(null);
+      boolean held = false;
+      try {
+        try (var capture = CameraImportGate.tryReservePreparation()) {
+          require(capture != null, "Admit synthetic handoff fixture publication");
+          held = execution.tryLock();
+          require(held, "Synthetic handoff needs exclusive ownership of the execution lock");
+          fixture.stage();
+          beginForegroundRetry(test, activity, fixture);
+        }
+        // Let camera admission go. Only the simulated previous worker can hold up this service.
+        long start = SystemClock.elapsedRealtime();
+        do {
+          require(
+              !CameraImportGate.hasAcceptedTransfer(),
+              "Synthetic execution wait cannot be masked by accepted camera work");
+          require(
+              StagedPhotoTransferService.isForeground(),
+              "Foreground retry must not leave during the synthetic execution handoff");
+          SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() - start < 12_000);
+        fixture.requireInternal();
+        require(
+            fixture.rows(fixture.mounted).isEmpty(),
+            "No external allocation or internal retirement before execution handoff releases");
+        require(
+            StagedPhotoTransferService.isForeground(),
+            "Service must still be active when its synthetic predecessor releases");
+      } finally {
+        if (held) execution.unlock();
+      }
+      awaitForegroundMove(test, activity, fixture);
+    } finally {
+      test.runOnMainSync(activity::finish);
+    }
+  }
+
+  private static void beginForegroundRetry(Instrumentation test, Activity activity, Fixture fixture)
+      throws Exception {
+    StagedPhotoTransfer.kick(fixture.app);
+    await("paused retry control is visible", 5000, () -> retryVisible(test, activity));
+    test.runOnMainSync(
+        () -> {
+          View retry = activity.getWindow().getDecorView().findViewWithTag("staged-transfer-retry");
+          require(
+              retry != null && retry.isShown() && retry.isEnabled(),
+              "Visible foreground retry control");
+          require(retry.performClick(), "Explicit foreground retry was delivered");
+        });
+    await("actual service in foreground", 8000, StagedPhotoTransferService::isForeground);
+    test.runOnMainSync(() -> require(activity.moveTaskToBack(true), "Leave the app task"));
+    await("activity went behind launcher", 8000, () -> !focused(test, activity));
+    require(
+        StagedPhotoTransferService.isForeground(),
+        "Service remains foreground while the task is background");
+    cancelJobs(fixture.app);
+    require(jobs(fixture.app).isEmpty(), "Recovery Job cannot take over the held fixture");
+    fixture.requireInternal();
+  }
+
+  private static void awaitForegroundMove(Instrumentation test, Activity activity, Fixture fixture)
+      throws Exception {
+    await(
+        "foreground-service transfer and receipt acknowledgement",
+        25_000,
+        () ->
+            fixture.ledger.stagedCounts().pending() == 0
+                && fixture.ledger.stagedCounts().moved() == 1);
+    require(!focused(test, activity), "Relocation finished with the app task backgrounded");
+    fixture.requireMoved();
+    await("foreground service stopped", 8000, () -> !StagedPhotoTransferService.isForeground());
+    require(jobs(fixture.app).isEmpty(), "Completed service left no retry job");
   }
 
   private static String guardedVirtualVolume(Instrumentation test, Context app) throws Exception {

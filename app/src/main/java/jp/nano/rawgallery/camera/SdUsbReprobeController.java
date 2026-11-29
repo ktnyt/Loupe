@@ -239,9 +239,17 @@ public final class SdUsbReprobeController {
       boolean usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored) {
+    return request(explicitRetry, () -> usbObserved, activityObserverAvailable, restored);
+  }
+
+  public boolean request(
+      boolean explicitRetry,
+      java.util.function.BooleanSupplier usbObserved,
+      boolean activityObserverAvailable,
+      Consumer<Restoration> restored) {
     if (!foreground || destroyed) return true;
     if (busy()) return true;
-    if (!activityObserverAvailable || !usbObserved) {
+    if (!activityObserverAvailable) {
       discardSourceStatus.run();
       show(
           activityObserverAvailable && observersReady()
@@ -249,24 +257,40 @@ public final class SdUsbReprobeController {
               : State.OBSERVER_UNAVAILABLE);
       return true;
     }
-    Snapshot snapshot = platform.snapshot();
-    State admission = snapshot.admission();
-    if (admission == State.UNSUPPORTED) {
-      if (explicitRetry) show(State.UNSUPPORTED);
-      return explicitRetry;
-    }
     if (!idle.getAsBoolean()) {
       show(State.BUSY);
-      return true;
-    }
-    if (admission == State.UNAVAILABLE || !observersReady()) {
-      discardSourceStatus.run();
-      show(observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE);
       return true;
     }
     var reservation = CameraImportGate.tryReservePreparation();
     if (reservation == null) {
       show(State.BUSY);
+      return true;
+    }
+    Snapshot snapshot;
+    try {
+      if (!usbObserved.getAsBoolean()) {
+        reservation.close();
+        discardSourceStatus.run();
+        show(observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE);
+        return true;
+      }
+      snapshot = platform.snapshot();
+    } catch (RuntimeException unavailable) {
+      reservation.close();
+      discardSourceStatus.run();
+      show(State.UNAVAILABLE);
+      return true;
+    }
+    State admission = snapshot.admission();
+    if (admission == State.UNSUPPORTED) {
+      reservation.close();
+      if (explicitRetry) show(State.UNSUPPORTED);
+      return explicitRetry;
+    }
+    if (admission == State.UNAVAILABLE || !observersReady()) {
+      reservation.close();
+      discardSourceStatus.run();
+      show(observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE);
       return true;
     }
     Request request = new Request(snapshot, reservation);

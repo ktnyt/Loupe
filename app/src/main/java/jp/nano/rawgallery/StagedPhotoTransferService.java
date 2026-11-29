@@ -87,8 +87,10 @@ public final class StagedPhotoTransferService extends Service {
           waitStart = SystemClock.elapsedRealtime();
           continue;
         }
-        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT) return;
-        if (CameraImportGate.hasAcceptedTransfer()) waitStart = SystemClock.elapsedRealtime();
+        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
+            && result != StagedPhotoTransfer.Step.HANDOFF_WAIT) return;
+        if (result == StagedPhotoTransfer.Step.HANDOFF_WAIT
+            || CameraImportGate.hasAcceptedTransfer()) waitStart = SystemClock.elapsedRealtime();
         else if (SystemClock.elapsedRealtime() - waitStart > 10_000) return;
         Thread.sleep(500);
       }

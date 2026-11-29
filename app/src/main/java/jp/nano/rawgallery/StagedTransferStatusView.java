@@ -1,5 +1,6 @@
 package jp.nano.rawgallery;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import jp.nano.rawgallery.camera.StagedDestinationProbe;
 
 /** Shows durable external transfer separately from the completed SD intake. */
+@SuppressLint("ViewConstructor") // Built by its owning Activity; never inflated from XML.
 final class StagedTransferStatusView extends LinearLayout {
   private final Activity activity;
   private final boolean compact;
@@ -52,6 +54,7 @@ final class StagedTransferStatusView extends LinearLayout {
     message.setTag("staged-transfer-message");
     message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     openDetails = MaterialUi.button(activity);
+    openDetails.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     openDetails.setTag("staged-transfer-open");
     openDetails.setIconResource(R.drawable.ic_viewer_next);
     openDetails.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_END);
