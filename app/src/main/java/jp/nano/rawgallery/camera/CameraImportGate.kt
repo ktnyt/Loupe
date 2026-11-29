@@ -17,6 +17,7 @@ object CameraImportGate {
     private var preparation: Reservation? = null
     private var backgroundPreparation: Reservation? = null
     private var staged: BackgroundTransfer? = null
+    private var metadataReads = 0
 
     @JvmStatic
     fun tryAdmit(): Admission? =
@@ -45,7 +46,7 @@ object CameraImportGate {
     fun tryReserveBackgroundPreparation(): Reservation? =
         synchronized(monitor) {
             if (preparation != null || backgroundPreparation != null || staged != null ||
-                transfers.isNotEmpty() || lock.isLocked
+                transfers.isNotEmpty() || metadataReads != 0 || lock.isLocked
             ) {
                 return@synchronized null
             }
@@ -57,7 +58,7 @@ object CameraImportGate {
     fun tryAcquireBackgroundTransfer(): BackgroundTransfer? =
         synchronized(monitor) {
             if (preparation != null || backgroundPreparation != null || staged != null ||
-                transfers.isNotEmpty() || !lock.tryLock()
+                transfers.isNotEmpty() || metadataReads != 0 || !lock.tryLock()
             ) {
                 return@synchronized null
             }
@@ -69,7 +70,7 @@ object CameraImportGate {
     fun tryLockAfterBackground(stopped: BooleanSupplier): Boolean =
         synchronized(monitor) {
             try {
-                while (staged != null || backgroundPreparation != null) {
+                while (staged != null || backgroundPreparation != null || metadataReads != 0) {
                     if (stopped.asBoolean) return@synchronized false
                     monitor.wait(100)
                 }
@@ -79,6 +80,35 @@ object CameraImportGate {
             }
             !stopped.asBoolean && lock.tryLock()
         }
+
+    /**
+     * Count real provider work even when the bounded caller has already stopped waiting.
+     * Acquired before scheduling the child so there is no gap as an admitted parent yields.
+     */
+    @JvmStatic
+    fun tryBeginMetadataRead(): MetadataRead? =
+        synchronized(monitor) {
+            if (backgroundPreparation != null ||
+                (!lock.isHeldByCurrentThread && (preparation != null || staged != null || lock.isLocked))
+            ) {
+                return@synchronized null
+            }
+            metadataReads++
+            MetadataRead()
+        }
+
+    class MetadataRead internal constructor() : AutoCloseable {
+        private var open = true
+
+        override fun close() {
+            synchronized(monitor) {
+                if (!open) return
+                open = false
+                metadataReads--
+                monitor.notifyAll()
+            }
+        }
+    }
 
     @JvmStatic
     fun hasAcceptedTransfer(): Boolean = synchronized(monitor) { transfers.isNotEmpty() || preparation != null }

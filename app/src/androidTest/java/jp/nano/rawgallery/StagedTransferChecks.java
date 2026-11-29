@@ -29,6 +29,7 @@ final class StagedTransferChecks {
             && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
             && context.getSystemService(UsbManager.class).getDeviceList().isEmpty(),
         "Staged transfer checks require a debug emulator with no physical USB devices");
+    validatesAbsenceCursor();
     String target = PhotoStorageChecks.secondaryVolume(context);
     for (var boundary :
         List.of(
@@ -113,6 +114,54 @@ final class StagedTransferChecks {
     StagedSafChecks.run(instrumentation, target);
     return "PASS staged transfer: publication/outbox restart, every move interruption, exact identity/bytes,"
         + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation";
+  }
+
+  private static void validatesAbsenceCursor() throws Exception {
+    var projection = PhotoMove.class.getDeclaredField("COLUMNS");
+    projection.setAccessible(true);
+    String[] columns = (String[]) projection.get(null);
+    try (var empty = new android.database.MatrixCursor(columns)) {
+      require(
+          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMove.FailureReason.TARGET_PIN),
+          "Complete zero-row lookup proves absence");
+    }
+    for (boolean isSource : List.of(false, true)) {
+      PhotoMove.FailureReason reason =
+          isSource ? PhotoMove.FailureReason.SOURCE_IDENTITY : PhotoMove.FailureReason.TARGET_PIN;
+      try (var incomplete = new android.database.MatrixCursor(new String[] {"_id"})) {
+        rejectsAbsenceProof(incomplete, reason);
+      }
+      try (var loading = new android.database.MatrixCursor(columns)) {
+        var extras = new android.os.Bundle();
+        extras.putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true);
+        loading.setExtras(extras);
+        rejectsAbsenceProof(loading, reason);
+      }
+      try (var contradictory =
+          new android.database.MatrixCursor(columns) {
+            @Override
+            public int getCount() {
+              return 1;
+            }
+
+            @Override
+            public boolean onMove(int previous, int next) {
+              return false;
+            }
+          }) {
+        rejectsAbsenceProof(contradictory, reason);
+      }
+    }
+  }
+
+  private static void rejectsAbsenceProof(
+      android.database.Cursor partial, PhotoMove.FailureReason reason) throws IOException {
+    try {
+      PhotoMove.moveToOnlyMediaRow(partial, reason);
+      require(false, "Incomplete or contradictory lookup cannot authorize staged absence");
+    } catch (PhotoMove.Failure expected) {
+      require(expected.reason.equals(reason.code()), "Keep the staged lookup failure reason");
+    }
   }
 
   private static void recoverPublication(

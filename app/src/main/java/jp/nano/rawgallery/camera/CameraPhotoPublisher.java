@@ -275,7 +275,7 @@ public final class CameraPhotoPublisher {
   }
 
   /** The only authoritative absence is a complete, consistent zero-row result. */
-  static boolean moveToOnlyMediaRow(Cursor cursor) throws IOException {
+  public static boolean moveToOnlyMediaRow(Cursor cursor) throws IOException {
     requireComplete(cursor);
     int count = cursor.getCount();
     if (count != 0 && count != 1) throw new IOException("Photo status is ambiguous");

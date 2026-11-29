@@ -204,6 +204,7 @@ public final class CameraImportActivity extends AppCompatActivity {
           java.util.concurrent.TimeUnit.SECONDS,
           new java.util.concurrent.SynchronousQueue<>());
   private final CameraSourceCheck sourceCheck = new CameraSourceCheck(handler, SOURCE_IO);
+  private boolean discoveringUnboundSource;
   private static final java.util.concurrent.Executor SOURCE_STATUS_IO =
       new java.util.concurrent.ThreadPoolExecutor(
           0,
@@ -779,6 +780,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     abandonSdSubmission();
     cancelSdStatusLoad();
     if (sourceCheck.cancel()) {
+      discoveringUnboundSource = false;
       starting = false;
       connectionFailure = "取り込み元の確認を中止しました。もう一度長押ししてください。";
     }
@@ -815,8 +817,9 @@ public final class CameraImportActivity extends AppCompatActivity {
       return;
     }
     starting = true;
+    discoveringUnboundSource = true;
+    cancelSdStatusLoad();
     if (manualSd || attachedSdTarget != null) {
-      cancelSdStatusLoad();
       renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     }
     connectionFailure = "取り込み元を確認しています…";
@@ -825,6 +828,7 @@ public final class CameraImportActivity extends AppCompatActivity {
         reservation,
         cancellation -> lookUpSource(manualSd, attachedSdTarget, cancellation),
         result -> {
+          discoveringUnboundSource = false;
           if (result == null) {
             starting = false;
             showSdFailure(USB_OBSERVATION_UNAVAILABLE);
@@ -833,11 +837,13 @@ public final class CameraImportActivity extends AppCompatActivity {
           }
         },
         () -> {
+          discoveringUnboundSource = false;
           starting = false;
           showSdFailure("取り込み元を確認できませんでした。接続を確認してからやり直してください。");
         },
         busy -> {
           DiagnosticLog.exception("camera.source_lookup", "busy", busy);
+          discoveringUnboundSource = false;
           starting = false;
           showSdFailure(IMPORT_NOT_STARTED);
         });
@@ -1680,6 +1686,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void discardSdStatusForReprobe() {
     cancelSdStatusLoad();
+    discoveringUnboundSource = false;
     if (sourceCheck.cancel()) starting = false;
     clearPendingSdStart();
     sdSourceState = null;
@@ -1729,8 +1736,12 @@ public final class CameraImportActivity extends AppCompatActivity {
       SOURCE_STATUS_IO.execute(
           () -> {
             CameraQuickImportSources.SdSource source;
-            try {
-              source = CameraQuickImportSources.inspectSd(getApplicationContext(), cancellation);
+            try (var read = CameraImportGate.tryBeginMetadataRead()) {
+              source =
+                  read == null
+                      ? new CameraQuickImportSources.SdSource(
+                          CameraQuickImportSources.SdState.BUSY, null, PhotoStorage.selected(this))
+                      : CameraQuickImportSources.inspectSd(getApplicationContext(), cancellation);
             } catch (android.os.OperationCanceledException stopped) {
               DiagnosticLog.exception("camera.sd_status", "cancelled", stopped);
               return;
@@ -1762,7 +1773,7 @@ public final class CameraImportActivity extends AppCompatActivity {
           sdConfirmation != null
               || pendingSdStart != null
               || sdPicker != null
-              || sourceCheck.isPending()
+              || sourceCheck.isPending() && !discoveringUnboundSource
               || submittedSd != null;
       abandonSdSubmission();
       if (sdConfirmation != null) sdConfirmation.dismiss();
@@ -1770,7 +1781,9 @@ public final class CameraImportActivity extends AppCompatActivity {
         sdPicker = null;
         finishActivity(PICK_SD_TREE);
       }
-      if (sourceCheck.cancel()) starting = false;
+      // An unbound discovery has no captured source to invalidate. It takes the real mount
+      // generation after the lower-priority USB session closes, then validates it normally.
+      if (!discoveringUnboundSource && sourceCheck.cancel()) starting = false;
       clearPendingSdStart();
       if (pending) showSdFailure("カードの接続が変わりました。取り込み元を確認してください。");
     }

@@ -83,6 +83,7 @@ final class CameraQuickImportChecks {
       finish(t, screen);
       screen = null;
       sdPriorityWhileTransferring(t, sdPickers);
+      sdPriorityWhileReaderRemounts(t, sdPickers);
       first = true;
       try (var c = CameraQrCredentials.parse(QR)) {
         store.save(c);
@@ -160,6 +161,47 @@ final class CameraQuickImportChecks {
         require(
             pickers.get() == initial,
             "source I/O stays behind the transfer; lookup deadline has not dropped its request");
+      }
+      awaitCount(pickers, initial + 1);
+    } finally {
+      finish(test, screen);
+    }
+  }
+
+  private static void sdPriorityWhileReaderRemounts(Instrumentation test, AtomicInteger pickers)
+      throws Exception {
+    var context = test.getTargetContext();
+    Activity screen =
+        test.startActivitySync(
+            new Intent(context, CameraImportActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    var volumeChanged =
+        jp.nano.rawgallery.camera.MountedCameraCard.class.getDeclaredMethod(
+            "volumeChanged", String.class, String.class);
+    volumeChanged.setAccessible(true);
+    try {
+      test.waitForIdleSync();
+      int initial = pickers.get();
+      try (var reader = CameraImportGate.tryReserveBackgroundPreparation()) {
+        require(reader != null, "staged reader refresh fixture owns preparation reservation");
+        test.runOnMainSync(
+            () -> {
+              var button = screen.getWindow().getDecorView().findViewWithTag("sd-import-start");
+              require(
+                  button != null && button.isEnabled() && button.performClick(),
+                  "tap the real SD control while the staged reader is refreshing");
+              require(
+                  reader.shouldYield(), "SD tap revokes the staged reader before metadata lookup");
+              try {
+                for (String state : List.of("unmounted", "checking", "mounted"))
+                  volumeChanged.invoke(null, "feed-face", state);
+              } catch (ReflectiveOperationException error) {
+                throw new AssertionError("Cannot deliver owned staged mount change", error);
+              }
+            });
+        require(
+            pickers.get() == initial,
+            "fresh source is not resolved before the staged reader closes");
       }
       awaitCount(pickers, initial + 1);
     } finally {

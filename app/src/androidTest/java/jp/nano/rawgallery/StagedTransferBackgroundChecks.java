@@ -89,9 +89,7 @@ final class StagedTransferBackgroundChecks {
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
-      activity =
-          test.startActivitySync(
-              new Intent(app, PhotoStorageActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      activity = launchStorage(test, app);
       Activity visible = activity;
       await("storage activity in front", 5000, () -> focused(test, visible));
 
@@ -104,7 +102,9 @@ final class StagedTransferBackgroundChecks {
       }
 
       awaitForegroundMove(test, visible, moved);
-      verifyExecutionHandoff(test, handoff);
+      activity = launchStorage(test, app);
+      Activity handoffActivity = activity;
+      verifyExecutionHandoff(test, handoffActivity, handoff);
 
       try (var capture = CameraImportGate.tryReservePreparation()) {
         require(capture != null, "Admit isolated offline fixture publication");
@@ -113,7 +113,7 @@ final class StagedTransferBackgroundChecks {
       }
       awaitOfflineJob(app, ledger);
       require(
-          !focused(test, visible) && !StagedPhotoTransferService.isForeground(),
+          !focused(test, handoffActivity) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
       waiting.requireInternal();
       require(
@@ -171,55 +171,63 @@ final class StagedTransferBackgroundChecks {
     }
   }
 
+  private static Activity launchStorage(Instrumentation test, Context app) {
+    var monitor = test.addMonitor(PhotoStorageActivity.class.getName(), null, false);
+    try {
+      app.startActivity(
+          new Intent(app, PhotoStorageActivity.class)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      Activity activity = test.waitForMonitorWithTimeout(monitor, 10_000);
+      require(
+          activity instanceof PhotoStorageActivity, "Storage activity launch was not delivered");
+      return activity;
+    } finally {
+      test.removeMonitor(monitor);
+    }
+  }
+
   /** The lock owner is synthetic. Android still starts and runs the real foreground service. */
-  private static void verifyExecutionHandoff(Instrumentation test, Fixture fixture)
-      throws Exception {
+  private static void verifyExecutionHandoff(
+      Instrumentation test, Activity activity, Fixture fixture) throws Exception {
     Context app = fixture.app;
     StagedPhotoTransfer.pause(app);
     require(
         StagedPhotoTransfer.paused(app), "Pause while installing the synthetic handoff fixture");
-    Activity activity =
-        test.startActivitySync(
-            new Intent(app, PhotoStorageActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    await("handoff retry activity in front", 5000, () -> focused(test, activity));
+    var field = StagedPhotoTransfer.class.getDeclaredField("EXECUTION");
+    field.setAccessible(true);
+    var execution = (ReentrantLock) field.get(null);
+    boolean held = false;
     try {
-      await("handoff retry activity in front", 5000, () -> focused(test, activity));
-      var field = StagedPhotoTransfer.class.getDeclaredField("EXECUTION");
-      field.setAccessible(true);
-      var execution = (ReentrantLock) field.get(null);
-      boolean held = false;
-      try {
-        try (var capture = CameraImportGate.tryReservePreparation()) {
-          require(capture != null, "Admit synthetic handoff fixture publication");
-          held = execution.tryLock();
-          require(held, "Synthetic handoff needs exclusive ownership of the execution lock");
-          fixture.stage();
-          beginForegroundRetry(test, activity, fixture);
-        }
-        // Let camera admission go. Only the simulated previous worker can hold up this service.
-        long start = SystemClock.elapsedRealtime();
-        do {
-          require(
-              !CameraImportGate.hasAcceptedTransfer(),
-              "Synthetic execution wait cannot be masked by accepted camera work");
-          require(
-              StagedPhotoTransferService.isForeground(),
-              "Foreground retry must not leave during the synthetic execution handoff");
-          SystemClock.sleep(100);
-        } while (SystemClock.elapsedRealtime() - start < 12_000);
-        fixture.requireInternal();
+      try (var capture = CameraImportGate.tryReservePreparation()) {
+        require(capture != null, "Admit synthetic handoff fixture publication");
+        held = execution.tryLock();
+        require(held, "Synthetic handoff needs exclusive ownership of the execution lock");
+        fixture.stage();
+        beginForegroundRetry(test, activity, fixture);
+      }
+      // Let camera admission go. Only the simulated previous worker can hold up this service.
+      long start = SystemClock.elapsedRealtime();
+      do {
         require(
-            fixture.rows(fixture.mounted).isEmpty(),
-            "No external allocation or internal retirement before execution handoff releases");
+            !CameraImportGate.hasAcceptedTransfer(),
+            "Synthetic execution wait cannot be masked by accepted camera work");
         require(
             StagedPhotoTransferService.isForeground(),
-            "Service must still be active when its synthetic predecessor releases");
-      } finally {
-        if (held) execution.unlock();
-      }
-      awaitForegroundMove(test, activity, fixture);
+            "Foreground retry must not leave during the synthetic execution handoff");
+        SystemClock.sleep(100);
+      } while (SystemClock.elapsedRealtime() - start < 12_000);
+      fixture.requireInternal();
+      require(
+          fixture.rows(fixture.mounted).isEmpty(),
+          "No external allocation or internal retirement before execution handoff releases");
+      require(
+          StagedPhotoTransferService.isForeground(),
+          "Service must still be active when its synthetic predecessor releases");
     } finally {
-      test.runOnMainSync(activity::finish);
+      if (held) execution.unlock();
     }
+    awaitForegroundMove(test, activity, fixture);
   }
 
   private static void beginForegroundRetry(Instrumentation test, Activity activity, Fixture fixture)
@@ -512,6 +520,10 @@ final class StagedTransferBackgroundChecks {
                 && item.sourceSha().equals(hash)
                 && item.storedSha().equals(hash),
             "Exact pinned outbox receipt");
+        var counts = ledger.stagedCounts();
+        require(
+            counts.pending() == 1 && counts.moved() == 0,
+            "Isolated queue starts a new transfer summary");
         initial = requireInternal();
         try (var journal = new PhotoMoveStore(app)) {
           identity = PhotoRepository.moveIdentity(app, journal, initial.photo());

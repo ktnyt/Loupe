@@ -25,6 +25,8 @@ Album membership uses the complete intended relative folder, independently of ph
 
 SD intake has priority. Reserve that priority before requesting transfer cancellation; wait for open files/USB sessions and media admission to close before intake proceeds. A one-shot BUSY result must not lose an accepted intake. Transfer retries cannot reclaim the gate during handoff.
 
+Passive source metadata checks wait while the reader is reserved. A provider worker retains USB exclusion until its actual query closes, even if its caller has timed out. An accepted discovery with no confirmed source waits through the preceding USB handoff, then obtains a fresh card snapshot; confirmed selections still cancel on a real source change.
+
 Active long transfers use an eligible notification-backed foreground service. Persist state and handle its timeout/cancellation. Background jobs perform bounded work/reconciliation under their own permitted lifecycle; they do not assume an exemption for starting another foreground service.
 
 Resume only the owned pending copy, and verify the completed bytes before publication. Keep publication and published-content verification at separate durable boundaries so a bounded retry need not repeat both reads. A user-started foreground transfer remains eligible while a prior background worker closes its I/O; the Job yields before the service takes over.
