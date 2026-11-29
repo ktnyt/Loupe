@@ -3,6 +3,7 @@ package jp.nano.rawgallery.camera;
 import android.content.Context;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -63,6 +64,7 @@ public final class CameraPhotoImporter {
 
   public void setMetrics(CameraImportMetrics metrics) {
     this.metrics = metrics;
+    if (staged && metrics != null) metrics.stagedPhases = true;
     publisher.setReadCounter(
         n -> {
           if (this.metrics != null) this.metrics.destinationBytes += n;
@@ -375,12 +377,16 @@ public final class CameraPhotoImporter {
       // Intake needs its verified temporary copy and the durable MediaStore original together.
       intakeSpace.require(source.bytes * 2);
     }
-    try (CameraImportCopy.Prepared prepared =
-        CameraImportCopy.prepare(
-            context.getCacheDir(),
-            source,
-            metrics == null ? copy : metrics.countSource(copy),
-            cancelled)) {
+    CameraImportMetrics phases = staged ? metrics : null;
+    var countedCopy = metrics == null ? copy : metrics.countSource(copy);
+    CameraImportCopy.Prepared prepared;
+    long preparing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
+    try {
+      prepared = CameraImportCopy.prepare(context.getCacheDir(), source, countedCopy, cancelled);
+    } finally {
+      if (phases != null) phases.sourcePrepareNs += SystemClock.elapsedRealtimeNanos() - preparing;
+    }
+    try (prepared) {
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
       if (savedOffline(existing)) {
         beforeCommit.check();
@@ -454,17 +460,25 @@ public final class CameraPhotoImporter {
               ? (defaultFolder == null ? metadata.getModel() : defaultFolder)
               : folderHint;
       if (metrics != null) metrics.saving();
-      Uri uri =
-          publisher.publish(
-              eventSource,
-              prepared.file,
-              prepared.sourceSha256,
-              kind,
-              CameraPhotoPublisher.folder(folder, kind.equals("RAW")),
-              group,
-              cancelled,
-              beforeCommit,
-              missing);
+      String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
+      long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
+      Uri uri;
+      try {
+        uri =
+            publisher.publish(
+                eventSource,
+                prepared.file,
+                prepared.sourceSha256,
+                kind,
+                destinationFolder,
+                group,
+                cancelled,
+                beforeCommit,
+                missing);
+      } finally {
+        if (phases != null)
+          phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;
+      }
       return new Result(uri, true, true, source.bytes);
     }
   }

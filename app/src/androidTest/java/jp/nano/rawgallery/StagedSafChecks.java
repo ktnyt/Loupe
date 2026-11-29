@@ -91,6 +91,41 @@ final class StagedSafChecks {
         require(
             Arrays.equals(bytes, fixture.read(incoming)),
             "Missing provider evidence leaves the original openable");
+        var replacement =
+            java.io.File.createTempFile("staged-SAF-swap", ".tmp", context.getCacheDir());
+        try {
+          byte[] changed = bytes.clone();
+          changed[changed.length - 1] ^= 1;
+          java.nio.file.Files.write(replacement.toPath(), changed);
+          try (var reader =
+              new PhotoMove(
+                  context,
+                  ledger,
+                  history,
+                  new PhotoMoveStore(context),
+                  point -> {},
+                  fixture.resolver::openInputStream,
+                  (uri, mode) -> {
+                    require(uri.equals(retained.uri), "Open the exact registered SAF document");
+                    return android.os.ParcelFileDescriptor.open(
+                        replacement, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                  })) {
+            var proof = reader.stagedRead(retained);
+            require(
+                proof != null && incoming.equals(proof.canonical()),
+                "Primary SAF document is protected before permanent aliases exist");
+            try {
+              var wrong = reader.openStagedRead(proof);
+              wrong.descriptor().close();
+              require(
+                  false, "Same-size SAF replacement cannot pass the MediaStore descriptor proof");
+            } catch (StagedFileWitness.Changed expected) {
+              // The provider row remains normal; the actual document descriptor differs.
+            }
+          }
+        } finally {
+          java.nio.file.Files.deleteIfExists(replacement.toPath());
+        }
         var request = ledger.stagedTransfers().get(0);
         try (var mover =
             new PhotoMove(

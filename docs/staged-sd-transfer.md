@@ -44,3 +44,11 @@ The import screen and storage screen show external transfer separately from SD i
 Validate normal viewport/font and 320dp/font1.3 with Android captures and independent UI review. Meaningful synthetic tests cover publication/outbox crash recovery with source absent; relocation boundaries; wrong card/recycled row/no-clobber; priority handoff during copying/claim; E2/manual waiting-item exclusion; retained viewer/share/editor references; and target-only delayed mounts followed by real insertion. Main installation uses the official deployment/readback gate and a small real-card pilot. Source originals remain untouched.
 
 Status: approved implementation contract; implementation and runtime verification are tracked in #291 and are not implied by this document.
+
+## Measurement contract
+
+Report physical read baselines separately from application throughput. `source_prepare_ns` covers the SD read, temporary internal copy and preparation checks; `internal_publish_ns` covers publishing the verified durable internal original and its receipt. These are application phases, not isolated device write speeds. Record bytes and the first saved and terminal times as well as listing/history time.
+
+For external transfer, retain the existing copy-with-sync, source verification, target verification, allocation, publication, history and deletion counters. Count copied and completed bytes separately from verification bytes. When local diagnostics are enabled, expose only these closed numeric counters and fixed result labels to the diagnostic log stream so a long transfer can be measured without losing early samples to file rotation. Never log photo names, paths, identities or credentials.
+
+Real-card measurement records format counts, selected bytes, cache/direct-I/O conditions, background/foreground state, charging and temperature conditions. Preserve source originals; compare saved bytes and hashes, and distinguish the small pilot from a subsequent resumed full-card run. Unavailable measurements remain unknown rather than zero.

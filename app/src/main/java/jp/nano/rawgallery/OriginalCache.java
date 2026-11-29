@@ -27,9 +27,16 @@ final class OriginalCache {
 
   static synchronized PhotoRepository.Photo obtain(Context c, PhotoRepository.Photo p)
       throws Exception {
+    return obtain(c, p, null);
+  }
+
+  static synchronized PhotoRepository.Photo obtain(
+      Context c, PhotoRepository.Photo p, PhotoRepository repository) throws Exception {
     File dir = new File(c.getCacheDir(), "originals");
     if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("オリジナル用の空き領域を作れません");
+    var staged = repository == null ? PhotoRepository.stagedRead(c, p) : repository.readProof(p);
     String key = ArchiveStore.key(p);
+    if (staged != null) key += "-" + staged.sha();
     File target = new File(dir, key + "." + RawFormats.originalExtension(p.name));
     JSONObject record = null;
     if (E2Cleanup.archived(p.uri)) {
@@ -44,6 +51,7 @@ final class OriginalCache {
     }
     if (target.isFile()
         && target.length() == p.size
+        && (staged == null || staged.sha().equals(hash(target)))
         && (record == null || record.getString("sha").equals(hash(target)))) {
       target.setLastModified(System.currentTimeMillis());
       trim(dir, target, 0);
@@ -68,7 +76,11 @@ final class OriginalCache {
           settings.archive(transfer.bucket).restoreRecord(record, partial, transfer);
         }
       } else {
-        try (InputStream in = PhotoRepository.original(c, p);
+        MessageDigest digest = staged == null ? null : MessageDigest.getInstance("SHA-256");
+        try (InputStream in =
+                repository == null
+                    ? PhotoRepository.original(c, p, staged)
+                    : repository.original(p, staged);
             FileOutputStream out = new FileOutputStream(partial)) {
           byte[] buffer = new byte[65536];
           long count = 0;
@@ -77,8 +89,11 @@ final class OriginalCache {
             if (Thread.currentThread().isInterrupted()) throw new IOException("オリジナルの取得を中断しました");
             count += n;
             if (count > p.size) throw new IOException("オリジナルのサイズが変わりました");
+            if (digest != null) digest.update(buffer, 0, n);
             out.write(buffer, 0, n);
           }
+          if (staged != null && (count != staged.bytes() || !staged.sha().equals(hex(digest))))
+            throw new IOException("取り込み時のオリジナルと一致しません。");
           if (count != p.size) throw new IOException("オリジナルのサイズが変わりました");
           out.getFD().sync();
         }
@@ -107,7 +122,11 @@ final class OriginalCache {
       int n;
       while ((n = in.read(b)) != -1) digest.update(b, 0, n);
     }
-    StringBuilder value = new StringBuilder();
+    return hex(digest);
+  }
+
+  private static String hex(MessageDigest digest) {
+    StringBuilder value = new StringBuilder(64);
     for (byte b : digest.digest()) value.append(String.format(Locale.ROOT, "%02x", b));
     return value.toString();
   }

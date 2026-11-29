@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import java.io.IOException;
 import java.util.*;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,7 +30,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
   }
 
   public CameraImportLedger(Context context, String name) {
-    super(context, name, null, 5);
+    super(context, name, null, 6);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -61,6 +62,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     if (oldVersion < 3) db.execSQL("ALTER TABLE pending ADD COLUMN replacement_witness TEXT");
     if (oldVersion < 4) createSdRevisions(db);
     if (oldVersion < 5) createStagedTransfers(db);
+    else if (oldVersion < 6) {
+      db.execSQL("ALTER TABLE staged_transfers ADD COLUMN source_path TEXT");
+      db.execSQL("CREATE INDEX staged_source_path ON staged_transfers(source_path)");
+    }
   }
 
   private static void createStagedTransfers(SQLiteDatabase db) {
@@ -72,7 +77,8 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
             + "source_sha TEXT NOT NULL,source_uri TEXT NOT NULL UNIQUE,stored_sha TEXT NOT NULL,"
             + "bytes INTEGER NOT NULL,volume TEXT NOT NULL,sd_volume TEXT,"
             + "epoch TEXT NOT NULL,generation_added INTEGER NOT NULL,"
-            + "generation_modified INTEGER NOT NULL)");
+            + "generation_modified INTEGER NOT NULL,source_path TEXT)");
+    db.execSQL("CREATE INDEX staged_source_path ON staged_transfers(source_path)");
     db.execSQL("CREATE TABLE staged_transfer_summary (moved INTEGER NOT NULL)");
     db.execSQL("INSERT INTO staged_transfer_summary VALUES(0)");
   }
@@ -680,6 +686,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     values.put("source_key", p.source.sourceKey());
     values.put("source_sha", p.sourceSha);
     values.put("source_uri", p.uri);
+    values.put("source_path", p.relativeFolder + p.finalName);
     values.put("stored_sha", p.storedSha);
     values.put("bytes", p.storedBytes);
     values.put("volume", p.stagingTarget.volume());
@@ -701,30 +708,66 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
   }
 
+  private static final String STAGED_FIELDS =
+      "id,source_key,source_sha,source_uri,stored_sha,bytes,volume,sd_volume,epoch,"
+          + "generation_added,generation_modified";
+
+  private static StagedTransfer stagedTransfer(Cursor row) {
+    return new StagedTransfer(
+        row.getString(0),
+        row.getString(1),
+        row.getString(2),
+        row.getString(3),
+        row.getString(4),
+        row.getLong(5),
+        row.getString(6),
+        row.getString(7),
+        row.getString(8),
+        row.getLong(9),
+        row.getLong(10));
+  }
+
   public synchronized List<StagedTransfer> stagedTransfers() {
     List<StagedTransfer> transfers = new ArrayList<>();
     try (Cursor row =
         getReadableDatabase()
-            .rawQuery(
-                "SELECT id,source_key,source_sha,source_uri,stored_sha,bytes,volume,sd_volume,epoch,"
-                    + "generation_added,generation_modified FROM staged_transfers ORDER BY rowid",
-                null)) {
-      while (row.moveToNext())
-        transfers.add(
-            new StagedTransfer(
-                row.getString(0),
-                row.getString(1),
-                row.getString(2),
-                row.getString(3),
-                row.getString(4),
-                row.getLong(5),
-                row.getString(6),
-                row.getString(7),
-                row.getString(8),
-                row.getLong(9),
-                row.getLong(10)));
+            .rawQuery("SELECT " + STAGED_FIELDS + " FROM staged_transfers ORDER BY rowid", null)) {
+      while (row.moveToNext()) transfers.add(stagedTransfer(row));
     }
     return transfers;
+  }
+
+  /** Includes the publication interval in which the row can be visible before enqueue commits. */
+  public record StagedReadSource(StagedTransfer committed) {}
+
+  public synchronized StagedReadSource stagedReadSource(String canonicalUri, String managedPath)
+      throws IOException {
+    boolean byPath = canonicalUri == null;
+    String[] args = {byPath ? managedPath : canonicalUri};
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT "
+                    + STAGED_FIELDS
+                    + ", 1 FROM staged_transfers WHERE "
+                    + (byPath ? "source_path=?" : "source_uri=?")
+                    + " UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0"
+                    + " FROM pending WHERE staged_volume IS NOT NULL AND "
+                    + (byPath ? "relative_folder || final_name=?" : "target_uri=?"),
+                new String[] {args[0], args[0]})) {
+      if (!row.moveToFirst()) {
+        // Older pre-release entries had no durable SAF pathname. Until these drain there is no
+        // evidence that an unbound managed primary document is unrelated.
+        if (byPath
+            && DatabaseUtils.queryNumEntries(
+                    getReadableDatabase(), "staged_transfers", "source_path IS NULL")
+                != 0) return new StagedReadSource(null);
+        return null;
+      }
+      var transfer = row.getInt(11) == 1 ? stagedTransfer(row) : null;
+      if (row.moveToNext()) throw new IOException("取り込み元の保存記録を一意に確認できません。");
+      return new StagedReadSource(transfer);
+    }
   }
 
   synchronized boolean hasStagedContent(String raw) {

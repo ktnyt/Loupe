@@ -22,6 +22,7 @@ final class DiagnosticChecks {
       "fixture frame commit was not persisted before deadline";
 
   static String run(Instrumentation test) throws Exception {
+    DiagnosticExportChecks.checkStagedMetrics();
     File cache = test.getTargetContext().getCacheDir();
     checkRotatedCapture(cache);
     checkFrameDeadline(cache);

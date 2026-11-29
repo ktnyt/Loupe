@@ -4,11 +4,14 @@ import static jp.nano.rawgallery.camera.StagedDestinationProbe.State.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+import jp.nano.rawgallery.PhotoStorage;
 import org.junit.jupiter.api.Test;
 
 class StagedDestinationProbeTest {
@@ -76,6 +79,89 @@ class StagedDestinationProbeTest {
         assertEquals(
             WAITING, probe.find(TARGET, SOURCE, () -> false).state(), inventory.toString());
         assertEquals(List.of(), platform.usbCalls);
+      }
+    }
+  }
+
+  @Test
+  void inconsistentIndexedVolumesCannotAuthorizeOpeningReader() {
+    for (Set<String> inconsistent :
+        List.of(
+            Set.<String>of(),
+            Set.of(TARGET),
+            Set.of(PhotoStorage.PRIMARY, TARGET),
+            Set.of(PhotoStorage.PRIMARY, WRONG))) {
+      var initial = new FakePlatform();
+      initial.indexedVolumes = () -> inconsistent;
+      try (var probe = initial.probe()) {
+        assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+        assertEquals(List.of(), initial.usbCalls);
+      }
+      var preOpen = new FakePlatform();
+      preOpen.onSnapshot =
+          () -> {
+            if (preOpen.snapshotCount == 2) preOpen.indexedVolumes = () -> inconsistent;
+          };
+      try (var probe = preOpen.probe()) {
+        assertEquals(RETRYABLE, probe.find(TARGET, SOURCE, () -> false).state());
+        assertEquals(List.of(), preOpen.usbCalls);
+      }
+    }
+
+    var unindexedSource = new FakePlatform();
+    unindexedSource.visible = List.of(PRIMARY, removable(SOURCE, "mounted_ro"));
+    unindexedSource.indexedVolumes = () -> Set.of(PhotoStorage.PRIMARY);
+    try (var probe = unindexedSource.probe()) {
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(List.of(), unindexedSource.usbCalls);
+    }
+
+    var staleTarget = new FakePlatform();
+    staleTarget.visible = List.of(PRIMARY, removable(TARGET, "unmounted"));
+    staleTarget.indexedVolumes = () -> Set.of(PhotoStorage.PRIMARY, TARGET);
+    try (var probe = staleTarget.probe()) {
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(List.of(), staleTarget.usbCalls);
+    }
+  }
+
+  @Test
+  void unavailableIndexedInventoryNeverOpensReader() {
+    for (int failedSample : List.of(1, 2)) {
+      var unavailable = new FakePlatform();
+      unavailable.onSnapshot =
+          () -> {
+            if (unavailable.snapshotCount == failedSample) {
+              unavailable.indexedVolumes =
+                  () -> {
+                    throw new IllegalStateException("index unavailable");
+                  };
+            }
+          };
+      try (var probe = unavailable.probe()) {
+        assertEquals(RETRYABLE, probe.find(TARGET, SOURCE, () -> false).state());
+        assertEquals(List.of(), unavailable.usbCalls);
+      }
+    }
+  }
+
+  @Test
+  void lastPreClaimSnapshotRefusesChangedOrUnavailableIndexAndClosesUnclaimedSession() {
+    List<Supplier<Set<String>>> changed =
+        List.of(
+            () -> Set.of(PhotoStorage.PRIMARY, TARGET),
+            () -> Set.of(PhotoStorage.PRIMARY, WRONG),
+            () -> Set.of(),
+            () -> {
+              throw new IllegalStateException("index unavailable");
+            });
+    for (var indexed : changed) {
+      var platform = new FakePlatform();
+      platform.onOpen = () -> platform.indexedVolumes = indexed;
+      try (var probe = platform.probe()) {
+        assertEquals(RETRYABLE, probe.find(TARGET, SOURCE, () -> false).state());
+        assertEquals(List.of("open", "close"), platform.usbCalls);
+        assertNull(platform.cycle, "No attribution cycle was armed without full evidence");
       }
     }
   }
@@ -315,6 +401,18 @@ class StagedDestinationProbeTest {
     Runnable onOpen = () -> {};
     Runnable onClaim = () -> {};
     Runnable onSnapshot = () -> {};
+    Supplier<Set<String>> indexedVolumes = this::indexedFromVisible;
+
+    private Set<String> indexedFromVisible() {
+      var names = new HashSet<String>();
+      for (var volume : visible) {
+        if ("mounted".equals(volume.state()) || "mounted_ro".equals(volume.state())) {
+          if (volume.primary()) names.add(PhotoStorage.PRIMARY);
+          else if (volume.uuid() != null) names.add(volume.uuid());
+        }
+      }
+      return names;
+    }
 
     StagedDestinationProbe probe() {
       return new StagedDestinationProbe(
@@ -355,6 +453,7 @@ class StagedDestinationProbeTest {
                       reader.name(), reader.deviceId(), reader.vendor(), reader.product()));
       return new StagedDestinationProbe.Snapshot(
           visible,
+          indexedVolumes.get(),
           devices,
           reader,
           permitted,

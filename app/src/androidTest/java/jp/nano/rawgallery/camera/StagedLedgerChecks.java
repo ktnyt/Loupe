@@ -59,12 +59,24 @@ public final class StagedLedgerChecks {
       CameraImportFile file,
       byte[] bytes)
       throws Exception {
+    return stage(context, ledger, volume, path, file, bytes, "JPEG");
+  }
+
+  public static Uri stage(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String path,
+      CameraImportFile file,
+      byte[] bytes,
+      String kind)
+      throws Exception {
     File copy = File.createTempFile("fixture-staged-camera", ".jpg", context.getCacheDir());
     try {
       Files.write(copy.toPath(), bytes);
       var staged = new CameraImportLedger.StagingTarget(volume, "feed-face");
       return new CameraPhotoPublisher(context, ledger, staged, boundary -> {})
-          .publish(file, copy, hash(bytes), "JPEG", path, "fixture", () -> false);
+          .publish(file, copy, hash(bytes), kind, path, "fixture", () -> false);
     } finally {
       Files.deleteIfExists(copy.toPath());
     }

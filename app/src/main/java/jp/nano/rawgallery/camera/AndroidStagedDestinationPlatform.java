@@ -12,15 +12,16 @@ import android.os.Environment;
 import android.os.UserManager;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import android.provider.MediaStore;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
-import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.camera.SdUsbReprobeController.AndroidUsb;
 
 final class AndroidStagedDestinationPlatform implements StagedDestinationProbe.Platform {
@@ -73,18 +74,21 @@ final class AndroidStagedDestinationPlatform implements StagedDestinationProbe.P
 
     StorageManager storage = app.getSystemService(StorageManager.class);
     if (storage == null) return null;
+    var indexed = Set.copyOf(MediaStore.getExternalVolumeNames(app));
     var visible = new ArrayList<SdUsbReprobe.VisibleVolume>();
     String writableDirectory = null;
     for (StorageVolume volume : storage.getStorageVolumes()) {
       var found = SdUsbReprobeController.visible(volume);
       visible.add(found);
-      if (pinned.equals(found.uuid())
+      if (indexed.contains(pinned)
+          && pinned.equals(found.uuid())
           && pinned.equals(volume.getMediaStoreVolumeName())
           && !found.primary()
           && !found.emulated()
           && found.removable()
           && Environment.MEDIA_MOUNTED.equals(found.state())) {
-        writableDirectory = writableDirectory(pinned, volume);
+        var directory = volume.getDirectory();
+        if (directory != null) writableDirectory = directory.getAbsolutePath();
       }
     }
 
@@ -103,16 +107,7 @@ final class AndroidStagedDestinationPlatform implements StagedDestinationProbe.P
     boolean permitted = reader != null && CameraUsb.hasPermission(app, device);
     if (!sameGeneration(media, connection)) return null;
     return new StagedDestinationProbe.Snapshot(
-        visible, devices, reader, permitted, writableDirectory, media, connection);
-  }
-
-  private String writableDirectory(String pinned, StorageVolume target) {
-    try {
-      var authorized = PhotoStorage.requireWritable(app, pinned);
-      return authorized.equals(target.getDirectory()) ? authorized.getAbsolutePath() : null;
-    } catch (PhotoStorage.Unavailable unavailable) {
-      return null;
-    }
+        visible, indexed, devices, reader, permitted, writableDirectory, media, connection);
   }
 
   @Override

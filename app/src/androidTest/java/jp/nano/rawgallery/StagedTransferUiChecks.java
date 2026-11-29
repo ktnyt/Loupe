@@ -26,7 +26,7 @@ final class StagedTransferUiChecks {
     var app = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE), "Emulator only");
     require(app.getSystemService(UsbManager.class).getDeviceList().isEmpty(), "No USB devices");
-    require((width == 400 && font == 1f) || (width == 320 && font == 1.3f), "UI profile");
+    require((width == 400 || width == 320) && (font == 1f || font == 1.3f), "UI profile");
     verifySelectionIdentity();
     var previousConfiguration =
         new android.content.res.Configuration(app.getResources().getConfiguration());
@@ -114,6 +114,8 @@ final class StagedTransferUiChecks {
                     "USBアクセスを許可".contentEquals(retry.getText()), "Explicit USB permission action");
               if (state.phase() == StagedPhotoTransfer.Phase.PAUSED)
                 require("転送を再開".contentEquals(retry.getText()), "Explicit resume action");
+              if (state.phase() == StagedPhotoTransfer.Phase.QUEUED)
+                require("転送を開始".contentEquals(retry.getText()), "Queued work has a start action");
             });
         CameraSdUsbReprobeChecks.capture(
             test,

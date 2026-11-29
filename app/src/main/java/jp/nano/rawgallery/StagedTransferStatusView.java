@@ -139,7 +139,9 @@ final class StagedTransferStatusView extends LinearLayout {
             ? "確認しています"
             : state.phase() == StagedPhotoTransfer.Phase.PERMISSION_NEEDED
                 ? "USBアクセスを許可"
-                : state.phase() == StagedPhotoTransfer.Phase.PAUSED ? "転送を再開" : "再試行");
+                : state.phase() == StagedPhotoTransfer.Phase.PAUSED
+                    ? "転送を再開"
+                    : state.phase() == StagedPhotoTransfer.Phase.QUEUED ? "転送を開始" : "再試行");
     pause.setVisibility(
         pending && state.phase() != StagedPhotoTransfer.Phase.PAUSED ? VISIBLE : GONE);
     pause.setEnabled(!requestingPermission);

@@ -33,6 +33,7 @@ final class StagedTransferChecks {
         "Staged transfer checks require a debug emulator with no physical USB devices");
     validatesAbsenceCursor();
     String target = PhotoStorageChecks.secondaryVolume(context);
+    PhotoStorageChecks.checkJournalUpgrades(context, target);
     for (var boundary :
         List.of(
             CameraPhotoPublisher.Boundary.FILE_VERIFIED,
@@ -113,6 +114,7 @@ final class StagedTransferChecks {
           prior,
           verified);
     }
+    StagedReadSafetyChecks.run(instrumentation, target);
     StagedSafChecks.run(instrumentation, target);
     return "PASS staged transfer: publication/outbox restart, every move interruption, exact identity/bytes,"
         + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation";
@@ -179,6 +181,22 @@ final class StagedTransferChecks {
           ledger.stagedCounts().pending() == (committed ? 1 : 0)
               && ledger.receiptCount() == (committed ? 1 : 0),
           "Receipt and queue must commit together");
+      if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED) {
+        Uri visible = Uri.parse(ledger.pending().get(0).uri);
+        var listed = fixture.photo(visible);
+        try (var history = fixture.history();
+            var reader =
+                new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {})) {
+          try {
+            reader.stagedRead(listed);
+            require(false, "Visible publication without a committed outbox must fail closed");
+          } catch (PhotoMove.Failure expected) {
+            require(
+                PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+                "Visible but uncommitted publication cannot fall back to ordinary reads");
+          }
+        }
+      }
     }
     try (var reopened = fixture.ledger()) {
       CameraPhotoPublisher.recoverStaged(context, reopened, () -> false);

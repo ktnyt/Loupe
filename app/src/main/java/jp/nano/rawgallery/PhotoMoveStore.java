@@ -292,7 +292,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   PhotoMoveStore(Context context, boolean staged) {
-    super(context.getApplicationContext(), "photo-moves.db", null, 5);
+    super(context.getApplicationContext(), "photo-moves.db", null, 6);
     batches = staged ? "staged_batch" : "batch";
     items = staged ? "staged_items" : "items";
     setWriteAheadLoggingEnabled(true);
@@ -321,7 +321,14 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         "CREATE TABLE staged_aliases(source_location TEXT NOT NULL, source_version TEXT NOT NULL,"
             + " source_uri TEXT NOT NULL, source_epoch TEXT NOT NULL, source_added INTEGER NOT NULL,"
             + " source_modified INTEGER NOT NULL, target_uri TEXT NOT NULL, target_pin TEXT NOT NULL,"
+            + " bytes INTEGER, sha TEXT, target_path TEXT,"
             + " PRIMARY KEY(source_location,source_version))");
+    addStagedReadIndexes(db);
+  }
+
+  private static void addStagedReadIndexes(SQLiteDatabase db) {
+    db.execSQL("CREATE INDEX staged_alias_target ON staged_aliases(target_uri)");
+    db.execSQL("CREATE INDEX staged_alias_target_path ON staged_aliases(target_path)");
   }
 
   private static void createItems(SQLiteDatabase db, String name) {
@@ -338,7 +345,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
-    if (from < 1 || from > 4 || to != 5)
+    if (from < 1 || from > 5 || to != 6)
       throw new IllegalStateException("Unsupported move journal upgrade");
     if (from == 1) upgradeIdentities(db);
     if (from < 3) {
@@ -348,7 +355,13 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       createCompleted(db);
     }
     if (from < 4) db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
-    createStagedJournal(db);
+    if (from < 5) createStagedJournal(db);
+    else {
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN bytes INTEGER");
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN sha TEXT");
+      db.execSQL("ALTER TABLE staged_aliases ADD COLUMN target_path TEXT");
+      addStagedReadIndexes(db);
+    }
   }
 
   private static void createCompleted(SQLiteDatabase db) {
@@ -912,25 +925,51 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       long sourceAdded,
       long sourceModified,
       String target,
-      TargetPin pin) {}
+      TargetPin pin,
+      long bytes,
+      String sha) {}
+
+  private static final String STAGED_ALIAS_FIELDS =
+      "source_uri,source_epoch,source_added,source_modified,target_uri,target_pin,bytes,sha";
+
+  private static StagedAlias stagedAlias(Cursor row) {
+    return new StagedAlias(
+        row.getString(0),
+        row.getString(1),
+        row.getLong(2),
+        row.getLong(3),
+        row.getString(4),
+        decodeTargetPin(row.getString(5)),
+        row.getLong(6),
+        row.getString(7));
+  }
 
   StagedAlias stagedAlias(PhotoRepository.Photo photo) {
     try (Cursor row =
         getReadableDatabase()
             .rawQuery(
-                "SELECT source_uri,source_epoch,source_added,source_modified,target_uri,target_pin "
-                    + "FROM staged_aliases "
+                "SELECT "
+                    + STAGED_ALIAS_FIELDS
+                    + " FROM staged_aliases "
                     + "WHERE source_location=? AND source_version=?",
                 new String[] {PhotoIdentityIndex.location(photo), stagedAliasVersion(photo)})) {
-      return row.moveToFirst()
-          ? new StagedAlias(
-              row.getString(0),
-              row.getString(1),
-              row.getLong(2),
-              row.getLong(3),
-              row.getString(4),
-              decodeTargetPin(row.getString(5)))
-          : null;
+      return row.moveToFirst() ? stagedAlias(row) : null;
+    }
+  }
+
+  StagedAlias stagedDestination(String canonicalUri, String managedPath) throws IOException {
+    try (Cursor row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT DISTINCT "
+                    + STAGED_ALIAS_FIELDS
+                    + " FROM staged_aliases WHERE "
+                    + (canonicalUri == null ? "target_path=?" : "target_uri=?"),
+                new String[] {canonicalUri == null ? managedPath : canonicalUri})) {
+      if (!row.moveToFirst()) return null;
+      StagedAlias alias = stagedAlias(row);
+      if (row.moveToNext()) throw new IOException("移動先の写真を一意に確認できません。");
+      return alias;
     }
   }
 
@@ -965,7 +1004,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       }
       for (PhotoRepository.Photo old : stagedSources)
         db.execSQL(
-            "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             new Object[] {
               PhotoIdentityIndex.location(old),
               stagedAliasVersion(old),
@@ -974,7 +1013,10 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               staged.added(),
               staged.modified(),
               item.target(),
-              encodeTargetPin(item.targetPin())
+              encodeTargetPin(item.targetPin()),
+              staged.bytes(),
+              staged.storedSha(),
+              staged.volume() + ":" + target.folder + target.name
             });
       db.setTransactionSuccessful();
     } finally {

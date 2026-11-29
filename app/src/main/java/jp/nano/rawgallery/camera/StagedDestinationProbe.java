@@ -5,12 +5,14 @@ import android.content.Context;
 import android.os.SystemClock;
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import jp.nano.rawgallery.PhotoStorage;
 
 /** Finds a queue's pinned removable destination while the caller owns idle preparation. */
 public final class StagedDestinationProbe implements AutoCloseable {
@@ -49,6 +51,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
 
   record Snapshot(
       List<SdUsbReprobe.VisibleVolume> visible,
+      Set<String> indexed,
       Set<UsbDeviceId> devices,
       SdUsbReprobe.Reader reader,
       boolean permitted,
@@ -57,6 +60,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
       long usbGeneration) {
     Snapshot {
       visible = List.copyOf(visible);
+      if (indexed != null) indexed = Set.copyOf(indexed);
       devices = Set.copyOf(devices);
     }
 
@@ -67,7 +71,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
     }
 
     Proof proof(String pinned) {
-      if (writableDirectory == null) return null;
+      if (writableDirectory == null || indexed == null || !indexed.contains(pinned)) return null;
       var matching =
           visible.stream()
               .filter(volume -> pinned.equals(volume.uuid()))
@@ -81,8 +85,15 @@ public final class StagedDestinationProbe implements AutoCloseable {
       return new Proof(pinned, writableDirectory, devices, mediaGeneration, usbGeneration);
     }
 
-    List<SdUsbReprobe.Volume> portable() {
-      return SdUsbReprobe.portableLayout(visible);
+    List<SdUsbReprobe.Volume> coherentPortable() {
+      var portable = SdUsbReprobe.portableLayout(visible);
+      if (portable == null || indexed == null) return null;
+      var mounted = new HashSet<String>();
+      mounted.add(PhotoStorage.PRIMARY);
+      for (var volume : portable) {
+        if (readable(volume.state())) mounted.add(volume.uuid());
+      }
+      return mounted.equals(indexed) ? portable : null;
     }
 
     SdUsbReprobe.Snapshot attribution(String pinned, List<SdUsbReprobe.Volume> portable) {
@@ -172,7 +183,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
             : outcome(State.RETRYABLE);
       }
 
-      List<SdUsbReprobe.Volume> portable = initial.portable();
+      List<SdUsbReprobe.Volume> portable = initial.coherentPortable();
       if (portable == null) return outcome(State.WAITING);
       if (hasWrongCard(portable, pinned, source)) return outcome(State.WRONG_DEVICE);
       if (initial.reader() == null
@@ -237,7 +248,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
         if (current != null) {
           State connection = connectionState(initial, current);
           if (connection != null) return outcome(connection);
-          var currentPortable = current.portable();
+          var currentPortable = current.coherentPortable();
           if (currentPortable != null) {
             if (hasWrongCard(currentPortable, pinned, source)) return outcome(State.WRONG_DEVICE);
             Proof mounted = current.proof(pinned);
@@ -247,7 +258,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
               if (verified != null) {
                 connection = connectionState(initial, verified);
                 if (connection != null) return outcome(connection);
-                var verifiedPortable = verified.portable();
+                var verifiedPortable = verified.coherentPortable();
                 if (verifiedPortable != null
                     && currentPortable.equals(verifiedPortable)
                     && mounted.equals(verified.proof(pinned))
@@ -276,12 +287,17 @@ public final class StagedDestinationProbe implements AutoCloseable {
     if (current == null) return State.RETRYABLE;
     State connection = connectionState(initial, current);
     if (connection != null) return connection;
+    // Snapshot equality revalidates both storage inventories, including just before the claim.
     return initial.equals(current) ? null : State.RETRYABLE;
   }
 
   private static State connectionState(Snapshot initial, Snapshot current) {
     if (!initial.sameConnection(current)) return State.RETRYABLE;
     return current.permitted() ? null : State.PERMISSION_NEEDED;
+  }
+
+  private static boolean readable(String state) {
+    return "mounted".equals(state) || "mounted_ro".equals(state);
   }
 
   private static boolean hasWrongCard(
@@ -291,14 +307,14 @@ public final class StagedDestinationProbe implements AutoCloseable {
             volume ->
                 !pinned.equals(volume.uuid())
                     && !volume.uuid().equals(source)
-                    && ("mounted".equals(volume.state()) || "mounted_ro".equals(volume.state())));
+                    && readable(volume.state()));
   }
 
   private static boolean canRefresh(
       List<SdUsbReprobe.Volume> portable, String pinned, String source) {
     for (var volume : portable) {
       String state = volume.state();
-      if (volume.uuid().equals(source) && ("mounted".equals(state) || "mounted_ro".equals(state))) {
+      if (volume.uuid().equals(source) && readable(state)) {
         continue;
       }
       if ((!pinned.equals(volume.uuid()) && !volume.uuid().equals(source))

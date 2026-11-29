@@ -38,6 +38,56 @@ final class DiagnosticExportChecks {
   private static final String PATH = "/sdcard/DCIM/private-photo.JPG";
   private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
 
+  static void checkStagedMetrics() throws Exception {
+    JSONObject metrics =
+        event("photo_move.run", 1)
+            .put("result", "completed")
+            .put("elapsed_ns", 8_000_000_000L)
+            .put("completed", 1)
+            .put("copied_bytes", 44_000_000L)
+            .put("completed_bytes", 44_000_000L)
+            .put("target_verified_passes", 3)
+            .put("target_verified_bytes", 132_000_000L)
+            .put("target_verify_ns", 3_000_000_000L)
+            .put("source_verify_ns", 500_000_000L)
+            .put("copy_ns", 2_000_000_000L)
+            .put("sync_ns", 200_000_000L)
+            .put("allocate_ns", 1L)
+            .put("publish_ns", 2L)
+            .put("history_ns", 3L)
+            .put("delete_ns", 4L)
+            .put("path", PATH)
+            .put("credential", SECRET)
+            .put("unknown_numeric_identity", 991234567L);
+    String safe =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", metrics.toString().getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    JSONObject exported = new JSONObject(safe);
+    require("completed".equals(exported.getString("result")));
+    for (String field :
+        Set.of(
+            "elapsed_ns",
+            "completed",
+            "copied_bytes",
+            "completed_bytes",
+            "target_verified_passes",
+            "target_verified_bytes",
+            "target_verify_ns",
+            "source_verify_ns",
+            "copy_ns",
+            "sync_ns",
+            "allocate_ns",
+            "publish_ns",
+            "history_ns",
+            "delete_ns")) require(metrics.getLong(field) == exported.getLong(field));
+    require(
+        !safe.contains(PATH)
+            && !safe.contains(SECRET)
+            && !exported.has("unknown_numeric_identity"));
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));
