@@ -14,14 +14,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
       new DiagnosticExecutor("GalleryIndex.worker", 1);
   private static final int METADATA_BATCH_SIZE = 64;
   private static final String COLS =
-      "uri,name,folder,size,modified,taken,added,created,archive_key,tag_source,sort_time";
+      "uri,name,folder,size,modified,taken,added,created,archive_key,tag_source,sort_time,"
+          + "media_uri,media_epoch,media_birth,media_revision";
   private static final String BURST_GAP_PREFIX = ":burst-gap-ms:";
   private static final String BURST_RULE_MARKER = ":burst-number-v1:";
   private static final int BURST_GAP_SIGNATURE_LENGTH =
       BURST_GAP_PREFIX.length() + 10 + BURST_RULE_MARKER.length();
 
   GalleryIndex(Context c) {
-    super(c, "gallery-index.db", null, 3);
+    super(c, "gallery-index.db", null, 4);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -29,7 +30,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE photos (ordinal INTEGER PRIMARY KEY, bundle INTEGER, camera TEXT, uri"
             + " TEXT,name TEXT,folder TEXT,size INTEGER,modified INTEGER,taken INTEGER,added"
-            + " INTEGER,created INTEGER,archive_key TEXT,tag_source TEXT,sort_time INTEGER,album_folder TEXT)");
+            + " INTEGER,created INTEGER,archive_key TEXT,tag_source TEXT,sort_time INTEGER,album_folder TEXT,"
+            + "media_uri TEXT,media_epoch TEXT,media_birth INTEGER,media_revision INTEGER)");
     db.execSQL("CREATE INDEX photo_album_folder ON photos(album_folder,ordinal)");
     db.execSQL("CREATE TABLE albums (folder TEXT PRIMARY KEY,count INTEGER,cover INTEGER)");
     db.execSQL("CREATE TABLE state (id INTEGER PRIMARY KEY,signature TEXT,updated INTEGER)");
@@ -62,6 +64,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
       db.delete("albums", null, null);
       db.execSQL(
           "INSERT INTO albums SELECT album_folder,COUNT(*),MIN(ordinal) FROM photos GROUP BY album_folder");
+    }
+    if (old < 4) {
+      db.execSQL("ALTER TABLE photos ADD COLUMN media_uri TEXT");
+      db.execSQL("ALTER TABLE photos ADD COLUMN media_epoch TEXT");
+      db.execSQL("ALTER TABLE photos ADD COLUMN media_birth INTEGER");
+      db.execSQL("ALTER TABLE photos ADD COLUMN media_revision INTEGER");
+      db.delete("state", null, null);
     }
   }
 
@@ -102,7 +111,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
         c.isNull(o + 8)
             ? null
             : new PhotoMoveStore.Identity(
-                c.getString(o + 8), c.getString(o + 9), c.getLong(o + 10)));
+                c.getString(o + 8), c.getString(o + 9), c.getLong(o + 10)),
+        c.isNull(o + 11)
+            ? null
+            : new PhotoRepository.MediaRevision(
+                Uri.parse(c.getString(o + 11)),
+                c.getString(o + 12),
+                c.getLong(o + 13),
+                c.getLong(o + 14)));
   }
 
   List<Album> albums() {
@@ -111,7 +127,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         getReadableDatabase()
             .rawQuery(
                 "SELECT"
-                    + " a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,p.created,p.archive_key,p.tag_source,p.sort_time"
+                    + " a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,p.media_birth,p.media_revision"
                     + " FROM albums a JOIN photos p ON p.ordinal=a.cover ORDER BY a.cover",
                 null)) {
       while (c.moveToNext()) result.add(new Album(c.getString(0), c.getInt(1), photo(c, 2)));
@@ -155,7 +171,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       String firstSignature = null;
       while (c.moveToNext()) {
         int i = result.photos.size();
-        String marker = c.getString(12);
+        String marker = c.getString(16);
         if (i == 0) {
           firstSignature = marker;
           result.burstGapMillis = burstGapFromSignature(marker);
@@ -166,7 +182,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           result.burstGapMillis = -1;
         }
         result.photos.add(photo(c, 0));
-        groups.computeIfAbsent(c.getInt(11), k -> new ArrayList<>()).add(i);
+        groups.computeIfAbsent(c.getInt(15), k -> new ArrayList<>()).add(i);
       }
     }
     result.bundles.addAll(groups.values());
@@ -372,7 +388,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
         db.delete("albums", null, null);
         Map<String, int[]> albums = new LinkedHashMap<>();
         try (SQLiteStatement insert =
-            db.compileStatement("INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            db.compileStatement(
+                "INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
           for (int i = 0; i < photos.size(); i++) {
             if (cancelled.getAsBoolean()) return false;
             PhotoRepository.Photo p = photos.get(i);
@@ -404,6 +421,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
               insert.bindLong(14, p.movedIdentity.sortTime());
             }
             insert.bindString(15, albumFolder);
+            if (p.mediaRevision == null) {
+              for (int field = 16; field <= 19; field++) insert.bindNull(field);
+            } else {
+              insert.bindString(16, p.mediaRevision.canonical().toString());
+              insert.bindString(17, p.mediaRevision.epoch());
+              insert.bindLong(18, p.mediaRevision.added());
+              insert.bindLong(19, p.mediaRevision.modified());
+            }
             insert.executeInsert();
           }
         }
@@ -483,7 +508,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 capture.taken,
                 photo.added,
                 photo.created,
-                photo.movedIdentity));
+                photo.movedIdentity,
+                photo.mediaRevision));
     }
     photos.sort(
         Comparator.comparingLong(PhotoRepository.Photo::sortTime)

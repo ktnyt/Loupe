@@ -3,6 +3,7 @@ package jp.nano.rawgallery;
 import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
 
 import android.app.Instrumentation;
+import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -18,6 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 /** Synthetic interleavings in the retained-reference and original-removal paths. */
@@ -35,8 +37,18 @@ final class StagedReadSafetyChecks {
       raw.write(PhotoStorageChecks.jpeg(0xffa77327));
       rejectsSwappedDescriptor(fixture, "SAFE.DNG", raw.toByteArray());
     }
+    for (boolean editedTarget : List.of(false, true)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
+        preservesInternalOriginalDuringFinalRead(fixture, editedTarget);
+      }
+    }
     try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
-      preservesFileEditedDuringTargetVerification(fixture);
+      readsFreshMediaStoreRevision(fixture);
+    }
+    for (boolean raw : List.of(false, true)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
+        rejectsOverwriteBeforeColdPreview(test, fixture, raw);
+      }
     }
   }
 
@@ -161,13 +173,15 @@ final class StagedReadSafetyChecks {
     }
   }
 
-  private static void preservesFileEditedDuringTargetVerification(
-      PhotoStorageChecks.Fixture fixture) throws Exception {
+  private static void preservesInternalOriginalDuringFinalRead(
+      PhotoStorageChecks.Fixture fixture, boolean editedTarget) throws Exception {
     var context = fixture.isolatedContext();
-    byte[] bytes = PhotoStorageChecks.jpeg(0xff345bc9);
+    byte[] bytes = Arrays.copyOf(PhotoStorageChecks.jpeg(0xff345bc9), 192 * 1024);
     byte[] edited = bytes.clone();
-    edited[edited.length - 1] ^= 1;
-    var finalProof = new AtomicBoolean();
+    edited[0] ^= 1;
+    var changingUri = new AtomicReference<Uri>();
+    var writer = new AtomicReference<ParcelFileDescriptor>();
+    var hashReads = new AtomicInteger();
     var mutated = new AtomicBoolean();
     try (var ledger = fixture.ledger();
         var history = fixture.history();
@@ -176,94 +190,233 @@ final class StagedReadSafetyChecks {
       Uri origin =
           StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
       var item = ledger.stagedTransfers().get(0);
-      try (var external =
-              fixture.resolver.openFileDescriptor(MediaStore.setRequireOriginal(origin), "rw");
-          var mover =
-              new PhotoMove(
-                  context,
-                  ledger,
-                  history,
-                  journal,
-                  point -> {
-                    if (point == PhotoMove.Boundary.BEFORE_SOURCE_DELETE) finalProof.set(true);
-                  },
-                  uri -> {
-                    if (finalProof.get()
-                        && !origin.equals(uri.buildUpon().clearQuery().build())
-                        && mutated.compareAndSet(false, true)) {
-                      try {
-                        require(
-                            Os.pwrite(
-                                    external.getFileDescriptor(),
-                                    edited,
-                                    edited.length - 1,
-                                    1,
-                                    edited.length - 1)
-                                == 1,
-                            "Write same-length external edit");
-                        Os.fsync(external.getFileDescriptor());
-                      } catch (ErrnoException error) {
-                        throw new IOException("Could not write exact synthetic source edit", error);
-                      }
-                    }
-                    return fixture.resolver.openInputStream(uri);
-                  },
-                  fixture.resolver::openFileDescriptor,
-                  () -> {},
-                  new HeldSourceRow(fixture, origin, mutated)::query)) {
+      var unchangedIndex = new HeldIndexedRow(fixture, changingUri, mutated);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              journal,
+              point -> {
+                if (point != PhotoMove.Boundary.BEFORE_SOURCE_DELETE) return;
+                Uri uri = editedTarget ? Uri.parse(journal.next().target()) : origin;
+                try {
+                  writer.set(
+                      fixture.resolver.openFileDescriptor(
+                          MediaStore.setRequireOriginal(uri), "rw"));
+                  require(writer.get() != null, "Open held synthetic writable descriptor");
+                  changingUri.set(uri);
+                } catch (IOException unavailable) {
+                  throw new AssertionError("Open synthetic external writer", unavailable);
+                }
+              },
+              fixture.resolver::openInputStream,
+              fixture.resolver::openFileDescriptor,
+              () -> {},
+              unchangedIndex::query)) {
         mover.prepareStaged(item, () -> true);
         try {
-          mover.run(() -> false, batch -> {});
-          require(false, "External source edit was deleted after an older source hash");
+          mover.run(
+              () -> {
+                if (changingUri.get() != null && hashReads.incrementAndGet() == 2) {
+                  // The first hash iteration already consumed offset zero. Change it while
+                  // the verifier still has the remainder of the target to read.
+                  android.os.SystemClock.sleep(2100);
+                  writeExact(writer.get(), edited, 1);
+                  mutated.set(true);
+                }
+                return false;
+              },
+              batch -> {});
+          require(false, "Source must survive a same-length write during final target read");
         } catch (StagedFileWitness.Changed expected) {
           require(
               mutated.get()
                   && ledger.stagedCounts().pending() == 1
                   && journal.next().stage() == PhotoMoveStore.REMAPPED
-                  && Arrays.equals(edited, fixture.read(origin)),
-              "Same-size source edit survives while indexed row appears unchanged");
+                  && Arrays.equals(editedTarget ? bytes : edited, fixture.read(origin))
+                  && Arrays.equals(edited, fixture.read(changingUri.get())),
+              "The linked source remains after an unindexed source/target edit");
+        }
+      } finally {
+        if (writer.get() != null) writer.get().close();
+      }
+    }
+  }
+
+  private static void rejectsOverwriteBeforeColdPreview(
+      Instrumentation test, PhotoStorageChecks.Fixture fixture, boolean raw) throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] first = PhotoStorageChecks.jpeg(0xff345bc9);
+    byte[] second = PhotoStorageChecks.jpeg(0xffa24832);
+    byte[] prefix = raw ? PairedRawEditorChecks.source(test) : new byte[0];
+    int length = prefix.length + Math.max(first.length, second.length);
+    byte[] original = Arrays.copyOf(prefix, length);
+    byte[] edited = Arrays.copyOf(prefix, length);
+    System.arraycopy(first, 0, original, prefix.length, first.length);
+    System.arraycopy(second, 0, edited, prefix.length, second.length);
+    require(!Arrays.equals(original, edited), "Different valid equal-length preview bytes");
+    try (var ledger = fixture.ledger();
+        var history = fixture.history()) {
+      var source = fixture.source("sd-usb:", raw ? "COLD.DNG" : "COLD.JPG", original);
+      Uri origin =
+          StagedLedgerChecks.stage(
+              context,
+              ledger,
+              fixture.secondary,
+              fixture.path,
+              source,
+              original,
+              raw ? "RAW" : "JPEG");
+      var photo = fixture.photo(origin);
+      var repository =
+          new PhotoRepository(
+              context,
+              false,
+              () ->
+                  new PhotoMove(
+                      context, ledger, history, new PhotoMoveStore(context), point -> {}));
+      String key = PhotoRepository.previewKey(photo);
+      File derived = new File(context.getFilesDir(), "prepared-previews/" + key + ".webp");
+      File derivedMetadata = new File(derived.getPath() + ".json");
+      try (var writer =
+          fixture.resolver.openFileDescriptor(MediaStore.setRequireOriginal(origin), "rw")) {
+        require(writer != null, "Open same-inode preview fixture writer");
+        writeExact(writer, edited, edited.length);
+        try {
+          repository.preview(photo);
+          require(false, "Valid overwritten image cannot be published under intake SHA");
+        } catch (PhotoMove.Failure refused) {
+          require(
+              PhotoMove.FailureReason.SHA_MISMATCH.code().equals(refused.reason)
+                  && !derived.exists()
+                  && !derivedMetadata.exists(),
+              "Cold preview failure comes from original bytes and leaves no prepared output");
         }
       }
     }
   }
 
-  /** Preserve the original provider row across the simulated out-of-process write. */
-  private static final class HeldSourceRow {
-    private final PhotoStorageChecks.Fixture fixture;
-    private final Uri origin;
-    private final AtomicBoolean mutated;
-    private Object[] indexed;
+  private static void writeExact(ParcelFileDescriptor fd, byte[] contents, int count) {
+    try {
+      require(
+          Os.pwrite(fd.getFileDescriptor(), contents, 0, count, 0) == count,
+          "Same-length synthetic write");
+      Os.fsync(fd.getFileDescriptor());
+    } catch (ErrnoException | IOException failure) {
+      throw new AssertionError("Write synthetic photo bytes", failure);
+    }
+  }
 
-    HeldSourceRow(PhotoStorageChecks.Fixture fixture, Uri origin, AtomicBoolean mutated) {
+  private static void readsFreshMediaStoreRevision(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(0xff375ac7);
+    byte[] updated = Arrays.copyOf(PhotoStorageChecks.jpeg(0xffab8831), bytes.length + 2048);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true);
+        var mover = new PhotoMove(context, ledger, history, journal, point -> {})) {
+      var source = fixture.source("sd-usb:", "REVISION.JPG", bytes);
+      StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      mover.prepareStaged(item, () -> true);
+      require(mover.run(() -> false, batch -> {}).done() == 1, "Complete staged target fixture");
+      ledger.acknowledgeStaged(item);
+      journal.finish();
+      Uri target = Uri.parse(ledger.known(source).uri);
+      var retained = fixture.photo(target);
+      require(retained.mediaRevision != null, "Retain exact old target generation");
+      ContentValues change = new ContentValues();
+      change.put(MediaStore.MediaColumns.DATE_TAKEN, retained.taken + 3000);
+      require(fixture.resolver.update(target, change, null, null) == 1, "Update target generation");
+      var revised = fixture.photo(target);
+      require(
+          revised.mediaRevision != null
+              && revised.mediaRevision.modified() > retained.mediaRevision.modified()
+              && !revised.snapshotCacheKey().equals(retained.snapshotCacheKey()),
+          "An indexed revision change separates fresh and retained cache identities");
+      require(mover.stagedRead(revised) == null, "Freshly enumerated generation opens ordinarily");
+      fixture.write(target, updated);
+      require(
+          fixture.awaitMediaLong(target, MediaStore.MediaColumns.SIZE, updated.length)
+              == updated.length,
+          "MediaStore indexed the edited image size");
+      require(GalleryIndex.rebuild(context, true, () -> false), "Index the edited target");
+      try (var index = new GalleryIndex(context)) {
+        var current = index.load(fixture.path, "すべて").photos.get(0);
+        require(
+            current.mediaRevision != null && mover.stagedRead(current) == null,
+            "Gallery index persists distinct current MediaStore revision");
+        try {
+          mover.stagedRead(retained);
+          require(false, "The retained staged version is still refused after the edit");
+        } catch (PhotoMove.Failure expected) {
+          // The live row does not satisfy the retained staged pin.
+        }
+        assertFreshBytesAndShare(context, current, updated);
+      }
+    }
+  }
+
+  static void assertFreshBytesAndShare(
+      Context context, PhotoRepository.Photo photo, byte[] expected) throws Exception {
+    try (var fresh = PhotoRepository.original(context, photo)) {
+      require(
+          Arrays.equals(expected, fresh.readAllBytes()),
+          "Fresh selected revision opens exact bytes");
+    }
+    var repository = new PhotoRepository(context);
+    require(repository.preview(photo).width > 0, "Fresh selected revision can be displayed");
+    var result = new SharePreparation(context, repository).prepare(List.of(photo), true);
+    try {
+      require(
+          result.files.size() == 1
+              && Arrays.equals(expected, Files.readAllBytes(result.files.get(0).toPath())),
+          "Fresh selected revision can be shared");
+    } finally {
+      for (var file : result.files) Files.deleteIfExists(file.toPath());
+    }
+  }
+
+  /** Preserve the original provider row across the simulated external write. */
+  private static final class HeldIndexedRow {
+    private final PhotoStorageChecks.Fixture fixture;
+    private final AtomicReference<Uri> changingUri;
+    private final AtomicBoolean mutated;
+    private final java.util.Map<Uri, Object[]> indexed = new java.util.HashMap<>();
+
+    HeldIndexedRow(
+        PhotoStorageChecks.Fixture fixture,
+        AtomicReference<Uri> changingUri,
+        AtomicBoolean mutated) {
       this.fixture = fixture;
-      this.origin = origin;
+      this.changingUri = changingUri;
       this.mutated = mutated;
     }
 
     Cursor query(Uri uri, String[] columns, android.os.Bundle args) {
-      if (!origin.equals(uri)) return fixture.resolver.query(uri, columns, args, null);
-      if (mutated.get()) return row(columns);
-      try (var actual = fixture.resolver.query(uri, columns, args, null)) {
-        require(
-            actual != null && actual.moveToFirst() && actual.getCount() == 1,
-            "Exact fixture source");
-        indexed = new Object[columns.length];
+      if (mutated.get() && uri.equals(changingUri.get())) {
+        var replay = new MatrixCursor(columns);
+        require(indexed.containsKey(uri), "Retain a real indexed row from before the write");
+        replay.addRow(indexed.get(uri));
+        return replay;
+      }
+      var actual = fixture.resolver.query(uri, columns, args, null);
+      if (actual != null && actual.moveToFirst() && actual.getCount() == 1) {
+        var row = new Object[columns.length];
         for (int i = 0; i < columns.length; i++) {
-          indexed[i] =
+          row[i] =
               switch (actual.getType(i)) {
                 case Cursor.FIELD_TYPE_NULL -> null;
                 case Cursor.FIELD_TYPE_INTEGER -> actual.getLong(i);
                 default -> actual.getString(i);
               };
         }
+        indexed.put(uri, row);
       }
-      return row(columns);
-    }
-
-    private Cursor row(String[] columns) {
-      var replay = new MatrixCursor(columns);
-      replay.addRow(indexed);
-      return replay;
+      if (actual != null) actual.moveToPosition(-1);
+      return actual;
     }
   }
 }

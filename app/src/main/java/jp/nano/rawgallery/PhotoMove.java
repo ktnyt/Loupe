@@ -1500,15 +1500,15 @@ final class PhotoMove implements AutoCloseable {
       Media exactSource = requireSource(item);
       if (pinned) requirePinnedMetadata(exactSource, verified, volume);
       long started = SystemClock.elapsedRealtimeNanos();
-      VerifiedStagedSource stagedSource = null;
+      VerifiedStagedFile stagedSource = null;
       try {
         if (staged == null)
           verify(sourceUri, item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
-        else stagedSource = verifyStagedSourceForDeletion(item, stopped);
+        else stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
       } finally {
         metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
       }
-      try (VerifiedStagedSource retained = stagedSource) {
+      try (VerifiedStagedFile retained = stagedSource) {
         relocateForMove(item, metrics);
         check(stopped);
         requireSource(item);
@@ -1525,52 +1525,56 @@ final class PhotoMove implements AutoCloseable {
         else if (staged != null) source = requireSource(item);
         // For a staged original, hash the target again after remapping and immediately before
         // deletion. A raw file write can precede a MediaStore revision notification.
-        Media current =
-            staged == null
-                ? requireOwned(target)
-                : verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics);
-        if (pinned) {
-          requireTargetRevision(item, current, volume);
-          requirePinnedMetadata(source, current, volume);
-        }
-        if (staged != null
-            && (!ledger.stagedReceiptAt(staged, item.target())
-                || !store.stagedBindingCurrent(item)))
-          throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
-        if (current.pending()
-            || !verified.version().equals(current.version())
-            || item.hasHistoricalProof() && !matchesCompleted(item.pendingCompletion(), current))
-          throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
-        if (staged != null) source = requireSource(item);
-        String exactVersion =
-            GENERATION_MODIFIED
-                + "=? AND "
-                + OWNER_PACKAGE_NAME
-                + "=? AND "
-                + IS_PENDING
-                + "=0 AND "
-                + IS_TRASHED
-                + "=0";
-        var args =
-            new ArrayList<>(
-                List.of(Long.toString(source.generationModified()), context.getPackageName()));
-        if (staged != null) {
-          exactVersion += " AND " + GENERATION_ADDED + "=?";
-          args.add(Long.toString(source.generationAdded()));
-        }
-        check(stopped);
-        started = SystemClock.elapsedRealtimeNanos();
-        try {
-          if (retained != null) {
-            requireSource(item);
-            retained.requireLinked(resolver, sourceUri);
-            check(stopped);
+        try (VerifiedStagedFile retainedTarget =
+            staged == null ? null : verifyStagedTargetForDeletion(target, item, stopped, metrics)) {
+          Media current = requireOwned(target);
+          if (pinned) {
+            requireTargetRevision(item, current, volume);
+            requirePinnedMetadata(source, current, volume);
           }
-          if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(new String[0]))) != 1
-              || find(sourceUri, FailureReason.SOURCE_IDENTITY) != null)
-            throw new Failure("移動元の写真を削除できません。");
-        } finally {
-          metrics.deleteNs += SystemClock.elapsedRealtimeNanos() - started;
+          if (staged != null
+              && (!ledger.stagedReceiptAt(staged, item.target())
+                  || !store.stagedBindingCurrent(item)))
+            throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
+          if (current.pending()
+              || !verified.version().equals(current.version())
+              || item.hasHistoricalProof() && !matchesCompleted(item.pendingCompletion(), current))
+            throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
+          if (staged != null) source = requireSource(item);
+          String exactVersion =
+              GENERATION_MODIFIED
+                  + "=? AND "
+                  + OWNER_PACKAGE_NAME
+                  + "=? AND "
+                  + IS_PENDING
+                  + "=0 AND "
+                  + IS_TRASHED
+                  + "=0";
+          var args =
+              new ArrayList<>(
+                  List.of(Long.toString(source.generationModified()), context.getPackageName()));
+          if (staged != null) {
+            exactVersion += " AND " + GENERATION_ADDED + "=?";
+            args.add(Long.toString(source.generationAdded()));
+          }
+          check(stopped);
+          started = SystemClock.elapsedRealtimeNanos();
+          try {
+            if (retained != null) {
+              requireSource(item);
+              retainedTarget.requireLinked(resolver);
+              retained.requireLinked(resolver);
+              check(stopped);
+              retainedTarget.requireUnchanged();
+              retained.requireUnchanged();
+            }
+            if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(new String[0])))
+                    != 1
+                || find(sourceUri, FailureReason.SOURCE_IDENTITY) != null)
+              throw new Failure("移動元の写真を削除できません。");
+          } finally {
+            metrics.deleteNs += SystemClock.elapsedRealtimeNanos() - started;
+          }
         }
         faults.after(Boundary.DELETED);
       }
@@ -1583,13 +1587,18 @@ final class PhotoMove implements AutoCloseable {
     else store.done(item);
   }
 
-  private record VerifiedStagedSource(ParcelFileDescriptor descriptor, StagedFileWitness witness)
+  private record VerifiedStagedFile(
+      Uri uri, ParcelFileDescriptor descriptor, StagedFileWitness witness)
       implements AutoCloseable {
-    void requireLinked(ContentResolver resolver, Uri uri) throws IOException {
+    void requireLinked(ContentResolver resolver) throws IOException {
       try (var current = resolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r")) {
         witness.requireSame(current);
-        witness.requireSame(descriptor);
+        requireUnchanged();
       }
+    }
+
+    void requireUnchanged() throws IOException {
+      witness.requireSame(descriptor);
     }
 
     @Override
@@ -1598,26 +1607,43 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
-  private VerifiedStagedSource verifyStagedSourceForDeletion(
-      PhotoMoveStore.Item item, BooleanSupplier stopped) throws IOException {
-    Uri uri = requireSource(item).uri();
+  private VerifiedStagedFile openVerifiedStagedFile(
+      Uri uri, PhotoMoveStore.Item item, BooleanSupplier stopped) throws IOException {
     ParcelFileDescriptor descriptor =
         resolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r");
     boolean accepted = false;
     try {
       var witness = StagedFileWitness.read(descriptor, item.bytes());
       try (InputStream view = new ParcelFileDescriptor.AutoCloseInputStream(descriptor.dup())) {
-        if (!item.sha().equals(hash(view, null, item.bytes(), stopped)))
-          throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
+        verifyStagedBytes(view, item.bytes(), item.sha(), stopped);
       }
-      requireSource(item);
-      var retained = new VerifiedStagedSource(descriptor, witness);
-      retained.requireLinked(resolver, uri);
+      var retained = new VerifiedStagedFile(uri, descriptor, witness);
+      retained.requireUnchanged();
       accepted = true;
       return retained;
     } finally {
       if (!accepted && descriptor != null) descriptor.close();
     }
+  }
+
+  private VerifiedStagedFile verifyStagedTargetForDeletion(
+      Uri uri, PhotoMoveStore.Item item, BooleanSupplier stopped, RunMetrics metrics)
+      throws IOException {
+    long started = SystemClock.elapsedRealtimeNanos();
+    try {
+      var retained = openVerifiedStagedFile(uri, item, stopped);
+      metrics.targetVerifiedPasses++;
+      metrics.targetVerifiedBytes += item.bytes();
+      return retained;
+    } finally {
+      metrics.targetVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
+    }
+  }
+
+  static void verifyStagedBytes(
+      InputStream in, long bytes, String expectedSha, BooleanSupplier stopped) throws IOException {
+    if (!expectedSha.equals(hash(in, null, bytes, stopped)))
+      throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
   }
 
   private PhotoMoveStore.Identity logicalIdentity(PhotoRepository.Photo photo) throws IOException {
@@ -2220,8 +2246,39 @@ final class PhotoMove implements AutoCloseable {
           committed.bytes(),
           committed.storedSha());
     }
-    var alias = store.stagedDestination(canonical, volume + ":" + path);
-    return alias == null ? null : targetRead(photo, document, alias);
+    PhotoMoveStore.StagedAlias retained = null;
+    for (var alias : store.stagedDestinations(canonical, volume + ":" + path)) {
+      if (isFreshDestination(photo, document, alias)) continue;
+      if (retained != null) throw targetChanged();
+      retained = alias;
+    }
+    return retained == null ? null : targetRead(photo, document, retained);
+  }
+
+  private boolean isFreshDestination(
+      PhotoRepository.Photo photo, boolean document, PhotoMoveStore.StagedAlias alias)
+      throws IOException {
+    // A newly listed SAF-only file can prove it is distinct through its different size.
+    // Rechecking the actual document observation also rejects a stale listing of that file.
+    if (document && alias.bytes() > 0 && photo.size != alias.bytes())
+      return PhotoRepository.currentDocumentMatches(context, photo);
+    var revision = photo.mediaRevision;
+    var pin = alias.pin();
+    if (revision == null
+        || (revision.canonical().toString().equals(alias.target())
+            && revision.epoch().equals(pin.epoch())
+            && Objects.equals(revision.added(), pin.generationAdded())
+            && Objects.equals(revision.modified(), pin.generationModified()))) return false;
+    Media current = find(revision.canonical(), FailureReason.TARGET_PIN);
+    return current != null
+        && !current.pending()
+        && !current.trashed()
+        && current.hasGenerationIdentity()
+        && current.generationAdded() == revision.added()
+        && current.generationModified() == revision.modified()
+        && revision.epoch().equals(MediaStore.getVersion(context, current.volume()))
+        && matchesReadPhoto(photo, document, current)
+        && (!document || PhotoRepository.currentDocumentMatches(context, photo));
   }
 
   private StagedRead retainedSourceRead(

@@ -15,6 +15,8 @@ import java.util.*;
 import org.json.*;
 
 public final class PhotoRepository {
+  record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
+
   public static final class Photo {
     private record FolderRule(String part, String group) {}
 
@@ -29,6 +31,7 @@ public final class PhotoRepository {
     public final String name, folder;
     public final long size, modified, taken, added, created;
     final PhotoMoveStore.Identity movedIdentity;
+    final MediaRevision mediaRevision;
     private volatile String cachedLegacyArchiveKey;
 
     public Photo(Uri u, String n, String f, long s, long m, long t) {
@@ -49,6 +52,20 @@ public final class PhotoRepository {
         long a,
         long birth,
         PhotoMoveStore.Identity movedIdentity) {
+      this(u, n, f, s, m, t, a, birth, movedIdentity, null);
+    }
+
+    Photo(
+        Uri u,
+        String n,
+        String f,
+        long s,
+        long m,
+        long t,
+        long a,
+        long birth,
+        PhotoMoveStore.Identity movedIdentity,
+        MediaRevision mediaRevision) {
       uri = u;
       name = n;
       folder = f;
@@ -58,10 +75,27 @@ public final class PhotoRepository {
       added = a;
       created = birth;
       this.movedIdentity = movedIdentity;
+      this.mediaRevision = mediaRevision;
+    }
+
+    String snapshotCacheKey() {
+      String location = uri + ":" + size + ":" + modified;
+      return mediaRevision == null
+          ? location
+          : location
+              + ":"
+              + mediaRevision.epoch()
+              + ":"
+              + mediaRevision.added()
+              + ":"
+              + mediaRevision.modified()
+              + ":"
+              + mediaRevision.canonical();
     }
 
     Photo withIdentity(PhotoMoveStore.Identity identity) {
-      return new Photo(uri, name, folder, size, modified, taken, added, created, identity);
+      return new Photo(
+          uri, name, folder, size, modified, taken, added, created, identity, mediaRevision);
     }
 
     /**
@@ -212,6 +246,7 @@ public final class PhotoRepository {
 
   public List<Photo> scan(String filter) throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
+    Map<String, String> volumeEpochs = new HashMap<>();
     String[] cols = {
       MediaStore.Files.FileColumns._ID,
       MediaStore.Files.FileColumns.DISPLAY_NAME,
@@ -220,7 +255,9 @@ public final class PhotoRepository {
       MediaStore.Files.FileColumns.DATE_MODIFIED,
       MediaStore.Images.ImageColumns.DATE_TAKEN,
       MediaStore.MediaColumns.DATE_ADDED,
-      MediaStore.MediaColumns.VOLUME_NAME
+      MediaStore.MediaColumns.VOLUME_NAME,
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED
     };
     Uri root = MediaStore.Files.getContentUri("external");
     String[] patterns =
@@ -248,6 +285,24 @@ public final class PhotoRepository {
           String folder = c.getString(2), name = c.getString(1), volume = c.getString(7);
           if (folder == null || name == null || volume == null) continue;
           String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
+          MediaRevision revision = null;
+          if (!PhotoStorage.PRIMARY.equals(volume)
+              && folder.startsWith("Pictures/CameraSync/")
+              && RawFormats.accepts(name)
+              && !c.isNull(8)
+              && !c.isNull(9)
+              && c.getLong(8) >= 0
+              && c.getLong(9) >= c.getLong(8)) {
+            String epoch = volumeEpochs.computeIfAbsent(volume, this::scanEpoch);
+            if (!epoch.isEmpty())
+              revision =
+                  new MediaRevision(
+                      ContentUris.withAppendedId(
+                          MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
+                      epoch,
+                      c.getLong(8),
+                      c.getLong(9));
+          }
           Photo p =
               new Photo(
                   ContentUris.withAppendedId(
@@ -258,7 +313,9 @@ public final class PhotoRepository {
                   c.getLong(4),
                   c.getLong(5),
                   SyncPolicy.secondsToMillis(c.getLong(6)),
-                  0);
+                  0,
+                  null,
+                  revision);
           result.put(PhotoIdentityIndex.path(p), p);
         }
     } catch (SecurityException e) {
@@ -300,6 +357,15 @@ public final class PhotoRepository {
       if (filter.equals("すべて") || p.cameraGroup().equals(filter)) photos.add(p);
     photos.sort(Comparator.comparingLong(Photo::sortTime).reversed().thenComparing(p -> p.name));
     return photos;
+  }
+
+  private String scanEpoch(String volume) {
+    try {
+      String value = MediaStore.getVersion(context, volume);
+      return value == null ? "" : value;
+    } catch (RuntimeException unavailable) {
+      return "";
+    }
   }
 
   private void scanTree(Uri tree, String id, Map<String, Photo> result, int depth)
@@ -345,7 +411,11 @@ public final class PhotoRepository {
                 originalFolder,
                 c.getLong(3),
                 c.getLong(4) / 1000,
-                previous != null ? previous.taken : 0);
+                previous != null ? previous.taken : 0,
+                0,
+                0,
+                null,
+                previous != null && previous.size == c.getLong(3) ? previous.mediaRevision : null);
         if (previous == null || !android.os.Environment.isExternalStorageManager()) {
           result.put(key, p);
         }
@@ -513,6 +583,20 @@ public final class PhotoRepository {
     }
   }
 
+  static boolean currentDocumentMatches(Context context, Photo photo) throws IOException {
+    try (Cursor row = queryDocument(context, photo.uri)) {
+      return jp.nano.rawgallery.camera.CameraPhotoPublisher.moveToOnlyMediaRow(row)
+          && row.getType(0) == Cursor.FIELD_TYPE_INTEGER
+          && row.getType(1) == Cursor.FIELD_TYPE_INTEGER
+          && photo.size > 0
+          && photo.modified > 0
+          && row.getLong(0) == photo.size
+          && row.getLong(1) / 1000 == photo.modified;
+    } catch (IllegalArgumentException | SecurityException unavailable) {
+      throw new IOException("フォルダの写真を確認できません。", unavailable);
+    }
+  }
+
   private static boolean completeDocumentListing(Cursor rows) {
     var extras = rows.getExtras();
     return extras != null
@@ -591,7 +675,7 @@ public final class PhotoRepository {
   }
 
   static String previewKey(Photo p) throws IOException {
-    return digest("raw-preview-v2:" + p.uri + ":" + p.size + ":" + p.modified);
+    return digest("raw-preview-v2:" + p.snapshotCacheKey());
   }
 
   boolean prepared(Photo p) throws IOException {
@@ -774,7 +858,7 @@ public final class PhotoRepository {
         throw new IOException("保存済みプレビューを読めません", e);
       }
     }
-    String key = digest("raw-preview-v2:" + p.uri + ":" + p.size + ":" + p.modified);
+    String key = previewKey(p);
     File webp = new File(prepared, key + ".webp"), meta = new File(prepared, key + ".webp.json");
     // Only metadata/file publication is shared. No parsing, decoding or compression under this
     // lock.
@@ -800,7 +884,7 @@ public final class PhotoRepository {
       }
     }
     checkPreparation(cancelled);
-    Preview source = sourcePreview(p, proof);
+    Preview source = sourcePreview(p, proof, cancelled);
     File staged = null, stagedMeta = null;
     try {
       checkPreparation(cancelled);
@@ -911,16 +995,18 @@ public final class PhotoRepository {
   }
 
   public Preview sourcePreview(Photo p) throws IOException {
-    return sourcePreview(p, readProof(p));
+    return sourcePreview(p, readProof(p), () -> false);
   }
 
-  private Preview sourcePreview(Photo p, PhotoMove.StagedRead staged) throws IOException {
+  private Preview sourcePreview(
+      Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
+      throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
       DiagnosticLog.event("repository.lock_wait", span.id);
       synchronized (processingLock) {
         DiagnosticLog.event("repository.lock_acquired", span.id);
         try {
-          return sourcePreviewLocked(p, staged);
+          return sourcePreviewLocked(p, staged, cancelled);
         } catch (IOException | RuntimeException e) {
           DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
           throw e;
@@ -929,7 +1015,9 @@ public final class PhotoRepository {
     }
   }
 
-  private Preview sourcePreviewLocked(Photo p, PhotoMove.StagedRead staged) throws IOException {
+  private Preview sourcePreviewLocked(
+      Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
+      throws IOException {
     if (p.isVideo()) throw new IOException("動画はRAW解析の対象外です");
     if (E2Cleanup.archived(p.uri)) return E2Cleanup.preview(context, p.uri);
     if ("archive".equals(p.uri.getScheme())) {
@@ -939,7 +1027,7 @@ public final class PhotoRepository {
         throw new IOException("保存済みプレビューを読めません", e);
       }
     }
-    String key = digest("raw-preview-v2:" + p.uri + ":" + p.size + ":" + p.modified);
+    String key = previewKey(p);
     File jpg = new File(previews, key + ".jpg"), meta = new File(previews, key + ".json");
     DiagnosticLog.event(
         "cache.source", DiagnosticLog.parent(), "hit", jpg.isFile() && meta.isFile());
@@ -962,9 +1050,14 @@ public final class PhotoRepository {
     if (staged != null) {
       var opened = openProof(staged);
       try (var source = new DescriptorSource(opened.descriptor(), staged.bytes())) {
+        try (var bytes = source.rewindStream()) {
+          PhotoMove.verifyStagedBytes(bytes, staged.bytes(), staged.sha(), cancelled);
+        }
+        opened.witness().requireSame(opened.descriptor());
         var beforePublish =
             (PreviewVerification)
                 () -> {
+                  checkPreparation(cancelled);
                   opened.witness().requireSame(opened.descriptor());
                   try (var mover = stagedReader.get()) {
                     mover.requireStagedReadCurrent(staged);
@@ -1027,13 +1120,13 @@ public final class PhotoRepository {
 
   private static boolean matchesStagedCache(JSONObject metadata, PhotoMove.StagedRead proof) {
     return proof == null
-        ? !metadata.has("stagedSha")
-        : proof.sha().equals(metadata.optString("stagedSha"));
+        ? !metadata.has("stagedSha") && !metadata.has("stagedVerifiedSha")
+        : proof.sha().equals(metadata.optString("stagedVerifiedSha"));
   }
 
   private static void markStagedCache(JSONObject metadata, PhotoMove.StagedRead proof)
       throws JSONException {
-    if (proof != null) metadata.put("stagedSha", proof.sha());
+    if (proof != null) metadata.put("stagedVerifiedSha", proof.sha());
   }
 
   /** Fail closed if Android cannot provide the unredacted original bytes. */

@@ -957,7 +957,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
-  StagedAlias stagedDestination(String canonicalUri, String managedPath) throws IOException {
+  List<StagedAlias> stagedDestinations(String canonicalUri, String managedPath) {
+    List<StagedAlias> matches = new ArrayList<>();
     try (Cursor row =
         getReadableDatabase()
             .rawQuery(
@@ -966,11 +967,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                     + " FROM staged_aliases WHERE "
                     + (canonicalUri == null ? "target_path=?" : "target_uri=?"),
                 new String[] {canonicalUri == null ? managedPath : canonicalUri})) {
-      if (!row.moveToFirst()) return null;
-      StagedAlias alias = stagedAlias(row);
-      if (row.moveToNext()) throw new IOException("移動先の写真を一意に確認できません。");
-      return alias;
+      while (row.moveToNext()) matches.add(stagedAlias(row));
     }
+    return matches;
   }
 
   private static String stagedAliasVersion(PhotoRepository.Photo photo) {

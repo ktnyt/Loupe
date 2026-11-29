@@ -165,6 +165,30 @@ final class StagedSafChecks {
         }
         ledger.acknowledgeStaged(request);
         journal.finish();
+        var previousExternal = findExternalDocument(repository, targetTree, source.name);
+        require(
+            repository.readProof(previousExternal) != null, "Old external SAF version is staged");
+        require(
+            fixture.resolver.delete(relocated, null, null) == 1,
+            "Replace the external staged test file at its original path");
+        byte[] replacementBytes =
+            Arrays.copyOf(different, Math.max(different.length, bytes.length) + 1024);
+        fixture.insert(target, source.name, replacementBytes);
+        var freshExternal = findExternalDocument(repository, targetTree, source.name);
+        require(
+            freshExternal.uri.equals(previousExternal.uri)
+                && freshExternal.size == replacementBytes.length
+                && freshExternal.size != previousExternal.size,
+            "Freshly selected SAF file reused the exact tree path with different indexed size");
+        try (var unexpected = PhotoRepository.original(context, previousExternal)) {
+          require(false, "Retained external SAF photo cannot follow a reused path");
+        } catch (IOException expected) {
+          // An independently selected current document can still be opened below.
+        }
+        require(
+            repository.readProof(freshExternal) == null,
+            "Fresh external SAF bypasses obsolete alias");
+        StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshExternal, replacementBytes);
       } finally {
         release(context.getContentResolver(), targetTree);
         release(context.getContentResolver(), primaryTree);
@@ -175,6 +199,19 @@ final class StagedSafChecks {
             });
       }
     }
+  }
+
+  private static PhotoRepository.Photo findExternalDocument(
+      PhotoRepository repository, Uri tree, String name) throws IOException {
+    return repository.scan("すべて").stream()
+        .filter(
+            photo ->
+                AUTHORITY.equals(photo.uri.getAuthority())
+                    && photo.name.equals(name)
+                    && DocumentsContract.getTreeDocumentId(tree)
+                        .equals(DocumentsContract.getTreeDocumentId(photo.uri)))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("Missing exact external SAF fixture"));
   }
 
   private static void rejectUnprovedDocument(
