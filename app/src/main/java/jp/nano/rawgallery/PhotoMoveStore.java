@@ -863,6 +863,10 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   private static String encodeTargetPin(TargetPin pin) {
+    return encodeTargetPin(pin, 0);
+  }
+
+  private static String encodeTargetPin(TargetPin pin, long fileModified) {
     if (pin == null) return null;
     try {
       JSONObject value =
@@ -872,6 +876,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               .put("added", pin.generationAdded())
               .put("modified", pin.generationModified())
               .put("version", pin.version());
+      if (fileModified > 0) value.put("fileModified", fileModified);
       var witness = pin.binding();
       if (witness != null) {
         value.put(
@@ -891,32 +896,35 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   private static TargetPin decodeTargetPin(String payload) {
     if (payload == null) return null;
     try {
-      JSONObject pin = new JSONObject(payload);
-      BindingWitness witness = null;
-      if (!pin.isNull("binding")) {
-        JSONObject binding = pin.getJSONObject("binding");
-        witness =
-            new BindingWitness(
-                binding.getLong("rowId"),
-                binding.getString("location"),
-                binding.getString("mediaVersion"),
-                binding.getString("moveUri"));
-      }
-      return new TargetPin(
-          pin.getString("volume"),
-          pin.getString("epoch"),
-          pin.isNull("added") ? null : pin.getLong("added"),
-          pin.isNull("modified") ? null : pin.getLong("modified"),
-          pin.isNull("version") ? null : pin.getString("version"),
-          witness);
+      return decodeTargetPin(new JSONObject(payload));
     } catch (JSONException invalid) {
       throw new IllegalStateException("Malformed target pin", invalid);
     }
   }
 
+  private static TargetPin decodeTargetPin(JSONObject pin) throws JSONException {
+    BindingWitness witness = null;
+    if (!pin.isNull("binding")) {
+      JSONObject binding = pin.getJSONObject("binding");
+      witness =
+          new BindingWitness(
+              binding.getLong("rowId"),
+              binding.getString("location"),
+              binding.getString("mediaVersion"),
+              binding.getString("moveUri"));
+    }
+    return new TargetPin(
+        pin.getString("volume"),
+        pin.getString("epoch"),
+        pin.isNull("added") ? null : pin.getLong("added"),
+        pin.isNull("modified") ? null : pin.getLong("modified"),
+        pin.isNull("version") ? null : pin.getString("version"),
+        witness);
+  }
+
   void remapped(Item item, PhotoRepository.Photo target, Identity identity)
       throws PhotoMove.Failure {
-    remapped(item, target, identity, List.of(), null);
+    remapped(item, target, identity, List.of(), null, 0);
   }
 
   record StagedAlias(
@@ -927,21 +935,28 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       String target,
       TargetPin pin,
       long bytes,
-      String sha) {}
+      String sha,
+      long fileModified) {}
 
   private static final String STAGED_ALIAS_FIELDS =
       "source_uri,source_epoch,source_added,source_modified,target_uri,target_pin,bytes,sha";
 
   private static StagedAlias stagedAlias(Cursor row) {
-    return new StagedAlias(
-        row.getString(0),
-        row.getString(1),
-        row.getLong(2),
-        row.getLong(3),
-        row.getString(4),
-        decodeTargetPin(row.getString(5)),
-        row.getLong(6),
-        row.getString(7));
+    try {
+      JSONObject pin = new JSONObject(row.getString(5));
+      return new StagedAlias(
+          row.getString(0),
+          row.getString(1),
+          row.getLong(2),
+          row.getLong(3),
+          row.getString(4),
+          decodeTargetPin(pin),
+          row.getLong(6),
+          row.getString(7),
+          pin.optLong("fileModified", 0));
+    } catch (JSONException invalid) {
+      throw new IllegalStateException("Malformed staged alias pin", invalid);
+    }
   }
 
   StagedAlias stagedAlias(PhotoRepository.Photo photo) {
@@ -983,7 +998,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       PhotoRepository.Photo target,
       Identity identity,
       List<PhotoRepository.Photo> stagedSources,
-      jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged)
+      jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged,
+      long fileModified)
       throws PhotoMove.Failure {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
@@ -1012,7 +1028,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               staged.added(),
               staged.modified(),
               item.target(),
-              encodeTargetPin(item.targetPin()),
+              encodeTargetPin(item.targetPin(), fileModified),
               staged.bytes(),
               staged.storedSha(),
               staged.volume() + ":" + target.folder + target.name

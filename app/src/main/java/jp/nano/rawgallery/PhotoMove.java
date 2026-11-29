@@ -1472,10 +1472,17 @@ final class PhotoMove implements AutoCloseable {
           staged == null
               ? List.of()
               : PhotoRepository.stagedSourceReferences(context, pinnedSource.photo());
+      long fileModified = 0;
+      if (staged != null) {
+        try (var fd = resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "r")) {
+          fileModified = StagedFileWitness.read(fd, item.bytes()).modified().tv_sec;
+          requireTargetRevision(item, requireOwned(target), volume);
+        }
+      }
       check(stopped);
       relocateForMove(item, metrics);
       faults.after(Boundary.HISTORY_UPDATED);
-      store.remapped(item, published.photo(), item.identity(), oldReferences, staged);
+      store.remapped(item, published.photo(), item.identity(), oldReferences, staged, fileModified);
       faults.after(Boundary.REMAPPED);
       item = store.next();
     }
@@ -2258,17 +2265,22 @@ final class PhotoMove implements AutoCloseable {
   private boolean isFreshDestination(
       PhotoRepository.Photo photo, boolean document, PhotoMoveStore.StagedAlias alias)
       throws IOException {
-    // A newly listed SAF-only file can prove it is distinct through its different size.
-    // Rechecking the actual document observation also rejects a stale listing of that file.
-    if (document && alias.bytes() > 0 && photo.size != alias.bytes())
-      return PhotoRepository.currentDocumentMatches(context, photo);
     var revision = photo.mediaRevision;
     var pin = alias.pin();
-    if (revision == null
-        || (revision.canonical().toString().equals(alias.target())
-            && revision.epoch().equals(pin.epoch())
-            && Objects.equals(revision.added(), pin.generationAdded())
-            && Objects.equals(revision.modified(), pin.generationModified()))) return false;
+    if (revision != null
+        && revision.canonical().toString().equals(alias.target())
+        && revision.epoch().equals(pin.epoch())
+        && Objects.equals(revision.added(), pin.generationAdded())
+        && Objects.equals(revision.modified(), pin.generationModified())) return false;
+
+    // SAF can enumerate a replacement without a visible MediaStore row. Compare the
+    // selected document to the original filesystem timestamp, not MediaStore's index time.
+    boolean differentDocument =
+        (alias.bytes() > 0 && photo.size != alias.bytes())
+            || (alias.fileModified() > 0 && photo.modified != alias.fileModified());
+    if (document && differentDocument)
+      return PhotoRepository.currentDocumentMatches(context, photo);
+    if (revision == null) return false;
     Media current = find(revision.canonical(), FailureReason.TARGET_PIN);
     return current != null
         && !current.pending()

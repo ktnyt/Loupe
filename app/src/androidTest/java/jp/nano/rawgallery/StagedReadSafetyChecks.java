@@ -327,13 +327,16 @@ final class StagedReadSafetyChecks {
       Uri target = Uri.parse(ledger.known(source).uri);
       var retained = fixture.photo(target);
       require(retained.mediaRevision != null, "Retain exact old target generation");
-      ContentValues change = new ContentValues();
-      change.put(MediaStore.MediaColumns.DATE_TAKEN, retained.taken + 3000);
-      require(fixture.resolver.update(target, change, null, null) == 1, "Update target generation");
+      bumpMediaGeneration(fixture, target, retained.name);
       var revised = fixture.photo(target);
       require(
           revised.mediaRevision != null
               && revised.mediaRevision.modified() > retained.mediaRevision.modified()
+              && revised.uri.equals(retained.uri)
+              && revised.name.equals(retained.name)
+              && revised.size == retained.size
+              && revised.taken == retained.taken
+              && revised.modified == retained.modified
               && !revised.snapshotCacheKey().equals(retained.snapshotCacheKey()),
           "An indexed revision change separates fresh and retained cache identities");
       require(mover.stagedRead(revised) == null, "Freshly enumerated generation opens ordinarily");
@@ -357,6 +360,19 @@ final class StagedReadSafetyChecks {
         assertFreshBytesAndShare(context, current, updated);
       }
     }
+  }
+
+  private static void bumpMediaGeneration(
+      PhotoStorageChecks.Fixture fixture, Uri target, String originalName) {
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "GENERATIONS-FIXTURE.JPG");
+    require(
+        fixture.resolver.update(target, values, null, null) == 1,
+        "Rename staged fixture to advance MediaStore generation");
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, originalName);
+    require(
+        fixture.resolver.update(target, values, null, null) == 1,
+        "Restore fixture name while retaining newer generation");
   }
 
   static void assertFreshBytesAndShare(

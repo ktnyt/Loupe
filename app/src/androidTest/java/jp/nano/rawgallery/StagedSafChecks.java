@@ -28,8 +28,9 @@ final class StagedSafChecks {
         var history = fixture.history();
         var journal = new PhotoMoveStore(fixture.isolatedContext(), true)) {
       var context = fixture.isolatedContext();
-      byte[] bytes = PhotoStorageChecks.jpeg(0xff1a9977);
+      byte[] firstJpeg = PhotoStorageChecks.jpeg(0xff1a9977);
       byte[] different = PhotoStorageChecks.jpeg(0xff7612c4);
+      byte[] bytes = Arrays.copyOf(firstJpeg, Math.max(firstJpeg.length, different.length) + 1024);
       var source = fixture.source("sd-usb:", "HELD.JPG", bytes);
       Uri incoming = StagedLedgerChecks.stage(context, ledger, target, fixture.path, source, bytes);
       fixture.insert(target, "EXTERNAL.JPG", different);
@@ -168,9 +169,33 @@ final class StagedSafChecks {
         var previousExternal = findExternalDocument(repository, targetTree, source.name);
         require(
             repository.readProof(previousExternal) != null, "Old external SAF version is staged");
+        var retainedDocumentOnly = documentOnlySnapshot(context, previousExternal);
         require(
             fixture.resolver.delete(relocated, null, null) == 1,
             "Replace the external staged test file at its original path");
+        SystemClock.sleep(2200); // Advance even a removable filesystem with two-second times.
+        byte[] sameSize = Arrays.copyOf(different, bytes.length);
+        Uri sameSizeRow = fixture.insert(target, source.name, sameSize);
+        var freshDocumentOnly =
+            documentOnlySnapshot(
+                context, findExternalDocument(repository, targetTree, source.name));
+        require(
+            freshDocumentOnly.uri.equals(retainedDocumentOnly.uri)
+                && freshDocumentOnly.size == retainedDocumentOnly.size
+                && freshDocumentOnly.modified != retainedDocumentOnly.modified
+                && freshDocumentOnly.mediaRevision == null,
+            "SAF-only selection sees equal length and a distinguishable modified time");
+        require(
+            repository.readProof(freshDocumentOnly) == null,
+            "Refreshed SAF-only metadata can distinguish an equal-length replacement");
+        try (var unexpected = PhotoRepository.original(context, retainedDocumentOnly)) {
+          require(false, "Retained SAF-only selection cannot follow the equal-length replacement");
+        } catch (IOException expected) {
+          // There is no retained MediaStore row or new MediaStore revision in this selection.
+        }
+        StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshDocumentOnly, sameSize);
+        require(
+            fixture.resolver.delete(sameSizeRow, null, null) == 1, "Clear exact same-size fixture");
         byte[] replacementBytes =
             Arrays.copyOf(different, Math.max(different.length, bytes.length) + 1024);
         fixture.insert(target, source.name, replacementBytes);
@@ -198,6 +223,25 @@ final class StagedSafChecks {
               activity.finish();
             });
       }
+    }
+  }
+
+  private static PhotoRepository.Photo documentOnlySnapshot(
+      android.content.Context context, PhotoRepository.Photo selected) throws IOException {
+    String[] columns = {
+      DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED
+    };
+    try (var row = context.getContentResolver().query(selected.uri, columns, null, null, null)) {
+      require(
+          row != null && row.moveToFirst() && row.getCount() == 1,
+          "Read selected snapshot from the real SAF provider without MediaStore metadata");
+      return new PhotoRepository.Photo(
+          selected.uri,
+          selected.name,
+          selected.folder,
+          row.getLong(0),
+          row.getLong(1) / 1000,
+          selected.taken);
     }
   }
 
