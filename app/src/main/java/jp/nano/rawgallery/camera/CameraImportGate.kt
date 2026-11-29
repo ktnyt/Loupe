@@ -18,6 +18,8 @@ object CameraImportGate {
     private var backgroundPreparation: Reservation? = null
     private var staged: BackgroundTransfer? = null
     private var metadataReads = 0
+    private val backgroundIdleCallbacks = mutableSetOf<Runnable>()
+    private val retainedIo = ThreadLocal<Admission>()
 
     @JvmStatic
     fun tryAdmit(): Admission? =
@@ -35,7 +37,7 @@ object CameraImportGate {
         synchronized(monitor) {
             if (preparation != null || transfers.isNotEmpty()) return@synchronized null
             if (staged == null && backgroundPreparation == null && lock.isLocked) return@synchronized null
-            Reservation().also {
+            Reservation(interruptedStagedReader = backgroundPreparation != null).also {
                 preparation = it
                 backgroundPreparation?.yieldRequested = true
                 staged?.yieldRequested = true
@@ -86,16 +88,43 @@ object CameraImportGate {
      * Acquired before scheduling the child so there is no gap as an admitted parent yields.
      */
     @JvmStatic
-    fun tryBeginMetadataRead(): MetadataRead? =
+    fun tryBeginMetadataRead(): MetadataRead? = tryBeginMetadataRead(null, null)
+
+    /** A passive reader subscribes only when staged I/O is actually blocking its admission. */
+    @JvmStatic
+    fun tryBeginPassiveMetadataRead(
+        stopped: BooleanSupplier,
+        whenBackgroundIdle: Runnable,
+    ): MetadataRead? = tryBeginMetadataRead(stopped, whenBackgroundIdle)
+
+    private fun tryBeginMetadataRead(
+        stopped: BooleanSupplier?,
+        whenBackgroundIdle: Runnable?,
+    ): MetadataRead? =
         synchronized(monitor) {
+            if (stopped?.asBoolean == true) return@synchronized null
+            val child = retainedIo.get()
+            val admitted = lock.isHeldByCurrentThread || (child != null && transfers.containsKey(child))
+            val backgroundBusy = backgroundPreparation != null || staged != null
             if (backgroundPreparation != null ||
-                (!lock.isHeldByCurrentThread && (preparation != null || staged != null || lock.isLocked))
+                (!admitted && (preparation != null || backgroundBusy || transfers.isNotEmpty() || lock.isLocked))
             ) {
+                if (backgroundBusy && whenBackgroundIdle != null) backgroundIdleCallbacks.add(whenBackgroundIdle)
                 return@synchronized null
             }
             metadataReads++
             MetadataRead()
         }
+
+    @JvmStatic
+    fun removeBackgroundIdleListener(listener: Runnable) {
+        synchronized(monitor) { backgroundIdleCallbacks.remove(listener) }
+    }
+
+    private fun takeBackgroundIdleCallbacks(): List<Runnable> {
+        if (staged != null || backgroundPreparation != null) return emptyList()
+        return backgroundIdleCallbacks.toList().also { backgroundIdleCallbacks.clear() }
+    }
 
     class MetadataRead internal constructor() : AutoCloseable {
         private var open = true
@@ -119,12 +148,15 @@ object CameraImportGate {
         fun shouldYield(): Boolean = yieldRequested
 
         override fun close() {
-            synchronized(monitor) {
-                if (staged !== this) return
-                lock.unlock()
-                staged = null
-                monitor.notifyAll()
-            }
+            val listeners =
+                synchronized(monitor) {
+                    if (staged !== this) return
+                    lock.unlock()
+                    staged = null
+                    monitor.notifyAll()
+                    takeBackgroundIdleCallbacks()
+                }
+            listeners.forEach(Runnable::run)
         }
     }
 
@@ -134,7 +166,9 @@ object CameraImportGate {
     @JvmStatic
     fun isPreparationReserved(): Boolean = synchronized(monitor) { preparation != null }
 
-    class Admission internal constructor() : AutoCloseable {
+    class Admission internal constructor(
+        private val childIo: Boolean = false,
+    ) : AutoCloseable {
         fun isOpen(): Boolean = synchronized(monitor) { transfers.containsKey(this) }
 
         fun handoff(): Admission? =
@@ -146,9 +180,23 @@ object CameraImportGate {
         /** Keep admission while a nested I/O worker can outlive the task that started it. */
         internal fun retain(): Admission =
             synchronized(monitor) {
-                check(transfers.containsKey(this))
-                Admission().also { transfers[it] = Unit }
+                check(transfers.containsKey(this) && lock.isHeldByCurrentThread)
+                Admission(childIo = true).also { transfers[it] = Unit }
             }
+
+        /** Install the parent's real I/O admission only on its watchdog-managed child worker. */
+        internal fun runRetainedIo(operation: () -> Unit) {
+            synchronized(monitor) {
+                check(childIo && transfers.containsKey(this))
+            }
+            check(retainedIo.get() == null)
+            retainedIo.set(this)
+            try {
+                operation()
+            } finally {
+                retainedIo.remove()
+            }
+        }
 
         override fun close() {
             synchronized(monitor) { transfers.remove(this) }
@@ -157,6 +205,7 @@ object CameraImportGate {
 
     class Reservation internal constructor(
         internal val background: Boolean = false,
+        val interruptedStagedReader: Boolean = false,
     ) : AutoCloseable {
         @Volatile internal var yieldRequested = false
 
@@ -175,11 +224,14 @@ object CameraImportGate {
             }
 
         override fun close() {
-            synchronized(monitor) {
-                if (preparation === this) preparation = null
-                if (backgroundPreparation === this) backgroundPreparation = null
-                monitor.notifyAll()
-            }
+            val listeners =
+                synchronized(monitor) {
+                    if (preparation === this) preparation = null
+                    if (backgroundPreparation === this) backgroundPreparation = null
+                    monitor.notifyAll()
+                    takeBackgroundIdleCallbacks()
+                }
+            listeners.forEach(Runnable::run)
         }
     }
 }

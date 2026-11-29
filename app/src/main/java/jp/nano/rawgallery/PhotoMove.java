@@ -117,7 +117,7 @@ final class PhotoMove implements AutoCloseable {
     ParcelFileDescriptor open(Uri target, String mode) throws IOException;
   }
 
-  interface AliasQuery {
+  interface MediaQuery {
     Cursor query(Uri uri, String[] columns, Bundle args);
   }
 
@@ -315,7 +315,7 @@ final class PhotoMove implements AutoCloseable {
   private final OriginalOpen originalOpen;
   private final TargetOpen targetOpen;
   private final LegacyArchiveMoveProof.ScanObserver archiveScanObserver;
-  private final AliasQuery aliasQuery;
+  private final MediaQuery mediaQuery;
   private CameraImportLedger.StagedTransfer staged;
   private BooleanSupplier stagedTargetWritable;
 
@@ -454,7 +454,7 @@ final class PhotoMove implements AutoCloseable {
       OriginalOpen originalOpen,
       TargetOpen targetOpen,
       LegacyArchiveMoveProof.ScanObserver archiveScanObserver,
-      AliasQuery aliasQuery) {
+      MediaQuery mediaQuery) {
     this.context = context.getApplicationContext();
     resolver = context.getContentResolver();
     this.ledger = ledger;
@@ -464,7 +464,7 @@ final class PhotoMove implements AutoCloseable {
     this.originalOpen = originalOpen;
     this.targetOpen = targetOpen;
     this.archiveScanObserver = archiveScanObserver;
-    this.aliasQuery = aliasQuery;
+    this.mediaQuery = mediaQuery;
   }
 
   private record ImportEvidence(
@@ -668,7 +668,7 @@ final class PhotoMove implements AutoCloseable {
 
   private boolean historicalAliasMatches(Media row, FailureReason reason) throws IOException {
     try (Cursor rows =
-        aliasQuery.query(Uri.parse(aggregate(row.uri())), COLUMNS, queryArgs(null, null))) {
+        mediaQuery.query(Uri.parse(aggregate(row.uri())), COLUMNS, queryArgs(null, null))) {
       return row.equals(singleMediaRow(rows, reason));
     }
   }
@@ -2128,7 +2128,10 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private Media queryOne(Uri uri, Bundle args, FailureReason reason) throws IOException {
-    try (Cursor rows = resolver.query(uri, COLUMNS, args, null)) {
+    try (Cursor rows =
+        staged == null
+            ? resolver.query(uri, COLUMNS, args, null)
+            : mediaQuery.query(uri, COLUMNS, args)) {
       return singleMediaRow(rows, reason);
     }
   }

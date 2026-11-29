@@ -15,7 +15,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import jp.nano.rawgallery.camera.CameraImportFile;
+import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 final class StagedTransferChecks {
@@ -239,6 +241,8 @@ final class StagedTransferChecks {
                 == 1,
             "Exactly one visible album item while transfer recovers: " + boundary);
       }
+      if (boundary == PhotoMove.Boundary.PUBLISHED || boundary == PhotoMove.Boundary.REMAPPED)
+        refusesFalseAbsence(fixture, ledger, history, item, source, origin, bytes, boundary);
       try (var mover =
               new PhotoMove(
                   context, ledger, history, new PhotoMoveStore(context, true), point -> {});
@@ -272,6 +276,87 @@ final class StagedTransferChecks {
             "Acknowledgement is idempotent");
         journal.finish();
       }
+    }
+  }
+
+  private static void refusesFalseAbsence(
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      HistoryDb history,
+      CameraImportLedger.StagedTransfer transfer,
+      CameraImportFile source,
+      Uri origin,
+      byte[] bytes,
+      PhotoMove.Boundary interruptedAt)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    try (var journal = new PhotoMoveStore(context, true)) {
+      var before = journal.next();
+      Uri target = Uri.parse(before.target());
+      String receipt = ledger.known(source).uri;
+      boolean remapped = interruptedAt == PhotoMove.Boundary.REMAPPED;
+      require(
+          fixture.rows(fixture.secondary).size() == 1 && !fixture.row(target).pending(),
+          "Recovery fixture already has exactly one published target");
+      var queried = new AtomicBoolean();
+      PhotoMove.MediaQuery incomplete =
+          (uri, columns, args) -> {
+            if (!uri.equals(remapped ? origin : target))
+              return fixture.resolver.query(uri, columns, args, null);
+            queried.set(true);
+            if (remapped) {
+              return new android.database.MatrixCursor(columns) {
+                @Override
+                public int getCount() {
+                  return 1;
+                }
+
+                @Override
+                public boolean onMove(int previous, int next) {
+                  return false;
+                }
+              };
+            }
+            var loading = new android.database.MatrixCursor(columns);
+            var extras = new android.os.Bundle();
+            extras.putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true);
+            loading.setExtras(extras);
+            return loading;
+          };
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              fixture.resolver::openInputStream,
+              fixture.resolver::openFileDescriptor,
+              () -> {},
+              incomplete)) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          require(false, "An incomplete exact lookup must stop move recovery");
+        } catch (PhotoMove.Failure expected) {
+          var reason =
+              remapped
+                  ? PhotoMove.FailureReason.SOURCE_IDENTITY
+                  : PhotoMove.FailureReason.TARGET_PIN;
+          require(
+              expected.reason.equals(reason.code()) && queried.get(),
+              "Use the injected, incomplete lookup at the intended recovery boundary");
+        }
+      }
+      require(
+          before.equals(journal.next())
+              && journal.batch().done() == 0
+              && ledger.stagedCounts().pending() == 1
+              && receipt.equals(ledger.known(source).uri)
+              && fixture.rows(fixture.secondary).size() == 1
+              && Arrays.equals(bytes, fixture.read(target))
+              && Arrays.equals(bytes, fixture.read(origin)),
+          "Incomplete evidence preserves the queued receipt and both exact physical rows");
     }
   }
 

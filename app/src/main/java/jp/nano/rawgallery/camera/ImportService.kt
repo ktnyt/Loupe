@@ -407,7 +407,7 @@ class ImportService : Service() {
         try {
             thread(name = "import-attempt", isDaemon = true) {
                 try {
-                    task.run()
+                    attemptAdmission.runRetainedIo { task.run() }
                 } finally {
                     attemptAdmission.close()
                 }
