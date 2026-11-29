@@ -123,31 +123,101 @@ public final class StagedLedgerChecks {
   }
 
   public static void rejectsCapacity(
-      Context context,
-      CameraImportLedger ledger,
-      String volume,
-      String folder,
-      CameraImportFile file)
+      Context context, CameraImportLedger ledger, String volume, CameraImportFile file)
       throws IOException {
     var importer =
         new CameraPhotoImporter(
-            context, ledger, new CameraImportLedger.StagingTarget(volume, "feed-face"));
+            context,
+            ledger,
+            new CameraImportLedger.StagingTarget(volume, "feed-face"),
+            needed -> {
+              require(needed == file.bytes * 2, "Intake reserves temporary and durable bytes");
+              jp.nano.rawgallery.PhotoStorage.requireSpace(
+                  context, jp.nano.rawgallery.PhotoStorage.PRIMARY, Long.MAX_VALUE);
+            });
     try {
-      importer.importPhoto(
-          file,
-          out -> {
-            throw new AssertionError("Insufficient storage read SD");
-          },
-          folder,
-          false,
-          true,
-          () -> false);
+      new CameraDifferentialService()
+          .retry(
+              importer,
+              file,
+              out -> {
+                throw new AssertionError("Insufficient storage read SD");
+              },
+              false,
+              true,
+              () -> false,
+              false,
+              null,
+              CameraPhotoPublisher.NO_COMMIT_CHECK);
       throw new AssertionError("An original larger than internal capacity started");
     } catch (jp.nano.rawgallery.PhotoStorage.Unavailable capacity) {
       require(
           ledger.stagedCounts().pending() == 0 && ledger.receiptCount() == 0,
           "Capacity rejection must leave the request retryable without a receipt");
     }
+  }
+
+  public static void preservesStorageRetry(
+      Context context, CameraImportLedger ledger, CameraImportFile file, byte[] bytes, Uri saved)
+      throws Exception {
+    String hash = hash(bytes);
+    ledger.adopt(file, hash, hash, bytes.length, saved.toString(), "JPEG", "fixture");
+    var importer =
+        new CameraPhotoImporter(context, ledger, jp.nano.rawgallery.PhotoStorage.PRIMARY);
+    var attempts = new java.util.concurrent.atomic.AtomicInteger();
+    var output =
+        new CameraDifferentialService()
+            .retry(
+                importer,
+                file,
+                out -> {
+                  if (attempts.getAndIncrement() == 0)
+                    jp.nano.rawgallery.PhotoStorage.requireWritable(context, "dead-beef");
+                  out.write(bytes);
+                },
+                false,
+                true,
+                () -> false,
+                false,
+                null,
+                CameraPhotoPublisher.NO_COMMIT_CHECK);
+    require(
+        !output.imported
+            && output.contentChecked
+            && output.uri.equals(saved)
+            && attempts.get() == 2
+            && ledger.receiptCount() == 1
+            && ledger.stagedCounts().pending() == 0,
+        "Non-staged route retains storage retries");
+  }
+
+  public static void requiresPositiveOfflineInventory() {
+    var main = new SdUsbReprobe.VisibleVolume(null, "mounted", true, true, false);
+    var checking = new SdUsbReprobe.VisibleVolume("dead-beef", "checking", false, false, true);
+    var mounted = new SdUsbReprobe.VisibleVolume("dead-beef", "mounted", false, false, true);
+    var primaryOnly = java.util.Set.of(jp.nano.rawgallery.PhotoStorage.PRIMARY);
+    String uri = "content://media/dead-beef/images/media/456";
+    require(
+        CameraPhotoImporter.receiptStorage(java.util.List.of(main), primaryOnly).apply(uri)
+            == CameraPhotoImporter.ReceiptStorage.ABSENT,
+        "Only complete inventory can prove absence");
+    require(
+        CameraPhotoImporter.receiptStorage(java.util.List.of(main, checking), primaryOnly)
+                .apply(uri)
+            == CameraPhotoImporter.ReceiptStorage.VERIFY,
+        "Checking volume is present but unverifiable");
+    require(
+        CameraPhotoImporter.receiptStorage(java.util.List.of(), primaryOnly).apply(uri)
+            == CameraPhotoImporter.ReceiptStorage.VERIFY,
+        "No primary StorageVolume means incomplete inventory");
+    require(
+        CameraPhotoImporter.receiptStorage(java.util.List.of(main), java.util.Set.of()).apply(uri)
+            == CameraPhotoImporter.ReceiptStorage.VERIFY,
+        "Missing MediaStore primary means incomplete inventory");
+    require(
+        CameraPhotoImporter.receiptStorage(java.util.List.of(main, mounted), primaryOnly).apply(uri)
+            == CameraPhotoImporter.ReceiptStorage.VERIFY,
+        "Visible volume is not yet indexed");
   }
 
   public static void requiresIntegrity(
@@ -176,8 +246,14 @@ public final class StagedLedgerChecks {
     }
   }
 
+  public static final class CheckFailure extends AssertionError {
+    CheckFailure(String message) {
+      super(message);
+    }
+  }
+
   public static void require(boolean value, String message) {
-    if (!value) throw new AssertionError(message);
+    if (!value) throw new CheckFailure(message);
   }
 
   private static final class SimulatedStop extends Error {}

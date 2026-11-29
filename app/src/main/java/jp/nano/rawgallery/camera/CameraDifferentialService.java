@@ -13,7 +13,6 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import jp.nano.rawgallery.CameraImportActivity;
 import jp.nano.rawgallery.ImportHistoryGuard;
 import jp.nano.rawgallery.PhotoStorage;
@@ -786,7 +785,7 @@ public final class CameraDifferentialService extends Service {
         CameraPhotoPublisher.NO_COMMIT_CHECK);
   }
 
-  private CameraPhotoImporter.Result retry(
+  CameraPhotoImporter.Result retry(
       CameraPhotoImporter importer,
       CameraImportFile f,
       CameraImportCopy.Copy copy,
@@ -818,10 +817,10 @@ public final class CameraDifferentialService extends Service {
       } catch (CameraDocumentSource.OriginalAccessException
           | CameraDocumentSource.ListingException
           | MountedCameraCard.Unavailable
-          | PhotoStorage.Unavailable
           | CameraPhotoImporter.SavedPhotoConflict e) {
         throw e;
       } catch (IOException e) {
+        if (importer.staged() && e instanceof PhotoStorage.Capacity) throw e;
         if (first == null) first = e;
         CameraPhotoPublisher.check(operationCancelled);
         if (sdOriginal) CameraDocumentSource.requireOriginalPermission(this);
@@ -977,7 +976,7 @@ public final class CameraDifferentialService extends Service {
         readHistory,
         requireFreshSource,
         notifyProgress,
-        receipt -> false);
+        receipt -> CameraPhotoImporter.ReceiptStorage.HISTORY);
   }
 
   static List<CameraDocumentSource.Entry> classifySd(
@@ -988,7 +987,7 @@ public final class CameraDifferentialService extends Service {
       Function<String, Map<String, CameraImportLedger.Content>> readHistory,
       CameraPhotoPublisher.CommitCheck requireFreshSource,
       Runnable notifyProgress,
-      Predicate<CameraImportLedger.Content> offline)
+      Function<CameraImportLedger.Content, CameraPhotoImporter.ReceiptStorage> receiptStorage)
       throws IOException {
     long historyStart = SystemClock.elapsedRealtime();
     var candidates = new ArrayList<CameraDocumentSource.Entry>();
@@ -1009,8 +1008,11 @@ public final class CameraDifferentialService extends Service {
                 : null;
         // A source receipt records an import. The old destination's current state is independent.
         if (receipt != null && receipt.sourceBytes == file.bytes) {
-          if (offline.test(receipt)) metrics.savedOffline++;
-          else metrics.known++;
+          switch (receiptStorage.apply(receipt)) {
+            case ABSENT -> metrics.savedOffline++;
+            case HISTORY -> metrics.known++;
+            case VERIFY -> candidates.add(entry);
+          }
         } else {
           candidates.add(entry);
         }
@@ -1157,7 +1159,9 @@ public final class CameraDifferentialService extends Service {
               importer::sourceSnapshot,
               requireDeferralAllowed,
               this::notifyProgress,
-              !verify && stable ? importer.offlineReceipts() : receipt -> false);
+              !verify && stable
+                  ? importer.receiptStorage()
+                  : receipt -> CameraPhotoImporter.ReceiptStorage.VERIFY);
       var indexRecovery = new SdIndexRecovery(this, tree, sourceVolume);
       SdImport importOriginal =
           entry -> {

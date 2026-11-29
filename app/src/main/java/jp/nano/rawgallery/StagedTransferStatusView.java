@@ -21,7 +21,7 @@ final class StagedTransferStatusView extends LinearLayout {
   private final boolean compact;
   private final TextView message, counts;
   private final LinearProgressIndicator progress;
-  private final MaterialButton retry, pause;
+  private final MaterialButton retry, pause, openDetails;
   private Runnable unsubscribe;
   private Closeable permission;
   private int permissionRequest;
@@ -38,8 +38,6 @@ final class StagedTransferStatusView extends LinearLayout {
     if (compact) {
       setMinimumHeight(dp(48));
       setGravity(Gravity.CENTER_VERTICAL);
-      setOnClickListener(
-          v -> activity.startActivity(new Intent(activity, PhotoStorageActivity.class)));
     } else {
       GradientDrawable background = new GradientDrawable();
       background.setColor(GalleryUi.PANEL);
@@ -53,7 +51,15 @@ final class StagedTransferStatusView extends LinearLayout {
     message = text("", 14, GalleryUi.TEXT);
     message.setTag("staged-transfer-message");
     message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    addView(message);
+    openDetails = MaterialUi.button(activity);
+    openDetails.setTag("staged-transfer-open");
+    openDetails.setIconResource(R.drawable.ic_viewer_next);
+    openDetails.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_END);
+    MaterialUi.outlined(openDetails);
+    openDetails.setOnClickListener(
+        v -> activity.startActivity(new Intent(activity, PhotoStorageActivity.class)));
+    if (compact) addView(openDetails, new LayoutParams(-1, -2));
+    else addView(message);
     counts = text("", 13, GalleryUi.MUTED);
     counts.setTag("staged-transfer-counts");
     if (!compact) addView(counts);
@@ -115,7 +121,8 @@ final class StagedTransferStatusView extends LinearLayout {
     String current = permissionFailure != null ? permissionFailure : state.message();
     if (!TextUtils.equals(message.getText(), current)) message.setText(current);
     if (compact) {
-      setContentDescription(current + "。転送状況を開く");
+      if (!TextUtils.equals(openDetails.getText(), current)) openDetails.setText(current);
+      openDetails.setContentDescription(current + "。転送状況を開く");
       return;
     }
     String count = "転送済み " + state.moved() + "枚 · 待ち " + state.pending() + "枚";

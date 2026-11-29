@@ -10,7 +10,7 @@ import java.util.concurrent.Executors;
 
 /** Bounded retry and crash recovery when Android cannot start a foreground transfer. */
 public final class StagedPhotoTransferJob extends JobService {
-  private static final long BUDGET_MS = 120_000;
+  private static final long BUDGET_MS = 480_000;
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private Attempt current;

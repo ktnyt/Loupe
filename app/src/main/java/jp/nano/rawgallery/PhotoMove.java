@@ -1282,10 +1282,7 @@ final class PhotoMove implements AutoCloseable {
     }
     if (item.stage() == PhotoMoveStore.QUEUED) {
       Media original = requireSource(item);
-      String token =
-          "__loupe_move_"
-              + UUID.randomUUID()
-              + original.name().substring(original.name().lastIndexOf('.'));
+      String token = moveToken(original);
       PhotoMoveStore.TargetPin allocation = null;
       if (pinned) {
         if (staged != null && !stagedTargetWritable.getAsBoolean()) throw targetChanged();
@@ -1302,7 +1299,7 @@ final class PhotoMove implements AutoCloseable {
       long started = SystemClock.elapsedRealtimeNanos();
       Uri target;
       try {
-        target = pendingTarget(item, original, volume);
+        target = pendingTarget(item, original, volume, stopped);
       } finally {
         metrics.allocateNs += SystemClock.elapsedRealtimeNanos() - started;
       }
@@ -1315,7 +1312,23 @@ final class PhotoMove implements AutoCloseable {
         if (!item.proofSha().equals(sha)) throw archiveMismatch(FailureReason.SHA_MISMATCH);
       }
       if (pinned) requirePinnedPending(item, requireOwned(target), original, volume);
-      Media checked = verifyTarget(target, original.bytes(), sha, false, stopped, metrics);
+      Media checked;
+      try {
+        checked = verifyTarget(target, original.bytes(), sha, false, stopped, metrics);
+      } catch (Failure mismatch) {
+        if (staged != null && FailureReason.SHA_MISMATCH.code().equals(mismatch.reason)) {
+          // Copying may resume a partially written pending file. Only that same pending fd may
+          // be reset if its final contents fail the full saved SHA comparison.
+          try (var fd = targetOpen.open(target, "rw")) {
+            if (fd == null) throw targetChanged();
+            preparePinnedWrite(item, original, target, volume, fd, stopped, false);
+            fd.getFileDescriptor().sync();
+          } catch (IOException resetFailure) {
+            mismatch.addSuppressed(resetFailure);
+          }
+        }
+        throw mismatch;
+      }
       var pin = item.targetPin();
       if (pinned) {
         requirePinnedPending(item, checked, original, volume);
@@ -1401,15 +1414,14 @@ final class PhotoMove implements AutoCloseable {
         requireTargetRevision(item, published, volume);
         requirePinnedMetadata(pinnedSource, published, volume);
       }
+      List<PhotoRepository.Photo> oldReferences =
+          staged == null
+              ? List.of()
+              : PhotoRepository.stagedSourceReferences(context, pinnedSource.photo());
       check(stopped);
       relocateForMove(item, metrics);
       faults.after(Boundary.HISTORY_UPDATED);
-      store.remapped(
-          item,
-          published.photo(),
-          item.identity(),
-          staged == null ? null : pinnedSource.photo(),
-          staged);
+      store.remapped(item, published.photo(), item.identity(), oldReferences, staged);
       faults.after(Boundary.REMAPPED);
       item = store.next();
     }
@@ -1695,7 +1707,14 @@ final class PhotoMove implements AutoCloseable {
         ContentUris.parseId(image));
   }
 
-  private Uri pendingTarget(PhotoMoveStore.Item item, Media source, String volume)
+  private static String moveToken(Media original) {
+    return "__loupe_move_"
+        + UUID.randomUUID()
+        + original.name().substring(original.name().lastIndexOf('.'));
+  }
+
+  private Uri pendingTarget(
+      PhotoMoveStore.Item item, Media source, String volume, BooleanSupplier stopped)
       throws IOException {
     var pin = item.targetPin();
     boolean pinned = staged != null || item.hasHistoricalProof();
@@ -1708,7 +1727,28 @@ final class PhotoMove implements AutoCloseable {
         if (pinned) requireTargetBirth(item, previous, volume);
         return target;
       }
-      if (pinned) throw targetChanged();
+      if (staged != null) {
+        // Storage may clear an unpublished row while the card is offline. Reallocate only after
+        // an exact mounted query proves absence; a recycled URI above is rejected as a mismatch.
+        requireTargetAllocation(item, volume);
+        verify(
+            source.uri(),
+            item.bytes(),
+            staged.storedSha(),
+            true,
+            stopped,
+            FailureReason.SOURCE_IDENTITY);
+        requireSource(item);
+        requireTargetAllocation(item, volume);
+        if (!ledger.stagedReceiptAt(staged, item.source()))
+          throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
+        check(stopped);
+        pin = new PhotoMoveStore.TargetPin(volume, pin.epoch(), null, null, null);
+        store.restartStagedCopy(item, moveToken(source), pin);
+        item = store.next();
+      } else if (pinned) {
+        throw targetChanged();
+      }
     }
     if (pin != null && pin.generationAdded() != null) throw targetChanged();
     PhotoStorage.requireSpace(context, volume, source.bytes());
@@ -2015,17 +2055,21 @@ final class PhotoMove implements AutoCloseable {
 
   Uri resolveStagedAlias(PhotoRepository.Photo original) throws IOException {
     var alias = store.stagedAlias(original);
-    if (alias == null || !galleryUri(Uri.parse(alias.source())).equals(original.uri))
+    boolean document = PhotoRepository.isPrimaryStagedDocument(original);
+    if (alias == null || !document && !galleryUri(Uri.parse(alias.source())).equals(original.uri))
       return original.uri;
     Media source = find(Uri.parse(alias.source()), FailureReason.SOURCE_IDENTITY);
     if (source != null) {
       if (source.generationAdded() == alias.sourceAdded()
           && source.generationModified() == alias.sourceModified()
           && alias.sourceEpoch().equals(MediaStore.getVersion(context, PhotoStorage.PRIMARY))
-          && PhotoIdentityIndex.mediaVersion(source.photo())
-              .equals(PhotoIdentityIndex.mediaVersion(original))) return original.uri;
+          && (document
+              || PhotoIdentityIndex.mediaVersion(source.photo())
+                  .equals(PhotoIdentityIndex.mediaVersion(original)))) return original.uri;
       throw new Failure("移動前の写真の参照が変わりました。", FailureReason.SOURCE_IDENTITY);
     }
+    if (document && PhotoRepository.stagedDocumentExists(resolver, original.uri))
+      throw new Failure("移動前のフォルダに別の写真があります。", FailureReason.SOURCE_IDENTITY);
     var pin = alias.pin();
     Uri target = Uri.parse(alias.target());
     Media resolved = requireOwned(target);
@@ -2123,8 +2167,15 @@ final class PhotoMove implements AutoCloseable {
       if (fd == null) throw new Failure("移動先に書き込めません。");
       try (ParcelFileDescriptor.AutoCloseOutputStream out =
           new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
-        if (pinned) preparePinnedWrite(item, source, target, volume, fd, stopped);
-        String sha = hash(in, out, source.bytes(), stopped);
+        long copied =
+            pinned
+                ? preparePinnedWrite(item, source, target, volume, fd, stopped, staged != null)
+                : 0;
+        skipSourcePrefix(in, copied, stopped);
+        String digest = hash(in, out, source.bytes() - copied, stopped);
+        // A resumed prefix is available only from the exactly pinned target. Its contents are
+        // independently hashed in full against the durable receipt after this write is synced.
+        String sha = copied > 0 ? staged.storedSha() : digest;
         long syncing = SystemClock.elapsedRealtimeNanos();
         try {
           out.getFD().sync();
@@ -2138,13 +2189,25 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
-  private void preparePinnedWrite(
+  private static void skipSourcePrefix(InputStream source, long bytes, BooleanSupplier stopped)
+      throws IOException {
+    for (long remaining = bytes; remaining > 0; ) {
+      check(stopped);
+      long skipped = source.skip(remaining);
+      if (skipped > 0) remaining -= skipped;
+      else if (source.read() >= 0) remaining--;
+      else throw new Failure("移動元の写真のサイズが変わりました。", FailureReason.SOURCE_IDENTITY);
+    }
+  }
+
+  private long preparePinnedWrite(
       PhotoMoveStore.Item item,
       Media source,
       Uri target,
       String volume,
       ParcelFileDescriptor write,
-      BooleanSupplier stopped)
+      BooleanSupplier stopped,
+      boolean resume)
       throws IOException {
     requirePinnedPending(item, requireOwned(target), source, volume);
     try (ParcelFileDescriptor read =
@@ -2163,8 +2226,12 @@ final class PhotoMove implements AutoCloseable {
       requirePinnedPending(item, requireOwned(target), source, volume);
       check(stopped);
       // From here on, change only the already checked descriptor. Never reopen the writable URI.
-      Os.lseek(fd, 0, OsConstants.SEEK_SET);
-      Os.ftruncate(fd, 0);
+      long prefix = resume ? opened.st_size : 0;
+      if (prefix < 0 || prefix > source.bytes() || opened.st_size != current.st_size)
+        throw targetChanged();
+      Os.lseek(fd, prefix, OsConstants.SEEK_SET);
+      if (!resume) Os.ftruncate(fd, 0);
+      return prefix;
     } catch (ErrnoException unavailable) {
       throw targetChanged();
     }

@@ -9,6 +9,7 @@ import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.Arrays;
 import java.util.List;
@@ -81,13 +82,33 @@ final class StagedTransferChecks {
           fixture.isolatedContext(),
           ledger,
           target,
-          fixture.id,
           new CameraImportFile(
-              "sd-usb:" + fixture.id, "DCIM/100CAM/TOO-LARGE.JPG", Long.MAX_VALUE, fixture.id, 0));
+              "sd-usb:" + fixture.id, "DCIM/100CAM/TOO-LARGE.JPG", 1024, fixture.id, 0));
     }
     try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
       cancelsAndRejectsChangedTarget(fixture);
     }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+      recoversPurgedPartialTarget(fixture);
+    }
+    for (boolean corrupt : List.of(false, true)) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+        resumesPartialCopy(fixture, corrupt);
+      }
+    }
+    StagedLedgerChecks.requiresPositiveOfflineInventory();
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      byte[] prior = PhotoStorageChecks.jpeg(COLOR);
+      Uri verified = fixture.insert(PhotoStorage.PRIMARY, "LEGACY-RETRY.JPG", prior);
+      StagedLedgerChecks.preservesStorageRetry(
+          fixture.isolatedContext(),
+          ledger,
+          fixture.source("wifi:", "LEGACY-RETRY.JPG", prior),
+          prior,
+          verified);
+    }
+    StagedSafChecks.run(instrumentation, target);
     return "PASS staged transfer: publication/outbox restart, every move interruption, exact identity/bytes,"
         + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation";
   }
@@ -245,7 +266,7 @@ final class StagedTransferChecks {
             "Wrong target must never receive an allocation");
       }
       ContentValues changed = new ContentValues();
-      changed.put(MediaStore.MediaColumns.DATE_TAKEN, 10);
+      changed.put(MediaStore.MediaColumns.DISPLAY_NAME, "STAGED-RENAMED.JPG");
       require(
           fixture.resolver.update(origin, changed, null, null) == 1,
           "Change only generated original revision");
@@ -309,7 +330,7 @@ final class StagedTransferChecks {
               boundary -> {
                 if (boundary != PhotoMove.Boundary.BEFORE_SOURCE_DELETE) return;
                 ContentValues unrelatedRevision = new ContentValues();
-                unrelatedRevision.put(MediaStore.MediaColumns.DATE_TAKEN, 123);
+                unrelatedRevision.put(MediaStore.MediaColumns.DISPLAY_NAME, "TARGET-RENAMED.JPG");
                 require(
                     fixture.resolver.update(
                             Uri.parse(journal.next().target()), unrelatedRevision, null, null)
@@ -326,6 +347,134 @@ final class StagedTransferChecks {
               "Changed target retains the exact original and queue");
         }
       }
+    }
+  }
+
+  private static void recoversPurgedPartialTarget(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      var source = fixture.source("sd-usb:", "RECOPY.JPG", bytes);
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == PhotoMove.Boundary.ATTACHED) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected interruption after target attachment");
+        } catch (SimulatedStop expected) {
+          var partial = fixture.row(Uri.parse(journal.next().target()));
+          require(partial.pending(), "Only an unpublished target may be purged");
+          fixture.removeOwned(partial);
+        }
+      }
+      require(
+          Arrays.equals(bytes, fixture.read(origin)) && fixture.rows(fixture.secondary).isEmpty(),
+          "The purged partial target cannot affect the exact internal original");
+      try (var mover =
+          new PhotoMove(
+              context, ledger, history, new PhotoMoveStore(context, true), boundary -> {})) {
+        mover.prepareStaged(item, () -> true);
+        require(
+            mover.run(() -> false, batch -> {}).done() == 1
+                && Arrays.equals(bytes, fixture.read(Uri.parse(ledger.known(source).uri)))
+                && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
+            "Previously purged work converges");
+      }
+      ledger.acknowledgeStaged(item);
+      journal.finish();
+    }
+  }
+
+  private static void resumesPartialCopy(PhotoStorageChecks.Fixture fixture, boolean corrupt)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      var source = fixture.source("sd-usb:", "PREFIX.JPG", bytes);
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var item = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == PhotoMove.Boundary.ATTACHED) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected an interrupted copy");
+        } catch (SimulatedStop expected) {
+          require(journal.next().stage() == PhotoMoveStore.COPYING, "Keep the unfinished copy");
+        }
+      }
+      Uri pending = Uri.parse(journal.next().target());
+      byte[] prefix = Arrays.copyOf(bytes, bytes.length / 2);
+      if (corrupt) prefix[0] ^= 1;
+      fixture.write(pending, prefix);
+      var skipped = new java.util.concurrent.atomic.AtomicLong();
+      PhotoMove.OriginalOpen observingSource =
+          uri -> {
+            var stream = fixture.resolver.openInputStream(uri);
+            if (!origin.getPath().equals(uri.getPath())) return stream;
+            return new java.io.FilterInputStream(stream) {
+              @Override
+              public long skip(long count) throws IOException {
+                long actual = super.skip(count);
+                skipped.addAndGet(actual);
+                return actual;
+              }
+            };
+          };
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              observingSource)) {
+        mover.prepareStaged(item, () -> true);
+        try {
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1 && !corrupt,
+              "Valid prefix resumes, corrupt prefix must fail the full hash");
+        } catch (PhotoMove.Failure failure) {
+          require(
+              corrupt
+                  && Arrays.equals(bytes, fixture.read(origin))
+                  && fixture.row(pending).pending()
+                  && fixture.read(pending).length == 0,
+              "Only the corrupt pending target resets while the original remains intact");
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1,
+              "Recover from an invalid partial prefix using the exact pending target");
+        }
+      }
+      require(
+          skipped.get() == prefix.length
+              && Arrays.equals(bytes, fixture.read(Uri.parse(ledger.known(source).uri))),
+          "Copy advancement is retained across interruptions and verified in full");
+      ledger.acknowledgeStaged(item);
+      journal.finish();
     }
   }
 

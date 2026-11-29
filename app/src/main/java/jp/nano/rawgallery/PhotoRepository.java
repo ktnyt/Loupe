@@ -98,6 +98,10 @@ public final class PhotoRepository {
       return name.toLowerCase(Locale.ROOT).matches(".*\\.(jpg|jpeg)$");
     }
 
+    String albumFolder() {
+      return cameraSyncAlbum(uri, folder);
+    }
+
     public String cameraGroup() {
       String path = folder.toLowerCase(Locale.ROOT);
       for (FolderRule rule : CAMERA_FOLDER_RULES) {
@@ -329,13 +333,44 @@ public final class PhotoRepository {
     }
   }
 
+  /** The legacy identity keeps its original folder; only the browsing album uses this path. */
+  static String cameraSyncAlbum(Uri uri, String folder) {
+    String path = cameraSyncDocumentPath(uri);
+    return path == null ? folder : path.substring(0, path.lastIndexOf('/') + 1);
+  }
+
+  private static String cameraSyncDocumentPath(Uri uri) {
+    if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
+    try {
+      String document = DocumentsContract.getDocumentId(uri);
+      int separator = document.indexOf(':');
+      if (separator <= 0) return null;
+      String path = document.substring(separator + 1);
+      return path.startsWith("Pictures/CameraSync/") && path.lastIndexOf('/') < path.length() - 1
+          ? path
+          : null;
+    } catch (IllegalArgumentException invalidDocument) {
+      return null;
+    }
+  }
+
+  static boolean isPrimaryStagedDocument(Photo photo) {
+    return cameraSyncDocumentPath(photo.uri) != null
+        && DocumentsContract.getDocumentId(photo.uri).regionMatches(true, 0, "primary:", 0, 8);
+  }
+
   /** Resolve the same granted document representation the old gallery used for tags. */
   static Photo preferredDocument(Context context, Photo photo) {
     if (Environment.isExternalStorageManager()) return photo;
+    List<Photo> documents = grantedDocuments(context, photo);
+    return documents.isEmpty() ? photo : documents.get(documents.size() - 1);
+  }
+
+  static List<Photo> grantedDocuments(Context context, Photo photo) {
     String volume = PhotoStorage.volumeOf(photo.uri);
     String volumeId = PhotoStorage.PRIMARY.equals(volume) ? "primary" : volume;
     String path = photo.folder + photo.name;
-    Photo preferred = photo;
+    List<Photo> documents = new ArrayList<>();
     for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions()) {
       Uri tree = grant.getUri();
       if (!grant.isReadPermission()
@@ -363,15 +398,78 @@ public final class PhotoRepository {
         if (row != null && row.moveToFirst() && row.getLong(0) == photo.size) {
           String folder =
               PhotoStorage.PRIMARY.equals(volume) ? photo.folder : prefix + photo.folder;
-          preferred =
+          Photo representation =
               new Photo(
                   document, photo.name, folder, photo.size, row.getLong(1) / 1000, photo.taken);
+          if (!row.moveToNext()) documents.add(representation);
         }
       } catch (RuntimeException unavailable) {
         // The media row remains the source if the saved tree grant is inaccessible.
       }
     }
-    return preferred;
+    return documents;
+  }
+
+  static List<Photo> stagedSourceReferences(Context context, Photo media) throws IOException {
+    List<Photo> references = new ArrayList<>();
+    references.add(media);
+    List<Photo> documents = grantedDocuments(context, media);
+    if (documents.isEmpty()) return references;
+    ContentResolver resolver = context.getContentResolver();
+    try (var file = resolver.openFileDescriptor(MediaStore.setRequireOriginal(media.uri), "r")) {
+      if (file == null) throw new IOException("移動元の写真を確認できません。");
+      var actual = Os.fstat(file.getFileDescriptor());
+      for (Photo photo : documents) {
+        if (!isPrimaryStagedDocument(photo)) continue;
+        try (var document = resolver.openFileDescriptor(photo.uri, "r")) {
+          if (document == null) throw new IOException("移動前のフォルダを確認できません。");
+          var view = Os.fstat(document.getFileDescriptor());
+          if (actual.st_size != photo.size
+              || actual.st_size != view.st_size
+              || actual.st_dev != view.st_dev
+              || actual.st_ino <= 0
+              || actual.st_ino != view.st_ino) throw new IOException("移動元の写真とフォルダの参照が一致しません。");
+          references.add(photo);
+        }
+      }
+      return references;
+    } catch (ErrnoException unavailable) {
+      throw new IOException("移動元の写真の参照を確認できません。", unavailable);
+    }
+  }
+
+  static boolean stagedDocumentExists(ContentResolver resolver, Uri reference) throws IOException {
+    try {
+      String document = DocumentsContract.getDocumentId(reference);
+      String tree = DocumentsContract.getTreeDocumentId(reference);
+      String parent = document.substring(0, document.lastIndexOf('/'));
+      if (!parent.equals(tree) && !parent.startsWith(tree + "/"))
+        throw new IOException("移動前のフォルダの範囲を確認できません。");
+      // Opening a removed document can throw a generic provider error during tree validation.
+      // Only a complete, authorized parent listing can prove that the old path is gone.
+      Uri listing = DocumentsContract.buildChildDocumentsUriUsingTree(reference, parent);
+      try (Cursor children =
+          resolver.query(
+              listing,
+              new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID},
+              null,
+              null,
+              null)) {
+        if (children == null) throw new IOException("移動前のフォルダを確認できません。");
+        var extras = children.getExtras();
+        if (extras == null
+            || extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+            || extras.containsKey(DocumentsContract.EXTRA_ERROR))
+          throw new IOException("移動前のフォルダを確認できません。");
+        while (children.moveToNext()) {
+          if (children.isNull(0)) throw new IOException("移動前のフォルダを確認できません。");
+          if (document.equals(children.getString(0))) return true;
+        }
+        return false;
+      }
+    } catch (IllegalArgumentException | SecurityException unavailable) {
+      throw new IOException("移動前のフォルダを確認できません。", unavailable);
+    }
   }
 
   void stabilizeLocalIdentities(Map<String, Photo> local) throws IOException {
@@ -835,9 +933,11 @@ public final class PhotoRepository {
   }
 
   static Uri currentMediaUri(Context context, Photo photo) throws IOException {
-    if (!"media".equals(photo.uri.getAuthority())
-        || !photo.folder.startsWith("Pictures/CameraSync/")
-        || !PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri))) return photo.uri;
+    boolean primaryMedia =
+        "media".equals(photo.uri.getAuthority())
+            && photo.folder.startsWith("Pictures/CameraSync/")
+            && PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri));
+    if (!primaryMedia && !isPrimaryStagedDocument(photo)) return photo.uri;
     try (PhotoMove mover = new PhotoMove(context)) {
       return mover.resolveStagedAlias(photo);
     }

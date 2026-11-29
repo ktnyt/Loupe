@@ -23,6 +23,7 @@ import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.MediaStore;
+import android.util.Log;
 import android.view.View;
 import java.io.File;
 import java.io.IOException;
@@ -133,12 +134,7 @@ final class StagedTransferBackgroundChecks {
         waiting.stage();
         require(persistedJob(app), "Offline fixture has a persisted recovery Job");
       }
-      await(
-          "OS Job reached absent destination state",
-          50_000,
-          () ->
-              StagedPhotoTransfer.state(app).phase()
-                  == StagedPhotoTransfer.Phase.WAITING_DESTINATION);
+      awaitOfflineJob(app, ledger);
       require(
           !focused(test, visible) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
@@ -270,6 +266,56 @@ final class StagedTransferBackgroundChecks {
                         .getClassName()
                         .equals(StagedPhotoTransferJob.class.getName()))
         .toList();
+  }
+
+  private static void awaitOfflineJob(Context app, CameraImportLedger ledger) {
+    long start = SystemClock.elapsedRealtime();
+    String last = null;
+    while (true) {
+      var state = StagedPhotoTransfer.state(app);
+      if (state.phase() == StagedPhotoTransfer.Phase.WAITING_DESTINATION) return;
+      var scheduled = jobs(app);
+      String reason = "none";
+      if (!scheduled.isEmpty()) {
+        reason = "unreported";
+        if (Build.VERSION.SDK_INT >= 35) {
+          try {
+            var scheduler = app.getSystemService(JobScheduler.class);
+            reason = String.valueOf(scheduler.getPendingJobReason(scheduled.get(0).getId()));
+          } catch (RuntimeException unavailable) {
+            reason = unavailable.getClass().getSimpleName();
+          }
+        }
+      }
+      var counts = ledger.stagedCounts();
+      String current =
+          "phase="
+              + state.phase()
+              + " pending="
+              + counts.pending()
+              + " moved="
+              + counts.moved()
+              + " schedulerReason="
+              + reason
+              + " cameraAdmission="
+              + CameraImportGate.hasAcceptedTransfer()
+              + " ioLocked="
+              + CameraImportGate.lock.isLocked()
+              + " paused="
+              + StagedPhotoTransfer.paused(app)
+              + " foregroundService="
+              + StagedPhotoTransferService.isForeground();
+      long elapsed = SystemClock.elapsedRealtime() - start;
+      if (!current.equals(last)) {
+        Log.i("LoupeStagedBgCheck", "Offline Job " + elapsed + "ms " + current);
+        last = current;
+      }
+      if (elapsed >= 50_000) {
+        Log.e("LoupeStagedBgCheck", "Offline Job timeout " + current);
+        throw new AssertionError("Timed out waiting for OS Job to report absent destination");
+      }
+      SystemClock.sleep(100);
+    }
   }
 
   private static boolean persistedJob(Context context) {

@@ -1,0 +1,264 @@
+package jp.nano.rawgallery;
+
+import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.SystemClock;
+import android.provider.DocumentsContract;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.function.Predicate;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
+
+/** Exercises real persisted folder grants on the debug emulator's generated CameraSync folders. */
+final class StagedSafChecks {
+  private static final String AUTHORITY = "com.android.externalstorage.documents";
+
+  private StagedSafChecks() {}
+
+  static void run(Instrumentation test, String target) throws Exception {
+    require(!Environment.isExternalStorageManager(), "SAF checks require ordinary photo access");
+    try (var fixture = new PhotoStorageChecks.Fixture(test.getTargetContext(), target);
+        var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(fixture.isolatedContext(), true)) {
+      var context = fixture.isolatedContext();
+      byte[] bytes = PhotoStorageChecks.jpeg(0xff1a9977);
+      byte[] different = PhotoStorageChecks.jpeg(0xff7612c4);
+      var source = fixture.source("sd-usb:", "HELD.JPG", bytes);
+      Uri incoming = StagedLedgerChecks.stage(context, ledger, target, fixture.path, source, bytes);
+      fixture.insert(target, "EXTERNAL.JPG", different);
+      String leaf = fixture.path.substring(0, fixture.path.length() - 1);
+      Activity activity = launch(test);
+      Uri primaryTree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "primary:" + leaf);
+      String storageUuid =
+          PhotoStorage.volumes(context).stream()
+              .filter(volume -> target.equals(volume.getMediaStoreVolumeName()))
+              .findFirst()
+              .orElseThrow()
+              .getUuid();
+      Uri targetTree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, storageUuid + ":" + leaf);
+      try {
+        grant(test, activity, primaryTree, fixture.id, "HELD.JPG");
+        grant(test, activity, targetTree, fixture.id, "EXTERNAL.JPG");
+        var repository = new PhotoRepository(context);
+        var retained =
+            repository.scan("すべて").stream()
+                .filter(
+                    photo ->
+                        photo.name.equals(source.name) && fixture.path.equals(photo.albumFolder()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing exact primary SAF photo"));
+        require(AUTHORITY.equals(retained.uri.getAuthority()), "Gallery emits primary SAF URI");
+        require(GalleryIndex.rebuild(context, true, () -> false), "Build test gallery index");
+        try (var index = new GalleryIndex(context)) {
+          var albums =
+              index.albums().stream().filter(album -> album.folder.contains(fixture.id)).toList();
+          var members = index.load(fixture.path, "すべて").photos;
+          require(
+              albums.size() == 1
+                  && albums.get(0).count == 2
+                  && members.size() == 2
+                  && index.load(storageUuid + ":" + fixture.path, "すべて").photos.size() == 2
+                  && members.stream()
+                      .anyMatch(
+                          photo ->
+                              photo.folder.startsWith(
+                                      target.toUpperCase(java.util.Locale.ROOT) + ":")
+                                  || photo.folder.startsWith(target + ":")),
+              "One logical album and exact filter preserve the SAF physical folder");
+        }
+        var request = ledger.stagedTransfers().get(0);
+        try (var mover =
+            new PhotoMove(
+                context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+          mover.prepareStaged(request, () -> true);
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1,
+              "Move while both SAF grants are active");
+        }
+        Uri relocated = Uri.parse(ledger.known(source).uri);
+        require(
+            !relocated.equals(incoming)
+                && PhotoRepository.currentMediaUri(context, retained).equals(relocated),
+            "Retained SAF reference resolves exact moved MediaStore row");
+        try (var original = PhotoRepository.original(context, retained)) {
+          require(
+              Arrays.equals(bytes, original.readAllBytes()),
+              "Retained SAF reference opens exact bytes");
+        }
+        fixture.insert(PhotoStorage.PRIMARY, source.name, different);
+        try (var unexpected = PhotoRepository.original(context, retained)) {
+          throw new AssertionError(
+              "Old SAF reference resolved after a different file reused its path");
+        } catch (IOException refused) {
+          require(
+              Arrays.equals(bytes, fixture.read(relocated)),
+              "Reused SAF path is refused without changing replacement");
+        }
+        ledger.acknowledgeStaged(request);
+        journal.finish();
+      } finally {
+        release(context.getContentResolver(), targetTree);
+        release(context.getContentResolver(), primaryTree);
+        test.runOnMainSync(
+            () -> {
+              activity.finishActivity(2);
+              activity.finish();
+            });
+      }
+    }
+  }
+
+  private static Activity launch(Instrumentation test) {
+    var monitor = test.addMonitor(MainActivity.class.getName(), null, false);
+    android.util.Log.i("LoupeStagedSafFixture", "Launching the gallery for fixture folder grants");
+    try {
+      var context = test.getTargetContext();
+      context.startActivity(
+          new Intent(context, MainActivity.class)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      Activity activity = test.waitForMonitorWithTimeout(monitor, 10_000);
+      require(activity != null, "Gallery launch was not delivered for the SAF fixture");
+      android.util.Log.i("LoupeStagedSafFixture", "Gallery launched");
+      return activity;
+    } finally {
+      test.removeMonitor(monitor);
+    }
+  }
+
+  private static void grant(
+      Instrumentation test, Activity activity, Uri tree, String folder, String child)
+      throws Exception {
+    String doc = DocumentsContract.getTreeDocumentId(tree);
+    Uri initial = DocumentsContract.buildDocumentUri(AUTHORITY, doc);
+    Instrumentation.ActivityMonitor monitor =
+        new Instrumentation.ActivityMonitor() {
+          @Override
+          public Instrumentation.ActivityResult onStartActivity(Intent request) {
+            if (Intent.ACTION_OPEN_DOCUMENT_TREE.equals(request.getAction()))
+              request.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial);
+            return null;
+          }
+        };
+    var choose = MainActivity.class.getDeclaredMethod("chooseFolder");
+    choose.setAccessible(true);
+    var resolver = activity.getContentResolver();
+    var before =
+        resolver.getPersistedUriPermissions().stream()
+            .map(android.content.UriPermission::getUri)
+            .collect(java.util.stream.Collectors.toSet());
+    test.addMonitor(monitor);
+    try {
+      test.runOnMainSync(
+          () -> {
+            try {
+              choose.invoke(activity);
+            } catch (ReflectiveOperationException failure) {
+              throw new AssertionError("Cannot launch the folder picker", failure);
+            }
+          });
+      click(
+          test,
+          "folder",
+          node -> String.valueOf(node.getText()).contains(child),
+          node -> {
+            String id = node.getViewIdResourceName();
+            return id != null && (id.endsWith(":id/pick_button") || id.equals("android:id/button1"))
+                || "Use this folder".equalsIgnoreCase(String.valueOf(node.getText()));
+          });
+      click(
+          test,
+          "permission dialog",
+          node -> {
+            String id = node.getViewIdResourceName();
+            return id != null
+                && id.endsWith(":id/alertTitle")
+                && String.valueOf(node.getText()).contains(folder);
+          },
+          node -> "android:id/button1".equals(node.getViewIdResourceName()));
+      long until = SystemClock.elapsedRealtime() + 10_000;
+      while (SystemClock.elapsedRealtime() < until && !granted(resolver, tree))
+        SystemClock.sleep(50);
+      if (!granted(resolver, tree)) {
+        var created =
+            resolver.getPersistedUriPermissions().stream()
+                .filter(permission -> !before.contains(permission.getUri()))
+                .toList();
+        android.util.Log.e(
+            "LoupeStagedSafFixture",
+            "Missing expected grant: "
+                + tree
+                + " new grants="
+                + created
+                + " activityFinishing="
+                + activity.isFinishing());
+        require(false, "Persisted grant for exact generated folder");
+      }
+    } finally {
+      test.removeMonitor(monitor);
+    }
+  }
+
+  private static void click(
+      Instrumentation test,
+      String phase,
+      Predicate<AccessibilityNodeInfo> marker,
+      Predicate<AccessibilityNodeInfo> matches) {
+    long until = SystemClock.elapsedRealtime() + 10_000;
+    while (SystemClock.elapsedRealtime() < until) {
+      var screen = test.getUiAutomation().getRootInActiveWindow();
+      if (screen != null
+          && String.valueOf(screen.getPackageName()).contains("documentsui")
+          && find(screen, marker) != null) {
+        var button =
+            find(screen, node -> node.isClickable() && node.isEnabled() && matches.test(node));
+        if (button != null && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+          android.util.Log.i(
+              "LoupeStagedSafFixture",
+              "Clicked "
+                  + phase
+                  + " id="
+                  + button.getViewIdResourceName()
+                  + " label="
+                  + button.getText());
+          return;
+        }
+      }
+      SystemClock.sleep(50);
+    }
+    var screen = test.getUiAutomation().getRootInActiveWindow();
+    android.util.Log.e(
+        "LoupeStagedSafFixture",
+        "No button for " + phase + " package=" + (screen == null ? null : screen.getPackageName()));
+    require(false, "DocumentsUI did not show the expected generated-folder confirmation");
+  }
+
+  private static AccessibilityNodeInfo find(
+      AccessibilityNodeInfo root, Predicate<AccessibilityNodeInfo> matches) {
+    if (matches.test(root)) return root;
+    for (int child = 0; child < root.getChildCount(); child++) {
+      var node = root.getChild(child);
+      if (node != null) {
+        var found = find(node, matches);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  private static boolean granted(android.content.ContentResolver resolver, Uri tree) {
+    return resolver.getPersistedUriPermissions().stream()
+        .anyMatch(grant -> grant.isReadPermission() && grant.getUri().equals(tree));
+  }
+
+  private static void release(android.content.ContentResolver resolver, Uri tree) {
+    if (granted(resolver, tree))
+      resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+  }
+}

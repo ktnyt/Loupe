@@ -51,6 +51,13 @@ public final class CameraPhotoImporter {
   private final CameraPhotoPublisher publisher;
   private final String defaultFolder;
   private final boolean staged;
+  private final IntakeSpace intakeSpace;
+
+  @FunctionalInterface
+  interface IntakeSpace {
+    void require(long bytes) throws IOException;
+  }
+
   private final java.util.function.LongConsumer savedReadObserver;
   private CameraImportMetrics metrics;
 
@@ -79,12 +86,24 @@ public final class CameraPhotoImporter {
       CameraImportLedger ledger,
       String volume,
       java.util.function.LongConsumer savedReadObserver) {
-    this(context, ledger, volume, savedReadObserver, null);
+    this(context, ledger, volume, savedReadObserver, null, null);
   }
 
   CameraPhotoImporter(
       Context context, CameraImportLedger ledger, CameraImportLedger.StagingTarget target) {
-    this(context, ledger, PhotoStorage.PRIMARY, count -> {}, target);
+    this(
+        context,
+        ledger,
+        target,
+        bytes -> PhotoStorage.requireSpace(context, PhotoStorage.PRIMARY, bytes));
+  }
+
+  CameraPhotoImporter(
+      Context context,
+      CameraImportLedger ledger,
+      CameraImportLedger.StagingTarget target,
+      IntakeSpace intakeSpace) {
+    this(context, ledger, PhotoStorage.PRIMARY, count -> {}, target, intakeSpace);
   }
 
   private CameraPhotoImporter(
@@ -92,10 +111,12 @@ public final class CameraPhotoImporter {
       CameraImportLedger ledger,
       String volume,
       java.util.function.LongConsumer savedReadObserver,
-      CameraImportLedger.StagingTarget target) {
+      CameraImportLedger.StagingTarget target,
+      IntakeSpace intakeSpace) {
     this.context = context.getApplicationContext();
     this.ledger = ledger;
     this.staged = target != null;
+    this.intakeSpace = intakeSpace;
     this.publisher =
         staged
             ? new CameraPhotoPublisher(this.context, ledger, target, b -> {})
@@ -204,35 +225,59 @@ public final class CameraPhotoImporter {
     return new IOException("Saved photo changed");
   }
 
-  // An exact prior removable volume can be absent during staged intake. Don't claim a
-  // successful comparison or replace the receipt just because its bytes are offline.
-  private boolean savedOffline(CameraImportLedger.Content content) {
-    return staged && content != null && offlineReceipts().test(content);
+  enum ReceiptStorage {
+    HISTORY,
+    ABSENT,
+    VERIFY
   }
 
-  java.util.function.Predicate<CameraImportLedger.Content> offlineReceipts() {
-    if (!staged) return content -> false;
-    android.os.storage.StorageManager storage =
-        context.getSystemService(android.os.storage.StorageManager.class);
-    if (storage == null) return content -> false;
-    var available =
-        new java.util.HashSet<>(android.provider.MediaStore.getExternalVolumeNames(context));
-    available.add(PhotoStorage.PRIMARY);
-    available.add(android.provider.MediaStore.VOLUME_EXTERNAL);
-    available.add(android.provider.MediaStore.VOLUME_INTERNAL);
-    for (var mounted : storage.getStorageVolumes()) {
-      if (android.os.Environment.MEDIA_MOUNTED.equals(mounted.getState())
-          || android.os.Environment.MEDIA_MOUNTED_READ_ONLY.equals(mounted.getState())) {
-        if (mounted.getUuid() != null)
-          available.add(mounted.getUuid().toLowerCase(java.util.Locale.ROOT));
-        if (mounted.getMediaStoreVolumeName() != null)
-          available.add(mounted.getMediaStoreVolumeName());
-      }
+  boolean staged() {
+    return staged;
+  }
+
+  private boolean savedOffline(CameraImportLedger.Content content) {
+    return staged && content != null && receiptStorage().apply(content) == ReceiptStorage.ABSENT;
+  }
+
+  java.util.function.Function<CameraImportLedger.Content, ReceiptStorage> receiptStorage() {
+    if (!staged) return content -> ReceiptStorage.HISTORY;
+    var storage = context.getSystemService(android.os.storage.StorageManager.class);
+    if (storage == null) return content -> ReceiptStorage.VERIFY;
+    try {
+      var visible =
+          storage.getStorageVolumes().stream().map(SdUsbReprobeController::visible).toList();
+      var indexed = android.provider.MediaStore.getExternalVolumeNames(context);
+      var classify = receiptStorage(visible, indexed);
+      return content -> classify.apply(content.uri);
+    } catch (RuntimeException unavailable) {
+      return content -> ReceiptStorage.VERIFY;
     }
-    return content ->
-        CameraImportHistoryPlan.validUri(content.uri)
-            && !available.contains(
-                android.provider.MediaStore.getVolumeName(Uri.parse(content.uri)));
+  }
+
+  static java.util.function.Function<String, ReceiptStorage> receiptStorage(
+      java.util.List<SdUsbReprobe.VisibleVolume> visible, java.util.Set<String> indexed) {
+    var portable = SdUsbReprobe.portableLayout(visible);
+    var observed = new java.util.HashMap<String, String>();
+    if (portable != null) for (var volume : portable) observed.put(volume.uuid(), volume.state());
+    boolean complete =
+        portable != null
+            && indexed.contains(PhotoStorage.PRIMARY)
+            && indexed.stream()
+                .allMatch(name -> PhotoStorage.PRIMARY.equals(name) || observed.containsKey(name));
+    return text -> {
+      if (!CameraImportHistoryPlan.validUri(text)) return ReceiptStorage.VERIFY;
+      String volume = android.provider.MediaStore.getVolumeName(Uri.parse(text));
+      if (PhotoStorage.PRIMARY.equals(volume)
+          || android.provider.MediaStore.VOLUME_EXTERNAL.equals(volume)
+          || android.provider.MediaStore.VOLUME_INTERNAL.equals(volume))
+        return ReceiptStorage.HISTORY;
+      if (!complete) return ReceiptStorage.VERIFY;
+      if (!observed.containsKey(volume)) return ReceiptStorage.ABSENT;
+      String state = observed.get(volume);
+      return indexed.contains(volume) && ("mounted".equals(state) || "mounted_ro".equals(state))
+          ? ReceiptStorage.HISTORY
+          : ReceiptStorage.VERIFY;
+    };
   }
 
   private static boolean sameFile(StructStat before, StructStat after) {
@@ -326,10 +371,7 @@ public final class CameraPhotoImporter {
     }
     if (staged) {
       // Intake needs its verified temporary copy and the durable MediaStore original together.
-      PhotoStorage.requireSpace(
-          context,
-          PhotoStorage.PRIMARY,
-          source.bytes > Long.MAX_VALUE / 2 ? Long.MAX_VALUE : source.bytes * 2);
+      intakeSpace.require(source.bytes * 2);
     }
     try (CameraImportCopy.Prepared prepared =
         CameraImportCopy.prepare(

@@ -802,6 +802,22 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     update(item, values);
   }
 
+  void restartStagedCopy(Item item, String token, TargetPin pin) {
+    ContentValues values = new ContentValues();
+    values.put("token", token);
+    values.putNull("target");
+    values.putNull("sha");
+    values.put("target_pin", encodeTargetPin(pin));
+    if (!"staged_items".equals(items)
+        || getWritableDatabase()
+                .update(
+                    items,
+                    values,
+                    "source=? AND stage=? AND target=?",
+                    new String[] {item.source(), Integer.toString(COPYING), item.target()})
+            != 1) throw new IllegalStateException("Staged copy allocation changed");
+  }
+
   void attach(Item item, String target, TargetPin pin) {
     ContentValues values = new ContentValues();
     values.put("target", target);
@@ -885,7 +901,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   void remapped(Item item, PhotoRepository.Photo target, Identity identity)
       throws PhotoMove.Failure {
-    remapped(item, target, identity, null, null);
+    remapped(item, target, identity, List.of(), null);
   }
 
   record StagedAlias(
@@ -903,9 +919,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                 "SELECT source_uri,source_epoch,source_added,source_modified,target_uri,target_pin "
                     + "FROM staged_aliases "
                     + "WHERE source_location=? AND source_version=?",
-                new String[] {
-                  PhotoIdentityIndex.location(photo), PhotoIdentityIndex.mediaVersion(photo)
-                })) {
+                new String[] {PhotoIdentityIndex.location(photo), stagedAliasVersion(photo)})) {
       return row.moveToFirst()
           ? new StagedAlias(
               row.getString(0),
@@ -918,21 +932,27 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
+  private static String stagedAliasVersion(PhotoRepository.Photo photo) {
+    return PhotoRepository.isPrimaryStagedDocument(photo)
+        ? photo.uri.toString()
+        : PhotoIdentityIndex.mediaVersion(photo);
+  }
+
   void remapped(
       Item item,
       PhotoRepository.Photo target,
       Identity identity,
-      PhotoRepository.Photo stagedSource,
+      List<PhotoRepository.Photo> stagedSources,
       jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged)
       throws PhotoMove.Failure {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
       String moveUri = target.uri.toString();
-      if (item.hasHistoricalProof() || stagedSource != null) requireUnusedBinding(db, target);
+      if (item.hasHistoricalProof() || staged != null) requireUnusedBinding(db, target);
       PhotoIdentityIndex.save(db, target, identity, moveUri);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
-      if (item.hasHistoricalProof() || stagedSource != null) {
+      if (item.hasHistoricalProof() || staged != null) {
         var witness = bindingWitness(db, target, moveUri);
         ContentValues values = new ContentValues();
         values.put("stage", REMAPPED);
@@ -941,12 +961,12 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       } else {
         setStage(item, REMAPPED);
       }
-      if (stagedSource != null)
+      for (PhotoRepository.Photo old : stagedSources)
         db.execSQL(
             "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?)",
             new Object[] {
-              PhotoIdentityIndex.location(stagedSource),
-              PhotoIdentityIndex.mediaVersion(stagedSource),
+              PhotoIdentityIndex.location(old),
+              stagedAliasVersion(old),
               item.source(),
               staged.epoch(),
               staged.added(),

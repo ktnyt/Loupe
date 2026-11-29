@@ -1219,7 +1219,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
     result.append(prefix).append(failure.getClass().getName());
     if (failure instanceof PhotoStorageChecks.CheckFailure
         || failure instanceof PhotoEditChecks.MonoTintFailure
-        || failure instanceof PhotoEditChecks.MissingAppFailure)
+        || failure instanceof PhotoEditChecks.MissingAppFailure
+        || failure instanceof jp.nano.rawgallery.camera.StagedLedgerChecks.CheckFailure)
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);

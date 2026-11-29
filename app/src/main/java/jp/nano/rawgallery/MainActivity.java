@@ -313,7 +313,7 @@ public final class MainActivity extends DiagnosticActivity {
     }
     if (state != null && !state.getBoolean("home", true)) {
       pendingRestore = state;
-      albumFolder = state.getString("album");
+      albumFolder = GalleryIndex.normalizedAlbumFolder(state.getString("album"));
       filter = state.getString("camera", "すべて");
       rankFilter = state.getInt("rankFilter", 0);
       gallery();
@@ -409,12 +409,12 @@ public final class MainActivity extends DiagnosticActivity {
     state.putInt("rankFilter", rankFilter);
     state.putBoolean("selecting", selecting);
     state.putBoolean("bestOnly", bestOnly);
-    state.putStringArrayList("selection", new ArrayList<>(selectedPhotos));
+    state.putStringArrayList("selectionKeys", selectionKeys(selectedPhotos, photos));
     List<Integer> scope = rankingFromSelection ? selectionBurst : burstMembers;
     if (scope != null) {
       ArrayList<String> members = new ArrayList<>();
       for (int member : scope) members.add(photos.get(member).uri.toString());
-      state.putStringArrayList("burst", members);
+      state.putStringArrayList("burstKeys", selectionKeys(members, photos));
     }
   }
 
@@ -2242,15 +2242,32 @@ public final class MainActivity extends DiagnosticActivity {
     long updateVersion = indexUpdateVersion;
     if (listStatus != null) listStatus.begin("写真の一覧を読み込んでいます");
     String folder = albumFolder, selected = filter;
+    Set<String> selectionAtLoad = Set.copyOf(selectedPhotos);
+    ArrayList<String> selectionKeysAtLoad = selectionKeys(selectionAtLoad, photos);
+    Bundle restoreAtLoad = pendingRestore;
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
+            Set<String> restoredSelection =
+                restoreSelection(
+                    restoreAtLoad == null
+                        ? selectionKeysAtLoad
+                        : restoreAtLoad.getStringArrayList("selectionKeys"),
+                    restoreAtLoad == null
+                        ? selectionAtLoad
+                        : restoreAtLoad.getStringArrayList("selection"),
+                    snapshot.photos);
             main.post(
                 () -> {
                   if (isDestroyed() || token != generation || !libraryScreen().showsPhotoList())
                     return;
                   GalleryPosition position = GalleryPosition.capture(grid, photos, displayed);
+                  Set<String> liveSelection =
+                      selectionAtLoad.equals(selectedPhotos)
+                          ? restoredSelection
+                          : restoreSelection(
+                              selectionKeys(selectedPhotos, photos), null, snapshot.photos);
                   rankCache.clear();
                   photos = snapshot.photos;
                   bundles = snapshot.bundles;
@@ -2258,21 +2275,19 @@ public final class MainActivity extends DiagnosticActivity {
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
                   DiagnosticLog.event("screen.index_applied", 0, "count", photos.size());
                   burstMembers = null;
-                  if (pendingRestore != null
-                      && (photos.isEmpty() || indexedBurstGapMillis == savedBurstGapMillis())) {
+                  if (pendingRestore != null && indexedBurstGapMillis == savedBurstGapMillis()) {
                     Bundle restored = pendingRestore;
                     pendingRestore = null;
                     selecting = restored.getBoolean("selecting");
                     bestOnly = restored.getBoolean("bestOnly", true);
-                    ArrayList<String> chosen = restored.getStringArrayList("selection");
-                    if (chosen != null) selectedPhotos.addAll(chosen);
-                    Set<String> available = new HashSet<>();
-                    for (PhotoRepository.Photo photo : photos) available.add(photo.uri.toString());
-                    selectedPhotos.retainAll(available);
-                    burstMembers = restoredBurst(restored.getStringArrayList("burst"));
+                    selectedPhotos.clear();
+                    selectedPhotos.addAll(restoredSelection);
+                    burstMembers = restoredBurst(restored);
                     gallery();
                     return;
                   }
+                  selectedPhotos.clear();
+                  selectedPhotos.addAll(liveSelection);
                   rebuildDisplayed();
                   updateRankEmpty(displayedRanks);
                   adapter.notifyDataSetChanged();
@@ -2293,6 +2308,67 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   /** A restored burst must still contain precisely the same photos after reindexing. */
+  private List<Integer> restoredBurst(Bundle saved) {
+    ArrayList<String> keys = saved.getStringArrayList("burstKeys");
+    if (keys == null) return restoredBurst(saved.getStringArrayList("burst"));
+    return restoreBurstKeys(keys, photos, bundles);
+  }
+
+  static List<Integer> restoreBurstKeys(
+      List<String> keys, List<PhotoRepository.Photo> available, List<List<Integer>> groups) {
+    if (keys.size() < 2 || new HashSet<>(keys).size() != keys.size()) return null;
+    Set<String> expected = new HashSet<>(keys);
+    for (List<Integer> members : groups) {
+      if (members.size() != keys.size()) continue;
+      Set<String> current = new HashSet<>();
+      for (int member : members) current.add(selectionKey(available.get(member)));
+      if (current.equals(expected)) return new ArrayList<>(members);
+    }
+    return null;
+  }
+
+  static ArrayList<String> selectionKeys(
+      Collection<String> chosen, List<PhotoRepository.Photo> available) {
+    Set<String> selected = new HashSet<>(chosen);
+    ArrayList<String> keys = new ArrayList<>();
+    if (selected.isEmpty()) return keys;
+    for (PhotoRepository.Photo photo : available)
+      if (selected.contains(photo.uri.toString())) keys.add(selectionKey(photo));
+    return keys;
+  }
+
+  static Set<String> restoreSelection(
+      List<String> keys, Collection<String> legacy, List<PhotoRepository.Photo> available) {
+    Set<String> result = new LinkedHashSet<>();
+    if (keys == null) {
+      if (legacy == null) return result;
+      Set<String> old = new HashSet<>(legacy);
+      for (PhotoRepository.Photo photo : available)
+        if (old.contains(photo.uri.toString())) result.add(photo.uri.toString());
+      return result;
+    }
+    if (keys.isEmpty()) return result;
+    Set<String> wanted = new HashSet<>(keys);
+    Map<String, String> matches = new LinkedHashMap<>();
+    Set<String> ambiguous = new HashSet<>();
+    for (PhotoRepository.Photo photo : available) {
+      String key = selectionKey(photo);
+      if (!wanted.contains(key)) continue;
+      if (matches.putIfAbsent(key, photo.uri.toString()) != null) ambiguous.add(key);
+    }
+    for (var match : matches.entrySet())
+      if (!ambiguous.contains(match.getKey())) result.add(match.getValue());
+    return result;
+  }
+
+  private static String selectionKey(PhotoRepository.Photo photo) {
+    try {
+      return PhotoRepository.digest(TagStore.source(photo));
+    } catch (IOException unavailable) {
+      throw new IllegalStateException("Could not identify selected photo", unavailable);
+    }
+  }
+
   private List<Integer> restoredBurst(List<String> scope) {
     if (scope == null || scope.size() < 2) return null;
     Set<String> expected = new HashSet<>(scope);

@@ -194,7 +194,7 @@ public final class StagedPhotoTransfer {
     return PAUSE_REVISION.get();
   }
 
-  private static void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
+  static State presentation(CameraImportLedger.StagedCounts counts, Phase phase) {
     if (counts.pending() == 0) phase = counts.moved() == 0 ? Phase.IDLE : Phase.COMPLETE;
     String message =
         switch (phase) {
@@ -207,7 +207,11 @@ public final class StagedPhotoTransfer {
           case PAUSED -> "外部ストレージへの転送を一時停止しました。";
           case COMPLETE -> "外部ストレージへの転送が完了しました。";
         };
-    State updated = new State(counts.pending(), counts.moved(), phase, message);
+    return new State(counts.pending(), counts.moved(), phase, message);
+  }
+
+  private static void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
+    State updated = presentation(counts, phase);
     if (updated.equals(state)) return;
     state = updated;
     MAIN.post(

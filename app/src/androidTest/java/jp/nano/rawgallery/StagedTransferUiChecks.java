@@ -3,6 +3,7 @@ package jp.nano.rawgallery;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
@@ -26,6 +27,7 @@ final class StagedTransferUiChecks {
     require("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE), "Emulator only");
     require(app.getSystemService(UsbManager.class).getDeviceList().isEmpty(), "No USB devices");
     require((width == 400 && font == 1f) || (width == 320 && font == 1.3f), "UI profile");
+    verifySelectionIdentity();
     var previousConfiguration =
         new android.content.res.Configuration(app.getResources().getConfiguration());
     String previousSize = override(shell(test, "wm size"), "Override size: ");
@@ -56,23 +58,13 @@ final class StagedTransferUiChecks {
           });
       for (var state :
           List.of(
-              new StagedPhotoTransfer.State(
-                  3, 0, StagedPhotoTransfer.Phase.QUEUED, "内部への取り込みが完了しました。外部ストレージへの転送を待っています。"),
-              new StagedPhotoTransfer.State(
-                  2, 1, StagedPhotoTransfer.Phase.TRANSFERRING, "外部ストレージへ転送しています。"),
-              new StagedPhotoTransfer.State(
-                  3,
-                  0,
-                  StagedPhotoTransfer.Phase.WAITING_DESTINATION,
-                  "指定したmicroSDを接続してください。内部の写真は保持しています。"),
-              new StagedPhotoTransfer.State(
-                  3, 0, StagedPhotoTransfer.Phase.PERMISSION_NEEDED, "転送先の確認にはUSBアクセスの許可が必要です。"),
-              new StagedPhotoTransfer.State(
-                  2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT, "内部ストレージの写真を保持しています。後でもう一度転送します。"),
-              new StagedPhotoTransfer.State(
-                  2, 1, StagedPhotoTransfer.Phase.PAUSED, "外部ストレージへの転送を一時停止しています。"),
-              new StagedPhotoTransfer.State(
-                  0, 3, StagedPhotoTransfer.Phase.COMPLETE, "外部ストレージへの転送が完了しました。"))) {
+              state(3, 0, StagedPhotoTransfer.Phase.QUEUED),
+              state(2, 1, StagedPhotoTransfer.Phase.TRANSFERRING),
+              state(3, 0, StagedPhotoTransfer.Phase.WAITING_DESTINATION),
+              state(3, 0, StagedPhotoTransfer.Phase.PERMISSION_NEEDED),
+              state(2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT),
+              state(2, 1, StagedPhotoTransfer.Phase.PAUSED),
+              state(0, 3, StagedPhotoTransfer.Phase.COMPLETE))) {
         test.runOnMainSync(
             () -> {
               view[0].render(state);
@@ -145,12 +137,7 @@ final class StagedTransferUiChecks {
             StagedTransferStatusView banner =
                 library.getWindow().getDecorView().findViewWithTag("staged-transfer-banner");
             require(banner != null, "Library transfer link");
-            banner.render(
-                new StagedPhotoTransfer.State(
-                    3,
-                    0,
-                    StagedPhotoTransfer.Phase.WAITING_DESTINATION,
-                    "転送先のmicroSDカードを接続してください。"));
+            banner.render(state(3, 0, StagedPhotoTransfer.Phase.WAITING_DESTINATION));
           });
       ConsistencyLayoutChecks.frame(test, library.getWindow().getDecorView());
       test.runOnMainSync(
@@ -192,14 +179,11 @@ final class StagedTransferUiChecks {
             StagedTransferStatusView transfer =
                 details.getWindow().getDecorView().findViewWithTag("staged-transfer-status");
             require(transfer != null, "Storage screen transfer details");
-            transfer.render(
-                new StagedPhotoTransfer.State(
-                    2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT, "内部ストレージの写真を保持しています。後でもう一度転送します。"));
+            transfer.render(state(2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT));
             transfer.requestRectangleOnScreen(
                 new Rect(0, 0, transfer.getWidth(), transfer.getHeight()), true);
           });
-      CameraSdUsbReprobeChecks.capture(
-          test, details.getWindow(), directory, width, font, "storage-details");
+      settledCapture(test, details, directory, width + "-" + font + "-storage-details.png");
       operations.append("pointer=").append(link).append(" opened=PhotoStorageActivity\n");
       try (var output =
           new FileOutputStream(new File(directory, width + "-" + font + "-operations.txt"))) {
@@ -221,6 +205,101 @@ final class StagedTransferUiChecks {
       shell(test, "wm density " + previousDensity);
       app.getResources()
           .updateConfiguration(previousConfiguration, app.getResources().getDisplayMetrics());
+    }
+  }
+
+  private static StagedPhotoTransfer.State state(
+      int pending, int moved, StagedPhotoTransfer.Phase phase) {
+    return StagedPhotoTransfer.presentation(
+        new jp.nano.rawgallery.camera.CameraImportLedger.StagedCounts(pending, moved), phase);
+  }
+
+  private static void verifySelectionIdentity() throws Exception {
+    var before =
+        new PhotoRepository.Photo(
+            android.net.Uri.parse("content://media/external/file/41"),
+            "STAGED.JPG",
+            "Pictures/CameraSync/Test/",
+            100,
+            10,
+            1000,
+            20,
+            30);
+    var other =
+        new PhotoRepository.Photo(
+            android.net.Uri.parse("content://media/external/file/42"),
+            "OTHER.JPG",
+            before.folder,
+            100,
+            11,
+            1000,
+            21,
+            31);
+    var moved =
+        new PhotoRepository.Photo(
+                android.net.Uri.parse("content://media/external/file/101"),
+                before.name,
+                before.folder,
+                before.size,
+                50,
+                before.taken,
+                60,
+                70)
+            .withIdentity(
+                new PhotoMoveStore.Identity(
+                    ArchiveStore.key(before), TagStore.source(before), before.sortTime()));
+    var replacement =
+        new PhotoRepository.Photo(
+            before.uri, before.name, before.folder, before.size, 90, before.taken, 91, 92);
+    var keys =
+        MainActivity.selectionKeys(java.util.Set.of(before.uri.toString()), List.of(before, other));
+    require(
+        MainActivity.restoreSelection(keys, null, List.of(moved, replacement, other))
+            .equals(java.util.Set.of(moved.uri.toString())),
+        "Selection follows exact moved photo, not reused URI");
+    require(
+        MainActivity.restoreSelection(keys, null, List.of(replacement, other)).isEmpty(),
+        "A replacement does not inherit selection");
+    var burst =
+        MainActivity.selectionKeys(
+            java.util.Set.of(before.uri.toString(), other.uri.toString()), List.of(before, other));
+    require(
+        List.of(0, 1)
+            .equals(
+                MainActivity.restoreBurstKeys(
+                    burst, List.of(moved, other), List.of(List.of(0, 1)))),
+        "Burst survives relocation");
+    require(
+        MainActivity.restoreBurstKeys(burst, List.of(replacement, other), List.of(List.of(0, 1)))
+            == null,
+        "Burst does not accept a recycled row");
+  }
+
+  private static void settledCapture(
+      Instrumentation test, Activity activity, File directory, String name) throws Exception {
+    Bitmap previous = null;
+    int identical = 0;
+    long until = SystemClock.uptimeMillis() + 6000;
+    try {
+      while (SystemClock.uptimeMillis() < until) {
+        ConsistencyLayoutChecks.frame(test, activity.getWindow().getDecorView());
+        Bitmap current = test.getUiAutomation().takeScreenshot();
+        require(current != null, "Composed details screenshot");
+        identical = previous != null && current.sameAs(previous) ? identical + 1 : 0;
+        if (previous != null) previous.recycle();
+        previous = current;
+        if (identical >= 2) {
+          try (var output = new FileOutputStream(new File(directory, name))) {
+            require(
+                current.compress(Bitmap.CompressFormat.PNG, 100, output), "Write settled details");
+          }
+          return;
+        }
+        Thread.sleep(100);
+      }
+      throw new AssertionError("Details screen did not settle");
+    } finally {
+      if (previous != null) previous.recycle();
     }
   }
 

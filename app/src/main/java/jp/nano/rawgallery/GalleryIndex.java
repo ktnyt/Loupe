@@ -21,7 +21,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       BURST_GAP_PREFIX.length() + 10 + BURST_RULE_MARKER.length();
 
   GalleryIndex(Context c) {
-    super(c, "gallery-index.db", null, 2);
+    super(c, "gallery-index.db", null, 3);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -29,8 +29,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE photos (ordinal INTEGER PRIMARY KEY, bundle INTEGER, camera TEXT, uri"
             + " TEXT,name TEXT,folder TEXT,size INTEGER,modified INTEGER,taken INTEGER,added"
-            + " INTEGER,created INTEGER,archive_key TEXT,tag_source TEXT,sort_time INTEGER)");
-    db.execSQL("CREATE INDEX photo_folder ON photos(folder,ordinal)");
+            + " INTEGER,created INTEGER,archive_key TEXT,tag_source TEXT,sort_time INTEGER,album_folder TEXT)");
+    db.execSQL("CREATE INDEX photo_album_folder ON photos(album_folder,ordinal)");
     db.execSQL("CREATE TABLE albums (folder TEXT PRIMARY KEY,count INTEGER,cover INTEGER)");
     db.execSQL("CREATE TABLE state (id INTEGER PRIMARY KEY,signature TEXT,updated INTEGER)");
   }
@@ -40,6 +40,28 @@ final class GalleryIndex extends SQLiteOpenHelper {
       db.execSQL("ALTER TABLE photos ADD COLUMN archive_key TEXT");
       db.execSQL("ALTER TABLE photos ADD COLUMN tag_source TEXT");
       db.execSQL("ALTER TABLE photos ADD COLUMN sort_time INTEGER");
+    }
+    if (old < 3) {
+      db.execSQL("ALTER TABLE photos ADD COLUMN album_folder TEXT");
+      db.execSQL("UPDATE photos SET album_folder=folder");
+      try (Cursor rows =
+          db.rawQuery(
+              "SELECT ordinal,uri,folder FROM photos WHERE uri LIKE 'content://com.android.externalstorage.documents/%'",
+              null)) {
+        while (rows.moveToNext()) {
+          String folder = rows.getString(2);
+          String album = PhotoRepository.cameraSyncAlbum(Uri.parse(rows.getString(1)), folder);
+          if (!Objects.equals(folder, album))
+            db.execSQL(
+                "UPDATE photos SET album_folder=? WHERE ordinal=?",
+                new Object[] {album, rows.getLong(0)});
+        }
+      }
+      db.execSQL("DROP INDEX IF EXISTS photo_folder");
+      db.execSQL("CREATE INDEX photo_album_folder ON photos(album_folder,ordinal)");
+      db.delete("albums", null, null);
+      db.execSQL(
+          "INSERT INTO albums SELECT album_folder,COUNT(*),MIN(ordinal) FROM photos GROUP BY album_folder");
     }
   }
 
@@ -97,12 +119,23 @@ final class GalleryIndex extends SQLiteOpenHelper {
     return result;
   }
 
+  static String normalizedAlbumFolder(String folder) {
+    if (folder == null) return null;
+    int separator = folder.indexOf(':');
+    if (separator <= 0
+        || jp.nano.rawgallery.camera.SdSourceRegistrations.normalizeVolumeUuid(
+                folder.substring(0, separator))
+            == null) return folder;
+    String relative = folder.substring(separator + 1);
+    return relative.startsWith("Pictures/CameraSync/") ? relative : folder;
+  }
+
   Snapshot load(String folder, String camera) {
     Snapshot result = new Snapshot();
     List<String> where = new ArrayList<>(), args = new ArrayList<>();
     if (folder != null) {
-      where.add("folder=?");
-      args.add(folder);
+      where.add("album_folder=?");
+      args.add(normalizedAlbumFolder(folder));
     }
     if (!camera.equals("すべて")) {
       where.add("camera=?");
@@ -339,14 +372,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
         db.delete("albums", null, null);
         Map<String, int[]> albums = new LinkedHashMap<>();
         try (SQLiteStatement insert =
-            db.compileStatement("INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            db.compileStatement("INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
           for (int i = 0; i < photos.size(); i++) {
             if (cancelled.getAsBoolean()) return false;
             PhotoRepository.Photo p = photos.get(i);
-            int[] album = albums.get(p.folder);
+            String albumFolder = p.albumFolder();
+            int[] album = albums.get(albumFolder);
             if (album == null) {
               album = new int[] {0, i};
-              albums.put(p.folder, album);
+              albums.put(albumFolder, album);
             }
             album[0]++;
             insert.bindLong(1, i);
@@ -369,6 +403,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
               insert.bindString(13, p.movedIdentity.tagSource());
               insert.bindLong(14, p.movedIdentity.sortTime());
             }
+            insert.bindString(15, albumFolder);
             insert.executeInsert();
           }
         }

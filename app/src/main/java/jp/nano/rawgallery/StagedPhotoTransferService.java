@@ -10,6 +10,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import jp.nano.rawgallery.camera.CameraImportGate;
 
 /** Active transfer started through a foreground-eligible SD import or retry. */
 public final class StagedPhotoTransferService extends Service {
@@ -86,8 +87,9 @@ public final class StagedPhotoTransferService extends Service {
           waitStart = SystemClock.elapsedRealtime();
           continue;
         }
-        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
-            || SystemClock.elapsedRealtime() - waitStart > 600_000) return;
+        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT) return;
+        if (CameraImportGate.hasAcceptedTransfer()) waitStart = SystemClock.elapsedRealtime();
+        else if (SystemClock.elapsedRealtime() - waitStart > 10_000) return;
         Thread.sleep(500);
       }
     } catch (InterruptedException cancelled) {
