@@ -583,6 +583,19 @@ public final class PhotoRepository {
     }
   }
 
+  static boolean matchesStagedDocument(Context context, Uri canonical, Photo document) {
+    ContentResolver resolver = context.getContentResolver();
+    try (var media = resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
+        var view = resolver.openFileDescriptor(document.uri, "r")) {
+      var witness = StagedFileWitness.read(media, document.size);
+      witness.requireSame(view);
+      witness.requireSame(media);
+      return true;
+    } catch (IOException | RuntimeException unavailable) {
+      return false;
+    }
+  }
+
   static boolean currentDocumentMatches(Context context, Photo photo) throws IOException {
     try (Cursor row = queryDocument(context, photo.uri)) {
       return jp.nano.rawgallery.camera.CameraPhotoPublisher.moveToOnlyMediaRow(row)

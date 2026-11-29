@@ -677,7 +677,10 @@ public final class CameraPhotoPublisher {
     if (!published.row().equals(requirePublicationRow(p, uri, false))
         || !published.epoch().equals(epoch(p.volume)))
       throw new IOException("Published photo changed before receipt");
-    ledger.commit(p.token, p.stagingTarget == null ? null : published.publication());
+    ledger.commit(
+        p.token,
+        p.stagingTarget == null ? null : published.publication(),
+        p.stagingTarget == null ? null : published.row().folder() + published.row().name());
     faults.after(Boundary.RECEIPT_SAVED);
   }
 

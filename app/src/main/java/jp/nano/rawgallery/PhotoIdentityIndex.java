@@ -19,6 +19,9 @@ import java.util.Set;
  * Maps storage locations to the logical keys originally used by ranks, shares and tag judgments.
  */
 final class PhotoIdentityIndex {
+  private static final String STAGED_BIRTH = "staged-birth\n";
+  private static final String UNPROVED_DOCUMENT = "staged-document\n";
+
   private record Binding(PhotoMoveStore.Identity identity, String moveUri) {}
 
   /** A previous location is present only when the binding needs to be migrated. */
@@ -34,6 +37,7 @@ final class PhotoIdentityIndex {
   private final boolean bulk;
   private final RankingStore.Snapshot rankings;
   private final Map<String, Map<String, Binding>> byLocation = new HashMap<>();
+  private final Map<String, Binding> byBirth = new HashMap<>();
   private final Set<String> archiveKeys = new HashSet<>(), tagSources = new HashSet<>();
 
   static void create(SQLiteDatabase db) {
@@ -86,12 +90,32 @@ final class PhotoIdentityIndex {
     return "media".equals(photo.uri.getAuthority()) ? TagStore.locationSource(photo) : "";
   }
 
+  static String stagedBirth(Uri canonical, String epoch, long birth) {
+    return STAGED_BIRTH + canonical + "\n" + epoch + "\n" + birth;
+  }
+
+  private static String stagedBirth(PhotoRepository.Photo photo) {
+    var revision = photo.mediaRevision;
+    return revision == null
+        ? null
+        : stagedBirth(revision.canonical(), revision.epoch(), revision.added());
+  }
+
   static void save(
       SQLiteDatabase db,
       PhotoRepository.Photo media,
       PhotoMoveStore.Identity identity,
       String moveUri) {
-    write(db, location(media), mediaVersion(media), identity, moveUri);
+    save(db, media, identity, moveUri, mediaVersion(media));
+  }
+
+  static void save(
+      SQLiteDatabase db,
+      PhotoRepository.Photo media,
+      PhotoMoveStore.Identity identity,
+      String moveUri,
+      String mediaVersion) {
+    write(db, location(media), mediaVersion, identity, moveUri);
   }
 
   private static void write(
@@ -223,6 +247,7 @@ final class PhotoIdentityIndex {
 
   private void remember(String location, String version, Binding binding) {
     byLocation.computeIfAbsent(location, unused -> new HashMap<>()).put(version, binding);
+    if (version.startsWith(STAGED_BIRTH)) byBirth.put(version, binding);
     archiveKeys.add(binding.identity().archiveKey());
     tagSources.add(binding.identity().tagSource());
   }
@@ -230,8 +255,22 @@ final class PhotoIdentityIndex {
   private Existing existing(
       PhotoRepository.Photo display, PhotoRepository.Photo file, String location, String version) {
     String oldFile = TagStore.locationSource(file), oldDisplay = TagStore.locationSource(display);
-    if (!bulk) load("location IN (?,?,?)", new String[] {location, oldFile, oldDisplay});
+    String birth = stagedBirth(file);
+    if (!bulk) {
+      if (birth == null) load("location IN (?,?,?)", new String[] {location, oldFile, oldDisplay});
+      else
+        load(
+            "location IN (?,?,?) OR media_version=?",
+            new String[] {location, oldFile, oldDisplay, birth});
+    }
+    Binding exactBirth = birth == null ? null : byBirth.get(birth);
+    if (exactBirth != null) return new Existing(exactBirth, null);
     Map<String, Binding> versions = byLocation.getOrDefault(location, Map.of());
+    if (hasStagedBirth(versions)) {
+      // A colliding legacy version must not attach this physical replacement to the earlier move.
+      Binding unproved = birth == null ? versions.get(UNPROVED_DOCUMENT + oldFile) : null;
+      return unproved == null ? null : new Existing(unproved, null);
+    }
     Binding exact = versions.get(version);
     if (exact != null) return new Existing(exact, null);
     // SAF alone has no DATE_ADDED or MediaStore ID. Only bridge a unique observed version.
@@ -246,13 +285,35 @@ final class PhotoIdentityIndex {
     return legacy == null ? null : new Existing(legacy, oldLocation);
   }
 
+  private static boolean hasStagedBirth(Map<String, Binding> versions) {
+    for (String version : versions.keySet()) if (version.startsWith(STAGED_BIRTH)) return true;
+    return false;
+  }
+
   private PhotoMoveStore.Identity resolve(
       Context context, PhotoRepository.Photo display, PhotoRepository.Photo file)
       throws IOException {
     String location = location(file), version = mediaVersion(file);
     Existing match = existing(display, file, location, version);
+    String birth = stagedBirth(file);
+    boolean unproved =
+        match != null
+            && birth != null
+            && match.binding() == byBirth.get(birth)
+            && PhotoRepository.cameraSyncDocumentPath(display.uri) != null
+            && !PhotoRepository.matchesStagedDocument(
+                context, file.mediaRevision.canonical(), display);
+    if (unproved) {
+      version = UNPROVED_DOCUMENT + TagStore.locationSource(display);
+      Binding observed = byLocation.getOrDefault(location, Map.of()).get(version);
+      if (observed != null) return observed.identity();
+      match = null;
+    }
     Binding binding;
     if (match == null) {
+      if (!unproved && hasStagedBirth(byLocation.getOrDefault(location, Map.of()))) {
+        version = birth == null ? UNPROVED_DOCUMENT + TagStore.locationSource(file) : birth;
+      }
       binding =
           new Binding(initialIdentity(context, display, file, location + "\n" + version), null);
     } else {

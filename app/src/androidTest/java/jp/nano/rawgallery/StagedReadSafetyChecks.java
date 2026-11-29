@@ -327,6 +327,7 @@ final class StagedReadSafetyChecks {
       Uri target = Uri.parse(ledger.known(source).uri);
       var retained = fixture.photo(target);
       require(retained.mediaRevision != null, "Retain exact old target generation");
+      retainsSelectionOnlyForOriginalBirth(context, journal, retained);
       bumpMediaGeneration(fixture, target, retained.name);
       var revised = fixture.photo(target);
       require(
@@ -360,6 +361,76 @@ final class StagedReadSafetyChecks {
         assertFreshBytesAndShare(context, current, updated);
       }
     }
+  }
+
+  private static void retainsSelectionOnlyForOriginalBirth(
+      Context context, PhotoMoveStore store, PhotoRepository.Photo retained) throws IOException {
+    var pin = retained.mediaRevision;
+    String archiveKey = ArchiveStore.key(retained), sourceKey = TagStore.source(retained);
+    var chosen = MainActivity.selectionKeys(List.of(retained.uri.toString()), List.of(retained));
+    var sameBirth =
+        new PhotoRepository.MediaRevision(
+            pin.canonical(), pin.epoch(), pin.added(), pin.modified() + 1);
+    var samePhoto =
+        resolveObservedIdentity(
+            context, store, observedRevision(retained, retained.modified + 1, sameBirth));
+    require(
+        archiveKey.equals(ArchiveStore.key(samePhoto))
+            && sourceKey.equals(TagStore.source(samePhoto))
+            && MainActivity.restoreSelection(chosen, null, List.of(samePhoto))
+                .contains(retained.uri.toString()),
+        "An edit of the same physical row retains the moved logical identity");
+
+    for (var different :
+        List.of(
+            new PhotoRepository.MediaRevision(
+                pin.canonical(), pin.epoch(), pin.added() + 1, pin.modified() + 2),
+            new PhotoRepository.MediaRevision(
+                pin.canonical(), pin.epoch() + "-fixture-new", pin.added(), pin.modified()))) {
+      var recycled = observedRevision(retained, retained.modified, different);
+      require(
+          TagStore.locationSource(recycled).equals(TagStore.locationSource(retained)),
+          "New physical row deliberately collides on every legacy identity field");
+      var fresh = resolveObservedIdentity(context, store, recycled);
+      require(
+          !archiveKey.equals(ArchiveStore.key(fresh))
+              && !sourceKey.equals(TagStore.source(fresh))
+              && MainActivity.restoreSelection(chosen, null, List.of(fresh)).isEmpty(),
+          "An old selection cannot select a recycled staged row with the same legacy fields");
+      require(
+          TagStore.source(resolveObservedIdentity(context, store, recycled))
+              .equals(TagStore.source(fresh)),
+          "The new physical row keeps its own persisted identity");
+    }
+    require(
+        sourceKey.equals(
+            TagStore.source(
+                resolveObservedIdentity(
+                    context, store, observedRevision(retained, retained.modified, pin)))),
+        "Refusing a recycled identity preserves the original physical binding");
+  }
+
+  private static PhotoRepository.Photo observedRevision(
+      PhotoRepository.Photo base, long modified, PhotoRepository.MediaRevision revision) {
+    return new PhotoRepository.Photo(
+        base.uri,
+        base.name,
+        base.folder,
+        base.size,
+        modified,
+        base.taken,
+        base.added,
+        base.created,
+        null,
+        revision);
+  }
+
+  private static PhotoRepository.Photo resolveObservedIdentity(
+      Context context, PhotoMoveStore store, PhotoRepository.Photo photo) throws IOException {
+    String path = PhotoIdentityIndex.path(photo);
+    var visible = new java.util.HashMap<>(java.util.Map.of(path, photo));
+    PhotoIdentityIndex.resolve(context, store, visible, java.util.Map.of(path, photo));
+    return visible.get(path);
   }
 
   private static void bumpMediaGeneration(

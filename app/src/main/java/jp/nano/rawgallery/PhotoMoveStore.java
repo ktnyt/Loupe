@@ -1005,11 +1005,18 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.beginTransaction();
     try {
       String moveUri = target.uri.toString();
-      if (item.hasHistoricalProof() || staged != null) requireUnusedBinding(db, target);
-      PhotoIdentityIndex.save(db, target, identity, moveUri);
+      String version =
+          staged == null
+              ? PhotoIdentityIndex.mediaVersion(target)
+              : PhotoIdentityIndex.stagedBirth(
+                  Uri.parse(item.target()),
+                  item.targetPin().epoch(),
+                  item.targetPin().generationAdded());
+      if (item.hasHistoricalProof() || staged != null) requireUnusedBinding(db, target, version);
+      PhotoIdentityIndex.save(db, target, identity, moveUri, version);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
       if (item.hasHistoricalProof() || staged != null) {
-        var witness = bindingWitness(db, target, moveUri);
+        var witness = bindingWitness(db, target, moveUri, version);
         ContentValues values = new ContentValues();
         values.put("stage", REMAPPED);
         values.put("target_pin", encodeTargetPin(item.targetPin().remapped(witness)));
@@ -1061,22 +1068,21 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
-  private static void requireUnusedBinding(SQLiteDatabase db, PhotoRepository.Photo target)
-      throws PhotoMove.Failure {
+  private static void requireUnusedBinding(
+      SQLiteDatabase db, PhotoRepository.Photo target, String version) throws PhotoMove.Failure {
     try (Cursor row =
         db.rawQuery(
-            "SELECT 1 FROM local_photos WHERE location=? AND media_version=?",
+            "SELECT 1 FROM local_photos WHERE location=? AND media_version IN (?,?)",
             new String[] {
-              PhotoIdentityIndex.location(target), PhotoIdentityIndex.mediaVersion(target)
+              PhotoIdentityIndex.location(target), PhotoIdentityIndex.mediaVersion(target), version
             })) {
       if (row.moveToFirst()) throw new PhotoMove.Failure("移動先に既存の写真の関連付けがあります。元の写真を保持しました。");
     }
   }
 
   private static BindingWitness bindingWitness(
-      SQLiteDatabase db, PhotoRepository.Photo target, String moveUri) {
+      SQLiteDatabase db, PhotoRepository.Photo target, String moveUri, String mediaVersion) {
     String location = PhotoIdentityIndex.location(target);
-    String mediaVersion = PhotoIdentityIndex.mediaVersion(target);
     try (Cursor row =
         db.rawQuery(
             "SELECT rowid FROM local_photos WHERE location=? AND media_version=? AND move_uri=?",

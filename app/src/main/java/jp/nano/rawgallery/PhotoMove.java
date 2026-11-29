@@ -234,6 +234,10 @@ final class PhotoMove implements AutoCloseable {
     }
 
     PhotoRepository.Photo photo() {
+      return photo(null);
+    }
+
+    PhotoRepository.Photo photo(PhotoRepository.MediaRevision revision) {
       Uri root =
           MediaStore.Files.getContentUri(PhotoStorage.PRIMARY.equals(volume) ? "external" : volume);
       return new PhotoRepository.Photo(
@@ -244,7 +248,9 @@ final class PhotoMove implements AutoCloseable {
           modified,
           taken,
           SyncPolicy.secondsToMillis(added),
-          0);
+          0,
+          null,
+          revision);
     }
   }
 
@@ -1452,7 +1458,7 @@ final class PhotoMove implements AutoCloseable {
         requirePinnedMetadata(source, published, volume);
         pin = pin.verified(published.generationModified(), published.version());
       }
-      store.updatingHistory(item, logicalIdentity(source.photo()), pin);
+      store.updatingHistory(item, logicalIdentity(source), pin);
       item = store.next();
     }
     if (item.stage() == PhotoMoveStore.UPDATING_HISTORY) {
@@ -1653,8 +1659,15 @@ final class PhotoMove implements AutoCloseable {
       throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
   }
 
-  private PhotoMoveStore.Identity logicalIdentity(PhotoRepository.Photo photo) throws IOException {
-    return PhotoRepository.moveIdentity(context, store, photo);
+  private PhotoMoveStore.Identity logicalIdentity(Media media) throws IOException {
+    PhotoRepository.MediaRevision revision = null;
+    if (!PhotoStorage.PRIMARY.equals(media.volume()) && media.hasGenerationIdentity()) {
+      String epoch = LegacyArchiveMoveProof.epoch(context, media.volume());
+      revision =
+          new PhotoRepository.MediaRevision(
+              media.uri(), epoch, media.generationAdded(), media.generationModified());
+    }
+    return PhotoRepository.moveIdentity(context, store, media.photo(revision));
   }
 
   private void relocateForMove(PhotoMoveStore.Item item, RunMetrics metrics) throws IOException {
@@ -2241,7 +2254,13 @@ final class PhotoMove implements AutoCloseable {
         return alias == null ? null : retainedSourceRead(photo, document, canonical, alias);
       }
       var committed = read.committed();
-      if (committed == null) throw stagedReadChanged();
+      if (committed == null) {
+        if (!document
+            || read.publishing().isEmpty()
+            || isPublishingDocument(photo, path, read.publishing())) throw stagedReadChanged();
+        alias = store.stagedAlias(photo);
+        return alias == null ? null : retainedSourceRead(photo, true, null, alias);
+      }
       Media source = requireOwned(Uri.parse(committed.sourceUri()), FailureReason.SOURCE_IDENTITY);
       return sourceRead(
           photo,
@@ -2260,6 +2279,43 @@ final class PhotoMove implements AutoCloseable {
       retained = alias;
     }
     return retained == null ? null : targetRead(photo, document, retained);
+  }
+
+  private boolean isPublishingDocument(
+      PhotoRepository.Photo photo,
+      String path,
+      List<CameraImportLedger.StagedPublication> candidates)
+      throws IOException {
+    for (var pending : candidates) {
+      Uri canonical = Uri.parse(pending.uri());
+      Media row = requireOwned(canonical, FailureReason.SOURCE_IDENTITY);
+      if (!PhotoStorage.PRIMARY.equals(row.volume())
+          || !row.hasGenerationIdentity()
+          || pending.added() != row.generationAdded()
+          || !pending.epoch().equals(MediaStore.getVersion(context, row.volume())))
+        throw stagedReadChanged();
+      if (path.equals(row.path() + row.name())) return true;
+      if (!row.pending()) continue;
+      // The file rename can become visible through SAF before the MediaStore status commits.
+      // Compare the document to the durable pending row's linked file across that interval.
+      try (var pendingFile =
+              resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
+          var selectedFile = resolver.openFileDescriptor(photo.uri, "r")) {
+        var pendingWitness = StagedFileWitness.read(pendingFile, pending.bytes());
+        var selectedWitness = StagedFileWitness.read(selectedFile, photo.size);
+        if (pendingWitness.device() == selectedWitness.device()
+            && pendingWitness.inode() == selectedWitness.inode()) return true;
+        var current = requireOwned(canonical, FailureReason.SOURCE_IDENTITY);
+        if (path.equals(current.path() + current.name())) return true;
+        if (!row.version().equals(current.version())
+            || row.pending() != current.pending()
+            || !pending.epoch().equals(MediaStore.getVersion(context, current.volume())))
+          throw stagedReadChanged();
+        pendingWitness.requireSame(pendingFile);
+        selectedWitness.requireSame(selectedFile);
+      }
+    }
+    return false;
   }
 
   private boolean isFreshDestination(

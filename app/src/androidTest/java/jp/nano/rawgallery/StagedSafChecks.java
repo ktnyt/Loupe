@@ -13,6 +13,9 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.function.Predicate;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 /** Exercises real persisted folder grants on the debug emulator's generated CameraSync folders. */
@@ -214,6 +217,10 @@ final class StagedSafChecks {
             repository.readProof(freshExternal) == null,
             "Fresh external SAF bypasses obsolete alias");
         StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshExternal, replacementBytes);
+        verifiesCollidedPublication(
+            fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.FILE_VERIFIED);
+        verifiesCollidedPublication(
+            fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.PUBLISHED);
       } finally {
         release(context.getContentResolver(), targetTree);
         release(context.getContentResolver(), primaryTree);
@@ -223,6 +230,88 @@ final class StagedSafChecks {
               activity.finish();
             });
       }
+    }
+  }
+
+  private static void verifiesCollidedPublication(
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      HistoryDb history,
+      Uri tree,
+      CameraPhotoPublisher.Boundary interruptedAt)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    boolean visibleBeforeCommit = interruptedAt == CameraPhotoPublisher.Boundary.PUBLISHED;
+    String requestedName = visibleBeforeCommit ? "COLLISION-PUBLISHED.JPG" : "COLLISION-READY.JPG";
+    byte[] existing = PhotoStorageChecks.jpeg(visibleBeforeCommit ? 0xff122458 : 0xffdd773c);
+    byte[] incoming = PhotoStorageChecks.jpeg(visibleBeforeCommit ? 0xff76339c : 0xff22aa55);
+    Uri unrelated = fixture.insert(PhotoStorage.PRIMARY, requestedName, existing);
+    var repository =
+        new PhotoRepository(
+            context,
+            false,
+            () -> new PhotoMove(context, ledger, history, new PhotoMoveStore(context), b -> {}));
+    var requestedDocument = findExternalDocument(repository, tree, requestedName);
+    var source = fixture.source("sd-usb:", requestedName, incoming);
+    StagedLedgerChecks.publishInterrupted(
+        context, ledger, fixture.secondary, fixture.path, source, incoming, interruptedAt);
+    Uri stagedUri = Uri.parse(ledger.pending().get(0).uri);
+    assertOrdinaryCollisionOriginal(repository, requestedDocument, existing);
+    if (visibleBeforeCommit) {
+      String observed = observedName(fixture, stagedUri);
+      require(!requestedName.equals(observed), "MediaStore disambiguates the colliding final name");
+      var allocatedDocument = findExternalDocument(repository, tree, observed);
+      try {
+        repository.readProof(allocatedDocument);
+        require(false, "Actual published SAF pathname cannot bypass precommit staging proof");
+      } catch (PhotoMove.Failure expected) {
+        require(
+            PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+            "Refuse only the uncommitted actual staged row");
+      }
+    }
+    CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+    String publishedName = observedName(fixture, stagedUri);
+    require(
+        !publishedName.equals(requestedName) && Arrays.equals(existing, fixture.read(unrelated)),
+        "Provider keeps both distinct files after recovery");
+    assertOrdinaryCollisionOriginal(repository, requestedDocument, existing);
+    var published = findExternalDocument(repository, tree, publishedName);
+    var proof = repository.readProof(published);
+    require(
+        proof != null
+            && proof.canonical().equals(stagedUri)
+            && proof.sha().equals(StagedLedgerChecks.hash(incoming)),
+        "Committed outbox joins exact observed SAF path to intake proof");
+    try (var stream = repository.original(published, proof)) {
+      require(
+          Arrays.equals(incoming, stream.readAllBytes()), "Open the exact collision-renamed bytes");
+    }
+  }
+
+  private static String observedName(PhotoStorageChecks.Fixture fixture, Uri row) {
+    try (var cursor =
+        fixture.resolver.query(
+            row,
+            new String[] {android.provider.MediaStore.MediaColumns.DISPLAY_NAME},
+            null,
+            null,
+            null)) {
+      require(
+          cursor != null && cursor.moveToFirst() && cursor.getCount() == 1,
+          "Read actual MediaStore published basename");
+      return cursor.getString(0);
+    }
+  }
+
+  private static void assertOrdinaryCollisionOriginal(
+      PhotoRepository repository, PhotoRepository.Photo photo, byte[] expected) throws IOException {
+    require(
+        repository.readProof(photo) == null, "Requested basename belongs to an unrelated photo");
+    try (var stream = repository.original(photo, null)) {
+      require(
+          Arrays.equals(expected, stream.readAllBytes()),
+          "Original collision file remains selectable");
     }
   }
 

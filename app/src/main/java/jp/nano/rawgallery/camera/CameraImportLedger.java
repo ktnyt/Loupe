@@ -648,10 +648,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
    * The caller first verifies that this owned URI is published with exactly the journaled bytes.
    */
   public synchronized void commit(String token) {
-    commit(token, null);
+    commit(token, null, null);
   }
 
-  synchronized void commit(String token, PublicationRevision published) {
+  synchronized void commit(String token, PublicationRevision published, String publishedPath) {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
@@ -668,7 +668,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
           p.kind,
           p.captureGroup,
           p.replacement);
-      if (p.stagingTarget != null) enqueueStaged(db, p, published);
+      if (p.stagingTarget != null) enqueueStaged(db, p, published, publishedPath);
       db.delete("pending", "token=?", new String[] {token});
       db.setTransactionSuccessful();
     } finally {
@@ -676,8 +676,14 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
   }
 
-  private static void enqueueStaged(SQLiteDatabase db, Pending p, PublicationRevision published) {
-    if (p.stagingRevision == null || !p.stagingRevision.sameBirth(published))
+  private static void enqueueStaged(
+      SQLiteDatabase db, Pending p, PublicationRevision published, String publishedPath) {
+    if (p.stagingRevision == null
+        || !p.stagingRevision.sameBirth(published)
+        || publishedPath == null
+        || publishedPath.lastIndexOf('/') != p.relativeFolder.length() - 1
+        || !publishedPath.startsWith(p.relativeFolder)
+        || publishedPath.length() <= p.relativeFolder.length())
       throw new IllegalStateException("Staged publication revision changed");
     if (DatabaseUtils.queryNumEntries(db, "staged_transfers") == 0)
       db.execSQL("UPDATE staged_transfer_summary SET moved=0");
@@ -686,7 +692,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     values.put("source_key", p.source.sourceKey());
     values.put("source_sha", p.sourceSha);
     values.put("source_uri", p.uri);
-    values.put("source_path", p.relativeFolder + p.finalName);
+    values.put("source_path", publishedPath);
     values.put("stored_sha", p.storedSha);
     values.put("bytes", p.storedBytes);
     values.put("volume", p.stagingTarget.volume());
@@ -737,36 +743,54 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     return transfers;
   }
 
+  public record StagedPublication(String uri, String epoch, long added, long bytes) {}
+
   /** Includes the publication interval in which the row can be visible before enqueue commits. */
-  public record StagedReadSource(StagedTransfer committed) {}
+  public record StagedReadSource(StagedTransfer committed, List<StagedPublication> publishing) {}
 
   public synchronized StagedReadSource stagedReadSource(String canonicalUri, String managedPath)
       throws IOException {
     boolean byPath = canonicalUri == null;
-    String[] args = {byPath ? managedPath : canonicalUri};
+    String folder = byPath ? managedPath.substring(0, managedPath.lastIndexOf('/') + 1) : null;
     try (Cursor row =
         getReadableDatabase()
             .rawQuery(
                 "SELECT "
                     + STAGED_FIELDS
-                    + ", 1 FROM staged_transfers WHERE "
+                    + ", 1,NULL,NULL,NULL FROM staged_transfers WHERE "
                     + (byPath ? "source_path=?" : "source_uri=?")
-                    + " UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0"
-                    + " FROM pending WHERE staged_volume IS NOT NULL AND "
-                    + (byPath ? "relative_folder || final_name=?" : "target_uri=?"),
-                new String[] {args[0], args[0]})) {
-      if (!row.moveToFirst()) {
-        // Older pre-release entries had no durable SAF pathname. Until these drain there is no
-        // evidence that an unbound managed primary document is unrelated.
+                    + " UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,"
+                    + "target_uri,staged_revision,stored_bytes FROM pending WHERE staged_volume IS NOT NULL AND "
+                    + (byPath
+                        ? "relative_folder=? AND ready=1 AND target_uri IS NOT NULL"
+                        : "target_uri=?"),
+                new String[] {
+                  byPath ? managedPath : canonicalUri, byPath ? folder : canonicalUri
+                })) {
+      StagedTransfer committed = null;
+      List<StagedPublication> publishing = new ArrayList<>();
+      while (row.moveToNext()) {
+        if (row.getInt(11) == 1) {
+          if (committed != null) throw new IOException("取り込み元の保存記録を一意に確認できません。");
+          committed = stagedTransfer(row);
+        } else {
+          if (!byPath) return new StagedReadSource(null, List.of());
+          var birth = PublicationRevision.decode(row.getString(13));
+          if (birth == null) return new StagedReadSource(null, List.of());
+          publishing.add(
+              new StagedPublication(
+                  row.getString(12), birth.epoch(), birth.added(), row.getLong(14)));
+        }
+      }
+      if (committed == null && publishing.isEmpty()) {
+        // Older pre-release entries had no durable SAF pathname.
         if (byPath
             && DatabaseUtils.queryNumEntries(
                     getReadableDatabase(), "staged_transfers", "source_path IS NULL")
-                != 0) return new StagedReadSource(null);
+                != 0) return new StagedReadSource(null, List.of());
         return null;
       }
-      var transfer = row.getInt(11) == 1 ? stagedTransfer(row) : null;
-      if (row.moveToNext()) throw new IOException("取り込み元の保存記録を一意に確認できません。");
-      return new StagedReadSource(transfer);
+      return new StagedReadSource(committed, List.copyOf(publishing));
     }
   }
 
