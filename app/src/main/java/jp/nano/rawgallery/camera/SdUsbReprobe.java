@@ -192,15 +192,39 @@ final class SdUsbReprobe {
 
   /** Suppresses automatic imports from a handoff until another mount cycle is observable. */
   static final class MountCycle {
+    private record StagedSource(String expected, LongSupplier now) {}
+
     private final Snapshot initial;
+    private final StagedSource staged;
     private volatile String restoredSource;
+    private volatile boolean verifiedTargetOnly;
+    private volatile long unresolvedUntil;
 
     MountCycle(Snapshot initial) {
+      this(initial, null, 0);
+    }
+
+    MountCycle(Snapshot initial, String expectedSource, LongSupplier now, long unresolvedUntil) {
+      this(initial, new StagedSource(expectedSource, now), unresolvedUntil);
+    }
+
+    private MountCycle(Snapshot initial, StagedSource staged, long unresolvedUntil) {
       this.initial = initial;
+      this.staged = staged;
+      this.unresolvedUntil = unresolvedUntil;
+    }
+
+    void finishStaged(Snapshot restored, long graceUntil) {
+      finish(restored);
+      unresolvedUntil = Math.min(unresolvedUntil, graceUntil);
     }
 
     void finish(Snapshot restored) {
-      if (restored != null) restoredSource = readableSource(restored);
+      if (restored == null) return;
+      restoredSource = readableSource(restored);
+      verifiedTargetOnly =
+          restored.complete()
+              && restored.volumes.equals(List.of(new Volume(initial.destination, "mounted")));
     }
 
     boolean matchesDestination(String destination) {
@@ -214,14 +238,24 @@ final class SdUsbReprobe {
     }
 
     boolean suppresses(String notifiedSource, Snapshot current) {
+      if (connectionChanged(current)) return false;
       String source = restoredSource;
-      return !connectionChanged(current)
-          && (!current.complete() || source == null || source.equals(notifiedSource));
+      if (staged == null) {
+        return !current.complete() || source == null || source.equals(notifiedSource);
+      }
+      if (source != null && source.equals(notifiedSource)) return true;
+      if (staged.now().getAsLong() >= unresolvedUntil) return false;
+      if (matchesDestination(notifiedSource)) return true;
+      return source == null
+          && (staged.expected() == null
+              ? !verifiedTargetOnly
+              : staged.expected().equals(notifiedSource));
     }
 
     boolean expired(Snapshot current, boolean detachObserved, String detachedSource) {
       if (connectionChanged(current)) return true;
       String source = restoredSource;
+      if (staged != null && source == null) return staged.now().getAsLong() >= unresolvedUntil;
       // When restoration is unverified, a detach on this connection can still be our own
       // delayed handoff. A new explicit refresh or a connection change can replace the cycle.
       return detachObserved

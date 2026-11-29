@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Reader;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Snapshot;
@@ -42,16 +43,32 @@ public final class SdUsbReprobeController {
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
   private static final AtomicReference<OwnMounts> ownMounts = new AtomicReference<>();
 
-  private record OwnMounts(AndroidUsb platform, SdUsbReprobe.MountCycle cycle) {}
+  private record OwnMounts(
+      Supplier<Snapshot> snapshot, SdUsbReprobe.MountCycle cycle, boolean pinned) {}
+
+  static SdUsbReprobe.MountCycle attributeStagedClaim(
+      Context app, Snapshot initial, String source, LongSupplier now, long unresolvedUntil) {
+    var platform = new AndroidUsb(app);
+    var cycle = new SdUsbReprobe.MountCycle(initial, source, now, unresolvedUntil);
+    String pinned = initial.destination();
+    ownMounts.set(
+        new OwnMounts(
+            () ->
+                Snapshot.observe(() -> platform.observeReader(pinned), Snapshot.unobserved(pinned)),
+            cycle,
+            true));
+    return cycle;
+  }
 
   static boolean suppressAutomaticMount(String uuid, String target) {
     var mounts = ownMounts.get();
     if (mounts == null) return false;
-    if (!mounts.cycle().matchesDestination(SdSourceRegistrations.normalizeVolumeUuid(target))) {
+    if (!mounts.pinned()
+        && !mounts.cycle().matchesDestination(SdSourceRegistrations.normalizeVolumeUuid(target))) {
       ownMounts.compareAndSet(mounts, null);
       return false;
     }
-    var current = mounts.platform().snapshot();
+    var current = mounts.snapshot().get();
     if (mounts.cycle().expired(current, false, null)) {
       ownMounts.compareAndSet(mounts, null);
       return false;
@@ -62,9 +79,7 @@ public final class SdUsbReprobeController {
   static void observeMountCycle(MountedCameraCard.MountChange change) {
     var mounts = ownMounts.get();
     if (mounts == null) return;
-    if (mounts
-        .cycle()
-        .expired(mounts.platform().snapshot(), change.detached(), change.volumeUuid()))
+    if (mounts.cycle().expired(mounts.snapshot().get(), change.detached(), change.volumeUuid()))
       ownMounts.compareAndSet(mounts, null);
   }
 
@@ -436,71 +451,88 @@ public final class SdUsbReprobeController {
       this.now = now;
     }
 
+    private boolean stopped() {
+      return Thread.currentThread().isInterrupted()
+          || authorization.cancelled()
+          || connectionChanged
+          || !reservation.isOpen();
+    }
+
     @Override
     public void run() {
       State result;
+      boolean acquired = false;
       try {
-        result =
-            SdUsbReprobe.run(
-                admitted,
-                platform,
-                CameraImportGate.lock,
-                () -> authorization.cancelled() || connectionChanged || !reservation.isOpen(),
-                now,
-                REMOUNT_WAIT_MS,
-                new SdUsbReprobe.Observer() {
-                  @Override
-                  public boolean startingClaim() {
-                    var controller = owner.get();
-                    if (!authorization.tryStart(
-                        () ->
-                            controller != null
+        acquired = CameraImportGate.tryLockAfterBackground(this::stopped);
+        if (!acquired) {
+          result = stopped() ? State.CANCELLED : State.BUSY;
+        } else {
+          result =
+              SdUsbReprobe.run(
+                  admitted,
+                  platform,
+                  CameraImportGate.lock,
+                  this::stopped,
+                  now,
+                  REMOUNT_WAIT_MS,
+                  new SdUsbReprobe.Observer() {
+                    @Override
+                    public boolean startingClaim() {
+                      var controller = owner.get();
+                      if (!authorization.tryStart(
+                          () ->
+                              controller != null
+                                  && controller.foreground
+                                  && reservation.isOpen()
+                                  && mediaGeneration == MountedCameraCard.mediaGeneration())) {
+                        return false;
+                      }
+                      if (platform instanceof AndroidUsb android) {
+                        mountCycle = new SdUsbReprobe.MountCycle(admitted);
+                        ownMounts.set(new OwnMounts(android::snapshot, mountCycle, false));
+                      }
+                      claimStarted = true;
+                      return true;
+                    }
+
+                    @Override
+                    public void waiting() {
+                      MAIN.post(
+                          () -> {
+                            var controller = owner.get();
+                            if (controller != null
                                 && controller.foreground
-                                && reservation.isOpen()
-                                && mediaGeneration == MountedCameraCard.mediaGeneration())) {
-                      return false;
+                                && controller.running == Run.this) controller.show(State.WAITING);
+                          });
                     }
-                    if (platform instanceof AndroidUsb android) {
-                      mountCycle = new SdUsbReprobe.MountCycle(admitted);
-                      ownMounts.set(new OwnMounts(android, mountCycle));
+
+                    @Override
+                    public Snapshot snapshotOnSourceDetach() {
+                      return snapshotOnSourceDetach;
                     }
-                    claimStarted = true;
-                    return true;
-                  }
 
-                  @Override
-                  public void waiting() {
-                    MAIN.post(
-                        () -> {
-                          var controller = owner.get();
-                          if (controller != null
-                              && controller.foreground
-                              && controller.running == Run.this) controller.show(State.WAITING);
-                        });
-                  }
+                    @Override
+                    public long detachGeneration() {
+                      return MountedCameraCard.detachGeneration();
+                    }
 
-                  @Override
-                  public Snapshot snapshotOnSourceDetach() {
-                    return snapshotOnSourceDetach;
-                  }
-
-                  @Override
-                  public long detachGeneration() {
-                    return MountedCameraCard.detachGeneration();
-                  }
-
-                  @Override
-                  public void restored(Snapshot current, long generation) {
-                    restored = current;
-                    restoredGeneration = generation;
-                  }
-                });
+                    @Override
+                    public void restored(Snapshot current, long generation) {
+                      restored = current;
+                      restoredGeneration = generation;
+                    }
+                  });
+        }
       } catch (InterruptedException stopped) {
         Thread.currentThread().interrupt();
         result = State.CANCELLED;
       } finally {
-        if (mountCycle != null) mountCycle.finish(restored);
-        reservation.close();
+        try {
+          if (mountCycle != null) mountCycle.finish(restored);
+        } finally {
+          if (acquired) CameraImportGate.lock.unlock();
+          reservation.close();
+        }
       }
       State terminal = result;
       android.util.Log.i(LOG, "outcome=" + terminal.name());
@@ -535,7 +567,7 @@ public final class SdUsbReprobeController {
     }
   }
 
-  private static SdUsbReprobe.VisibleVolume visible(StorageVolume volume) {
+  static SdUsbReprobe.VisibleVolume visible(StorageVolume volume) {
     String uuid =
         volume.isPrimary()
             ? volume.getUuid()
@@ -544,7 +576,7 @@ public final class SdUsbReprobeController {
         uuid, volume.getState(), volume.isPrimary(), volume.isEmulated(), volume.isRemovable());
   }
 
-  private static final class AndroidUsb implements Platform {
+  static final class AndroidUsb implements Platform {
     final Context app;
 
     AndroidUsb(Context app) {
@@ -587,7 +619,7 @@ public final class SdUsbReprobeController {
       return visible;
     }
 
-    private static Reader reader(UsbDevice device) {
+    static Reader reader(UsbDevice device) {
       if (device.getVendorId() != SdUsbReprobe.VENDOR
           || device.getProductId() != SdUsbReprobe.PRODUCT
           || device.getConfigurationCount() != 1
