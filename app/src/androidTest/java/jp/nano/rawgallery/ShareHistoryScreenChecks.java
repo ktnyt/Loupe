@@ -31,6 +31,7 @@ import android.view.WindowManager;
 import android.view.inspector.WindowInspector;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -88,6 +89,7 @@ final class ShareHistoryScreenChecks {
         keys.add(ArchiveStore.key(photo));
       }
       List<ShareHistoryUi.Item> items = items(bitmaps);
+      checkThumbnailShareFade(test, activity, items.subList(1, 4));
       ShareHistoryUi.Item other =
           new ShareHistoryUi.Item(
               new ShareHistoryStore.Entry("fixture.member", "代表以外の共有アプリ", DATE),
@@ -171,12 +173,12 @@ final class ShareHistoryScreenChecks {
             decoration(viewer.shared);
           });
       capture(test, activity, captures, prefix + "-viewer-many", null, width, font);
-      ViewerScreenChecks.clickSecondary(test, activity, "拡大");
+      clickZoomWithoutSheetAnimation(test, activity);
       ui(
           test,
           () -> require(ViewerScreenChecks.viewer(activity).image.isZoomed(), "Viewer zoomed"));
       capture(test, activity, captures, prefix + "-viewer-zoom", null, width, font);
-      ViewerScreenChecks.clickSecondary(test, activity, "拡大");
+      clickZoomWithoutSheetAnimation(test, activity);
       information(test, activity, captures, prefix + "-info-many", width, font, true);
       ui(
           test,
@@ -277,6 +279,73 @@ final class ShareHistoryScreenChecks {
               new ShareHistoryUi.App(icon, i > 0)));
     }
     return result;
+  }
+
+  private static void checkThumbnailShareFade(
+      Instrumentation test, MainActivity activity, List<ShareHistoryUi.Item> items)
+      throws Exception {
+    var appeared = ThumbnailCell.Badges.class.getDeclaredField("shareAppeared");
+    appeared.setAccessible(true);
+    ui(
+        test,
+        () -> {
+          ThumbnailCell.Badges badges = new ThumbnailCell.Badges(activity);
+          badges.shared("share-fade-fixture", items);
+          float density = activity.getResources().getDisplayMetrics().density;
+          int side = GalleryUi.dp(activity, 96);
+          float size = side / density;
+          badges.layout(0, 0, side, side);
+          Bitmap actual = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+          Bitmap reference = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+          int[] alpha = {-1};
+          Canvas observed =
+              new Canvas(actual) {
+                @Override
+                public int saveLayerAlpha(float l, float t, float r, float b, int opacity) {
+                  require(alpha[0] == -1, "At most one thumbnail share layer");
+                  alpha[0] = opacity;
+                  return super.saveLayerAlpha(l, t, r, b, opacity);
+                }
+              };
+          ShareHistoryUi.Painter painter = new ShareHistoryUi.Painter(activity);
+          try {
+            for (int opacity : new int[] {0, 128, 255}) {
+              actual.eraseColor(0);
+              reference.eraseColor(0);
+              alpha[0] = -1;
+              observed.save();
+              observed.scale(density, density);
+              badges.drawShareBadge(observed, size, size, 5, 0, opacity);
+              require(
+                  alpha[0] == (opacity < 255 ? opacity : -1),
+                  "Thumbnail share layer follows the requested opacity");
+              require(observed.getSaveCount() == 2, "Share pill restores its canvas state");
+              observed.restore();
+
+              // Compare with the old composite, which always drew the whole pill into one layer.
+              Canvas layered = new Canvas(reference);
+              layered.scale(density, density);
+              int save = layered.saveLayerAlpha(0, 0, size, size, opacity);
+              painter.draw(
+                  layered, items, size - 5, size - 5, size - 10, size - 10, 14, 20, 2, false,
+                  false);
+              layered.restoreToCount(save);
+              require(actual.sameAs(reference), "Thumbnail share pill preserves grouped pixels");
+            }
+            actual.eraseColor(0);
+            alpha[0] = -1;
+            appeared.setLong(badges, SystemClock.uptimeMillis() - 1000);
+            badges.onDraw(observed);
+            require(alpha[0] == -1, "A completed fade leaves no thumbnail share layer");
+            require(observed.getSaveCount() == 1, "Thumbnail leaves no saved canvas states");
+            require(actual.sameAs(reference), "Thumbnail draws the settled share pill");
+          } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+          } finally {
+            actual.recycle();
+            reference.recycle();
+          }
+        });
   }
 
   private static PhotoRanking rank(RankingFixture store, List<String> keys, List<Integer> members)
@@ -417,6 +486,63 @@ final class ShareHistoryScreenChecks {
             require(
                 (boolean) get(activity, "detail") && get(activity, "activePreview") != null,
                 "Generated photo loaded"));
+  }
+
+  private static void clickZoomWithoutSheetAnimation(Instrumentation test, MainActivity activity)
+      throws Exception {
+    PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
+    var actionSheet = PhotoViewerUi.class.getDeclaredField("actionSheet");
+    actionSheet.setAccessible(true);
+    ui(
+        test,
+        () -> {
+          viewer.openActions();
+          try {
+            BottomSheetDialog sheet = (BottomSheetDialog) actionSheet.get(viewer);
+            require(sheet != null && sheet.isShowing(), "Viewer zoom action sheet opened");
+            sheet.getWindow().setWindowAnimations(0);
+            sheet.setDismissWithAnimation(false);
+          } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+    View menu = ShareScreenChecks.modal(test, activity);
+    ConsistencyLayoutChecks.frame(test, menu);
+    test.waitForIdleSync();
+    ui(
+        test,
+        () -> {
+          var zoom = viewer.actionButton("拡大");
+          Rect visible = new Rect();
+          require(
+              zoom != null
+                  && zoom.isShown()
+                  && zoom.getRootView() == menu
+                  && zoom.getGlobalVisibleRect(visible)
+                  && visible.width() == zoom.getWidth()
+                  && visible.height() == zoom.getHeight(),
+              "Zoom action is visible in the focused sheet");
+          require(zoom.performClick(), "Viewer zoom action clicked");
+        });
+    awaitZoomActionDismissal(test, activity);
+  }
+
+  private static void awaitZoomActionDismissal(Instrumentation test, MainActivity activity)
+      throws InterruptedException {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    boolean[] dismissed = {false};
+    do {
+      ui(
+          test,
+          () -> {
+            PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
+            dismissed[0] =
+                !viewer.actionButton("拡大").isAttachedToWindow() && viewer.hasWindowFocus();
+          });
+      if (dismissed[0]) return;
+      Thread.sleep(16);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("Viewer zoom action sheet did not detach and return focus");
   }
 
   private static View root(MainActivity activity) {

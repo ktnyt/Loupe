@@ -35,6 +35,7 @@ final class RawEditCurvePanel extends FrameLayout {
   private static final int INK = 0xffededea, MUTED = 0xffa9a9a4;
   private static final String[] NAMES = {"明度", "RGB", "R", "G", "B"};
   private static final int[] COLORS = {INK, 0xffc9c9c4, 0xffff7a6b, 0xff6fd08a, 0xff7fb0ff};
+  private static final float[] GRID_DIVISIONS = {.25f, .5f, .75f};
   private static final int ADD = 0x7f0f6301,
       DELETE = 0x7f0f6302,
       X_MINUS = 0x7f0f6303,
@@ -540,6 +541,7 @@ final class RawEditCurvePanel extends FrameLayout {
   private final class Glyph extends View {
     final int type;
     final Paint p = new Paint(3);
+    private final Path path = new Path();
 
     Glyph(int type, String label, Runnable action) {
       super(RawEditCurvePanel.this.getContext());
@@ -563,12 +565,12 @@ final class RawEditCurvePanel extends FrameLayout {
       p.setStrokeWidth(1.8f);
       p.setStrokeCap(Paint.Cap.ROUND);
       p.setStrokeJoin(Paint.Join.ROUND);
-      Path path = new Path();
       if (type == 3) {
         c.drawRoundRect(4, 4, 20, 20, 2, 2, p);
         c.drawLine(7, 17, 17, 7, p);
       } else if (type == 2) {
         c.drawLine(5, 7, 19, 7, p);
+        path.rewind();
         path.moveTo(10, 7);
         path.lineTo(10, 5);
         path.lineTo(14, 5);
@@ -583,6 +585,7 @@ final class RawEditCurvePanel extends FrameLayout {
           c.translate(24, 0);
           c.scale(-1, 1);
         }
+        path.rewind();
         path.moveTo(9, 7);
         path.lineTo(5, 11);
         path.lineTo(9, 15);
@@ -598,6 +601,9 @@ final class RawEditCurvePanel extends FrameLayout {
 
   final class Graph extends View {
     final Paint paint = new Paint(3);
+    private final Path line = new Path();
+    private DashPathEffect guideDash;
+    private int guideDashLength = -1;
     int pointer = -1;
     float downX, downY, startX, startY;
     int focus = -1;
@@ -629,17 +635,17 @@ final class RawEditCurvePanel extends FrameLayout {
       paint.setColor(0x40ededea);
       canvas.drawRect(sx(0), sy(1), sx(1), sy(0), paint);
       paint.setColor(0x1fededea);
-      for (float f : new float[] {.25f, .5f, .75f}) {
+      for (float f : GRID_DIVISIONS) {
         canvas.drawLine(sx(f), sy(0), sx(f), sy(1), paint);
         canvas.drawLine(sx(0), sy(f), sx(1), sy(f), paint);
       }
       paint.setColor(0x2eededea);
-      paint.setPathEffect(new DashPathEffect(new float[] {dp(3), dp(3)}, 0));
+      paint.setPathEffect(guideDash());
       canvas.drawLine(sx(0), sy(0), sx(1), sy(1), paint);
       paint.setPathEffect(null);
       paint.setColor(COLORS[bank]);
       paint.setStrokeWidth(dp(2));
-      Path line = new Path();
+      line.rewind();
       for (int i = 0; i <= 192; i++) {
         float x = i / 192f;
         if (i == 0) line.moveTo(sx(x), sy(c.at(x)));
@@ -671,6 +677,15 @@ final class RawEditCurvePanel extends FrameLayout {
           canvas.drawCircle(x, y, dp(8), paint);
         }
       }
+    }
+
+    private DashPathEffect guideDash() {
+      int length = dp(3);
+      if (length != guideDashLength) {
+        guideDash = new DashPathEffect(new float[] {length, length}, 0);
+        guideDashLength = length;
+      }
+      return guideDash;
     }
 
     private int hit(float x, float y) {

@@ -472,72 +472,6 @@
     <issue
         id="DrawAllocation"
         message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    protected void onDraw(Canvas c){super.onDraw(c);c.save();c.translate((getWidth()-dp(20))/2f,(getHeight()-dp(20))/2f);c.scale(dp(20)/24f,dp(20)/24f);p.setColor(isEnabled()?INK:0xff626b72);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);Path path=new Path();"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                 ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="105"
-            column="322"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    protected void onDraw(Canvas canvas){super.onDraw(canvas);RawEditCurve c=state.curve(bank);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0x40ededea);canvas.drawRect(sx(0),sy(1),sx(1),sy(0),paint);paint.setColor(0x1fededea);for(float f:new float[]{.25f,.5f,.75f}){canvas.drawLine(sx(f),sy(0),sx(f),sy(1),paint);canvas.drawLine(sx(0),sy(f),sx(1),sy(f),paint);}paint.setColor(0x2eededea);paint.setPathEffect(new DashPathEffect(new float[]{dp(3),dp(3)},0));canvas.drawLine(sx(0),sy(0),sx(1),sy(1),paint);paint.setPathEffect(null);paint.setColor(COLORS[bank]);paint.setStrokeWidth(dp(2));Path line=new Path();for(int i=0;i&lt;=192;i++){float x=i/192f;if(i==0)line.moveTo(sx(x),sy(c.at(x)));else line.lineTo(sx(x),sy(c.at(x)));}canvas.drawPath(line,paint);paint.setAlpha(255);paint.setPathEffect(null);"
-        errorLine2="                                                                                                                                                                                                                                                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="112"
-            column="272"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    protected void onDraw(Canvas canvas){super.onDraw(canvas);RawEditCurve c=state.curve(bank);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0x40ededea);canvas.drawRect(sx(0),sy(1),sx(1),sy(0),paint);paint.setColor(0x1fededea);for(float f:new float[]{.25f,.5f,.75f}){canvas.drawLine(sx(f),sy(0),sx(f),sy(1),paint);canvas.drawLine(sx(0),sy(f),sx(1),sy(f),paint);}paint.setColor(0x2eededea);paint.setPathEffect(new DashPathEffect(new float[]{dp(3),dp(3)},0));canvas.drawLine(sx(0),sy(0),sx(1),sy(1),paint);paint.setPathEffect(null);paint.setColor(COLORS[bank]);paint.setStrokeWidth(dp(2));Path line=new Path();for(int i=0;i&lt;=192;i++){float x=i/192f;if(i==0)line.moveTo(sx(x),sy(c.at(x)));else line.lineTo(sx(x),sy(c.at(x)));}canvas.drawPath(line,paint);paint.setAlpha(255);paint.setPathEffect(null);"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                                                                                                                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="112"
-            column="442"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    protected void onDraw(Canvas canvas){super.onDraw(canvas);RawEditCurve c=state.curve(bank);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0x40ededea);canvas.drawRect(sx(0),sy(1),sx(1),sy(0),paint);paint.setColor(0x1fededea);for(float f:new float[]{.25f,.5f,.75f}){canvas.drawLine(sx(f),sy(0),sx(f),sy(1),paint);canvas.drawLine(sx(0),sy(f),sx(1),sy(f),paint);}paint.setColor(0x2eededea);paint.setPathEffect(new DashPathEffect(new float[]{dp(3),dp(3)},0));canvas.drawLine(sx(0),sy(0),sx(1),sy(1),paint);paint.setPathEffect(null);paint.setColor(COLORS[bank]);paint.setStrokeWidth(dp(2));Path line=new Path();for(int i=0;i&lt;=192;i++){float x=i/192f;if(i==0)line.moveTo(sx(x),sy(c.at(x)));else line.lineTo(sx(x),sy(c.at(x)));}canvas.drawPath(line,paint);paint.setAlpha(255);paint.setPathEffect(null);"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                                                                                                                                                            ~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="112"
-            column="461"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="    protected void onDraw(Canvas canvas){super.onDraw(canvas);RawEditCurve c=state.curve(bank);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0x40ededea);canvas.drawRect(sx(0),sy(1),sx(1),sy(0),paint);paint.setColor(0x1fededea);for(float f:new float[]{.25f,.5f,.75f}){canvas.drawLine(sx(f),sy(0),sx(f),sy(1),paint);canvas.drawLine(sx(0),sy(f),sx(1),sy(f),paint);}paint.setColor(0x2eededea);paint.setPathEffect(new DashPathEffect(new float[]{dp(3),dp(3)},0));canvas.drawLine(sx(0),sy(0),sx(1),sy(1),paint);paint.setPathEffect(null);paint.setColor(COLORS[bank]);paint.setStrokeWidth(dp(2));Path line=new Path();for(int i=0;i&lt;=192;i++){float x=i/192f;if(i==0)line.moveTo(sx(x),sy(c.at(x)));else line.lineTo(sx(x),sy(c.at(x)));}canvas.drawPath(line,paint);paint.setAlpha(255);paint.setPathEffect(null);"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="112"
-            column="630"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="      RectF overlay=new RectF(destination.left+detailSource.left*scale,destination.top+detailSource.top*scale,"
-        errorLine2="                    ^">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditImageView.java"
-            line="142"
-            column="21"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
         errorLine1="          for(float f:new float[]{.25f,.5f,.75f}){c.drawLine(w*f,0,w*f,h,paint);c.drawLine(0,h*f,w,h*f,paint);}"
         errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
@@ -577,39 +511,6 @@
             file="src/main/java/jp/nano/rawgallery/ShareUi.java"
             line="135"
             column="780"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="          paint.setStyle(Paint.Style.FILL);paint.setColor(0xfff5b947);float top=h-edge-20;canvas.drawRoundRect(edge,top,edge+20,top+20,5,5,paint);paint.setColor(0xff241800);Path star=new Path();for(int i=0;i&lt;10;i++){double angle=-Math.PI/2+i*Math.PI/5;float radius=i%2==0?6:2.8f;float x=edge+10+(float)Math.cos(angle)*radius,y=top+10+(float)Math.sin(angle)*radius;if(i==0)star.moveTo(x,y);else star.lineTo(x,y);}star.close();canvas.drawPath(star,paint);"
-        errorLine2="                                                                                                                                                                                       ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ThumbnailCell.java"
-            line="103"
-            column="184"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="        Path triangle = new Path();"
-        errorLine2="                        ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ThumbnailCell.java"
-            line="137"
-            column="25"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="          Path tick = new Path();"
-        errorLine2="                      ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/ThumbnailCell.java"
-            line="152"
-            column="23"/>
     </issue>
 
 
