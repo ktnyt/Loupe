@@ -18,6 +18,8 @@ public final class IsolationInstrumentation extends Instrumentation {
   private static final String TARGET = "jp.nano.rawgallery.healthcheck";
   private static final String TEST = TARGET + ".test";
   private boolean validMode, foreground, expectedSerial, failHeldOpen;
+  private SyntheticHandoffChecks.Operation handoff;
+  private String session;
 
   @Override
   public void onCreate(Bundle arguments) {
@@ -31,7 +33,13 @@ public final class IsolationInstrumentation extends Instrumentation {
               && "foreground-preview-lanes".equals(mode)
               && ("true".equals(serial) || "false".equals(serial));
       expectedSerial = "true".equals(serial);
-      validMode = foreground || (arguments.size() == 1 && "isolation".equals(mode));
+      if (arguments.size() == 2) {
+        session = arguments.getString("session");
+        if (SyntheticHandoffChecks.validSession(session)) {
+          handoff = SyntheticHandoffChecks.operation(mode);
+        }
+      }
+      validMode = foreground || handoff != null || (arguments.size() == 1 && "isolation".equals(mode));
     }
     start();
   }
@@ -81,6 +89,10 @@ public final class IsolationInstrumentation extends Instrumentation {
       // Instrumentation output carries only fixed labels and booleans.
     }
     boolean pass = validMode && packages && uids && privateData && mediaDenied && scratch;
+    if (pass && handoff != null) {
+      runHandoff(result);
+      return;
+    }
     if (pass && foreground) {
       try {
         result.putString("stream", ForegroundPreviewChecks.run(this, expectedSerial, failHeldOpen));
@@ -104,6 +116,32 @@ public final class IsolationInstrumentation extends Instrumentation {
             + " restricted=" + mediaDenied
             + " freshScratch=" + scratch + "\n");
     finish(pass ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
+  }
+
+  private void runHandoff(Bundle result) {
+    try {
+      Context target = getTargetContext();
+      File externalCache = target.getExternalCacheDir();
+      Path expected =
+          Environment.getExternalStorageDirectory()
+              .getCanonicalFile()
+              .toPath()
+              .resolve(Path.of("Android", "data", TARGET, "cache"));
+      Path privateCache = target.getCacheDir().getCanonicalFile().toPath();
+      Path expectedPrivate = target.getDataDir().getCanonicalFile().toPath().resolve("cache");
+      if (externalCache == null
+          || !expected.equals(externalCache.toPath())
+          || !expectedPrivate.equals(privateCache)
+          || !target.getContentResolver().getPersistedUriPermissions().isEmpty()) {
+        throw new IOException("Synthetic handoff isolation failed");
+      }
+      SyntheticHandoffChecks.run(handoff, session, expected, privateCache);
+      result.putString("stream", "PASS " + handoff.mode + "\n");
+      finish(Activity.RESULT_OK, result);
+    } catch (IOException | RuntimeException failure) {
+      result.putString("stream", "FAIL " + handoff.mode + "\n");
+      finish(Activity.RESULT_CANCELED, result);
+    }
   }
 
   private static boolean denied(Context context, String permission) {

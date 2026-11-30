@@ -15,6 +15,14 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_HOME or ANDROID_SDK_ROOT}}
 unset LOUPE_SIGNING_KEYSTORE LOUPE_RELEASE_KEYSTORE LOUPE_RELEASE_STORE_PASSWORD
 unset LOUPE_RELEASE_KEY_ALIAS LOUPE_RELEASE_KEY_PASSWORD
 
+# Run the filesystem guards on the host without adding their classes to either APK.
+host_classes="$output/host-classes"
+mkdir "$host_classes"
+"${JAVA_HOME:?Set JAVA_HOME to JDK 17}/bin/javac" -d "$host_classes" \
+  "$inputs/instrumentation/java/jp/nano/rawgallery/inspection/SyntheticHandoffChecks.java" \
+  "$inputs/SyntheticHandoffHostChecks.java"
+"$JAVA_HOME/bin/java" -cp "$host_classes" jp.nano.rawgallery.inspection.SyntheticHandoffHostChecks
+
 # Stage only the shared test sources by name, even when building another checkout.
 builder_root=$(cd "$inputs/../.." && pwd -P)
 fixture_sources="$output/build/fixture-sources"
