@@ -146,6 +146,8 @@ jobs:
           PY
           fingerprint=$(keytool -exportcert -storetype PKCS12 -keystore "$LOUPE_RELEASE_KEYSTORE" -alias androiddebugkey -storepass:env LOUPE_RELEASE_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)
           test "$fingerprint" = fbd379f053574ef5f497e524b7828e4c388e88c14968acc11b8b39363167b678
+          keytool -certreq -storetype PKCS12 -keystore "$LOUPE_RELEASE_KEYSTORE" -alias androiddebugkey \
+            -storepass:env LOUPE_RELEASE_STORE_PASSWORD -keypass:env LOUPE_RELEASE_STORE_PASSWORD -file /dev/null
           printf 'LOUPE_RELEASE_KEYSTORE=%s\n' "$LOUPE_RELEASE_KEYSTORE" >> "$GITHUB_ENV"
       - name: Publish verified main APK
         env:
