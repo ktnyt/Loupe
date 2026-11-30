@@ -70,6 +70,7 @@ final class CameraImportLedgerChecks {
         () -> {
           crossRouteAndAssociation(context, fixture.runId, fixture.crossRoute, fixture.folders);
           oriOriginals(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          rejectsNormalizedOriMatch(context, fixture.runId, fixture.crossRoute, fixture.folders);
           String mtpHistory = "camera-mtp-history-check-" + fixture.runId + ".db";
           fixture.databases.add(new OwnedDatabase(mtpHistory, DatabaseRole.CROSS_ROUTE, null));
           mtpOriReads(context, fixture.runId, fixture.crossRoute, mtpHistory, fixture.folders);
@@ -84,7 +85,7 @@ final class CameraImportLedgerChecks {
           }
         });
     return "PASS camera ledger: cross-route receipts, strict content identity, JPEG/RAW association, "
-        + "ORI originals, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
+        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
   }
 
   private enum Phase {
@@ -670,6 +671,79 @@ final class CameraImportLedgerChecks {
     return bytes;
   }
 
+  private static void rejectsNormalizedOriMatch(
+      Context context, String runId, String database, Set<String> folders) throws Exception {
+    String folder = "LoupeSynthetic-" + runId + "-ori-normalized";
+    folders.add(CameraPhotoPublisher.folder(folder, true));
+    byte[] original = olympusRaw("   :  ", runId + "-cross-format-normalized");
+    var orf = source("sd:old-orf", "DCIM/PATCHED.ORF", original, runId, 1);
+    var ori = source("mtp:new-ori", "DCIM/RENAMED.ORI", original, runId, 1);
+    try (var ledger = new CameraImportLedger(context, database)) {
+      var importer = new CameraPhotoImporter(context, ledger);
+      var saved = importPhoto(importer, orf, original, folder, false, true);
+      require(saved.imported, "Publish a real broken-offset ORF through its existing repair path");
+      var normalized = ledger.find(sha256(original), original.length);
+      require(
+          normalized != null
+              && !normalized.sourceSha.equals(normalized.storedSha)
+              && normalized.uri.equals(saved.uri.toString()),
+          "Original ORF source fingerprint belongs to a differently stored copy");
+      byte[] stored;
+      try (var input = context.getContentResolver().openInputStream(saved.uri)) {
+        require(input != null, "Read the normalized ORF fixture");
+        stored = input.readAllBytes();
+      }
+      require(
+          !Arrays.equals(original, stored) && sha256(stored).equals(normalized.storedSha),
+          "Stored ORF bytes really differ from the renamed ORI source");
+      long contentCount = ledger.contentCount();
+      long receiptCount = ledger.receiptCount();
+      var staged = ledger.stagedCounts();
+      try {
+        importPhoto(importer, ori, original, folder, false, true);
+        throw new AssertionError("A renamed ORI reused the normalized ORF as an exact match");
+      } catch (IOException refused) {
+        require(
+            "SavedPhotoConflict".equals(refused.getClass().getSimpleName())
+                && ledger.known(ori) == null
+                && ledger.contentCount() == contentCount
+                && ledger.receiptCount() == receiptCount
+                && ledger.stagedCounts().equals(staged)
+                && ledger.pending().isEmpty(),
+            "The prepared SHA collision fails closed without a receipt, pending row or outbox");
+      }
+      // Simulate a previous version recording an ORI receipt against the repaired version.
+      ledger.bind(ori, normalized);
+      long seededReceipts = ledger.receiptCount();
+      try {
+        importer.importPhoto(
+            ori,
+            out -> {
+              throw new AssertionError(
+                  "Known invalid content must fail before a stable-source read");
+            },
+            folder,
+            true,
+            false,
+            () -> false);
+        throw new AssertionError("The stable ORI lookup trusted a normalized saved copy");
+      } catch (IOException refused) {
+        require(
+            "SavedPhotoConflict".equals(refused.getClass().getSimpleName())
+                && ledger.contentCount() == contentCount
+                && ledger.receiptCount() == seededReceipts
+                && ledger.stagedCounts().equals(staged)
+                && ledger.pending().isEmpty(),
+            "The known-receipt shortcut also rejects normalized content");
+      }
+      try (var input = context.getContentResolver().openInputStream(saved.uri)) {
+        require(
+            input != null && Arrays.equals(stored, input.readAllBytes()),
+            "Rejection does not disturb the earlier normalized ORF");
+      }
+    }
+  }
+
   private static void mtpOriReads(
       Context context, String runId, String database, String historyName, Set<String> ownedFolders)
       throws Exception {
@@ -897,6 +971,15 @@ final class CameraImportLedgerChecks {
               && oriUri.equals(match.uri)
               && ledger.contentCount() == before + 3,
           "An identical ORI at a new source uses the existing content match");
+      var exactCrossFormat =
+          source("mtp:synthetic-ori", "DCIM/100CAM/UNCHANGED.ORI", orf, runId, 1);
+      var crossFormatMatch = importPhoto(importer, exactCrossFormat, orf, folder, false, true);
+      require(
+          !crossFormatMatch.imported
+              && crossFormatMatch.contentChecked
+              && saved.get(0).equals(crossFormatMatch.uri)
+              && ledger.contentCount() == before + 3,
+          "Exact stored bytes still allow normal cross-format content deduplication");
       try (var given =
           CameraImportCopy.prepare(
               context.getCacheDir(), identical, out -> out.write(ori), () -> false)) {

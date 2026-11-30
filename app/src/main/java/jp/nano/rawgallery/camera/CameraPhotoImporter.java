@@ -343,6 +343,15 @@ public final class CameraPhotoImporter {
         source, copy, folderHint, stableSource, verifyAll, cancelled, beforeCommit, attempt, false);
   }
 
+  private static void requireExactOriMatch(
+      CameraImportFile source, CameraImportLedger.Content content) throws SavedPhotoConflict {
+    if (MediaTypes.INSTANCE.isOri(source.name)
+        && content != null
+        && (content.sourceBytes != content.storedBytes
+            || !content.sourceSha.equals(content.storedSha)))
+      throw new SavedPhotoConflict("以前の保存版とORIの原本が一致しません。");
+  }
+
   private void requireLibraryPermission() throws IOException {
     String read =
         android.os.Build.VERSION.SDK_INT >= 33
@@ -368,6 +377,7 @@ public final class CameraPhotoImporter {
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
       CameraImportLedger.Content known = ledger.known(source);
+      requireExactOriMatch(source, known);
       if (savedOffline(known)) {
         beforeCommit.check();
         return new Result(Uri.parse(known.uri), false, false, 0, true);
@@ -393,6 +403,7 @@ public final class CameraPhotoImporter {
     }
     try (prepared) {
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
+      requireExactOriMatch(source, existing);
       if (savedOffline(existing)) {
         beforeCommit.check();
         return new Result(Uri.parse(existing.uri), false, false, source.bytes, true);
