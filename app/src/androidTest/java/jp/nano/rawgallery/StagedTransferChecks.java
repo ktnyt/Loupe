@@ -139,7 +139,7 @@ final class StagedTransferChecks {
     }
     StagedReadSafetyChecks.run(instrumentation, target);
     StagedSafChecks.run(instrumentation, target);
-    return "PASS staged transfer: pending RAW excluded from active SAF gallery and old index refreshed; deterministic same-row READY reproof, bounded churn, stale pin, integrity and restart; publication/outbox restart, every move interruption, ORI identity/bytes/export,"
+    return "PASS staged transfer: pending RAW excluded from active SAF gallery and cached reads, old index refreshed; deterministic same-row READY reproof, bounded churn, stale pin, integrity and restart; publication/outbox restart, every move interruption, ORI identity/bytes/export,"
         + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation"
         + (publicOriPath == null
             ? ""

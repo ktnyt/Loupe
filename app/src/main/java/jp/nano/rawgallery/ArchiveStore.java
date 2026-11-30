@@ -106,6 +106,7 @@ final class ArchiveStore extends SQLiteOpenHelper {
 
   /** Reads the source without writing or opening a database transaction. */
   RawMetadata inspectMetadata(PhotoRepository.Photo p) throws Exception {
+    PhotoRepository.requireReadableLibraryUri(p.uri);
     if (p.isVideo()) return new RawMetadata("動画", p.taken);
     if (p.isJpeg()) {
       try (InputStream in = context.getContentResolver().openInputStream(p.uri)) {
@@ -161,6 +162,7 @@ final class ArchiveStore extends SQLiteOpenHelper {
 
   /** Reads only the source. Callers leave the burst cache NULL when inspection fails. */
   RawPreview.BurstFrame inspectBurstFrame(PhotoRepository.Photo p) throws IOException {
+    PhotoRepository.requireReadableLibraryUri(p.uri);
     if (p.isJpeg()) {
       try (InputStream in = context.getContentResolver().openInputStream(p.uri)) {
         if (in == null) throw new IOException("JPEGを開けません");

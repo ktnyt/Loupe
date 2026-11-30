@@ -453,10 +453,13 @@ final class StagedSafChecks {
                   + "WHERE id=1 AND signature LIKE '%:saf-pending-v1:%'")) {
         require(oldSignature.executeUpdateDelete() == 1, "Seed the previous gallery source rule");
       }
-      require(
+      var cached =
           index.load(folder, "すべて").photos.stream()
-              .anyMatch(photo -> pendingDocument.equals(photo.uri)),
-          "Fresh pre-update index holds the real pending document URI");
+              .filter(photo -> pendingDocument.equals(photo.uri))
+              .findFirst()
+              .orElseThrow(
+                  () -> new AssertionError("Fresh old index contains the real pending URI"));
+      assertCachedPendingUnreadable(context, cached, canonical, pending);
     }
     require(
         GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
@@ -466,6 +469,72 @@ final class StagedSafChecks {
           index.load(folder, "すべて").photos.stream()
               .noneMatch(photo -> pendingDocument.equals(photo.uri)),
           "Ordinary refresh removes the cached pending document while the row is still held");
+    }
+  }
+
+  @FunctionalInterface
+  private interface CachedRead {
+    void run() throws Exception;
+  }
+
+  private static void requireBlockedPendingRead(String kind, CachedRead read) throws Exception {
+    try {
+      read.run();
+      throw new AssertionError("Cached pending " + kind + " was readable");
+    } catch (PhotoRepository.PendingSafDocument expected) {
+      // The library's refusal occurs before the resolver can open the SAF document.
+    }
+  }
+
+  private static void assertCachedPendingUnreadable(
+      android.content.Context context,
+      PhotoRepository.Photo cached,
+      Uri canonical,
+      Bundle visibility)
+      throws Exception {
+    var before = heldRowRevision(context, canonical, visibility);
+    String shaBefore = heldRowSha(context, canonical);
+    try (var archive = new ArchiveStore(context)) {
+      requireBlockedPendingRead("metadata", () -> archive.inspectMetadata(cached));
+      requireBlockedPendingRead("burst", () -> archive.inspectBurstFrame(cached));
+    }
+    var repository = new PhotoRepository(context);
+    requireBlockedPendingRead("thumbnail", () -> repository.thumbnail(cached, 400, () -> false));
+    requireBlockedPendingRead(
+        "original",
+        () -> {
+          try (var input = PhotoRepository.original(context, cached)) {
+            throw new AssertionError("Unexpected input stream for the held pending document");
+          }
+        });
+    require(
+        before.equals(heldRowRevision(context, canonical, visibility))
+            && shaBefore.equals(heldRowSha(context, canonical)),
+        "Rejecting cached SAF reads preserves pending generation, capture and exact bytes");
+  }
+
+  private static java.util.List<String> heldRowRevision(
+      android.content.Context context, Uri canonical, Bundle visibility) {
+    String[] fields = {
+      MediaStore.MediaColumns.IS_PENDING,
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED,
+      MediaStore.MediaColumns.DATE_TAKEN
+    };
+    try (var row = context.getContentResolver().query(canonical, fields, visibility, null)) {
+      require(
+          row != null && row.moveToFirst() && row.getInt(0) == 1,
+          "Canonical row remains pending while observing cached read rejection");
+      return Arrays.asList(row.getString(1), row.getString(2), row.getString(3));
+    }
+  }
+
+  private static String heldRowSha(android.content.Context context, Uri canonical)
+      throws Exception {
+    try (var input =
+        context.getContentResolver().openInputStream(MediaStore.setRequireOriginal(canonical))) {
+      require(input != null, "Owned pending MediaStore original remains readable to publisher");
+      return StagedLedgerChecks.hash(input.readAllBytes());
     }
   }
 
