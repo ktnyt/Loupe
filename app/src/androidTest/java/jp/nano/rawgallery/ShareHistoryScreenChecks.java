@@ -88,6 +88,7 @@ final class ShareHistoryScreenChecks {
         keys.add(ArchiveStore.key(photo));
       }
       List<ShareHistoryUi.Item> items = items(bitmaps);
+      checkThumbnailShareFade(test, activity, items.subList(1, 4));
       ShareHistoryUi.Item other =
           new ShareHistoryUi.Item(
               new ShareHistoryStore.Entry("fixture.member", "代表以外の共有アプリ", DATE),
@@ -277,6 +278,64 @@ final class ShareHistoryScreenChecks {
               new ShareHistoryUi.App(icon, i > 0)));
     }
     return result;
+  }
+
+  private static void checkThumbnailShareFade(
+      Instrumentation test, MainActivity activity, List<ShareHistoryUi.Item> items)
+      throws Exception {
+    var appeared = ThumbnailCell.Badges.class.getDeclaredField("shareAppeared");
+    appeared.setAccessible(true);
+    ui(
+        test,
+        () -> {
+          ThumbnailCell.Badges badges = new ThumbnailCell.Badges(activity);
+          badges.shared("share-fade-fixture", items);
+          float density = activity.getResources().getDisplayMetrics().density;
+          int side = GalleryUi.dp(activity, 96);
+          float size = side / density;
+          badges.layout(0, 0, side, side);
+          Bitmap actual = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+          Bitmap reference = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+          int[] alpha = {-1};
+          Canvas observed =
+              new Canvas(actual) {
+                @Override
+                public int saveLayerAlpha(float l, float t, float r, float b, int opacity) {
+                  require(alpha[0] == -1, "At most one thumbnail share layer");
+                  alpha[0] = opacity;
+                  return super.saveLayerAlpha(l, t, r, b, opacity);
+                }
+              };
+          ShareHistoryUi.Painter painter = new ShareHistoryUi.Painter(activity);
+          try {
+            for (boolean fading : new boolean[] {false, true}) {
+              actual.eraseColor(0);
+              reference.eraseColor(0);
+              alpha[0] = -1;
+              appeared.setLong(badges, fading ? SystemClock.uptimeMillis() - 60 : 0);
+              badges.onDraw(observed);
+              require(
+                  fading ? alpha[0] > 0 && alpha[0] < 255 : alpha[0] == -1,
+                  "A thumbnail uses a share layer only while fading");
+              require(observed.getSaveCount() == 1, "Thumbnail leaves no saved canvas states");
+
+              // Compare with the old composite, which always drew the whole pill into one layer.
+              Canvas layered = new Canvas(reference);
+              layered.scale(density, density);
+              int save = layered.saveLayerAlpha(0, 0, size, size, fading ? alpha[0] : 255);
+              painter.draw(
+                  layered, items, size - 5, size - 5, size - 10, size - 10, 14, 20, 2, false,
+                  false);
+              layered.restoreToCount(save);
+              require(actual.sameAs(reference), "Thumbnail share pill preserves grouped pixels");
+            }
+          } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+          } finally {
+            actual.recycle();
+            reference.recycle();
+          }
+        });
   }
 
   private static PhotoRanking rank(RankingFixture store, List<String> keys, List<Integer> members)

@@ -38,7 +38,7 @@ final class ThumbnailCell extends FrameLayout {
     if (child == image && badges.photoSelection && badges.selected) {
       int save = canvas.save();
       float inset = GalleryUi.dp(getContext(), 10), radius = GalleryUi.dp(getContext(), 6);
-      selectedClip.reset();
+      selectedClip.rewind();
       selectedClip.addRoundRect(
           inset, inset, getWidth() - inset, getHeight() - inset, radius, radius, Path.Direction.CW);
       canvas.clipPath(selectedClip);
@@ -50,7 +50,10 @@ final class ThumbnailCell extends FrameLayout {
   }
 
   static final class Badges extends View {
+    private static final Typeface BOLD = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path badgePath = new Path();
     private final float density;
     private final android.graphics.drawable.Drawable selectionCloud;
     String camera = "", rank = "";
@@ -85,7 +88,7 @@ final class ThumbnailCell extends FrameLayout {
       canvas.scale(density, density);
       float w = getWidth() / density, h = getHeight() / density;
       paint.setTextSize(10);
-      paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+      paint.setTypeface(BOLD);
       if (!camera.isEmpty() && !camera.equals("その他")) {
         box(canvas, 5, 5, paint.measureText(camera) + 12, 21);
         paint.setColor(Color.WHITE);
@@ -138,19 +141,19 @@ final class ThumbnailCell extends FrameLayout {
           float top = h - edge - 20;
           canvas.drawRoundRect(edge, top, edge + 20, top + 20, 5, 5, paint);
           paint.setColor(0xff241800);
-          Path star = new Path();
+          badgePath.rewind();
           for (int i = 0; i < 10; i++) {
             double angle = -Math.PI / 2 + i * Math.PI / 5;
             float radius = i % 2 == 0 ? 6 : 2.8f;
             float x = edge + 10 + (float) Math.cos(angle) * radius,
                 y = top + 10 + (float) Math.sin(angle) * radius;
-            if (i == 0) star.moveTo(x, y);
-            else star.lineTo(x, y);
+            if (i == 0) badgePath.moveTo(x, y);
+            else badgePath.lineTo(x, y);
           }
-          star.close();
-          canvas.drawPath(star, paint);
+          badgePath.close();
+          canvas.drawPath(badgePath, paint);
         } else if (burstSelection) {
-          paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+          paint.setTypeface(MEDIUM);
           paint.setTextSize(
               TypedValue.applyDimension(
                       TypedValue.COMPLEX_UNIT_SP, 12, getResources().getDisplayMetrics())
@@ -182,8 +185,8 @@ final class ThumbnailCell extends FrameLayout {
       if (!shared.isEmpty()) {
         float inset = photoSelection && selectionMode && selected ? 15 : 5;
         float reserved = rankWidth == 0 ? inset : edge + rankWidth + 2;
-        int opacity = ShareHistoryUi.alpha(shareAppeared),
-            layer = canvas.saveLayerAlpha(0, 0, w, h, opacity);
+        int opacity = ShareHistoryUi.alpha(shareAppeared);
+        int layer = opacity < 255 ? canvas.saveLayerAlpha(0, 0, w, h, opacity) : -1;
         sharePainter.draw(
             canvas,
             shared,
@@ -196,8 +199,10 @@ final class ThumbnailCell extends FrameLayout {
             2,
             cloud,
             false);
-        canvas.restoreToCount(layer);
-        if (opacity < 255) postInvalidateOnAnimation();
+        if (layer != -1) {
+          canvas.restoreToCount(layer);
+          postInvalidateOnAnimation();
+        }
       }
       if (tagState != null) {
         if (tagAtRight) box(canvas, w - 30, h - 26, 24, 20);
@@ -209,12 +214,12 @@ final class ThumbnailCell extends FrameLayout {
       if (video) {
         box(canvas, w / 2 - 14, h / 2 - 14, 28, 28);
         paint.setColor(Color.WHITE);
-        Path triangle = new Path();
-        triangle.moveTo(w / 2 - 4, h / 2 - 7);
-        triangle.lineTo(w / 2 + 7, h / 2);
-        triangle.lineTo(w / 2 - 4, h / 2 + 7);
-        triangle.close();
-        canvas.drawPath(triangle, paint);
+        badgePath.rewind();
+        badgePath.moveTo(w / 2 - 4, h / 2 - 7);
+        badgePath.lineTo(w / 2 + 7, h / 2);
+        badgePath.lineTo(w / 2 - 4, h / 2 + 7);
+        badgePath.close();
+        canvas.drawPath(badgePath, paint);
       }
       if (selectionMode && !video) {
         paint.setStyle(Paint.Style.FILL);
@@ -224,11 +229,11 @@ final class ThumbnailCell extends FrameLayout {
         paint.setStrokeWidth(1.8f);
         paint.setColor(selected && !photoSelection ? GalleryUi.BG : Color.WHITE);
         if (selected) {
-          Path tick = new Path();
-          tick.moveTo(12, 17);
-          tick.lineTo(16, 21);
-          tick.lineTo(23, 13);
-          canvas.drawPath(tick, paint);
+          badgePath.rewind();
+          badgePath.moveTo(12, 17);
+          badgePath.lineTo(16, 21);
+          badgePath.lineTo(23, 13);
+          canvas.drawPath(badgePath, paint);
           if (!photoSelection) {
             paint.setColor(GalleryUi.ACCENT);
             canvas.drawRect(1, 1, w - 1, h - 1, paint);
