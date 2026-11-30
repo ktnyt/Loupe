@@ -360,18 +360,20 @@ final class StagedTransferBackgroundChecks {
             var scheduler = app.getSystemService(JobScheduler.class);
             reason = String.valueOf(scheduler.getPendingJobReason(scheduled.get(0).getId()));
           } catch (RuntimeException unavailable) {
-            reason = unavailable.getClass().getSimpleName();
+            reason = "unavailable";
           }
         }
       }
       var counts = ledger.stagedCounts();
       String current =
           "phase="
-              + state.phase()
+              + state.phase().name()
               + " pending="
               + counts.pending()
               + " moved="
               + counts.moved()
+              + " jobs="
+              + scheduled.size()
               + " schedulerReason="
               + reason
               + " cameraAdmission="
@@ -389,9 +391,18 @@ final class StagedTransferBackgroundChecks {
       }
       if (elapsed >= 50_000) {
         Log.e("LoupeStagedBgCheck", "Offline Job timeout " + current);
-        throw new AssertionError("Timed out waiting for OS Job to report absent destination");
+        throw new OfflineJobTimeout(elapsed, current);
       }
       SystemClock.sleep(100);
+    }
+  }
+
+  static final class OfflineJobTimeout extends AssertionError {
+    final String detail;
+
+    private OfflineJobTimeout(long elapsed, String state) {
+      super("Timed out waiting for OS Job to report absent destination");
+      detail = "elapsedMs=" + elapsed + " " + state;
     }
   }
 
