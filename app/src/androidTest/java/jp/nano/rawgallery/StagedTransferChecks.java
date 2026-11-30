@@ -37,6 +37,15 @@ final class StagedTransferChecks {
     validatesAbsenceCursor();
     verifiesNullableCaptureWrites();
     String target = PhotoStorageChecks.secondaryVolume(context);
+    for (var change : StagedLedgerChecks.ReadyOriRevisionPoint.values()) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+          var ledger = fixture.ledger()) {
+        byte[] bytes = OriGalleryCaptureChecks.withoutCapture();
+        var source = fixture.source("synthetic:", "READY.ORI", bytes);
+        StagedLedgerChecks.reproduceReadyOriRevisionFailure(
+            fixture.isolatedContext(), ledger, target, fixture.path, source, bytes, change);
+      }
+    }
     PhotoStorageChecks.checkJournalUpgrades(context, target);
     checkOriOriginal(context, target, null);
     OriGalleryCaptureChecks.run(context, target);
@@ -123,7 +132,7 @@ final class StagedTransferChecks {
     }
     StagedReadSafetyChecks.run(instrumentation, target);
     StagedSafChecks.run(instrumentation, target);
-    return "PASS staged transfer: publication/outbox restart, every move interruption, ORI identity/bytes/export,"
+    return "PASS staged transfer: deterministic same-row READY revision refusal and repeat recovery refusal; publication/outbox restart, every move interruption, ORI identity/bytes/export,"
         + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation"
         + (publicOriPath == null
             ? ""

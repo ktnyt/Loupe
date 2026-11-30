@@ -1,11 +1,18 @@
 package jp.nano.rawgallery.camera;
 
+import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
+import android.provider.MediaStore;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 
 /** Stages generated pictures through the real publication journal, without a camera SD. */
 public final class StagedLedgerChecks {
@@ -93,8 +100,257 @@ public final class StagedLedgerChecks {
     try (var copy =
         CameraImportCopy.prepare(
             context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
-      return new CameraPhotoPublisher(context, ledger, volume, ignored -> {})
-          .publish(source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
+      var views = new ArrayList<OriProviderView>();
+      var resolver = context.getContentResolver();
+      var publisher =
+          new CameraPhotoPublisher(
+              context,
+              ledger,
+              volume,
+              ignored -> {},
+              (uri, fields, args) -> {
+                Cursor cursor = resolver.query(uri, fields, args, null);
+                snapshotOriProviderView(views, cursor, uri);
+                return cursor;
+              });
+      try {
+        return publisher.publish(
+            source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
+      } catch (IOException failure) {
+        if (views.size() >= 2) {
+          var after = views.get(views.size() - 1);
+          var before = views.get(views.size() - 2);
+          failure.addSuppressed(
+              new CheckFailure(
+                  "Synthetic ORI publication: pendingBefore="
+                      + before.pending()
+                      + " pendingAfter="
+                      + after.pending()
+                      + " birthChanged="
+                      + (before.birth() != after.birth())
+                      + " modifiedChanged="
+                      + (before.modified() != after.modified())
+                      + " dateChanged="
+                      + !Objects.equals(before.date(), after.date())
+                      + " ownerChanged="
+                      + !Objects.equals(before.owner(), after.owner())
+                      + " nameChanged="
+                      + !Objects.equals(before.name(), after.name())
+                      + " folderChanged="
+                      + !Objects.equals(before.folder(), after.folder())
+                      + " mimeChanged="
+                      + !Objects.equals(before.mime(), after.mime())));
+        }
+        throw failure;
+      }
+    }
+  }
+
+  private record OriProviderView(
+      int pending,
+      long birth,
+      long modified,
+      Long date,
+      String owner,
+      String name,
+      String folder,
+      String mime,
+      int favorite) {}
+
+  private static void snapshotOriProviderView(List<OriProviderView> views, Cursor cursor, Uri uri) {
+    if (cursor == null
+        || !OriMediaStore.filesUri(uri.toString())
+        || cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN) < 0
+        || !cursor.moveToFirst()) return;
+    int taken = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN);
+    int favorite = cursor.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE);
+    views.add(
+        new OriProviderView(
+            cursor.getInt(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.IS_PENDING)),
+            cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_ADDED)),
+            cursor.getLong(
+                cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_MODIFIED)),
+            cursor.isNull(taken) ? null : cursor.getLong(taken),
+            cursor.getString(
+                cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)),
+            cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)),
+            cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)),
+            cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)),
+            favorite < 0 ? -1 : cursor.getInt(favorite)));
+    cursor.moveToPosition(-1);
+  }
+
+  public enum ReadyOriRevisionPoint {
+    AFTER_READY,
+    DURING_HASH,
+    CHURN
+  }
+
+  public static void reproduceReadyOriRevisionFailure(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile source,
+      byte[] bytes,
+      ReadyOriRevisionPoint change)
+      throws Exception {
+    var target = new CameraImportLedger.StagingTarget(volume, "feed-face");
+    var journal = new CameraImportLedger.Pending[1];
+    var updates = new int[1];
+    var publisher =
+        new CameraPhotoPublisher(
+            context,
+            ledger,
+            target,
+            boundary -> {
+              if (boundary != CameraPhotoPublisher.Boundary.FILE_VERIFIED) return;
+              journal[0] = ledger.pending().get(0);
+              if (change == ReadyOriRevisionPoint.AFTER_READY) {
+                advanceSameOriRow(context, journal[0], bytes);
+                updates[0]++;
+              }
+            });
+    publisher.setReadCounter(
+        count -> {
+          if (journal[0] != null
+              && change != ReadyOriRevisionPoint.AFTER_READY
+              && (updates[0] == 0 || change == ReadyOriRevisionPoint.CHURN)) {
+            advanceSameOriRow(context, journal[0], bytes);
+            updates[0]++;
+          }
+        });
+    try (var copy =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
+      try {
+        publisher.publish(
+            source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
+        throw new AssertionError("Expected the current READY revision guard to refuse");
+      } catch (IOException refusal) {
+        String exactReason =
+            change == ReadyOriRevisionPoint.AFTER_READY
+                ? "Staged publication revision changed"
+                : "Publication target changed during verification";
+        require(
+            exactReason.equals(refusal.getMessage()) && updates[0] == 1,
+            "Deterministic " + change + " reached " + refusal.getMessage());
+      }
+    }
+    require(
+        ledger.pending().size() == 1
+            && ledger.pending().get(0).ready
+            && ledger.receiptCount() == 0
+            && ledger.stagedCounts().pending() == 0,
+        "Unpublished READY proof is durable and no receipt or outbox is committed");
+    try {
+      CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+      throw new AssertionError("Current recovery must expose the same READY pin mismatch");
+    } catch (IOException refusal) {
+      require(
+          "Staged publication revision changed".equals(refusal.getMessage()),
+          "Stable recovery reason: " + refusal.getMessage());
+    }
+    android.util.Log.i(
+        "LoupeStagedSafChecks",
+        "deterministicOriReadyRefusal="
+            + change
+            + " exactBytesSame=true unchangedShape=true advancedGeneration=true");
+  }
+
+  private static void advanceSameOriRow(
+      Context context, CameraImportLedger.Pending row, byte[] expected) {
+    try {
+      Uri uri = Uri.parse(row.uri);
+      var resolver = context.getContentResolver();
+      String epoch = MediaStore.getVersion(context, row.volume);
+      OriProviderView before = readyOriRow(context, uri);
+      require(
+          before.pending() == 1
+              && row.pendingName.equals(before.name())
+              && row.relativeFolder.equals(before.folder())
+              && context.getPackageName().equals(before.owner())
+              && OriMediaStore.PENDING_MIME.equals(before.mime()),
+          "Exact owned pending ORI before update");
+      var values = new ContentValues();
+      require(before.favorite() == 0 || before.favorite() == 1, "Known test favorite state");
+      values.put(MediaStore.MediaColumns.IS_FAVORITE, 1 - before.favorite());
+      var update = new Bundle();
+      update.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+      update.putString(
+          android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+          MediaStore.MediaColumns.IS_PENDING
+              + "=1 AND "
+              + MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+              + "=? AND "
+              + MediaStore.MediaColumns.GENERATION_MODIFIED
+              + "=?");
+      update.putStringArray(
+          android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+          new String[] {context.getPackageName(), Long.toString(before.modified())});
+      int changed = resolver.update(uri, values, update);
+      OriProviderView after = readyOriRow(context, uri);
+      require(
+          changed == 1,
+          "Owned pending favorite update count="
+              + changed
+              + " currentPending="
+              + after.pending()
+              + " ownerMatches="
+              + context.getPackageName().equals(after.owner())
+              + " previousGenerationStillCurrent="
+              + (before.modified() == after.modified())
+              + " expectedNameStillCurrent="
+              + row.pendingName.equals(after.name())
+              + " favoriteChanged="
+              + (before.favorite() != after.favorite()));
+      require(
+          after.modified() > before.modified()
+              && after.favorite() == 1 - before.favorite()
+              && before.equals(
+                  new OriProviderView(
+                      after.pending(),
+                      after.birth(),
+                      before.modified(),
+                      after.date(),
+                      after.owner(),
+                      after.name(),
+                      after.folder(),
+                      after.mime(),
+                      before.favorite()))
+              && epoch.equals(MediaStore.getVersion(context, row.volume)),
+          "Favorite update advanced modification; same pending shape, date, birth and epoch");
+      android.util.Log.i(
+          "LoupeStagedSafChecks",
+          "syntheticFavoriteUpdateCount="
+              + changed
+              + " generationDelta="
+              + (after.modified() - before.modified()));
+      try (var original = resolver.openInputStream(MediaStore.setRequireOriginal(uri))) {
+        require(
+            original != null && java.util.Arrays.equals(expected, original.readAllBytes()),
+            "Same MEDIA row retains the exact fixture bytes");
+      }
+    } catch (IOException e) {
+      throw new AssertionError("Could not advance synthetic revision", e);
+    }
+  }
+
+  private static OriProviderView readyOriRow(Context context, Uri uri) throws IOException {
+    String[] fields = {
+      MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.DATE_TAKEN,
+      MediaStore.MediaColumns.OWNER_PACKAGE_NAME, MediaStore.MediaColumns.DISPLAY_NAME,
+      MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.MIME_TYPE,
+      MediaStore.MediaColumns.IS_FAVORITE
+    };
+    var args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    try (var row = context.getContentResolver().query(uri, fields, args, null)) {
+      require(CameraPhotoPublisher.moveToOnlyMediaRow(row), "Exact synthesized ORI row exists");
+      var views = new ArrayList<OriProviderView>();
+      snapshotOriProviderView(views, row, uri);
+      return views.get(0);
     }
   }
 
