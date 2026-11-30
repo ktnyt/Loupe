@@ -10,8 +10,10 @@ verification; importing existing ORF/JPEG files retains its current behavior.
   points: registered SD, USB storage, MTP filename selection and E-P7 Wi-Fi listing.
   Do not expand any other protocol's supported formats as part of this change.
 - Newly allocated originals retain the source `.ORI` extension and bytes. Use the
-  Olympus RAW MIME family already used by `RawFormats`, but verify the provider's
-  actual published name rather than assuming that MIME implies extension retention.
+  Olympus RAW family for application classification and original export. Public
+  MediaStore ORI rows use `application/octet-stream` where Android has no ORI
+  filename mapping; verify their actual name and bytes through volume-specific
+  Files URIs. Other formats retain their existing Images publication contract.
 - Keep ORF, ORI and JPEG siblings with distinct source hashes as distinct originals.
   A matching basename or capture time is not a deduplication proof. Exact identical
   byte content retains the existing content-deduplication contract and is reported
@@ -33,6 +35,35 @@ raw USB, privilege or permission bypass. Index-pending originals remain deferred
 and visible as unverified; retries do not count them as imported. Published
 internal and external copies must preserve `.ORI` and original bytes.
 
+## ORI publication and relocation
+
+On providers without an ORI filename mapping, allocate the same owned pending
+photo row using a supported Olympus RAW MIME and an explicitly planned opaque
+`.orf` temporary name. Record that pending name before insertion. Canonicalize
+and durably attach the row's volume-specific Files URI before further writes.
+The temporary row stays unpublished and is not an extra companion/helper photo.
+Write and verify the unchanged ORI bytes under the existing ownership, epoch,
+birth/modification revision and exact-row compare-and-set checks.
+
+Publish that same Files row with the intended `.ORI` final name,
+`application/octet-stream`, and nonpending status. Use only the provider's
+supported update in the unchanged relative folder. Verify the published name,
+original extension, folder, capture timestamp, exact bytes and row identity before
+committing the receipt. Provider collision suffixes remain permitted only under
+the existing no-clobber policy while preserving `.ORI`; do not adopt a same-name
+sentinel. No fake row, related sibling dependency, raw filesystem rename or new
+permission is part of this publication path.
+
+Treat these verified ORI Files identities consistently in pending recovery,
+legacy/history classification, gallery revision/original reads, staged relocation,
+manual moves and destructive cleanup guards. Do not interpret disappearance from
+Images as deletion. Keep all existing safety checks; do not broadly accept an
+arbitrary Files URI or weaken path/ownership/hash proof. External relocation uses
+the same pending-to-Files publication transition and exact pinned destination.
+Interrupted publication and transfer must reconcile the same durable row without
+creating duplicate originals or deleting an unverified source. No ledger schema
+change follows merely from storing a canonical Files URI.
+
 ## Preview and original export
 
 Use existing extension-aware discovery, RAW preview and original-export paths.
@@ -52,7 +83,9 @@ in the existing source manifest. For that unchanged card the supported input cou
 becomes 2,723 (2,559 RAW and 164 JPEG), a five-file increase.
 
 Check RAW/JPEG filtering; same-stem distinct originals and repeated-import counts;
-provider filename/MIME; byte equality before and after external transfer; legacy
+provider filename/MIME, empty-album allocation, same-name sentinel protection,
+nonzero capture time after scan, publication/receipt crash recovery; byte equality
+before and after external transfer; legacy
 normalized-match rejection; preview extraction and original export. Use isolated
 Android data for failure/synthetic cases. Actual card mapping, source/saved SHA,
 preview and repeated import are separate physical-device checks, not inferred
