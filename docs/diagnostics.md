@@ -134,6 +134,12 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 
 専用AVDの `am instrument -w -e mode viewer-frame-trace jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` は合成画像で通常一覧からの起点、供給を制御した実ハードウェア描画、置換・離脱・再生成、記録再開、部分失敗、ソフトウェア描画と未描画、ZIPの項目制限を確認します。`python3 scripts/test-diagnostics.py` は既存ログ、順序、ローテーションの重複や欠落を検査します。
 
+### ビューアの生成枠を待つ時間
+
+直列の計測版では、一覧・アルバムと同じ生成モニターを使います。ビューアが実際にそのモニターへ入る直前から入った直後までを単調時計で計り、`repository.admission_start` / `repository.admission_end` に記録します。待機中に取消や割り込みが起きても、この版ではモニターに入るまで検出できません。 `cancelled` / `interrupted` の値も取得試行から取得直後の判定までの時間です。prepared hit と直接読むJPEGオリジナルは `repository.admission_bypass` で区別します。公開ロックの待機・保持時間はこの計測に含みません。
+
+書き出しの `viewer.start.parent` は正のタスクIDの場合だけ残り、タスクのpoolは actions / images の固定名だけを許可します。解析結果の `spans` は確認できた開始・終了の全組を含み、actions / images については確認できた投入から開始までの時間も残します。 `viewers` の各段階では、同じsessionのactionsタスクまで親をたどり、段階の時間内に収まる `repository_spans` と `admission` を結びます。関連を証明できない待ち時間は `null` です。記録停止・再開や欠落が観測された段階は結合しません。キャッシュやデコードの親子spanには重複する時間があるため合算しません。記録をOFFにすると取得試行用の新しいオブジェクト、時計の読み取り、イベント引数を作りません。
+
 ## 新規取り込みから一覧反映まで
 
 `media.changed`はMediaStoreの変更通知。`index.start/end`を同じrequestで結び、`index.scan_start/end`、`index.metadata_start/end`、`index.publish_start/published`で走査・メタデータ解析・連写判定後の索引公開を区別する。`index.end`は終了境界であり、成功・変更ありの証拠には`index.published`を使う。変更なし・中断・例外ではpublishedを記録しない。

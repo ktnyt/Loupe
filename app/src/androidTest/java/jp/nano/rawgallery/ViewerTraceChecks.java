@@ -4,24 +4,32 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import java.io.File;
+import java.io.InterruptedIOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
@@ -40,6 +48,7 @@ final class ViewerTraceChecks {
     try {
       stop(context);
       require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
+      checkSerialAdmission(context);
       require(DiagnosticLog.startRecording(context), "start viewer recording");
       require(
           ViewerPhotoLoadChecks.run(test, null).startsWith("PASS "), "ordinary gallery and viewer");
@@ -214,6 +223,7 @@ final class ViewerTraceChecks {
       List<JSONObject> rows =
           events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
       gridOriginal(rows, grid);
+      checkViewerCancellation(test, context);
       success(rows, complete, "preview", preview);
       success(rows, complete, "original", original);
       ended(rows, early, "preview", ViewerTrace.SUPERSEDED, false);
@@ -244,7 +254,7 @@ final class ViewerTraceChecks {
       ended(rows, recreatedTrace, "preview", ViewerTrace.DETACHED, true);
       checkExport();
       return "PASS viewer frame trace: grid opening, hardware preview/original, replacement and "
-          + "detachment, recreation, recorder isolation, partial failure, software/undrawn and export";
+          + "detachment, recreation, recorder isolation, partial failure, software/undrawn, serial admission and export";
     } finally {
       try {
         stop(context);
@@ -261,6 +271,347 @@ final class ViewerTraceChecks {
         if (restoreRecording) require(DiagnosticLog.startRecording(context), "restore recording");
       }
     }
+  }
+
+  private static void checkSerialAdmission(Context context) throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-admission-").toFile();
+    Context isolated = admissionContext(context, root);
+    try {
+      var repository = new PhotoRepository(isolated);
+      Object lock = field(repository, "processingLock");
+      // Keep fixture owners apart from the process-local request sequence in retained logs.
+      long owner = ((1L << 62) | SystemClock.elapsedRealtimeNanos()) & ~7L;
+      long off = owner, on = owner + 1;
+      var disabled = admissionPhoto(root, "disabled.jpg");
+      long previous = DiagnosticLog.use(off);
+      try {
+        require(repository.previewForViewer(disabled, () -> false).file.isFile(), "OFF preview");
+      } finally {
+        DiagnosticLog.use(previous);
+      }
+      require(DiagnosticLog.startRecording(context), "start admission diagnostics");
+      var cold = admissionPhoto(root, "cold.jpg");
+      previous = DiagnosticLog.use(on);
+      try {
+        require(
+            repository.previewForViewer(cold, () -> false).file.isFile(), "cold serial preview");
+        require(repository.previewForViewer(cold, () -> false).file.isFile(), "prepared hit");
+        require(
+            repository.withFullPreviewForViewer(
+                cold, () -> false, preview -> preview.file.isFile()),
+            "full JPEG bypasses the serial monitor");
+      } finally {
+        DiagnosticLog.use(previous);
+      }
+      long cancelled = owner + 2, interrupted = owner + 3, restarted = owner + 4;
+      waitAndAbort(
+          context,
+          repository,
+          lock,
+          admissionPhoto(root, "cancelled.jpg"),
+          cancelled,
+          false,
+          false);
+      waitAndAbort(
+          context,
+          repository,
+          lock,
+          admissionPhoto(root, "interrupted.jpg"),
+          interrupted,
+          true,
+          false);
+      waitAndAbort(
+          context, repository, lock, admissionPhoto(root, "restarted.jpg"), restarted, false, true);
+      stop(context);
+      List<JSONObject> rows =
+          events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+      require(
+          rows.stream().noneMatch(row -> row.optLong("parent") == off),
+          "OFF adds no admission rows");
+      var onRows = admissions(rows, on);
+      require(
+          onRows.stream().anyMatch(row -> "acquired".equals(row.optString("outcome")))
+              && onRows.stream().anyMatch(row -> "prepared_hit".equals(row.optString("reason")))
+              && onRows.stream().anyMatch(row -> "jpeg_full".equals(row.optString("reason"))),
+          "serial acquisition and both bypasses exported");
+      for (long request : new long[] {cancelled, interrupted}) {
+        var attempts = admissions(rows, request);
+        require(
+            names(attempts)
+                    .equals(List.of("repository.admission_start", "repository.admission_end"))
+                && attempts.get(1).optLong("wait_ns") > 0
+                && (request == cancelled ? "cancelled" : "interrupted")
+                    .equals(attempts.get(1).optString("outcome")),
+            "serial abort records elapsed wait and its observed cause");
+      }
+      require(
+          names(admissions(rows, restarted)).equals(List.of("repository.admission_start")),
+          "restart never receives the old admission result");
+    } finally {
+      try {
+        stop(context);
+      } finally {
+        try (var paths = Files.walk(root.toPath())) {
+          for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+            Files.delete(path);
+        }
+      }
+    }
+  }
+
+  private static Context admissionContext(Context context, File root) {
+    return new ContextWrapper(context) {
+      @Override
+      public Context getApplicationContext() {
+        return this;
+      }
+
+      @Override
+      public File getCacheDir() {
+        return root;
+      }
+
+      @Override
+      public File getFilesDir() {
+        return root;
+      }
+    };
+  }
+
+  private static void checkViewerCancellation(Instrumentation test, Context context)
+      throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-cancel-").toFile();
+    Context isolated = admissionContext(context, root);
+    var repository = new PhotoRepository(isolated);
+    var lock = field(repository, "processingLock");
+    var main = new Handler(Looper.getMainLooper());
+    try {
+      require(DiagnosticLog.startRecording(context), "start viewer cancellation diagnostics");
+      var jpeg = admissionPhoto(root, "payload.jpg");
+      for (int variant = 0; variant < 3; variant++) {
+        boolean original = variant != 0;
+        boolean detached = variant == 2;
+        File input = new File(root, "cancelled-" + variant + ".tiff");
+        Files.write(
+            input.toPath(),
+            ExifParityData.embedded(1, Files.readAllBytes(new File(jpeg.uri.getPath()).toPath())));
+        var photo =
+            new PhotoRepository.Photo(
+                Uri.fromFile(input), input.getName(), root.getPath(), input.length(), 0, 0);
+        if (original)
+          require(repository.preview(photo).file.isFile(), "prepare cancellation fixture");
+        var trace = ViewerTrace.open(ViewerTrace.OTHER);
+        require(trace != null, "viewer cancellation trace");
+        var current = new AtomicBoolean(true);
+        var delivered = new AtomicInteger();
+        var failures = new AtomicInteger();
+        var display = countingDisplay(delivered, failures);
+        long owner = ((1L << 62) | SystemClock.elapsedRealtimeNanos()) & ~7L;
+        var result =
+            new FutureTask<Void>(
+                () -> {
+                  long previous = DiagnosticLog.use(owner);
+                  try {
+                    ViewerPhotoLoad.read(
+                        isolated, repository, photo, main, current::get, display, trace);
+                  } finally {
+                    DiagnosticLog.use(previous);
+                  }
+                  return null;
+                });
+        Thread worker = new Thread(result, "viewer-load-cancellation-fixture");
+        int stage = original ? ViewerTrace.ORIGINAL : ViewerTrace.PREVIEW;
+        int before;
+        try {
+          synchronized (lock) {
+            worker.start();
+            awaitAdmission(context, owner, worker, result);
+            test.waitForIdleSync();
+            before = delivered.get();
+            require(before == (original ? 1 : 0), "only the prepared preview can be delivered");
+            if (detached) trace.endAll(ViewerTrace.DETACHED);
+            if (original) worker.interrupt();
+            else current.set(false);
+            require(!result.isDone(), "serial monitor still holds the obsolete stage");
+          }
+          result.get(5, TimeUnit.SECONDS);
+        } finally {
+          worker.interrupt();
+          worker.join(5000);
+          require(!worker.isAlive(), "cancelled viewer worker stopped");
+        }
+        if (!detached) trace.endAll(ViewerTrace.DETACHED);
+        test.waitForIdleSync();
+        require(
+            delivered.get() == before && failures.get() == 0,
+            "cancelled stage delivered neither an obsolete bitmap nor a failure");
+        // Flushing keeps the cancellation assertion independent of scheduler/queue timing.
+        stop(context);
+        List<JSONObject> rows =
+            events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+        ended(
+            rows,
+            trace,
+            stage == ViewerTrace.PREVIEW ? "preview" : "original",
+            detached ? ViewerTrace.DETACHED : ViewerTrace.STALE,
+            false);
+        require(DiagnosticLog.startRecording(context), "restart viewer cancellation diagnostics");
+      }
+
+      var failedTrace = ViewerTrace.open(ViewerTrace.OTHER);
+      var delivered = new AtomicInteger();
+      var failures = new AtomicInteger();
+      File absent = new File(root, "absent.jpg");
+      var missing =
+          new PhotoRepository.Photo(
+              Uri.fromFile(absent), absent.getName(), root.getPath(), 100, 0, 0);
+      ViewerPhotoLoad.read(
+          isolated,
+          repository,
+          missing,
+          main,
+          () -> true,
+          countingDisplay(delivered, failures),
+          failedTrace);
+      test.waitForIdleSync();
+      require(delivered.get() == 0 && failures.get() == 2, "real read failure still reported");
+      stop(context);
+      List<JSONObject> rows =
+          events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+      ended(rows, failedTrace, "preview", ViewerTrace.FAILED, false);
+      ended(rows, failedTrace, "original", ViewerTrace.FAILED, false);
+    } finally {
+      try {
+        stop(context);
+      } finally {
+        try (var paths = Files.walk(root.toPath())) {
+          for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+            Files.delete(path);
+        }
+      }
+    }
+  }
+
+  private static ViewerPhotoLoad.Display countingDisplay(
+      AtomicInteger delivered, AtomicInteger failures) {
+    return new ViewerPhotoLoad.Display() {
+      @Override
+      public void preview(PhotoRepository.Preview source, Bitmap bitmap) {
+        delivered.incrementAndGet();
+        bitmap.recycle();
+      }
+
+      @Override
+      public void original(PhotoRepository.Preview source, Bitmap bitmap) {
+        delivered.incrementAndGet();
+        bitmap.recycle();
+      }
+
+      @Override
+      public void previewUnavailable() {
+        failures.incrementAndGet();
+      }
+
+      @Override
+      public void originalUnavailable(boolean legacy) {
+        failures.incrementAndGet();
+      }
+    };
+  }
+
+  private static PhotoRepository.Photo admissionPhoto(File root, String name) throws Exception {
+    File file = new File(root, name);
+    Bitmap pixels = bitmap(16);
+    try (var output = Files.newOutputStream(file.toPath())) {
+      require(pixels.compress(Bitmap.CompressFormat.JPEG, 85, output), "synthetic admission JPEG");
+    } finally {
+      pixels.recycle();
+    }
+    return new PhotoRepository.Photo(Uri.fromFile(file), name, root.getPath(), file.length(), 0, 0);
+  }
+
+  private static void waitAndAbort(
+      Context context,
+      PhotoRepository repository,
+      Object lock,
+      PhotoRepository.Photo photo,
+      long request,
+      boolean interrupt,
+      boolean restart)
+      throws Exception {
+    AtomicBoolean cancelled = new AtomicBoolean();
+    AtomicBoolean preserved = new AtomicBoolean();
+    FutureTask<PhotoRepository.Preview> result =
+        new FutureTask<>(
+            () -> {
+              long previous = DiagnosticLog.use(request);
+              try {
+                return repository.previewForViewer(photo, cancelled::get);
+              } finally {
+                preserved.set(Thread.currentThread().isInterrupted());
+                DiagnosticLog.use(previous);
+              }
+            });
+    Thread worker = new Thread(result, "viewer-serial-admission-fixture");
+    try {
+      synchronized (lock) {
+        worker.start();
+        awaitAdmission(context, request, worker, result);
+        if (restart) {
+          stop(context);
+          require(DiagnosticLog.startRecording(context), "restart recorder during serial wait");
+        }
+        if (interrupt) worker.interrupt();
+        else cancelled.set(true);
+        require(!result.isDone(), "serial cancellation is observed after monitor acquisition");
+      }
+      try {
+        result.get(5, TimeUnit.SECONDS);
+        throw new AssertionError("obsolete serial wait produced a preview");
+      } catch (ExecutionException expected) {
+        require(expected.getCause() instanceof InterruptedIOException, "serial wait abort type");
+        require(preserved.get() == interrupt, "interrupt flag retained");
+      }
+    } finally {
+      worker.interrupt();
+      worker.join(5000);
+      require(!worker.isAlive(), "serial admission test worker stopped");
+    }
+  }
+
+  private static void awaitAdmission(
+      Context context, long request, Thread worker, FutureTask<?> result) throws Exception {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    while (!result.isDone() && SystemClock.uptimeMillis() < deadline) {
+      if (worker.getState() == Thread.State.BLOCKED) {
+        var rows = events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+        var attempts = admissions(rows, request);
+        if (attempts.stream()
+            .anyMatch(row -> "repository.admission_start".equals(row.optString("event")))) return;
+      }
+      Thread.sleep(16);
+    }
+    throw new AssertionError("viewer waits for the existing serial monitor");
+  }
+
+  private static List<JSONObject> admissions(List<JSONObject> rows, long owner) {
+    List<Long> scopes =
+        rows.stream()
+            .filter(
+                row ->
+                    row.optLong("parent") == owner
+                        && ("repository.preview.start".equals(row.optString("event"))
+                            || "repository.sourcePreview.start".equals(row.optString("event"))))
+            .map(row -> row.optLong("request"))
+            .toList();
+    return rows.stream()
+        .filter(
+            row ->
+                row.optString("event").startsWith("repository.admission_")
+                    && (row.optLong("parent") == owner || scopes.contains(row.optLong("parent"))))
+        .toList();
   }
 
   private static ViewerTrace openGridOriginal(Instrumentation test, MainActivity host)
@@ -386,12 +737,93 @@ final class ViewerTraceChecks {
                     "viewer.draw",
                     "viewer.frame_commit")),
         "same grid request follows the real original pipeline: " + names(original));
+    long action = original.get(0).optLong("parent");
+    int session = open.optInt("session");
+    List<JSONObject> run = rows.stream().filter(row -> row.optInt("session") == session).toList();
+    JSONObject taskStart = one(run, "task.start", action);
+    JSONObject taskEnd = one(run, "task.end", action);
+    var preview = stage(rows, trace, "preview");
+    JSONObject previewStart = mark(preview, "viewer.start");
+    JSONObject previewDecoded = mark(preview, "viewer.decoded");
+    require(
+        action > 0
+            && "MainActivity.actions".equals(taskStart.optString("pool"))
+            && "MainActivity.actions".equals(taskEnd.optString("pool"))
+            && previewStart.optLong("parent") == action
+            && ordered(
+                taskStart, previewStart, previewDecoded, original.get(0), original.get(1), taskEnd),
+        "both grid stages belong to one real actions task in the same session");
+    var previewScopes =
+        run.stream()
+            .filter(
+                row ->
+                    "repository.preview.start".equals(row.optString("event"))
+                        && row.optLong("parent") == action
+                        && ordered(previewStart, row, previewDecoded))
+            .toList();
+    require(previewScopes.size() == 1, "grid preview has one repository scope");
+    JSONObject scopeStart = previewScopes.get(0);
+    long scope = scopeStart.optLong("request");
+    JSONObject scopeEnd = one(run, "repository.preview.end", scope);
+    require(
+        ordered(previewStart, scopeStart, scopeEnd, previewDecoded),
+        "grid preview repository scope ends before decode completes");
+    List<JSONObject> previewAdmission =
+        run.stream()
+            .filter(
+                row ->
+                    row.optLong("parent") == scope
+                        && row.optString("event").startsWith("repository.admission_")
+                        && ordered(scopeStart, row, scopeEnd))
+            .toList();
+    require(
+        (previewAdmission.size() == 1
+                && "repository.admission_bypass".equals(previewAdmission.get(0).optString("event"))
+                && "prepared_hit".equals(previewAdmission.get(0).optString("reason")))
+            || (previewAdmission.size() == 2
+                && names(previewAdmission)
+                    .equals(List.of("repository.admission_start", "repository.admission_end"))
+                && previewAdmission.get(0).optLong("request")
+                    == previewAdmission.get(1).optLong("request")
+                && "acquired".equals(previewAdmission.get(1).optString("outcome"))),
+        "grid preview uses the viewer admission or prepared-hit path");
+    require(
+        run.stream()
+                .filter(
+                    row ->
+                        row.optLong("parent") == action
+                            && "repository.admission_bypass".equals(row.optString("event"))
+                            && "jpeg_full".equals(row.optString("reason"))
+                            && ordered(original.get(0), row, original.get(1)))
+                .count()
+            == 1,
+        "grid original uses the viewer JPEG-full bypass");
     require(
         original.get(0).optLong("ns") >= open.optLong("ns")
             && original.get(1).optInt("width") == 76
             && original.get(1).optInt("height") == 76
             && original.get(3).optBoolean("hardware"),
         "grid original metrics and hardware draw");
+  }
+
+  private static JSONObject one(List<JSONObject> rows, String event, long request) {
+    return mark(rows.stream().filter(row -> row.optLong("request") == request).toList(), event);
+  }
+
+  private static JSONObject mark(List<JSONObject> rows, String event) {
+    var matches = rows.stream().filter(row -> event.equals(row.optString("event"))).toList();
+    require(matches.size() == 1, "one " + event + " record");
+    return matches.get(0);
+  }
+
+  private static boolean ordered(JSONObject... rows) {
+    for (int i = 1; i < rows.length; i++) {
+      long before = rows[i - 1].optLong("ns"), after = rows[i].optLong("ns");
+      if (before > after
+          || (before == after && rows[i - 1].optLong("seq") >= rows[i].optLong("seq")))
+        return false;
+    }
+    return true;
   }
 
   private static void checkExport() throws Exception {
@@ -420,22 +852,63 @@ final class ViewerTraceChecks {
                 .put("allocation_bytes", 24)
                 .toString(),
             synthetic("viewer.draw", 9).put("stage", "preview").put("hardware", "true").toString(),
-            synthetic("viewer.secret", 10).toString());
+            synthetic("viewer.secret", 10).toString(),
+            synthetic("viewer.start", 11).put("stage", "preview").put("parent", 42).toString(),
+            synthetic("viewer.start", 12).put("stage", "preview").put("parent", -2).toString(),
+            synthetic("viewer.bind", 13).put("stage", "preview").put("parent", 42).toString(),
+            synthetic("repository.admission_start", 14)
+                .put("parent", 42)
+                .put("lane", "serial")
+                .toString(),
+            synthetic("repository.admission_end", 15)
+                .put("parent", 42)
+                .put("lane", "serial")
+                .put("outcome", "interrupted")
+                .put("dropped", 3)
+                .put("wait_ns", 100)
+                .toString(),
+            synthetic("repository.admission_end", 16)
+                .put("parent", 42)
+                .put("lane", "serial")
+                .put("outcome", SECRET)
+                .put("wait_ns", 100)
+                .toString(),
+            synthetic("repository.admission_end", 17)
+                .put("parent", 42)
+                .put("lane", "serial")
+                .put("outcome", "acquired")
+                .put("wait_ns", "100")
+                .toString(),
+            synthetic("repository.admission_bypass", 18)
+                .put("parent", 42)
+                .put("reason", "jpeg_full")
+                .toString(),
+            synthetic("task.start", 19).put("pool", "MainActivity.actions").toString(),
+            synthetic("task.end", 20).put("pool", SECRET).toString());
     Map<String, String> exported =
         DiagnosticExportChecks.unzip(
             DiagnosticExport.archive(
                 Map.of("events.jsonl", source.getBytes(StandardCharsets.UTF_8))));
     List<JSONObject> rows = events(exported);
     require(
-        !exported.get("events.jsonl").contains(SECRET) && rows.size() == 4,
+        !exported.get("events.jsonl").contains(SECRET) && rows.size() == 12,
         "viewer export strips forbidden fields and rejects invalid rows");
     require(
         "grid".equals(rows.get(0).getString("origin"))
             && rows.get(1).getInt("allocation_bytes") == 24
             && rows.get(2).getBoolean("hardware")
             && "detached".equals(rows.get(3).getString("reason"))
-            && !rows.get(1).has("position"),
-        "viewer export keeps only event-specific fields");
+            && !rows.get(1).has("position")
+            && rows.get(4).getLong("parent") == 42
+            && !rows.get(5).has("parent")
+            && !rows.get(6).has("parent")
+            && !rows.get(7).has("position")
+            && rows.get(8).getLong("wait_ns") == 100
+            && rows.get(8).getLong("dropped") == 3
+            && "jpeg_full".equals(rows.get(9).getString("reason"))
+            && "MainActivity.actions".equals(rows.get(10).getString("pool"))
+            && !rows.get(11).has("pool"),
+        "viewer and admission export keeps only event-specific fields");
   }
 
   private static JSONObject synthetic(String event, int seq) throws Exception {
