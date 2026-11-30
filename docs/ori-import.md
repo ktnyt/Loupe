@@ -138,7 +138,12 @@ An embedded preview is not a full RAW demosaic. Preserve the source extension fo
 a newly stored original and its original-format export. Do not create a JPEG
 original merely because it is used as a preview. Files without a usable preview
 retain the original and the existing explicit unavailable-preview/retry state;
-do not claim that every ORI file has a decodable embedded JPEG.
+do not claim that every ORI file has a decodable embedded JPEG. A completed scan
+with no embedded JPEG is a stable no-preview result for that original revision,
+not a temporary read failure. It must not keep the entire gallery index retryable
+on every ordinary refresh. Keep missing/cold metadata and actual I/O denial,
+busy or cancellation distinguishable and retryable. Preserve original export and
+the existing explicit preview-unavailable/retry UI for previewless originals.
 
 ## Verification boundaries
 
