@@ -22,3 +22,4 @@ unset LOUPE_RELEASE_KEY_ALIAS LOUPE_RELEASE_KEY_PASSWORD
   :app:assembleDebug :app:assembleDebugAndroidTest
 
 python3 "$inputs/verify-apks.py" "$sdk" "$output"
+python3 "$inputs/test-manifest-verifier.py" "$output"
