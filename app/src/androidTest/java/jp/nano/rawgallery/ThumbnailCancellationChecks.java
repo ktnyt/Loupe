@@ -11,6 +11,9 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.DatabaseErrorHandler;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
@@ -21,9 +24,9 @@ import android.os.SystemClock;
 import android.util.LruCache;
 import android.util.Size;
 import android.view.View;
-import android.view.ViewTreeObserver;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -40,6 +43,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class ThumbnailCancellationChecks {
   private static final int WAIT_SECONDS = 10;
@@ -52,6 +57,7 @@ final class ThumbnailCancellationChecks {
     final boolean blocked, ignoresCancellation;
     volatile CancellationSignal signal;
     volatile Bitmap result;
+    volatile Size size;
     IOException failure;
     boolean providerCancels;
 
@@ -103,6 +109,7 @@ final class ThumbnailCancellationChecks {
     public Bitmap loadThumbnail(Uri uri, Size size, CancellationSignal signal) throws IOException {
       Read read = reads.get(uri);
       if (read == null) throw new IOException("Unexpected synthetic thumbnail");
+      read.size = size;
       started.add(uri);
       return read.load(signal);
     }
@@ -135,6 +142,27 @@ final class ThumbnailCancellationChecks {
           }
 
           @Override
+          public File getDatabasePath(String name) {
+            return new File(work, name);
+          }
+
+          @Override
+          public SQLiteDatabase openOrCreateDatabase(
+              String name, int mode, SQLiteDatabase.CursorFactory factory) {
+            return SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name), factory);
+          }
+
+          @Override
+          public SQLiteDatabase openOrCreateDatabase(
+              String name,
+              int mode,
+              SQLiteDatabase.CursorFactory factory,
+              DatabaseErrorHandler errors) {
+            return SQLiteDatabase.openOrCreateDatabase(
+                getDatabasePath(name).getPath(), factory, errors);
+          }
+
+          @Override
           public File getFilesDir() {
             return work;
           }
@@ -151,6 +179,19 @@ final class ThumbnailCancellationChecks {
       photos.add(photo);
       resolver.reads.put(
           uri, new Read(index == 0 || index == 1 || index >= 7, index == 0 || index >= 7));
+    }
+    List<PhotoRepository.Photo> covers = new ArrayList<>();
+    for (int index = 0; index < 5; index++) {
+      PhotoRepository.Photo cover =
+          new PhotoRepository.Photo(
+              Uri.parse(photos.get(index).uri.toString() + "0"),
+              work.getName() + "-cover-" + index + ".jpg",
+              "Pictures/Synthetic/Album-" + index + "/",
+              100,
+              index,
+              0);
+      covers.add(cover);
+      resolver.reads.put(cover.uri, new Read(index < 2, index == 0));
     }
     Read first = resolver.reads.get(photos.get(0).uri),
         second = resolver.reads.get(photos.get(1).uri);
@@ -170,11 +211,21 @@ final class ThumbnailCancellationChecks {
     ThreadPoolExecutor images = (ThreadPoolExecutor) get(activity, "images");
     FrameLayout[] host = {null};
     View[] cells = new View[10];
+    SharedPreferences settings = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+    boolean hadRecordSetting = settings.contains("record");
+    boolean previousRecordSetting = settings.getBoolean("record", false);
+    DiagnosticLog.Recorder ownedRecorder = null;
     try {
       GalleryScreenChecks.finishInitialIndex(test, activity);
       until(
           "image workers idle before fixture",
           () -> images.getActiveCount() == 0 && images.getQueue().isEmpty());
+      File diagnosticsRoot = context.getFilesDir();
+      if (DiagnosticLog.currentRecorder() == null) {
+        require(DiagnosticLog.startRecording(isolated), "start isolated thumbnail diagnostics");
+        ownedRecorder = DiagnosticLog.currentRecorder();
+        diagnosticsRoot = work;
+      }
       PhotoRepository repository = new PhotoRepository(isolated);
       prepared(work, photos.get(5));
       prepared(work, photos.get(6));
@@ -212,9 +263,8 @@ final class ThumbnailCancellationChecks {
           first.signal != null && second.signal != null && first.signal != second.signal,
           "concurrent requests use distinct provider signals");
       require(!second.signal.isCanceled(), "rebind does not cancel another active request");
-      CountDownLatch visibleFrame = matchingFrame(test, cellImage(cells[3]), visible);
       first.release.countDown();
-      await(visibleFrame, "replacement image committed a natural frame");
+      matchingFrame(test, diagnosticsRoot, cellImage(cells[3]), photos.get(3), visible, 400);
       until(
           "ignored cancellation discards returned bitmap",
           () -> first.result != null && first.result.isRecycled());
@@ -266,12 +316,11 @@ final class ThumbnailCancellationChecks {
             host[0].addView(cells[7], new FrameLayout.LayoutParams(240, 240));
           });
       await(trimming.entered, "thumbnail paused before memory trim");
-      CountDownLatch trimmedFrame = matchingFrame(test, cellImage(cells[7]), trimming);
       ui(
           test,
           () -> activity.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
       trimming.release.countDown();
-      await(trimmedFrame, "current result can render after memory trim");
+      matchingFrame(test, diagnosticsRoot, cellImage(cells[7]), photos.get(7), trimming, 400);
       require(!cached(activity, photos.get(7)), "prior cache epoch does not repopulate thumbs");
       ui(test, () -> cells[9] = adapter.getView(9, null, host[0]));
       await(pendingUi.entered, "thumbnail paused before UI delivery");
@@ -292,6 +341,8 @@ final class ThumbnailCancellationChecks {
       require(
           pendingUi.result.isRecycled() && !cached(activity, photos.get(9)),
           "a result invalidated before UI delivery is recycled without cache admission");
+      albumCancellation(
+          test, activity, isolated, resolver, host[0], covers, images, diagnosticsRoot);
       ui(
           test,
           () -> {
@@ -307,23 +358,36 @@ final class ThumbnailCancellationChecks {
       PreviewPlaceholders placeholders = drainPlaceholderWrites(context);
       for (int index : new int[] {0, 2, 6, 8, 9})
         require(!placeholders.has(photos.get(index)), "cancelled result did not save a ThumbHash");
-      return "PASS gallery thumbnail cancellation: pending queue removal, FIFO, distinct active signals, "
-          + "discard, failure fallback, settled frame, cache epoch, generation and destruction; "
+      return "PASS gallery and album thumbnail cancellation: pending queue removal, FIFO, distinct active signals, "
+          + "discard, failure fallback, actual image draw and frame commit, cache epoch, generation and destruction; "
           + "isolated synthetic provider.\n";
     } finally {
-      for (Read read : resolver.reads.values()) read.release.countDown();
-      ui(test, activity::finish);
-      require(
-          images.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS), "fixture image workers stopped");
-      test.waitForIdleSync();
-      PreviewPlaceholders placeholders = drainPlaceholderWrites(context);
-      for (PhotoRepository.Photo photo : photos)
-        placeholders
-            .getWritableDatabase()
-            .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
-      try (var files = Files.walk(work.toPath())) {
-        for (var path : files.sorted(java.util.Comparator.reverseOrder()).toList())
-          Files.deleteIfExists(path);
+      try {
+        for (Read read : resolver.reads.values()) read.release.countDown();
+        ui(test, activity::finish);
+        require(
+            images.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS),
+            "fixture image workers stopped");
+        test.waitForIdleSync();
+        PreviewPlaceholders placeholders = drainPlaceholderWrites(context);
+        List<PhotoRepository.Photo> fixturePhotos = new ArrayList<>(photos);
+        fixturePhotos.addAll(covers);
+        for (PhotoRepository.Photo photo : fixturePhotos)
+          placeholders
+              .getWritableDatabase()
+              .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
+      } finally {
+        if (ownedRecorder != null) {
+          boolean stopped = DiagnosticLog.stopRecording(isolated, ownedRecorder);
+          SharedPreferences.Editor restore = settings.edit();
+          if (hadRecordSetting) restore.putBoolean("record", previousRecordSetting);
+          else restore.remove("record");
+          require(restore.commit() && stopped, "restore thumbnail diagnostic setting");
+        }
+        try (var files = Files.walk(work.toPath())) {
+          for (var path : files.sorted(java.util.Comparator.reverseOrder()).toList())
+            Files.deleteIfExists(path);
+        }
       }
     }
   }
@@ -372,31 +436,176 @@ final class ThumbnailCancellationChecks {
         .containsKey(PreviewPlaceholders.key(photo) + ":400");
   }
 
-  private static CountDownLatch matchingFrame(
-      Instrumentation test, DiagnosticImageView image, Read read) {
-    CountDownLatch committed = new CountDownLatch(1);
+  private static void albumCancellation(
+      Instrumentation test,
+      MainActivity activity,
+      Context isolated,
+      Resolver resolver,
+      FrameLayout host,
+      List<PhotoRepository.Photo> covers,
+      ThreadPoolExecutor images,
+      File diagnosticsRoot)
+      throws Exception {
+    List<GalleryIndex.Album> albums;
+    try (GalleryIndex catalog = new GalleryIndex(isolated)) {
+      SQLiteDatabase db = catalog.getWritableDatabase();
+      for (int i = 0; i < covers.size(); i++) {
+        PhotoRepository.Photo cover = covers.get(i);
+        db.execSQL(
+            "INSERT INTO photos(ordinal,uri,name,folder,size,modified,album_folder) VALUES (?,?,?,?,?,?,?)",
+            new Object[] {
+              i,
+              cover.uri.toString(),
+              cover.name,
+              cover.folder,
+              cover.size,
+              cover.modified,
+              cover.folder
+            });
+        db.execSQL(
+            "INSERT INTO albums(folder,count,cover) VALUES (?,1,?)",
+            new Object[] {cover.folder, i});
+      }
+      albums = catalog.albums();
+    }
+
+    // Obtain the real adapter from the album loader, keeping its grid detached so the device's
+    // indexed photos never bind. Instantiate that same adapter with the isolated catalog rows.
     ui(
         test,
         () -> {
-          require(
-              image.isAttachedToWindow() && image.isHardwareAccelerated(),
-              "attached hardware cell");
-          ViewTreeObserver observer = image.getViewTreeObserver();
-          observer.addOnPreDrawListener(
-              new ViewTreeObserver.OnPreDrawListener() {
-                @Override
-                public boolean onPreDraw() {
-                  if (image.getDrawable() instanceof BitmapDrawable drawable
-                      && drawable.getBitmap() == read.result
-                      && image.isShown()) {
-                    observer.removeOnPreDrawListener(this);
-                    observer.registerFrameCommitCallback(committed::countDown);
-                  }
-                  return true;
-                }
-              });
+          set(activity, "albumGridView", null);
+          call(activity, "albumHome");
+          activity.setContentView(host);
+          host.removeAllViews();
         });
-    return committed;
+    ((ExecutorService) get(activity, "scans")).submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
+    test.waitForIdleSync();
+    Class<?>[] adapterClass = {null};
+    ui(
+        test,
+        () -> {
+          ScrollingGrid grid = (ScrollingGrid) get(activity, "albumGridView");
+          require(
+              grid != null && !grid.isAttachedToWindow(), "album loader installed a detached grid");
+          try {
+            var cells = ScrollingGrid.class.getDeclaredField("cells");
+            cells.setAccessible(true);
+            adapterClass[0] = cells.get(grid).getClass();
+          } catch (ReflectiveOperationException error) {
+            throw new AssertionError("album grid has no cover adapter", error);
+          }
+        });
+    var constructor = adapterClass[0].getDeclaredConstructor(MainActivity.class, List.class);
+    constructor.setAccessible(true);
+    BaseAdapter adapter = (BaseAdapter) constructor.newInstance(activity, albums);
+    require(adapter.getCount() == covers.size(), "isolated album rows reached the real adapter");
+    Read first = resolver.reads.get(covers.get(0).uri);
+    Read second = resolver.reads.get(covers.get(1).uri);
+    Read replacement = resolver.reads.get(covers.get(3).uri);
+    View[] cells = new View[4];
+    int[] queued = new int[2];
+    ui(
+        test,
+        () -> {
+          cells[0] = adapter.getView(0, null, host);
+          cells[1] = adapter.getView(1, null, host);
+        });
+    await(first.entered, "first album cover provider started");
+    await(second.entered, "second album cover provider started");
+    require(
+        first.signal != null && second.signal != null && first.signal != second.signal,
+        "album adapter opts in to distinct provider cancellation signals");
+    require(first.size.equals(new Size(600, 600)), "album adapter requests 600px thumbnails");
+    ui(
+        test,
+        () -> {
+          cells[2] = adapter.getView(2, null, host);
+          queued[0] = images.getQueue().size();
+          cells[3] = adapter.getView(3, cells[2], host);
+          queued[1] = images.getQueue().size();
+          adapter.getView(4, cells[0], host);
+          host.addView(cells[3], new FrameLayout.LayoutParams(320, 400));
+        });
+    require(queued[0] == 1 && queued[1] == 1, "rebound album cover leaves no obsolete queued task");
+    await(first.cancelled, "rebinding an active album cover cancels its provider");
+    require(!second.signal.isCanceled(), "rebind keeps another album cover active");
+    first.release.countDown();
+    DiagnosticImageView cover = (DiagnosticImageView) ((LinearLayout) cells[3]).getChildAt(0);
+    matchingFrame(test, diagnosticsRoot, cover, covers.get(3), replacement, 600);
+    require(!resolver.started.contains(covers.get(2).uri), "obsolete album cover never started");
+    ui(
+        test,
+        () -> {
+          setPhotos(activity, List.of());
+          call(activity, "gallery");
+        });
+    await(second.cancelled, "leaving albums cancels a running cover");
+    until("album workers idle", () -> images.getActiveCount() == 0 && images.getQueue().isEmpty());
+    test.waitForIdleSync();
+  }
+
+  private static void matchingFrame(
+      Instrumentation test,
+      File diagnosticsRoot,
+      DiagnosticImageView image,
+      PhotoRepository.Photo photo,
+      Read read,
+      int size)
+      throws Exception {
+    long photoKey = DiagnosticLog.photo(photo);
+    File folder = new File(diagnosticsRoot, "diagnostics");
+    long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(WAIT_SECONDS);
+    do {
+      // The writer flushes each event. Include the previous file in case the log rotated.
+      long request = 0;
+      boolean drawn = false;
+      boolean committed = false;
+      synchronized (DiagnosticLog.FILES) {
+        for (String name : List.of("previous.jsonl", "events.jsonl")) {
+          File log = new File(folder, name);
+          if (!log.isFile()) continue;
+          try (var lines = Files.newBufferedReader(log.toPath(), StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+              if (!line.contains("image.")) continue;
+              JSONObject event;
+              try {
+                event = new JSONObject(line);
+              } catch (JSONException partial) {
+                continue;
+              }
+              String kind = event.optString("event");
+              long id = event.optLong("request");
+              if (kind.equals("image.request")
+                  && event.optLong("photo") == photoKey
+                  && event.optInt("size") == size) {
+                request = id;
+                drawn = false;
+                committed = false;
+              } else if (request != 0 && id == request) {
+                if (kind.equals("image.draw") && event.optBoolean("hardware")) drawn = true;
+                if (kind.equals("image.frame_commit") && drawn) committed = true;
+              }
+            }
+          }
+        }
+      }
+      if (committed) {
+        ui(
+            test,
+            () ->
+                require(
+                    image.isAttachedToWindow()
+                        && image.isShown()
+                        && image.getDrawable() instanceof BitmapDrawable drawable
+                        && drawable.getBitmap() == read.result,
+                    "committed image is the requested provider bitmap"));
+        return;
+      }
+      Thread.sleep(10);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("requested " + size + "px bitmap never drew and committed its frame");
   }
 
   private static void await(CountDownLatch latch, String message) throws InterruptedException {
