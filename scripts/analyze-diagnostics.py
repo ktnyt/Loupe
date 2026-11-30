@@ -22,18 +22,19 @@ def viewer_elapsed(start, end):
 
 def viewer_stage(rows, opened, invalid_open, replacement=None):
     by_step = collections.defaultdict(list)
+    discarded_commit = False
     for event in rows:
         # A replacement bind invalidates the earlier bitmap even if its end record was lost.
         if (event['event'] == 'viewer.frame_commit' and replacement
                 and viewer_key(event) >= viewer_key(replacement)):
+            discarded_commit = True
             continue
         by_step[event['event']].append(event)
     invalid = invalid_open or any(len(items) > 1 for items in by_step.values())
     steps = [next(iter(by_step[step]), None) for step in VIEWER_STEPS]
     started, decoded, bound, drawn, committed = steps
     ended = next(iter(by_step['viewer.end']), None)
-    superseded = (replacement and bound and not committed and not ended
-                  and viewer_key(bound) < viewer_key(replacement))
+    superseded = discarded_commit and bound and not committed
     present = [event for event in [opened, *steps, ended] if event is not None]
     invalid |= any(viewer_key(a) >= viewer_key(b) for a, b in zip(present, present[1:]))
     invalid |= bool(replacement and any(event and viewer_key(event) >= viewer_key(replacement)

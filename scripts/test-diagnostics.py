@@ -137,6 +137,25 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(row['preview']['open_to_frame_commit_ms'],
                                  6 if preview_commit_ms == 6 else None)
 
+    def test_dropped_preview_commit_stays_missing_after_original_bind(self):
+        preview = self.viewer_stage(2, 'preview')
+        original = self.viewer_stage(7, 'original')
+        opened = self.viewer_row(1, 'open', origin='grid')
+        complete, = self.run_viewers([opened, *preview, *original])
+        self.assertEqual(complete['preview']['open_to_frame_commit_ms'], 5)
+
+        original[-1]['dropped'] = 1
+        partial, = self.run_viewers([opened, *preview[:-1], *original])
+        self.assertEqual(partial['preview']['status'], 'missing')
+        self.assertIsNone(partial['preview']['open_to_frame_commit_ms'])
+        self.assertEqual(partial['first_frame_commit_ms'], 10)
+
+        ended = self.viewer_row(12, 'end', ns=6, stage='preview', reason='superseded')
+        explicit, = self.run_viewers([opened, *preview[:-1], ended, *original])
+        self.assertEqual(explicit['preview']['status'], 'superseded')
+        self.assertIsNone(explicit['preview']['open_to_frame_commit_ms'])
+        self.assertEqual(explicit['first_frame_commit_ms'], 10)
+
     def test_unavailable_frame_retains_only_an_observed_draw(self):
         for observed in (False, True):
             with self.subTest(observed=observed):
