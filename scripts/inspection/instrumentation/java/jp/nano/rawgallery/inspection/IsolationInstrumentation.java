@@ -17,7 +17,7 @@ import jp.nano.rawgallery.ForegroundPreviewChecks;
 public final class IsolationInstrumentation extends Instrumentation {
   private static final String TARGET = "jp.nano.rawgallery.healthcheck";
   private static final String TEST = TARGET + ".test";
-  private boolean validMode, foreground, expectedSerial;
+  private boolean validMode, foreground, expectedSerial, failHeldOpen;
 
   @Override
   public void onCreate(Bundle arguments) {
@@ -25,8 +25,9 @@ public final class IsolationInstrumentation extends Instrumentation {
     if (arguments != null) {
       String mode = arguments.getString("mode");
       String serial = arguments.getString("expectedSerial");
+      failHeldOpen = arguments.size() == 3 && "true".equals(arguments.getString("failHeldOpen"));
       foreground =
-          arguments.size() == 2
+          (arguments.size() == 2 || failHeldOpen)
               && "foreground-preview-lanes".equals(mode)
               && ("true".equals(serial) || "false".equals(serial));
       expectedSerial = "true".equals(serial);
@@ -82,7 +83,7 @@ public final class IsolationInstrumentation extends Instrumentation {
     boolean pass = validMode && packages && uids && privateData && mediaDenied && scratch;
     if (pass && foreground) {
       try {
-        result.putString("stream", ForegroundPreviewChecks.run(this, expectedSerial));
+        result.putString("stream", ForegroundPreviewChecks.run(this, expectedSerial, failHeldOpen));
         finish(Activity.RESULT_OK, result);
       } catch (ForegroundPreviewChecks.Failure failure) {
         result.putString("stream", "FAIL foreground preview: " + failure.getMessage() + "\n");

@@ -13,6 +13,7 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -55,6 +56,11 @@ public final class ForegroundPreviewChecks {
   }
 
   public static String run(Instrumentation test, boolean expectedSerial) throws Exception {
+    return run(test, expectedSerial, false);
+  }
+
+  public static String run(Instrumentation test, boolean expectedSerial, boolean failHeldOpen)
+      throws Exception {
     require("ranchu".equals(Build.HARDWARE), "synthetic viewer requires a dedicated AVD");
     Context target = test.getTargetContext();
     try (Directories directories =
@@ -80,6 +86,7 @@ public final class ForegroundPreviewChecks {
           new Sources(
               held.uri,
               normal.uri,
+              failHeldOpen,
               Map.of(
                   held.uri, a, selected.uri, b, normal.uri, c, Uri.fromFile(original), original));
       ProviderInfo info = new ProviderInfo();
@@ -146,6 +153,8 @@ public final class ForegroundPreviewChecks {
     Thread normalWorker = new Thread(normalResult, "foreground-fixture-normal");
     Bitmap tile = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
     tile.eraseColor(Color.GREEN);
+    String seedKey = PreviewPlaceholders.key(selected) + ":400";
+    long[] seedEpoch = {-1};
     try {
       settleInitialIndex(test, activity);
       recording.requireCold(repository, held);
@@ -169,7 +178,11 @@ public final class ForegroundPreviewChecks {
                 activity,
                 "indexedBurstGapMillis",
                 BurstGapSettings.readMillis(SettingsRepository.open(activity)));
-            thumbnailCache(activity).put(PreviewPlaceholders.key(selected) + ":400", tile);
+            require(
+                seedKey.equals(imageKey(activity, selected)),
+                "fixture tile uses the real 400px key");
+            seedEpoch[0] = (Long) field(activity, "thumbCacheEpoch");
+            thumbnailCache(activity).put(seedKey, tile);
             call(activity, "gallery");
           });
       require(
@@ -177,7 +190,7 @@ public final class ForegroundPreviewChecks {
           "gallery RAW reached provider");
       await(
           "held provider is inside real gallery generation",
-          () -> waitingInRepository(sources.aThread));
+          () -> waitingInRepository(sources.aThread.get()));
       normalWorker.start();
       await(
           "second normal RAW actually waits",
@@ -195,58 +208,32 @@ public final class ForegroundPreviewChecks {
       recording.requireCold(repository, selected);
       require(sources.selectedEntered.getCount() == 1, "gallery tile did not open selected RAW");
 
-      AtomicReference<ThumbnailCell> cell = new AtomicReference<>();
-      await(
-          "the selected normal gallery cell is visible",
-          () -> {
-            ui(test, () -> cell.set(findCell((View) field(activity, "grid"), selected.name)));
-            return cell.get() != null;
-          });
-      long[] request = {0};
-      ui(
-          test,
-          () -> {
-            ThumbnailCell selectedCell = cell.get();
-            require(
-                selectedCell.isShown()
-                    && selectedCell.image.getDrawable() instanceof BitmapDrawable drawable
-                    && drawable.getBitmap() == tile,
-                "selected gallery cell shows the seeded 400px entry");
-            require(
-                selectedCell.performClick(), "actual gallery cell listener accepted the selection");
-            require(
-                Boolean.TRUE.equals(field(activity, "detail"))
-                    && ((Integer) field(activity, "index")) == 1,
-                "the viewer opened the selected photo");
-            Object trace = field(activity, "viewerTrace");
-            require(trace != null, "gallery viewer has an active trace");
-            request[0] = (Long) field(trace, "request");
-          });
+      long request = tapSeededCell(test, activity, selected, tile, seedKey, seedEpoch[0], sources);
 
       if (expectedSerial) {
         await(
             "serial viewer actually waits in admission",
             () -> {
-              ViewerEvents viewer = new ViewerEvents(recording.events(startNs), request[0]);
+              ViewerEvents viewer = new ViewerEvents(recording.events(startNs), request);
               require(
                   !viewer.committed() && sources.selectedEntered.getCount() == 1,
                   "serial viewer started source generation while A held admission");
-              return viewer.serialWaiting() && sources.aReturned.getCount() == 1;
+              return viewer.serialWaiting() && sources.aFinished.getCount() == 1;
             });
-        sources.releaseA.countDown();
+        sources.releaseHeld();
         await(
             "serial viewer commits a real RAW image after release",
-            () -> new ViewerEvents(recording.events(startNs), request[0]).committed());
+            () -> new ViewerEvents(recording.events(startNs), request).committed());
       } else {
         await(
             "reserved viewer commits real RAW image before normal release",
-            () -> new ViewerEvents(recording.events(startNs), request[0]).committed());
+            () -> new ViewerEvents(recording.events(startNs), request).committed());
         require(
-            sources.aReturned.getCount() == 1
+            sources.aFinished.getCount() == 1
                 && sources.normalEntered.getCount() == 1
                 && !normalResult.isDone(),
             "viewer commit occurred while the normal slot remained occupied");
-        sources.releaseA.countDown();
+        sources.releaseHeld();
       }
       require(sources.selectedEntered.getCount() == 0, "the selected RAW descriptor was opened");
       PhotoRepository.Preview follower = normalResult.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -254,8 +241,14 @@ public final class ForegroundPreviewChecks {
           sources.normalEntered.getCount() == 0 && follower.file.isFile(),
           "normal follower generated a preview after release");
       require(
-          sources.aReturned.getCount() == 0 && !sources.aTimedOut,
-          "held RAW released by the fixture, not the provider deadline");
+          sources.aFinished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "held RAW provider returned");
+      require(
+          sources.releasedByTest && sources.heldOutcome == HeldOutcome.DESCRIPTOR_RETURNED,
+          "held RAW descriptor did not return after deliberate release; viewer and follower succeeded"
+              + " released="
+              + sources.releasedByTest
+              + " outcome="
+              + sources.heldOutcome);
       return "PASS foreground preview: "
           + (expectedSerial ? "serial waited, then committed" : "viewer committed before release")
           + "; normal slot held; grid tile seeded; selected RAW cold; natural hardware frame.\n";
@@ -320,9 +313,84 @@ public final class ForegroundPreviewChecks {
                         && "preview".equals(x.getMethodName()));
   }
 
+  private static long tapSeededCell(
+      Instrumentation test,
+      MainActivity activity,
+      PhotoRepository.Photo selected,
+      Bitmap tile,
+      String seedKey,
+      long seedEpoch,
+      Sources sources)
+      throws InterruptedException {
+    long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+    long[] request = {0};
+    String[] observation = {""};
+    do {
+      ui(
+          test,
+          () -> {
+            View grid = (View) field(activity, "grid");
+            ThumbnailCell cell = findCell(grid, selected.name);
+            boolean visible =
+                cell != null
+                    && cell.isAttachedToWindow()
+                    && cell.isShown()
+                    && cell.getGlobalVisibleRect(new Rect());
+            boolean bitmapDrawable =
+                cell != null && cell.image.getDrawable() instanceof BitmapDrawable;
+            boolean sameBitmap =
+                bitmapDrawable && ((BitmapDrawable) cell.image.getDrawable()).getBitmap() == tile;
+            boolean sameKey = seedKey.equals(imageKey(activity, selected));
+            boolean inCache = thumbnailCache(activity).get(seedKey) == tile;
+            boolean sameEpoch = (Long) field(activity, "thumbCacheEpoch") == seedEpoch;
+            boolean unopened = sources.selectedEntered.getCount() == 1;
+            observation[0] =
+                "found="
+                    + (cell != null)
+                    + " visible="
+                    + visible
+                    + " bitmapDrawable="
+                    + bitmapDrawable
+                    + " sameBitmap="
+                    + sameBitmap
+                    + " key="
+                    + sameKey
+                    + " cache="
+                    + inCache
+                    + " epoch="
+                    + sameEpoch
+                    + " unopened="
+                    + unopened;
+            require(unopened, "selected RAW opened before gallery tap; " + observation[0]);
+            if (!visible || !sameBitmap || !sameKey || !inCache || !sameEpoch) return;
+            require(cell.performClick(), "actual gallery cell listener accepted the selection");
+            require(
+                Boolean.TRUE.equals(field(activity, "detail"))
+                    && ((Integer) field(activity, "index")) == 1,
+                "the viewer opened the selected photo");
+            Object trace = field(activity, "viewerTrace");
+            require(trace != null, "gallery viewer has an active trace");
+            request[0] = (Long) field(trace, "request");
+          });
+      if (request[0] != 0) return request[0];
+      Thread.sleep(25);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new Failure("selected gallery tile was not ready; " + observation[0]);
+  }
+
+  private static String imageKey(MainActivity activity, PhotoRepository.Photo photo) {
+    try {
+      var method =
+          MainActivity.class.getDeclaredMethod("imageKey", PhotoRepository.Photo.class, int.class);
+      method.setAccessible(true);
+      return (String) method.invoke(activity, photo, 400);
+    } catch (ReflectiveOperationException error) {
+      throw new AssertionError("missing image key fixture entry", error);
+    }
+  }
+
   private static ThumbnailCell findCell(View view, String name) {
     if (view instanceof ThumbnailCell cell
-        && cell.isShown()
         && cell.getContentDescription() != null
         && cell.getContentDescription().toString().startsWith(name + "、")) return cell;
     if (view instanceof ViewGroup group) {
@@ -428,6 +496,7 @@ public final class ForegroundPreviewChecks {
     private final SharedPreferences settings;
     private final boolean hadSetting, previousSetting;
     private DiagnosticLog.Recorder recorder;
+    private String session;
     private File folder;
     private boolean attempted;
 
@@ -449,6 +518,15 @@ public final class ForegroundPreviewChecks {
         folder = new File(fixture.getFilesDir(), "diagnostics");
       }
       require(recorder != null, "fixture recorder active");
+      try {
+        var sessionField = DiagnosticLog.class.getDeclaredField("SESSION");
+        sessionField.setAccessible(true);
+        session = (String) sessionField.get(null);
+      } catch (ReflectiveOperationException error) {
+        throw new AssertionError("missing process diagnostic session", error);
+      }
+      require(session != null && !session.isEmpty(), "fixture diagnostic session available");
+      checkRetainedRows(session);
     }
 
     List<JSONObject> events(long since) throws Exception {
@@ -460,15 +538,47 @@ public final class ForegroundPreviewChecks {
           if (log.isFile()) lines.addAll(Files.readAllLines(log.toPath()));
         }
       }
+      require(
+          DiagnosticLog.currentRecorder() == recorder,
+          "fixture recorder stayed active after reading");
+      return eventsFromSession(lines, session, since);
+    }
+
+    private static List<JSONObject> eventsFromSession(
+        List<String> lines, String session, long since) throws Exception {
       List<JSONObject> result = new ArrayList<>();
       for (String line : lines) {
         if (!line.contains("\"viewer.")
             && !line.contains("\"repository.")
             && !line.contains("\"task.start\"")) continue;
         JSONObject event = new JSONObject(line);
-        if (event.optLong("ns") >= since) result.add(event);
+        if (session.equals(event.optString("session")) && event.optLong("ns") >= since)
+          result.add(event);
       }
       return result;
+    }
+
+    private static void checkRetainedRows(String session) {
+      try {
+        List<String> lines = new ArrayList<>();
+        for (String event : List.of("viewer.open", "repository.preview.start")) {
+          JSONObject row =
+              new JSONObject()
+                  .put("event", event)
+                  .put("request", 25)
+                  .put("parent", 41)
+                  .put("session", "retained-other-process")
+                  .put("ns", 990000);
+          lines.add(row.toString());
+          lines.add(row.put("session", session).put("ns", 51).toString());
+        }
+        List<JSONObject> current = eventsFromSession(lines, session, 50);
+        require(
+            current.size() == 2 && current.stream().allMatch(row -> row.optLong("ns") == 51),
+            "discard newer retained rows with colliding IDs from another process");
+      } catch (Exception error) {
+        throw new AssertionError("fixture retained-row check failed", error);
+      }
     }
 
     void requireCold(PhotoRepository repo, PhotoRepository.Photo photo) throws IOException {
@@ -533,19 +643,35 @@ public final class ForegroundPreviewChecks {
     }
   }
 
+  private enum HeldOutcome {
+    WAITING,
+    DESCRIPTOR_RETURNED,
+    INTERRUPTED,
+    DEADLINE,
+    OPEN_FAILED
+  }
+
   private static final class Sources extends ContentProvider {
     private final Map<Uri, File> files;
     private final Uri heldUri, normalUri;
+    private final boolean failHeldOpen;
     final CountDownLatch aEntered = new CountDownLatch(1), releaseA = new CountDownLatch(1);
-    final CountDownLatch aReturned = new CountDownLatch(1), normalEntered = new CountDownLatch(1);
+    final CountDownLatch aFinished = new CountDownLatch(1), normalEntered = new CountDownLatch(1);
     final CountDownLatch selectedEntered = new CountDownLatch(1);
-    volatile Thread aThread;
-    volatile boolean aTimedOut;
+    final AtomicReference<Thread> aThread = new AtomicReference<>();
+    volatile HeldOutcome heldOutcome = HeldOutcome.WAITING;
+    volatile boolean releasedByTest;
 
-    Sources(Uri heldUri, Uri normalUri, Map<Uri, File> files) {
+    Sources(Uri heldUri, Uri normalUri, boolean failHeldOpen, Map<Uri, File> files) {
       this.heldUri = heldUri;
       this.normalUri = normalUri;
+      this.failHeldOpen = failHeldOpen;
       this.files = files;
+    }
+
+    void releaseHeld() {
+      releasedByTest = true;
+      releaseA.countDown();
     }
 
     @Override
@@ -565,20 +691,36 @@ public final class ForegroundPreviewChecks {
           file != null && "r".equals(mode),
           "fixture provider permits only owned, read-only sources");
       if (heldUri.equals(uri)) {
-        aThread = Thread.currentThread();
-        aEntered.countDown();
-        try {
-          aTimedOut = !releaseA.await(TIMEOUT_SECONDS * 4L, TimeUnit.SECONDS);
-          if (aTimedOut) throw new FileNotFoundException("fixture release deadline");
-        } catch (InterruptedException error) {
-          Thread.currentThread().interrupt();
-          throw new FileNotFoundException("fixture source interrupted");
-        } finally {
-          aReturned.countDown();
-        }
+        if (aThread.compareAndSet(null, Thread.currentThread())) return openHeld(file);
       } else if (normalUri.equals(uri)) normalEntered.countDown();
       else selectedEntered.countDown();
       return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    private ParcelFileDescriptor openHeld(File file) throws FileNotFoundException {
+      aEntered.countDown();
+      try {
+        if (!releaseA.await(TIMEOUT_SECONDS * 4L, TimeUnit.SECONDS)) {
+          heldOutcome = HeldOutcome.DEADLINE;
+          throw new FileNotFoundException("fixture release deadline");
+        }
+        try {
+          if (failHeldOpen) throw new FileNotFoundException("injected held source open failure");
+          ParcelFileDescriptor result =
+              ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+          heldOutcome = HeldOutcome.DESCRIPTOR_RETURNED;
+          return result;
+        } catch (FileNotFoundException | RuntimeException failure) {
+          heldOutcome = HeldOutcome.OPEN_FAILED;
+          throw failure;
+        }
+      } catch (InterruptedException error) {
+        heldOutcome = HeldOutcome.INTERRUPTED;
+        Thread.currentThread().interrupt();
+        throw new FileNotFoundException("fixture source interrupted");
+      } finally {
+        aFinished.countDown();
+      }
     }
 
     @Override
