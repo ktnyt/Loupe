@@ -18,6 +18,12 @@ verification; importing existing ORF/JPEG files retains its current behavior.
   A matching basename or capture time is not a deduplication proof. Exact identical
   byte content retains the existing content-deduplication contract and is reported
   as a content match; do not change the common ledger schema for this extension.
+  A current ledger match whose stored byte witness differs from its source witness
+  (for example a normalized ORF) is not an exact saved ORI match. Reject that reuse
+  with an explicit conflict before known/offline or content-dedup shortcuts,
+  retaining the existing original and ledger. Do not replace it or report the ORI
+  as saved. Identical source and stored witnesses retain the cross-filename and
+  extension content-dedup contract.
 - Do not apply EXIF offset repair to ORI originals or accept an ORI legacy match
   based on normalized, different bytes. Source and stored SHA-256 and length must
   match for a newly saved ORI. Existing repair behavior for other formats is unchanged.
