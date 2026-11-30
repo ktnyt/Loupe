@@ -18,6 +18,7 @@ EXTERNAL_CHECKS = {
     'RawPreviewTest.java': 'tests/run.sh',
 }
 INFRASTRUCTURE = {HOST, 'tests/ci-android-instrumentation.sh'}
+GRADLE_ONLY_CHECKS = {'CameraExFatCheck', 'PhotoImportCopyCheckKt'}
 NAME = r'[A-Za-z_$][\w$]*'
 CLASS = rf'{NAME}(?:\.{NAME})*'
 QUOTED = r'"(?:\\.|[^"\\])*"' r"|'(?:\\.|[^'\\])*'"
@@ -179,9 +180,14 @@ def shell_routes(launchers, junit_mains, junit_scripts):
     source = read(HOST).replace('\\\n', '')
     source = re.sub(r'(?m)^[ \t]*#[^\n]*\n', '', source)
     outer = find_one(r'(?ms)^  case "\$check" in\n(.*?)^  esac$', source, f'{HOST} shell exclusions')[1]
-    external = find_one(r'(?m)^\s*([^\n]+)\)\n[^\n]*Requires an external RAW fixture[^\n]*'
-                        r'\n\s*continue\s*;;', outer, f'{HOST} external RAW exclusions')[1]
-    same(shell_case_paths(external.strip(), 'external RAW exclusions'),
+    exclusions = re.fullmatch(
+        r'\s*([^\n]+)\)\s+continue\s*;;\s*([^\n]+)\)\n'
+        r'[^\n]*Requires an external RAW fixture[^\n]*\n\s*continue\s*;;\s*', outer
+    )
+    require(exclusions, f'{HOST} shell exclusions: expected infrastructure and external RAW cases')
+    same(shell_case_paths(re.sub(r'\s+', '', exclusions[1]), 'infrastructure exclusions'),
+         INFRASTRUCTURE, f'{HOST} infrastructure exclusions')
+    same(shell_case_paths(re.sub(r'\s+', '', exclusions[2]), 'external RAW exclusions'),
          set(EXTERNAL_CHECKS.values()), f'{HOST} external RAW exclusions')
     combined = find_one(r'(?ms)^  if \[ "\$\{1:-\}" = --junit-in-gradle \]; then\s*'
                         r'case "\$check" in\s*(.*?)\) continue ;;\s*esac\s*fi$',
@@ -189,13 +195,17 @@ def shell_routes(launchers, junit_mains, junit_scripts):
     skipped = shell_case_paths(re.sub(r'\s+', '', combined), 'combined skip')
     require(skipped <= launchers, f'{HOST} combined skip: missing tracked launchers: '
             f'{describe(skipped - launchers)}')
+    dedicated_mains = set()
     for checks in (SHELL_CHECKS, EXTERNAL_CHECKS):
         for filename, launcher in checks.items():
             require(launcher in launchers, f'{launcher}: missing tracked launcher for {filename}')
-            same(shell_mains(launcher), {Path(filename).stem}, f'{launcher} main calls')
+            mains = shell_mains(launcher)
+            same(mains, {Path(filename).stem}, f'{launcher} main calls')
+            if launcher in junit_scripts:
+                dedicated_mains.update(mains)
 
     shared = set(junit_scripts)
-    seen = set()
+    seen = set(dedicated_mains)
     for launcher in sorted(launchers - INFRASTRUCTURE - set(EXTERNAL_CHECKS.values()) - junit_scripts):
         mains = shell_mains(launcher)
         require(not mains & seen, f'{launcher}: duplicate standalone main: {describe(mains & seen)}')
@@ -207,6 +217,9 @@ def shell_routes(launchers, junit_mains, junit_scripts):
         if mains & junit_mains:
             shared.add(launcher)
     same(skipped, shared, f'{HOST} combined skip for shared launchers')
+    require(GRADLE_ONLY_CHECKS <= junit_mains,
+            f'{JUNIT}: missing Gradle-only mains: {describe(GRADLE_ONLY_CHECKS - junit_mains)}')
+    same(seen - dedicated_mains, junit_mains - GRADLE_ONLY_CHECKS, f'{HOST} standalone main calls')
     return len(shared - junit_scripts)
 
 
