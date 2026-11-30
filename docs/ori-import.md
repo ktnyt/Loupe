@@ -79,7 +79,11 @@ change follows merely from storing a canonical Files URI.
 ORI MTP intake must not treat a filename/size/timestamp history key as proof of
 current source content or a readable saved original. Re-read the bounded source
 and apply the existing exact-byte ledger/publication proof before reporting a
-content match. Validate the declared positive size against `CameraImportFile.MAX_BYTES`
+content match. Repeated confirmation of the same camera key and proved destination
+must not append duplicate history. Preserve the existing reappearing-deleted-file
+notice only after a byte-identical destination is proved; scope deletion status
+to that exact destination so same-metadata, different-content originals keep
+separate history. Validate the declared positive size against `CameraImportFile.MAX_BYTES`
 before creating the transfer cache; enforce that declared bound during transfer,
 including a bounded end check, and preserve cancellation and temporary cleanup.
 A short, excess, failed or cancelled transfer creates no receipt and authorizes
