@@ -111,6 +111,7 @@ final class ShareHistoryUi {
   static final class Painter {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path clip = new Path();
+    private final RectF iconDestination = new RectF();
     private final Drawable cloud;
     private final float fontScale;
 
@@ -213,9 +214,10 @@ final class ShareHistoryUi {
       p.setStyle(Paint.Style.FILL);
       p.setColor(0xff3a3a3f);
       c.drawRect(x, y, x + size, y + size, p);
-      if (item.app.icon != null && item.app.available)
-        c.drawBitmap(item.app.icon, null, new RectF(x, y, x + size, y + size), p);
-      else {
+      if (item.app.icon != null && item.app.available) {
+        iconDestination.set(x, y, x + size, y + size);
+        c.drawBitmap(item.app.icon, null, iconDestination, p);
+      } else {
         p.setColor(GalleryUi.TEXT);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(1, size / 14));

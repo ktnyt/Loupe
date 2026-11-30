@@ -17,6 +17,7 @@ final class RawEditImageView extends View {
   float zoom = 1, dx, dy, lastX, lastY;
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
   private final RectF destination = new RectF();
+  private final RectF detailDestination = new RectF();
   private final GestureDetector gesture;
   private boolean singleDragging, multiSession;
   private int zoomStage;
@@ -290,13 +291,12 @@ final class RawEditImageView extends View {
         (getHeight() + h) / 2 + dy);
     c.drawBitmap(image, null, destination, paint);
     if (detail != null && !detail.isRecycled() && detailSource != null) {
-      RectF overlay =
-          new RectF(
-              destination.left + detailSource.left * scale,
-              destination.top + detailSource.top * scale,
-              destination.left + detailSource.right * scale,
-              destination.top + detailSource.bottom * scale);
-      c.drawBitmap(detail, null, overlay, paint);
+      detailDestination.set(
+          destination.left + detailSource.left * scale,
+          destination.top + detailSource.top * scale,
+          destination.left + detailSource.right * scale,
+          destination.top + detailSource.bottom * scale);
+      c.drawBitmap(detail, null, detailDestination, paint);
     }
   }
 
