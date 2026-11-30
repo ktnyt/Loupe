@@ -183,26 +183,9 @@ final class ThumbnailCell extends FrameLayout {
         }
       }
       if (!shared.isEmpty()) {
-        float inset = photoSelection && selectionMode && selected ? 15 : 5;
-        float reserved = rankWidth == 0 ? inset : edge + rankWidth + 2;
         int opacity = ShareHistoryUi.alpha(shareAppeared);
-        int layer = opacity < 255 ? canvas.saveLayerAlpha(0, 0, w, h, opacity) : -1;
-        sharePainter.draw(
-            canvas,
-            shared,
-            w - inset,
-            h - inset,
-            w - inset - reserved,
-            w - inset * 2,
-            14,
-            20,
-            2,
-            cloud,
-            false);
-        if (layer != -1) {
-          canvas.restoreToCount(layer);
-          postInvalidateOnAnimation();
-        }
+        drawShareBadge(canvas, w, h, edge, rankWidth, opacity);
+        if (opacity < 255) postInvalidateOnAnimation();
       }
       if (tagState != null) {
         if (tagAtRight) box(canvas, w - 30, h - 26, 24, 20);
@@ -251,6 +234,25 @@ final class ThumbnailCell extends FrameLayout {
             canvas, paint, StatusView.Symbol.FAILED, w / 2 - 10, h / 2 - 10, 20, 0xffff8a7a, 0);
       }
       canvas.restore();
+    }
+
+    void drawShareBadge(Canvas canvas, float w, float h, float edge, float rankWidth, int opacity) {
+      float inset = photoSelection && selectionMode && selected ? 15 : 5;
+      float reserved = rankWidth == 0 ? inset : edge + rankWidth + 2;
+      int layer = opacity < 255 ? canvas.saveLayerAlpha(0, 0, w, h, opacity) : -1;
+      sharePainter.draw(
+          canvas,
+          shared,
+          w - inset,
+          h - inset,
+          w - inset - reserved,
+          w - inset * 2,
+          14,
+          20,
+          2,
+          cloud,
+          false);
+      if (layer != -1) canvas.restoreToCount(layer);
     }
 
     private void box(Canvas canvas, float x, float y, float width, float height) {

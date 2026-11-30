@@ -173,11 +173,13 @@ final class ShareHistoryScreenChecks {
           });
       capture(test, activity, captures, prefix + "-viewer-many", null, width, font);
       ViewerScreenChecks.clickSecondary(test, activity, "拡大");
+      awaitZoomActionDismissal(test, activity);
       ui(
           test,
           () -> require(ViewerScreenChecks.viewer(activity).image.isZoomed(), "Viewer zoomed"));
       capture(test, activity, captures, prefix + "-viewer-zoom", null, width, font);
       ViewerScreenChecks.clickSecondary(test, activity, "拡大");
+      awaitZoomActionDismissal(test, activity);
       information(test, activity, captures, prefix + "-info-many", width, font, true);
       ui(
           test,
@@ -308,27 +310,36 @@ final class ShareHistoryScreenChecks {
               };
           ShareHistoryUi.Painter painter = new ShareHistoryUi.Painter(activity);
           try {
-            for (boolean fading : new boolean[] {false, true}) {
+            for (int opacity : new int[] {0, 128, 255}) {
               actual.eraseColor(0);
               reference.eraseColor(0);
               alpha[0] = -1;
-              appeared.setLong(badges, fading ? SystemClock.uptimeMillis() - 60 : 0);
-              badges.onDraw(observed);
+              observed.save();
+              observed.scale(density, density);
+              badges.drawShareBadge(observed, size, size, 5, 0, opacity);
               require(
-                  fading ? alpha[0] > 0 && alpha[0] < 255 : alpha[0] == -1,
-                  "A thumbnail uses a share layer only while fading");
-              require(observed.getSaveCount() == 1, "Thumbnail leaves no saved canvas states");
+                  alpha[0] == (opacity < 255 ? opacity : -1),
+                  "Thumbnail share layer follows the requested opacity");
+              require(observed.getSaveCount() == 2, "Share pill restores its canvas state");
+              observed.restore();
 
               // Compare with the old composite, which always drew the whole pill into one layer.
               Canvas layered = new Canvas(reference);
               layered.scale(density, density);
-              int save = layered.saveLayerAlpha(0, 0, size, size, fading ? alpha[0] : 255);
+              int save = layered.saveLayerAlpha(0, 0, size, size, opacity);
               painter.draw(
                   layered, items, size - 5, size - 5, size - 10, size - 10, 14, 20, 2, false,
                   false);
               layered.restoreToCount(save);
               require(actual.sameAs(reference), "Thumbnail share pill preserves grouped pixels");
             }
+            actual.eraseColor(0);
+            alpha[0] = -1;
+            appeared.setLong(badges, SystemClock.uptimeMillis() - 1000);
+            badges.onDraw(observed);
+            require(alpha[0] == -1, "A completed fade leaves no thumbnail share layer");
+            require(observed.getSaveCount() == 1, "Thumbnail leaves no saved canvas states");
+            require(actual.sameAs(reference), "Thumbnail draws the settled share pill");
           } catch (IllegalAccessException e) {
             throw new IllegalStateException(e);
           } finally {
@@ -476,6 +487,24 @@ final class ShareHistoryScreenChecks {
             require(
                 (boolean) get(activity, "detail") && get(activity, "activePreview") != null,
                 "Generated photo loaded"));
+  }
+
+  private static void awaitZoomActionDismissal(Instrumentation test, MainActivity activity)
+      throws InterruptedException {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    boolean[] dismissed = {false};
+    do {
+      ui(
+          test,
+          () -> {
+            PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
+            dismissed[0] =
+                !viewer.actionButton("拡大").isAttachedToWindow() && viewer.hasWindowFocus();
+          });
+      if (dismissed[0]) return;
+      Thread.sleep(16);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("Viewer zoom action sheet did not detach and return focus");
   }
 
   private static View root(MainActivity activity) {
