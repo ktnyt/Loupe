@@ -229,12 +229,13 @@ public final class PhotoRepository {
   private final Context context;
   private final File previews;
   private final File prepared;
-  private static final Object PREVIEW_LOCK = new Object();
+  private static final PreviewGenerationSlots FOREGROUND = new PreviewGenerationSlots();
   private static final Object BACKGROUND_LOCK = new Object();
   private static final Object PUBLISH_LOCK = new Object();
   // Shared by repositories that use the same source directory, separate from generation locks.
   private static final Map<File, Integer> SOURCE_READS = new HashMap<>();
-  private final Object processingLock;
+  private static final Set<File> SOURCE_GENERATIONS = new HashSet<>();
+  private final boolean background;
   private final File legacyPreviews;
   private final java.util.function.Supplier<PhotoMove> stagedReader;
 
@@ -249,7 +250,7 @@ public final class PhotoRepository {
   PhotoRepository(
       Context c, boolean background, java.util.function.Supplier<PhotoMove> stagedReader) {
     this.stagedReader = stagedReader;
-    processingLock = background ? BACKGROUND_LOCK : PREVIEW_LOCK;
+    this.background = background;
     context = c.getApplicationContext();
     DiagnosticLog.init(context);
     legacyPreviews = new File(context.getCacheDir(), "previews");
@@ -755,25 +756,27 @@ public final class PhotoRepository {
     File metadata = new File(prepared, key + ".webp.json");
     if (!image.isFile() || !metadata.isFile()) return false;
     var proof = readProof(p);
-    return proof == null || readPreparedPreview(image, metadata, proof) != null;
+    synchronized (PUBLISH_LOCK) {
+      return proof == null
+          ? image.isFile() && metadata.isFile()
+          : readPreparedPreview(image, metadata, proof) != null;
+    }
   }
 
-  boolean prepare(Photo p, java.util.function.BooleanSupplier cancelled) throws IOException {
-    synchronized (processingLock) {
-      if (cancelled.getAsBoolean()) return false;
+  boolean prepare(Photo p, BooleanSupplier cancelled) throws IOException {
+    if (cancelled.getAsBoolean()) return false;
+    if (DiagnosticLog.currentRecorder() != null)
+      DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p));
+    try {
+      preview(p, cancelled);
+    } catch (InterruptedIOException e) {
       if (DiagnosticLog.currentRecorder() != null)
-        DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p));
-      try {
-        previewLocked(p, cancelled);
-      } catch (java.io.InterruptedIOException e) {
-        if (DiagnosticLog.currentRecorder() != null)
-          DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p));
-        return false;
-      }
-      if (DiagnosticLog.currentRecorder() != null)
-        DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p));
-      return true;
+        DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p));
+      return false;
     }
+    if (DiagnosticLog.currentRecorder() != null)
+      DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p));
+    return true;
   }
 
   // Run only off the UI thread. Remove derived images whose indexed source/version is gone.
@@ -787,7 +790,6 @@ public final class PhotoRepository {
       String key = name.substring(0, name.indexOf(".webp"));
       if (!keep.contains(key))
         synchronized (PUBLISH_LOCK) {
-          if (cancelled.getAsBoolean()) return;
           file.delete();
         }
     }
@@ -908,7 +910,7 @@ public final class PhotoRepository {
   }
 
   Preview previewForViewer(Photo p, BooleanSupplier cancelled) throws IOException {
-    checkViewerCancellation(cancelled, null);
+    PreviewGenerationSlots.checkCancellation(cancelled);
     return preview(p, cancelled, readProof(p), true);
   }
 
@@ -922,36 +924,24 @@ public final class PhotoRepository {
       throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.preview")) {
       try {
-        Preview hit = null;
-        if (!p.isVideo() && !p.isArchived()) {
-          String key = previewKey(p);
-          synchronized (PUBLISH_LOCK) {
-            checkPreparation(cancelled);
-            hit =
-                readPreparedPreview(
-                    new File(prepared, key + ".webp"),
-                    new File(prepared, key + ".webp.json"),
-                    staged);
-            if (hit != null) DiagnosticLog.event("cache.compact", span.id, "hit", true);
-          }
+        if (p.isVideo() || p.isArchived()) return externalPreview(p);
+        String key = previewKey(p);
+        if (viewer) PreviewGenerationSlots.checkCancellation(cancelled);
+        else checkPreparation(cancelled);
+        Preview hit;
+        synchronized (PUBLISH_LOCK) {
+          hit =
+              readPreparedPreview(
+                  new File(prepared, key + ".webp"),
+                  new File(prepared, key + ".webp.json"),
+                  staged);
         }
         if (hit != null) {
-          if (viewer) ViewerAdmission.bypass("prepared_hit");
+          DiagnosticLog.event("cache.compact", span.id, "hit", true);
+          GenerationAdmission.bypass(lane(viewer), "prepared_hit");
           return hit;
         }
-        if (viewer) checkViewerCancellation(cancelled, null);
-        DiagnosticLog.event("repository.lock_wait", span.id);
-        ViewerAdmission admission = viewer ? ViewerAdmission.start() : null;
-        try {
-          synchronized (processingLock) {
-            if (admission != null) admission.acquired();
-            DiagnosticLog.event("repository.lock_acquired", span.id);
-            if (viewer) checkViewerCancellation(cancelled, admission);
-            return previewLocked(p, cancelled, staged);
-          }
-        } finally {
-          if (admission != null) admission.finish();
-        }
+        return generate(p, key, staged, cancelled, viewer, SourceUse.COMPACT, span.id);
       } catch (IOException | RuntimeException e) {
         DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
         throw e;
@@ -973,116 +963,189 @@ public final class PhotoRepository {
     }
   }
 
-  private Preview previewLocked(Photo p) throws IOException {
-    return previewLocked(p, () -> false);
+  private static void checkPreparation(BooleanSupplier cancelled) throws InterruptedIOException {
+    if (cancelled.getAsBoolean()) throw new InterruptedIOException("Preview preparation paused");
   }
 
-  private static void checkPreparation(java.util.function.BooleanSupplier cancelled)
-      throws IOException {
-    if (cancelled.getAsBoolean())
-      throw new java.io.InterruptedIOException("Preview preparation paused");
+  private String lane(boolean viewer) {
+    return background ? "background" : viewer ? "viewer" : "normal";
   }
 
-  private static void checkViewerCancellation(BooleanSupplier cancelled, ViewerAdmission admission)
-      throws InterruptedIOException {
-    String outcome =
-        Thread.currentThread().isInterrupted()
-            ? "interrupted"
-            : cancelled.getAsBoolean() ? "cancelled" : "acquired";
-    if (admission != null) admission.outcome = outcome;
-    if (!"acquired".equals(outcome)) throw new InterruptedIOException("Preview preparation paused");
-  }
-
-  /** Serial monitor wait, timed only when a recorder is active at the attempt. */
-  private static final class ViewerAdmission {
+  /** Record one observation per attempt, using the recorder captured before the wait. */
+  private static final class GenerationAdmission implements PreviewGenerationSlots.Observation {
     private final DiagnosticLog.Recorder recorder;
     private final long id;
     private final long startedNs;
-    private long waitNs;
-    private String outcome;
+    private final String lane;
+    private int reasons;
 
-    private ViewerAdmission(DiagnosticLog.Recorder recorder) {
+    private GenerationAdmission(DiagnosticLog.Recorder recorder, String lane) {
       this.recorder = recorder;
+      this.lane = lane;
       id = DiagnosticLog.id();
-      DiagnosticLog.event(recorder, "repository.admission_start", id, "lane", "serial");
+      DiagnosticLog.event(recorder, "repository.admission_start", id, "lane", lane);
       startedNs = SystemClock.elapsedRealtimeNanos();
     }
 
-    static ViewerAdmission start() {
+    static GenerationAdmission start(String lane) {
       DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
-      return recorder == null ? null : new ViewerAdmission(recorder);
+      return recorder == null ? null : new GenerationAdmission(recorder, lane);
     }
 
-    static void bypass(String reason) {
+    static void bypass(String lane, String reason) {
       DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
       if (recorder != null)
         DiagnosticLog.event(
-            recorder, "repository.admission_bypass", DiagnosticLog.id(), "reason", reason);
+            recorder,
+            "repository.admission_bypass",
+            DiagnosticLog.id(),
+            "lane",
+            lane,
+            "reason",
+            reason);
     }
 
-    void acquired() {
-      waitNs = SystemClock.elapsedRealtimeNanos() - startedNs;
+    @Override
+    public void waited(int flags) {
+      reasons |= flags;
     }
 
-    void finish() {
-      if (outcome != null && DiagnosticLog.currentRecorder() == recorder)
+    void finish(String outcome, long observedNs) {
+      if (DiagnosticLog.currentRecorder() == recorder)
         DiagnosticLog.event(
             recorder,
             "repository.admission_end",
             id,
             "lane",
-            "serial",
+            lane,
             "outcome",
             outcome,
             "wait_ns",
-            waitNs);
+            observedNs - startedNs,
+            "reason_bits",
+            reasons);
     }
   }
 
-  private Preview previewLocked(Photo p, java.util.function.BooleanSupplier cancelled)
-      throws IOException {
-    return previewLocked(p, cancelled, readProof(p));
+  private enum SourceUse {
+    COMPACT,
+    METADATA,
+    BORROW
   }
 
-  private Preview previewLocked(
-      Photo p, java.util.function.BooleanSupplier cancelled, PhotoMove.StagedRead proof)
+  private Preview generate(
+      Photo p,
+      String key,
+      PhotoMove.StagedRead proof,
+      BooleanSupplier cancelled,
+      boolean viewer,
+      SourceUse use,
+      long spanId)
       throws IOException {
-    if (p.isVideo()) throw new IOException("動画は写真プレビューの対象外です");
-    if (E2Cleanup.archived(p.uri)) return E2Cleanup.preview(context, p.uri);
-    if ("archive".equals(p.uri.getScheme())) {
-      try (ArchiveStore store = new ArchiveStore(context)) {
-        return store.preview(p.uri.getHost());
-      } catch (Exception e) {
-        throw new IOException("保存済みプレビューを読めません", e);
+    GenerationAdmission admission = GenerationAdmission.start(lane(viewer));
+    if (admission != null) DiagnosticLog.event(admission.recorder, "repository.lock_wait", spanId);
+    if (background) {
+      synchronized (BACKGROUND_LOCK) {
+        observeAcquisition(cancelled, viewer, admission, spanId);
+        return generateAdmitted(p, key, proof, cancelled, use);
       }
     }
-    String key = previewKey(p);
-    File webp = new File(prepared, key + ".webp"), meta = new File(prepared, key + ".webp.json");
-    // Only metadata/file publication is shared. No parsing, decoding or compression under this
-    // lock.
-    synchronized (PUBLISH_LOCK) {
+    try {
+      FOREGROUND.acquire(viewer, key, cancelled, admission);
+    } catch (InterruptedIOException stopped) {
+      observeAbortedAdmission(admission);
+      throw stopped;
+    }
+    try {
+      observeAcquisition(cancelled, true, admission, spanId);
+      return generateAdmitted(p, key, proof, cancelled, use);
+    } finally {
+      FOREGROUND.release(viewer);
+    }
+  }
+
+  private static void observeAcquisition(
+      BooleanSupplier cancelled, boolean checkInterrupt, GenerationAdmission admission, long spanId)
+      throws InterruptedIOException {
+    long acquiredNs = admission == null ? 0 : SystemClock.elapsedRealtimeNanos();
+    if (admission != null)
+      DiagnosticLog.event(admission.recorder, "repository.lock_acquired", spanId);
+    try {
+      if (checkInterrupt) PreviewGenerationSlots.checkCancellation(cancelled);
+      else checkPreparation(cancelled);
+    } catch (InterruptedIOException stopped) {
+      observeAbortedAdmission(admission);
+      throw stopped;
+    }
+    if (admission != null) admission.finish("acquired", acquiredNs);
+  }
+
+  private static void observeAbortedAdmission(GenerationAdmission admission) {
+    if (admission != null)
+      admission.finish(
+          Thread.currentThread().isInterrupted() ? "interrupted" : "cancelled",
+          SystemClock.elapsedRealtimeNanos());
+  }
+
+  private Preview generateAdmitted(
+      Photo p, String key, PhotoMove.StagedRead proof, BooleanSupplier cancelled, SourceUse use)
+      throws IOException {
+    if (use != SourceUse.COMPACT) {
+      requireCurrentProof(p, proof);
       checkPreparation(cancelled);
-      if (!webp.isFile() || !meta.isFile()) {
-        File old = new File(legacyPreviews, key + ".webp"),
-            oldMeta = new File(legacyPreviews, key + ".webp.json");
-        if (old.isFile() && oldMeta.isFile()) {
-          java.nio.file.Files.move(
-              old.toPath(), webp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-          java.nio.file.Files.move(
-              oldMeta.toPath(), meta.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    } else {
+      Preview hit = preparePublication(p, key, proof, cancelled);
+      DiagnosticLog.event("cache.compact", DiagnosticLog.parent(), "hit", hit != null);
+      if (hit != null) return hit;
+    }
+    File jpg = new File(previews, key + ".jpg"), meta = new File(previews, key + ".json");
+    synchronized (SOURCE_READS) {
+      SOURCE_GENERATIONS.add(jpg);
+    }
+    boolean compactSource = false;
+    try {
+      if (use == SourceUse.COMPACT) {
+        Preview source;
+        try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
+          try {
+            source = generateSource(p, proof, cancelled, jpg, meta);
+          } catch (IOException | RuntimeException e) {
+            DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
+            throw e;
+          }
+        }
+        compactSource = true;
+        return compact(p, key, proof, cancelled, source);
+      }
+      Preview source = generateSource(p, proof, cancelled, jpg, meta);
+      if (use == SourceUse.BORROW) {
+        synchronized (SOURCE_READS) {
+          SOURCE_READS.merge(jpg, 1, Integer::sum);
         }
       }
-      DiagnosticLog.event(
-          "cache.compact", DiagnosticLog.parent(), "hit", webp.isFile() && meta.isFile());
-      if (webp.isFile() && meta.isFile()) {
-        Preview hit = readPreparedPreview(webp, meta, proof);
-        if (hit != null) return hit;
-        webp.delete();
-        meta.delete();
+      return source;
+    } finally {
+      synchronized (SOURCE_READS) {
+        SOURCE_GENERATIONS.remove(jpg);
+        if (compactSource && !SOURCE_READS.containsKey(jpg)) deleteSourcePair(jpg, meta);
       }
     }
-    checkPreparation(cancelled);
-    Preview source = sourcePreview(p, proof, cancelled);
+  }
+
+  private Preview externalPreview(Photo p) throws IOException {
+    if (p.isVideo()) throw new IOException("動画は写真プレビューの対象外です");
+    if (E2Cleanup.archived(p.uri)) return E2Cleanup.preview(context, p.uri);
+    try (ArchiveStore store = new ArchiveStore(context)) {
+      return store.preview(p.uri.getHost());
+    } catch (Exception e) {
+      throw new IOException("保存済みプレビューを読めません", e);
+    }
+  }
+
+  private Preview compact(
+      Photo p, String key, PhotoMove.StagedRead proof, BooleanSupplier cancelled, Preview source)
+      throws IOException {
+    File webp = new File(prepared, key + ".webp"), meta = new File(prepared, key + ".webp.json");
     File staged = null, stagedMeta = null;
     try {
       checkPreparation(cancelled);
@@ -1104,26 +1167,88 @@ public final class PhotoRepository {
       } catch (JSONException e) {
         throw new IOException(e);
       }
+      requireCurrentProof(p, proof);
+      checkPreparation(cancelled);
       synchronized (PUBLISH_LOCK) {
-        checkPreparation(cancelled);
-        java.nio.file.Files.move(
-            staged.toPath(),
-            webp.toPath(),
-            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        java.nio.file.Files.move(
-            stagedMeta.toPath(),
-            meta.toPath(),
-            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        Preview winner = readPreparedPreview(webp, meta, proof);
+        if (winner != null) return winner;
+        if (webp.isFile() && meta.isFile()) throw new IOException("プレビューの参照が変わりました。");
+        publishPreparedPair(staged, stagedMeta, webp, meta);
         return preparedPreview(webp, meta, compact.model, compact.width, compact.height);
       }
     } finally {
       if (staged != null) staged.delete();
       if (stagedMeta != null) stagedMeta.delete();
-      // Background and foreground use separate source files, including for the same photo.
-      if (ownsSource(source)) deleteUnusedSource(source.file, new File(previews, key + ".json"));
     }
+  }
+
+  /** Recheck an incompatible pair before deleting it; proof I/O stays outside the lock. */
+  private Preview preparePublication(
+      Photo p, String key, PhotoMove.StagedRead proof, BooleanSupplier cancelled)
+      throws IOException {
+    File webp = new File(prepared, key + ".webp"), meta = new File(prepared, key + ".webp.json");
+    File old = new File(legacyPreviews, webp.getName()),
+        oldMeta = new File(legacyPreviews, meta.getName());
+    requireCurrentProof(p, proof);
+    for (; ; ) {
+      checkPreparation(cancelled);
+      PreparedIdentity incompatible;
+      synchronized (PUBLISH_LOCK) {
+        if (!(webp.isFile() && meta.isFile()) && old.isFile() && oldMeta.isFile())
+          publishPreparedPair(old, oldMeta, webp, meta);
+        Preview hit = readPreparedPreview(webp, meta, proof);
+        if (hit != null) return hit;
+        if (!(webp.isFile() && meta.isFile())) return null;
+        incompatible = PreparedIdentity.read(webp, meta);
+      }
+      requireCurrentProof(p, proof);
+      checkPreparation(cancelled);
+      synchronized (PUBLISH_LOCK) {
+        if (!incompatible.equals(PreparedIdentity.read(webp, meta))) continue;
+        java.nio.file.Files.delete(meta.toPath());
+        java.nio.file.Files.delete(webp.toPath());
+        return null;
+      }
+    }
+  }
+
+  private void requireCurrentProof(Photo p, PhotoMove.StagedRead proof) throws IOException {
+    if (mayHaveStagedProof(p) && !Objects.equals(proof, readProof(p)))
+      throw new IOException("プレビューの参照が変わりました。");
+  }
+
+  private record FileIdentity(long device, long inode, long length, long changed) {
+    static FileIdentity read(File file) throws IOException {
+      try {
+        var stat = Os.stat(file.getPath());
+        return new FileIdentity(stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime);
+      } catch (ErrnoException failure) {
+        if (failure.errno == OsConstants.ENOENT) return null;
+        throw new IOException(failure);
+      }
+    }
+  }
+
+  private record PreparedIdentity(FileIdentity image, FileIdentity metadata) {
+    static PreparedIdentity read(File image, File metadata) throws IOException {
+      return new PreparedIdentity(FileIdentity.read(image), FileIdentity.read(metadata));
+    }
+  }
+
+  /** The metadata is the completion marker. A failed second move leaves an incomplete pair. */
+  private static void publishPreparedPair(File image, File metadata, File webp, File meta)
+      throws IOException {
+    java.nio.file.Files.deleteIfExists(meta.toPath());
+    java.nio.file.Files.move(
+        image.toPath(),
+        webp.toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    java.nio.file.Files.move(
+        metadata.toPath(),
+        meta.toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
   }
 
   void removePreparedPreview(Photo photo) throws IOException {
@@ -1207,12 +1332,12 @@ public final class PhotoRepository {
 
   <T> T withFullPreviewForViewer(Photo p, BooleanSupplier cancelled, PreviewReader<T> reader)
       throws IOException {
-    checkViewerCancellation(cancelled, null);
+    PreviewGenerationSlots.checkCancellation(cancelled);
     requireMaterializedOriginal(p);
     if (p.isJpeg()) {
-      ViewerAdmission.bypass("jpeg_full");
+      GenerationAdmission.bypass(lane(true), "jpeg_full");
       Preview preview = fullPreview(p);
-      checkViewerCancellation(cancelled, null);
+      PreviewGenerationSlots.checkCancellation(cancelled);
       return reader.read(preview);
     }
     return withSourcePreview(p, cancelled, reader, true);
@@ -1229,9 +1354,9 @@ public final class PhotoRepository {
   private <T> T withSourcePreview(
       Photo p, BooleanSupplier cancelled, PreviewReader<T> reader, boolean viewer)
       throws IOException {
-    Preview preview = sourcePreview(p, readProof(p), cancelled, true, viewer);
+    Preview preview = sourcePreview(p, readProof(p), cancelled, SourceUse.BORROW, viewer);
     try {
-      if (viewer) checkViewerCancellation(cancelled, null);
+      if (viewer) PreviewGenerationSlots.checkCancellation(cancelled);
       return reader.read(preview);
     } finally {
       if (ownsSource(preview)) {
@@ -1249,68 +1374,32 @@ public final class PhotoRepository {
 
   /** Returns preview metadata and path. Use withSourcePreview when opening the source file. */
   public Preview sourcePreview(Photo p) throws IOException {
-    return sourcePreview(p, readProof(p), () -> false);
-  }
-
-  private Preview sourcePreview(
-      Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
-      throws IOException {
-    return sourcePreview(p, staged, cancelled, false, false);
+    return sourcePreview(p, readProof(p), () -> false, SourceUse.METADATA, false);
   }
 
   private Preview sourcePreview(
       Photo p,
       PhotoMove.StagedRead staged,
-      java.util.function.BooleanSupplier cancelled,
-      boolean protectRead,
+      BooleanSupplier cancelled,
+      SourceUse use,
       boolean viewer)
       throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
-      if (viewer) checkViewerCancellation(cancelled, null);
-      DiagnosticLog.event("repository.lock_wait", span.id);
-      ViewerAdmission admission = viewer ? ViewerAdmission.start() : null;
       try {
-        synchronized (processingLock) {
-          if (admission != null) admission.acquired();
-          DiagnosticLog.event("repository.lock_acquired", span.id);
-          try {
-            if (viewer) checkViewerCancellation(cancelled, admission);
-            Preview preview = sourcePreviewLocked(p, staged, cancelled);
-            // Register before another generation can trim this source or compact and remove it.
-            if (protectRead && ownsSource(preview)) {
-              synchronized (SOURCE_READS) {
-                SOURCE_READS.merge(preview.file, 1, Integer::sum);
-              }
-            }
-            return preview;
-          } catch (IOException | RuntimeException e) {
-            DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
-            throw e;
-          }
-        }
-      } finally {
-        if (admission != null) admission.finish();
+        if (p.isVideo() || p.isArchived()) return externalPreview(p);
+        return generate(p, previewKey(p), staged, cancelled, viewer, use, span.id);
+      } catch (IOException | RuntimeException e) {
+        DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
+        throw e;
       }
     }
   }
 
-  private Preview sourcePreviewLocked(
-      Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
+  private Preview generateSource(
+      Photo p, PhotoMove.StagedRead staged, BooleanSupplier cancelled, File jpg, File meta)
       throws IOException {
-    if (p.isVideo()) throw new IOException("動画はRAW解析の対象外です");
-    if (E2Cleanup.archived(p.uri)) return E2Cleanup.preview(context, p.uri);
-    if ("archive".equals(p.uri.getScheme())) {
-      try (ArchiveStore store = new ArchiveStore(context)) {
-        return store.preview(p.uri.getHost());
-      } catch (Exception e) {
-        throw new IOException("保存済みプレビューを読めません", e);
-      }
-    }
-    String key = previewKey(p);
-    File jpg = new File(previews, key + ".jpg"), meta = new File(previews, key + ".json");
     DiagnosticLog.event(
         "cache.source", DiagnosticLog.parent(), "hit", jpg.isFile() && meta.isFile());
-    boolean brokenPair = false;
     if (jpg.isFile() && meta.isFile()) {
       try {
         JSONObject j = new JSONObject(readText(meta));
@@ -1323,13 +1412,14 @@ public final class PhotoRepository {
             j.getInt("height"),
             j.getInt("orientation"));
       } catch (Exception ignored) {
-        brokenPair = true;
+        // Repair an incomplete or incompatible pair only when no callback still uses it.
       }
     }
     synchronized (SOURCE_READS) {
       if (SOURCE_READS.containsKey(jpg)) throw new IOException("プレビューの参照が変わりました。");
+      java.nio.file.Files.deleteIfExists(meta.toPath());
+      java.nio.file.Files.deleteIfExists(jpg.toPath());
     }
-    if (brokenPair) deleteUnusedSource(jpg, meta);
     if (staged != null) {
       var opened = openProof(staged);
       try (var source = new DescriptorSource(opened.descriptor(), staged.bytes())) {
@@ -1600,11 +1690,15 @@ public final class PhotoRepository {
 
   private static boolean deleteUnusedSource(File jpg, File meta) {
     synchronized (SOURCE_READS) {
-      if (SOURCE_READS.containsKey(jpg)) return false;
-      boolean deleted = jpg.delete();
-      if (deleted || !jpg.exists()) meta.delete();
-      return deleted;
+      if (SOURCE_GENERATIONS.contains(jpg) || SOURCE_READS.containsKey(jpg)) return false;
+      return deleteSourcePair(jpg, meta);
     }
+  }
+
+  private static boolean deleteSourcePair(File jpg, File meta) {
+    boolean deleted = jpg.delete();
+    if (deleted || !jpg.exists()) meta.delete();
+    return deleted;
   }
 
   /** Applies the RAW orientation once; BitmapFactory does not apply JPEG EXIF orientation. */

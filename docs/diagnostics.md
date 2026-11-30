@@ -20,13 +20,13 @@ session、seq、request、parent、threadで関連を追う。イベント書込
 | 主画面 | 一覧・アルバム・連写・拡大・順位・共有等の画面構築、grid選択、burst.open/select |
 | 非同期処理 | Mainのscans/images/actions、タグworker/analysis、Cloud/Sync、GalleryIndex、SyncJobのenqueue/start/end/fail/cancel |
 | 連写hero/strip | image.request（burst ID・匿名写真ID・形式・要求サイズ）、memory hit/miss、post、bind、fail、failure_applied、discard |
-| 全repository画像処理 | preview/sourcePreviewの呼出・同期ロック待ち/獲得・終了/失敗、compact/sourceキャッシュ有無、RAW inspect/extract、JPEG source、縮小、trim、decode |
+| 全repository画像処理 | preview/sourcePreviewの呼出・生成枠または背景ロックの待ち/獲得・終了/失敗、compact/sourceキャッシュ有無、RAW inspect/extract、JPEG source、縮小、trim、decode |
 | 連写hero描画 | image.draw、image.frame_commit（描画コマンドがGPUに提出されたフレーム）、取得不能時frame_unavailable |
 
 `burst.open → 最初のheroのframe_commit`を初回表示の指標とする。
 **frame_commitはディスプレイ走査完了ではない**。視覚的な初回表示との照合が必要なら画面録画等を併用する。bind、drawだけで実際の画面表示完了と断定しない。
 後続の前後移動はimage.requestから測り、元のburst.openからの経過を初回表示として数えない。
-repositoryのlock待ちは、呼出を記録してから従来と同じsynchronizedブロックへ入るまで。
+repository の lock 待ちは、取得試行から前景の生成枠または背景ロックを得るまで。
 cacheのhitはファイル対の存在を表す。破損して再生成された場合は後続のsource/compactイベントで判別する。
 
 ## 保持と回収
@@ -136,7 +136,9 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 
 ### ビューアの生成枠を待つ時間
 
-直列の計測版では、一覧・アルバムと同じ生成モニターを使います。ビューアが実際にそのモニターへ入る直前から入った直後までを単調時計で計り、`repository.admission_start` / `repository.admission_end` に記録します。待機中に取消や割り込みが起きても、この版ではモニターに入るまで検出できません。 `cancelled` / `interrupted` の値も取得試行から取得直後の判定までの時間です。prepared hit と直接読むJPEGオリジナルは `repository.admission_bypass` で区別します。公開ロックの待機・保持時間はこの計測に含みません。
+現行版では、前景の通常枠とビューア専用枠は各1件です。同じキーを反対の枠が使用中なら空き枠があっても待ちます。`repository.admission_start` / `repository.admission_end` の `lane` は `normal`、`viewer`、または専用モニターを使う `background` です。前景の `reason_bits` は、自枠が使用中なら1、反対枠が同じキーを使用中なら2で、待機中に両方を観測すると3です。2つの理由があっても経過時間は1件として記録します。前景は期限付きの待機を繰り返し、各周回と取得直後に取消を確認します。取得した要求では取得時点、待機中に止めた要求では取消・割り込みを検出した時点を使います。prepared hit と直接読む JPEG オリジナルは `repository.admission_bypass` に記録します。公開ロックの待機・保持はこの計測の対象外です。
+
+過去の直列計測版では、一覧・アルバムと共通のモニターを使い、ビューアの待機を `lane=serial` として記録していました。その版の `cancelled` / `interrupted` の待ち時間は、取得試行からモニターの取得直後に取消・割り込みを検出するまでです。
 
 書き出しの `viewer.start.parent` は正のタスクIDの場合だけ残り、タスクのpoolは actions / images の固定名だけを許可します。解析結果の `spans` は確認できた開始・終了の全組を含み、actions / images については確認できた投入から開始までの時間も残します。 `viewers` の各段階では、同じsessionのactionsタスクまで親をたどり、段階の時間内に収まる `repository_spans` と `admission` を結びます。関連を証明できない待ち時間は `null` です。記録停止・再開や欠落が観測された段階は結合しません。キャッシュやデコードの親子spanには重複する時間があるため合算しません。記録をOFFにすると取得試行用の新しいオブジェクト、時計の読み取り、イベント引数を作りません。
 

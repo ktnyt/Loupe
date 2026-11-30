@@ -3,28 +3,39 @@ package jp.nano.rawgallery;
 import android.app.Activity;
 import android.app.Dialog;
 import android.app.Instrumentation;
+import android.content.ContentProvider;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -88,7 +99,8 @@ final class ViewerTraceChecks {
       stop(context);
       require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
       checkAdmissionSessionIsolation();
-      checkSerialAdmission(context);
+      checkReservedAdmission(context);
+      checkGenerationRaces(context);
       require(DiagnosticLog.startRecording(context), "start viewer recording");
       require(
           ViewerPhotoLoadChecks.run(test, null).startsWith("PASS "), "ordinary gallery and viewer");
@@ -294,7 +306,7 @@ final class ViewerTraceChecks {
       ended(rows, recreatedTrace, "preview", ViewerTrace.DETACHED, true);
       checkExport();
       return "PASS viewer frame trace: grid opening, hardware preview/original, replacement and "
-          + "detachment, recreation, recorder isolation, partial failure, software/undrawn, serial admission and export";
+          + "detachment, recreation, recorder isolation, partial failure, software/undrawn, reserved admission and export";
     } finally {
       try {
         stop(context);
@@ -313,13 +325,13 @@ final class ViewerTraceChecks {
     }
   }
 
-  private static void checkSerialAdmission(Context context) throws Exception {
+  private static void checkReservedAdmission(Context context) throws Exception {
     File root =
         Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-admission-").toFile();
-    Context isolated = admissionContext(context, root);
+    var provider = new AdmissionProvider(root);
+    Context isolated = admissionContext(context, root, provider);
     try {
       var repository = new PhotoRepository(isolated);
-      Object lock = field(repository, "processingLock");
       // Keep fixture owners apart from the process-local request sequence in retained logs.
       long owner = ((1L << 62) | SystemClock.elapsedRealtimeNanos()) & ~7L;
       long off = owner, on = owner + 1;
@@ -335,12 +347,12 @@ final class ViewerTraceChecks {
       previous = DiagnosticLog.use(on);
       try {
         require(
-            repository.previewForViewer(cold, () -> false).file.isFile(), "cold serial preview");
+            repository.previewForViewer(cold, () -> false).file.isFile(), "cold reserved preview");
         require(repository.previewForViewer(cold, () -> false).file.isFile(), "prepared hit");
         require(
             repository.withFullPreviewForViewer(
                 cold, () -> false, preview -> preview.file.isFile()),
-            "full JPEG bypasses the serial monitor");
+            "full JPEG bypasses generation");
       } finally {
         DiagnosticLog.use(previous);
       }
@@ -348,21 +360,27 @@ final class ViewerTraceChecks {
       waitAndAbort(
           context,
           repository,
-          lock,
-          admissionPhoto(root, "cancelled.jpg"),
+          provider,
+          admissionRaw(root, "cancelled.tiff"),
           cancelled,
           false,
           false);
       waitAndAbort(
           context,
           repository,
-          lock,
-          admissionPhoto(root, "interrupted.jpg"),
+          provider,
+          admissionRaw(root, "interrupted.tiff"),
           interrupted,
           true,
           false);
       waitAndAbort(
-          context, repository, lock, admissionPhoto(root, "restarted.jpg"), restarted, false, true);
+          context,
+          repository,
+          provider,
+          admissionRaw(root, "restarted.tiff"),
+          restarted,
+          false,
+          true);
       stop(context);
       List<JSONObject> rows =
           events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
@@ -374,12 +392,14 @@ final class ViewerTraceChecks {
           onRows.stream().anyMatch(row -> "acquired".equals(row.optString("outcome")))
               && onRows.stream().anyMatch(row -> "prepared_hit".equals(row.optString("reason")))
               && onRows.stream().anyMatch(row -> "jpeg_full".equals(row.optString("reason"))),
-          "serial acquisition and both bypasses exported");
+          "reserved acquisition and both bypasses exported");
       for (long request : new long[] {cancelled, interrupted}) {
         var attempts = admissions(rows, request);
         boolean interruptExpected = request == interrupted;
         if (!names(attempts)
                 .equals(List.of("repository.admission_start", "repository.admission_end"))
+            || !"viewer".equals(attempts.get(0).optString("lane"))
+            || attempts.get(1).optInt("reason_bits") != 2
             || attempts.get(1).optLong("wait_ns") <= 0
             || !(interruptExpected ? "interrupted" : "cancelled")
                 .equals(attempts.get(1).optString("outcome")))
@@ -400,8 +420,17 @@ final class ViewerTraceChecks {
     }
   }
 
-  private static Context admissionContext(Context context, File root) {
+  private static Context admissionContext(Context context, File root, AdmissionProvider provider) {
+    var info = new android.content.pm.ProviderInfo();
+    info.authority = "jp.nano.rawgallery.viewer-admission-fixture";
+    provider.attachInfo(context, info);
+    ContentResolver resolver = ContentResolver.wrap(provider);
     return new ContextWrapper(context) {
+      @Override
+      public ContentResolver getContentResolver() {
+        return resolver;
+      }
+
       @Override
       public Context getApplicationContext() {
         return this;
@@ -423,9 +452,9 @@ final class ViewerTraceChecks {
       throws Exception {
     File root =
         Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-cancel-").toFile();
-    Context isolated = admissionContext(context, root);
+    var provider = new AdmissionProvider(root);
+    Context isolated = admissionContext(context, root, provider);
     var repository = new PhotoRepository(isolated);
-    var lock = field(repository, "processingLock");
     var main = new Handler(Looper.getMainLooper());
     try {
       require(DiagnosticLog.startRecording(context), "start viewer cancellation diagnostics");
@@ -442,6 +471,7 @@ final class ViewerTraceChecks {
                 Uri.fromFile(input), input.getName(), root.getPath(), input.length(), 0, 0);
         if (original)
           require(repository.preview(photo).file.isFile(), "prepare cancellation fixture");
+        var held = original ? OriginalCache.obtain(isolated, photo, repository) : photo;
         var trace = ViewerTrace.open(ViewerTrace.OTHER);
         require(trace != null, "viewer cancellation trace");
         var current = new AtomicBoolean(true);
@@ -465,7 +495,7 @@ final class ViewerTraceChecks {
         int stage = original ? ViewerTrace.ORIGINAL : ViewerTrace.PREVIEW;
         int before;
         try {
-          synchronized (lock) {
+          try (var normal = provider.hold(repository, held)) {
             worker.start();
             awaitAdmission(context, owner, worker, result);
             test.waitForIdleSync();
@@ -474,9 +504,9 @@ final class ViewerTraceChecks {
             if (detached) trace.endAll(ViewerTrace.DETACHED);
             if (original) worker.interrupt();
             else current.set(false);
-            require(!result.isDone(), "serial monitor still holds the obsolete stage");
+            result.get(5, TimeUnit.SECONDS);
+            require(!normal.result.isDone(), "viewer stops before the normal holder is released");
           }
-          result.get(5, TimeUnit.SECONDS);
         } finally {
           worker.interrupt();
           worker.join(5000);
@@ -572,10 +602,147 @@ final class ViewerTraceChecks {
     return new PhotoRepository.Photo(Uri.fromFile(file), name, root.getPath(), file.length(), 0, 0);
   }
 
+  private static PhotoRepository.Photo admissionRaw(File root, String name) throws Exception {
+    var jpeg = admissionPhoto(root, name + ".jpg");
+    var file = new File(root, name);
+    Files.write(
+        file.toPath(),
+        ExifParityData.embedded(1, Files.readAllBytes(new File(jpeg.uri.getPath()).toPath())));
+    return new PhotoRepository.Photo(Uri.fromFile(file), name, "", file.length(), 0, 0);
+  }
+
+  /** Holds only the named worker at its actual RAW descriptor read. */
+  private static final class AdmissionProvider extends ContentProvider {
+    private final Map<Thread, HeldSource> holders = new ConcurrentHashMap<>();
+    private final Map<Uri, Integer> opens = new ConcurrentHashMap<>();
+
+    int reads(Uri uri) {
+      return opens.getOrDefault(uri, 0);
+    }
+
+    private final java.nio.file.Path root;
+
+    AdmissionProvider(File root) {
+      this.root = root.toPath();
+    }
+
+    HeldSource hold(PhotoRepository repository, PhotoRepository.Photo photo) throws Exception {
+      return hold(photo, () -> repository.sourcePreview(photo));
+    }
+
+    HeldSource hold(PhotoRepository.Photo photo, Callable<PhotoRepository.Preview> action)
+        throws Exception {
+      var next = new HeldSource(photo.uri, action, holders);
+      holders.put(next.worker, next);
+      next.worker.start();
+      try {
+        require(
+            next.entered.await(5, TimeUnit.SECONDS), "normal generation reached real RAW input");
+        return next;
+      } catch (Exception | AssertionError failure) {
+        try {
+          next.close();
+        } catch (Exception | AssertionError cleanup) {
+          failure.addSuppressed(cleanup);
+        }
+        throw failure;
+      }
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+      require("file".equals(uri.getScheme()) && "r".equals(mode), "fixture uses read-only files");
+      File file = new File(uri.getPath());
+      require(file.toPath().normalize().startsWith(root), "fixture reads only its own directory");
+      opens.merge(uri, 1, Integer::sum);
+      HeldSource current = holders.get(Thread.currentThread());
+      if (current != null && uri.equals(current.uri)) {
+        current.entered.countDown();
+        try {
+          if (!current.release.await(15, TimeUnit.SECONDS))
+            throw new FileNotFoundException("fixture deadline");
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new FileNotFoundException("fixture interrupted");
+        }
+      }
+      return ParcelFileDescriptor.open(
+          new File(uri.getPath()), ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override
+    public boolean onCreate() {
+      return true;
+    }
+
+    @Override
+    public String getType(Uri uri) {
+      return null;
+    }
+
+    @Override
+    public Cursor query(
+        Uri uri, String[] projection, String selection, String[] args, String order) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] args) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] args) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  private static final class HeldSource implements AutoCloseable {
+    final Uri uri;
+    final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+    final FutureTask<PhotoRepository.Preview> result;
+    final Thread worker;
+    private final Map<Thread, HeldSource> holders;
+    private boolean joined;
+
+    HeldSource(Uri uri, Callable<PhotoRepository.Preview> action, Map<Thread, HeldSource> holders) {
+      this.uri = uri;
+      this.holders = holders;
+      result = new FutureTask<>(action);
+      worker = new Thread(result, "viewer-held-normal-source");
+    }
+
+    PhotoRepository.Preview get() throws Exception {
+      try {
+        return result.get(5, TimeUnit.SECONDS);
+      } finally {
+        joined = result.isDone();
+      }
+    }
+
+    @Override
+    public void close() throws Exception {
+      release.countDown();
+      try {
+        if (!joined) get();
+      } finally {
+        holders.remove(worker);
+        worker.interrupt();
+        worker.join(5000);
+        require(!worker.isAlive(), "fixture generator stopped");
+      }
+    }
+  }
+
   private static void waitAndAbort(
       Context context,
       PhotoRepository repository,
-      Object lock,
+      AdmissionProvider provider,
       PhotoRepository.Photo photo,
       long request,
       boolean interrupt,
@@ -594,30 +761,30 @@ final class ViewerTraceChecks {
                 DiagnosticLog.use(previous);
               }
             });
-    Thread worker = new Thread(result, "viewer-serial-admission-fixture");
+    Thread worker = new Thread(result, "viewer-reserved-admission-fixture");
     try {
-      synchronized (lock) {
+      try (var normal = provider.hold(repository, photo)) {
         worker.start();
         awaitAdmission(context, request, worker, result);
         if (restart) {
           stop(context);
-          require(DiagnosticLog.startRecording(context), "restart recorder during serial wait");
+          require(DiagnosticLog.startRecording(context), "restart recorder during admission wait");
         }
         if (interrupt) worker.interrupt();
         else cancelled.set(true);
-        require(!result.isDone(), "serial cancellation is observed after monitor acquisition");
-      }
-      try {
-        result.get(5, TimeUnit.SECONDS);
-        throw new AssertionError("obsolete serial wait produced a preview");
-      } catch (ExecutionException expected) {
-        require(expected.getCause() instanceof InterruptedIOException, "serial wait abort type");
-        require(preserved.get() == interrupt, "interrupt flag retained");
+        try {
+          result.get(5, TimeUnit.SECONDS);
+          throw new AssertionError("obsolete admission produced a preview");
+        } catch (ExecutionException expected) {
+          require(expected.getCause() instanceof InterruptedIOException, "admission abort type");
+          require(preserved.get() == interrupt, "interrupt flag retained");
+        }
+        require(!normal.result.isDone(), "admission abort completed before holder release");
       }
     } finally {
       worker.interrupt();
       worker.join(5000);
-      require(!worker.isAlive(), "serial admission test worker stopped");
+      require(!worker.isAlive(), "reserved admission test worker stopped");
     }
   }
 
@@ -625,15 +792,259 @@ final class ViewerTraceChecks {
       Context context, long request, Thread worker, FutureTask<?> result) throws Exception {
     long deadline = SystemClock.uptimeMillis() + 5000;
     while (!result.isDone() && SystemClock.uptimeMillis() < deadline) {
-      if (worker.getState() == Thread.State.BLOCKED) {
+      if (waitingForSlot(worker)) {
         var rows = events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
         var attempts = admissions(rows, request);
         if (attempts.stream()
-            .anyMatch(row -> "repository.admission_start".equals(row.optString("event")))) return;
+            .anyMatch(
+                row ->
+                    "repository.admission_start".equals(row.optString("event"))
+                        && "viewer".equals(row.optString("lane")))) return;
       }
       Thread.sleep(16);
     }
-    throw new AssertionError("viewer waits for the existing serial monitor");
+    throw new AssertionError("viewer waits for real same-key generation");
+  }
+
+  private static boolean waitingForSlot(Thread worker) {
+    return worker.getState() == Thread.State.TIMED_WAITING
+        && java.util.Arrays.stream(worker.getStackTrace())
+            .anyMatch(
+                frame ->
+                    frame.getClassName().equals(PreviewGenerationSlots.class.getName())
+                        && frame.getMethodName().equals("acquire"));
+  }
+
+  private static final class PreviewTask implements AutoCloseable {
+    final FutureTask<PhotoRepository.Preview> future;
+    final Thread worker;
+
+    PreviewTask(Callable<PhotoRepository.Preview> generate) {
+      future = new FutureTask<>(generate);
+      worker = new Thread(future, "preview-lane-fixture");
+      worker.start();
+    }
+
+    void awaitWaiting() throws Exception {
+      long deadline = SystemClock.uptimeMillis() + 5000;
+      while (!future.isDone() && SystemClock.uptimeMillis() < deadline) {
+        if (waitingForSlot(worker)) return;
+        Thread.sleep(16);
+      }
+      throw new AssertionError("request did not wait for generation slot");
+    }
+
+    PhotoRepository.Preview get() throws Exception {
+      return future.get(5, TimeUnit.SECONDS);
+    }
+
+    @Override
+    public void close() throws Exception {
+      worker.interrupt();
+      worker.join(5000);
+      require(!worker.isAlive(), "fixture slot waiter stopped");
+    }
+  }
+
+  private static void checkGenerationRaces(Context context) throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "preview-lanes-").toFile();
+    try {
+      var provider = new AdmissionProvider(root);
+      var isolated = admissionContext(context, root, provider);
+      var repository = new PhotoRepository(isolated);
+      var background = new PhotoRepository(isolated, true);
+      var first = admissionRaw(root, "normal.tiff");
+      var second = admissionRaw(root, "viewer.tiff");
+      var follower = admissionRaw(root, "follower.tiff");
+      var warm = admissionPhoto(root, "warm.jpg");
+      var prepared = repository.preview(warm);
+      long followerInode;
+      try (var a = provider.hold(first, () -> repository.preview(first));
+          var same = new PreviewTask(() -> repository.previewForViewer(first, () -> false));
+          var normal = new PreviewTask(() -> repository.preview(follower))) {
+        same.awaitWaiting();
+        normal.awaitWaiting();
+        try (var b = provider.hold(second, () -> repository.previewForViewer(second, () -> false));
+            var distinct =
+                new PreviewTask(() -> repository.previewForViewer(follower, () -> false))) {
+          distinct.awaitWaiting();
+          try (var hit = new PreviewTask(() -> repository.previewForViewer(warm, () -> false));
+              var jpeg =
+                  new PreviewTask(
+                      () -> repository.withFullPreviewForViewer(warm, () -> false, full -> full))) {
+            require(
+                hit.get().file.equals(prepared.file), "prepared hit bypasses both occupied slots");
+            require(
+                jpeg.get().file.equals(new File(warm.uri.getPath())), "JPEG full bypasses slots");
+          }
+          b.release.countDown();
+          var followerPreview = distinct.get();
+          require(followerPreview.file.isFile(), "waiting normal request does not reserve its key");
+          followerInode = android.system.Os.stat(followerPreview.file.getPath()).st_ino;
+          require(
+              !same.future.isDone() && !normal.future.isDone(),
+              "same key waits and another normal cannot consume the viewer slot");
+        }
+        a.release.countDown();
+        var winner = a.get();
+        long inode = android.system.Os.stat(winner.file.getPath()).st_ino;
+        var joined = same.get();
+        require(
+            joined.file.equals(winner.file)
+                && android.system.Os.stat(joined.file.getPath()).st_ino == inode
+                && provider.reads(first.uri) == 1,
+            "same-key waiter reuses the published inode without reopening the RAW");
+        require(
+            android.system.Os.stat(normal.get().file.getPath()).st_ino == followerInode
+                && provider.reads(follower.uri) == 1,
+            "normal follower reuses the earlier viewer publication without reopening the RAW");
+      }
+
+      var badFile = new File(root, "invalid.tiff");
+      Files.write(badFile.toPath(), new byte[] {1, 2, 3});
+      var invalid =
+          new PhotoRepository.Photo(
+              Uri.fromFile(badFile), badFile.getName(), "", badFile.length(), 0, 0);
+      try {
+        repository.previewForViewer(invalid, () -> false);
+        throw new AssertionError("invalid RAW produced a preview");
+      } catch (IOException expected) {
+        require(!repository.prepared(invalid), "failed generator did not publish");
+      }
+
+      var duplicate = admissionRaw(root, "background-race.tiff");
+      try (var held = provider.hold(duplicate, () -> background.preview(duplicate));
+          var visible =
+              new PreviewTask(() -> repository.previewForViewer(duplicate, () -> false))) {
+        var winner = visible.get();
+        long inode = android.system.Os.stat(winner.file.getPath()).st_ino;
+        require(!held.result.isDone(), "foreground completed independently of background");
+        held.release.countDown();
+        var joined = held.get();
+        require(
+            winner.file.equals(joined.file)
+                && android.system.Os.stat(joined.file.getPath()).st_ino == inode,
+            "background did not replace the foreground winner");
+      }
+      var conflict = admissionRaw(root, "incompatible-winner.tiff");
+      try (var held = provider.hold(conflict, () -> background.preview(conflict));
+          var visible = new PreviewTask(() -> repository.previewForViewer(conflict, () -> false))) {
+        var winner = visible.get();
+        long inode = android.system.Os.stat(winner.file.getPath()).st_ino;
+        File meta = new File(winner.file.getPath() + ".json");
+        var differentProof =
+            new JSONObject(new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8))
+                .put("stagedVerifiedSha", "a".repeat(64))
+                .toString();
+        Files.write(meta.toPath(), differentProof.getBytes(StandardCharsets.UTF_8));
+        held.release.countDown();
+        try {
+          held.get();
+          throw new AssertionError("late writer accepted a competing proof");
+        } catch (ExecutionException expected) {
+          require(expected.getCause() instanceof IOException, "incompatible winner rejected");
+        }
+        require(
+            android.system.Os.stat(winner.file.getPath()).st_ino == inode
+                && differentProof.equals(
+                    new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8)),
+            "late writer preserved the incompatible winner image and proof");
+        require(
+            repository.preview(conflict).file.isFile()
+                && !new JSONObject(
+                        new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8))
+                    .has("stagedVerifiedSha"),
+            "a new request repaired the unfavorable pair with its current proof");
+      }
+      checkWritingSourceSurvivesTrim(root, repository);
+      checkPreparedSecondMoveFailure(root, repository);
+    } finally {
+      try (var paths = Files.walk(root.toPath())) {
+        for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+          Files.delete(path);
+      }
+    }
+  }
+
+  private static void checkWritingSourceSurvivesTrim(File root, PhotoRepository repository)
+      throws Exception {
+    var writing = admissionRaw(root, "compact-writer.tiff");
+    var trimming = admissionRaw(root, "trim-trigger.tiff");
+    File sources = new File(root, "previews");
+    String key = PhotoRepository.previewKey(writing);
+    File jpg = new File(sources, key + ".jpg"), metadata = new File(sources, key + ".json");
+    File pressure = new File(sources, "trim-pressure.jpg");
+    var entered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    final long limit = 256L * 1024 * 1024;
+    try (var writer =
+        new PreviewTask(
+            () ->
+                repository.preview(
+                    writing,
+                    () -> {
+                      if (jpg.isFile() && metadata.isFile() && entered.getCount() != 0) {
+                        entered.countDown();
+                        try {
+                          if (!release.await(15, TimeUnit.SECONDS))
+                            throw new AssertionError("writer hold expired");
+                        } catch (InterruptedException stopped) {
+                          Thread.currentThread().interrupt();
+                          return true;
+                        }
+                      }
+                      return false;
+                    }))) {
+      try {
+        require(
+            entered.await(5, TimeUnit.SECONDS), "writer reached compact with a generated source");
+        try (var sparse = new RandomAccessFile(pressure, "rw")) {
+          sparse.setLength(limit + 1);
+        }
+        require(
+            jpg.setLastModified(1000) && pressure.setLastModified(2000),
+            "trim would see the writer before the expendable source");
+        try (var trigger =
+            new PreviewTask(
+                () -> repository.withFullPreviewForViewer(trimming, () -> false, full -> full))) {
+          require(trigger.get().file.isFile(), "another lane triggered source trim");
+          require(
+              !pressure.exists() && jpg.isFile() && metadata.isFile(),
+              "trim skipped the active writer and removed the expendable source");
+        }
+      } finally {
+        release.countDown();
+      }
+      require(
+          writer.get().file.isFile() && !jpg.exists() && !metadata.exists(),
+          "writer retained its source through compact and then released it");
+    }
+  }
+
+  private static void checkPreparedSecondMoveFailure(File root, PhotoRepository repository)
+      throws Exception {
+    var photo = admissionRaw(root, "second-rename.tiff");
+    var ready = repository.preview(photo).file;
+    File meta = new File(ready.getPath() + ".json");
+    File next = new File(root, "complete-image.part"), missing = new File(root, "absent-meta.part");
+    Files.copy(ready.toPath(), next.toPath());
+    var publish =
+        PhotoRepository.class.getDeclaredMethod(
+            "publishPreparedPair", File.class, File.class, File.class, File.class);
+    publish.setAccessible(true);
+    try {
+      publish.invoke(null, next, missing, ready, meta);
+      throw new AssertionError("missing second input did not fail publication");
+    } catch (java.lang.reflect.InvocationTargetException expected) {
+      require(expected.getCause() instanceof IOException, "second move failed with IOException");
+    }
+    require(
+        ready.isFile() && !next.exists() && !meta.exists() && !repository.prepared(photo),
+        "second move left only an incomplete image that cannot be read as a prepared hit");
+    require(
+        repository.preview(photo).file.isFile() && meta.isFile(),
+        "new preparation recovered the incomplete pair");
   }
 
   private static List<JSONObject> admissions(List<JSONObject> rows, long owner) {
@@ -946,14 +1357,19 @@ final class ViewerTraceChecks {
                 .put("reason", "jpeg_full")
                 .toString(),
             synthetic("task.start", 19).put("pool", "MainActivity.actions").toString(),
-            synthetic("task.end", 20).put("pool", SECRET).toString());
+            synthetic("task.end", 20).put("pool", SECRET).toString(),
+            candidateAdmission(21, "viewer", 3).toString(),
+            candidateAdmission(22, "normal", 4).toString(),
+            candidateAdmission(23, "viewer", "2").toString(),
+            candidateAdmission(24, SECRET, 0).toString(),
+            candidateAdmission(25, "background", 2).toString());
     Map<String, String> exported =
         DiagnosticExportChecks.unzip(
             DiagnosticExport.archive(
                 Map.of("events.jsonl", source.getBytes(StandardCharsets.UTF_8))));
     List<JSONObject> rows = events(exported);
     require(
-        !exported.get("events.jsonl").contains(SECRET) && rows.size() == 12,
+        !exported.get("events.jsonl").contains(SECRET) && rows.size() == 13,
         "viewer export strips forbidden fields and rejects invalid rows");
     require(
         "grid".equals(rows.get(0).getString("origin"))
@@ -969,8 +1385,19 @@ final class ViewerTraceChecks {
             && rows.get(8).getLong("dropped") == 3
             && "jpeg_full".equals(rows.get(9).getString("reason"))
             && "MainActivity.actions".equals(rows.get(10).getString("pool"))
-            && !rows.get(11).has("pool"),
+            && !rows.get(11).has("pool")
+            && "viewer".equals(rows.get(12).getString("lane"))
+            && rows.get(12).getInt("reason_bits") == 3,
         "viewer and admission export keeps only event-specific fields");
+  }
+
+  private static JSONObject candidateAdmission(int seq, String lane, Object bits) throws Exception {
+    return synthetic("repository.admission_end", seq)
+        .put("parent", 42)
+        .put("lane", lane)
+        .put("outcome", "acquired")
+        .put("wait_ns", 100)
+        .put("reason_bits", bits);
   }
 
   private static JSONObject synthetic(String event, int seq) throws Exception {

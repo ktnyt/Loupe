@@ -166,6 +166,8 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
     if bypass and len(attempt) == 1:
         reason = bypass.get('reason')
         owner = spans.get(bypass.get('parent'))
+        if bypass.get('lane') not in (None, 'viewer'):
+            return result
         if ((reason == 'prepared_hit' and start.get('stage') == 'preview'
              and owner and owner['stage'] == 'repository.preview' and owner['parent'] == task_id)
                 or (reason == 'jpeg_full' and start.get('stage') == 'original'
@@ -185,8 +187,10 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
             or not ancestors(parent, viewer_key(waiting), viewer_key(observed))):
         return result
     outcome, ns = observed.get('outcome'), observed.get('wait_ns')
+    lane, reasons = waiting.get('lane'), observed.get('reason_bits')
     if (outcome not in ('acquired', 'cancelled', 'interrupted')
-            or waiting.get('lane') != 'serial' or observed.get('lane') != 'serial'
+            or lane not in ('serial', 'viewer') or observed.get('lane') != lane
+            or (lane == 'viewer' and (type(reasons) is not int or not 0 <= reasons <= 3))
             or type(ns) is not int or not 0 <= ns <= observed['ns'] - waiting['ns']):
         return result
     if viewer_key(observed) >= upper:
@@ -196,7 +200,9 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
                 or type(start.get('dropped')) is not int
                 or observed.get('dropped') != start['dropped']):
             return result
-    result['admission'] = dict(status=outcome, lane='serial', wait_ms=round(ns / 1e6, 3))
+    result['admission'] = dict(status=outcome, lane=lane, wait_ms=round(ns / 1e6, 3))
+    if lane == 'viewer':
+        result['admission']['reason_bits'] = reasons
     return result
 
 

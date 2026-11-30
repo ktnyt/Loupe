@@ -497,14 +497,18 @@ final class DiagnosticExport {
     output.put("parent", parent);
     Number dropped = number(data.opt("dropped"));
     if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
+    Object lane = data.opt("lane");
+    boolean candidate = "normal".equals(lane) || "viewer".equals(lane) || "background".equals(lane);
     if (event.equals("repository.admission_bypass")) {
+      if (lane != null && !candidate) return false;
+      if (candidate) output.put("lane", lane);
       Object reason = data.opt("reason");
       if (!"prepared_hit".equals(reason) && !"jpeg_full".equals(reason)) return false;
       output.put("reason", reason);
       return true;
     }
-    if (!"serial".equals(data.opt("lane"))) return false;
-    output.put("lane", "serial");
+    if (!candidate && !"serial".equals(lane)) return false;
+    output.put("lane", lane);
     if (event.equals("repository.admission_end")) {
       Object outcome = data.opt("outcome");
       Number wait = number(data.opt("wait_ns"));
@@ -515,6 +519,14 @@ final class DiagnosticExport {
           || wait.longValue() < 0
           || wait.longValue() > data.getLong("ns")) return false;
       output.put("outcome", outcome).put("wait_ns", wait);
+      if (candidate) {
+        Number reasons = number(data.opt("reason_bits"));
+        if (reasons == null
+            || reasons.longValue() < 0
+            || reasons.longValue() > 3
+            || ("background".equals(lane) && reasons.longValue() != 0)) return false;
+        output.put("reason_bits", reasons);
+      }
     }
     return true;
   }

@@ -222,6 +222,25 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(task['enqueue_to_start_ms'], 1)
         self.assertTrue(all(span['request'] != 23 for span in result['longest_spans']))
 
+    def test_candidate_admission_keeps_one_wait_and_both_reasons(self):
+        for change in (None, 'missing', 'invalid', 'wrong_lane'):
+            with self.subTest(change=change):
+                rows = self.admission_fixture()
+                rows[4]['lane'] = 'viewer'
+                rows[7].update(lane='viewer', reason_bits=3)
+                if change == 'missing':
+                    del rows[7]['reason_bits']
+                elif change == 'invalid':
+                    rows[7]['reason_bits'] = 4
+                elif change == 'wrong_lane':
+                    rows[7]['lane'] = 'normal'
+                viewer, = self.run_timeline(rows)['viewers']
+                expected = (dict(status='acquired', lane='viewer', wait_ms=1, reason_bits=3)
+                            if change is None else None)
+                self.assertEqual(viewer['preview']['admission'], expected)
+                self.assertEqual(viewer['original']['admission'],
+                                 dict(status='acquired', lane='serial', wait_ms=3))
+
     def test_missing_ambiguous_dropped_and_restarted_work_stays_unknown(self):
         for case in ('parent', 'missing parent scope', 'task end', 'wrong pool', 'start only',
                      'two attempts', 'recording restart', 'dropped', 'two viewers', 'missing open',
