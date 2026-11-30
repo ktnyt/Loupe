@@ -48,9 +48,15 @@ birth/modification revision and exact-row compare-and-set checks.
 Publish that same Files row with the intended `.ORI` final name,
 `application/octet-stream`, and nonpending status. Use only the provider's
 supported update in the unchanged relative folder. Verify the published name,
-original extension, folder, capture timestamp, exact bytes and row identity before
-committing the receipt. Provider collision suffixes remain permitted only under
-the existing no-clobber policy while preserving `.ORI`; do not adopt a same-name
+original extension, folder, exact bytes and row identity before committing the
+receipt. Preserve the source EXIF and the ledger capture timestamp unchanged.
+Android generic-file publication/scanning may clear provider `DATE_TAKEN`; a null
+provider date is expected for a verified ORI Files row and is not a missing
+original or a replacement identity. A nonnull provider date must remain compatible
+with the pinned metadata. Keep the existing gallery capture ordering from parsed
+original metadata and the durable source capture record; do not substitute the
+import time for a missing provider capture date or rewrite the original. Provider
+collision suffixes remain permitted only under the existing no-clobber policy while preserving `.ORI`; do not adopt a same-name
 sentinel. No fake row, related sibling dependency, raw filesystem rename or new
 permission is part of this publication path.
 
@@ -84,7 +90,8 @@ becomes 2,723 (2,559 RAW and 164 JPEG), a five-file increase.
 
 Check RAW/JPEG filtering; same-stem distinct originals and repeated-import counts;
 provider filename/MIME, empty-album allocation, same-name sentinel protection,
-nonzero capture time after scan, publication/receipt crash recovery; byte equality
+unchanged logical capture metadata despite a null provider date after scan,
+publication/receipt crash recovery; byte equality
 before and after external transfer; legacy
 normalized-match rejection; preview extraction and original export. Use isolated
 Android data for failure/synthetic cases. Actual card mapping, source/saved SHA,
