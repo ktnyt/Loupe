@@ -488,7 +488,12 @@ final class ViewerPhotoLoadChecks {
             before[0] = current.image.photoBounds();
           });
       ConsistencyLayoutChecks.frame(test, viewer(activity).image);
-      captureDisplay(test, captures, "viewer-memory-preview-zoom");
+      ConsistencyLayoutChecks.captureHardware(
+          test,
+          activity,
+          (View) RankingResultChecks.get(activity, "root"),
+          captures,
+          "viewer-memory-preview-zoom");
     }
     waitForFrame(test, activity, 1800);
     TagDetailChecks.ui(
@@ -506,7 +511,12 @@ final class ViewerPhotoLoadChecks {
               "拡大中".contentEquals(current.actionButton("拡大").getStateDescription()),
               "zoom accessibility state survives replacement");
         });
-    captureDisplay(test, captures, "viewer-memory-original-zoom");
+    ConsistencyLayoutChecks.captureHardware(
+        test,
+        activity,
+        (View) RankingResultChecks.get(activity, "root"),
+        captures,
+        "viewer-memory-original-zoom");
     TagDetailChecks.ui(test, () -> click(activity, "次の写真"));
     waitForFrame(test, activity, 120);
     TagDetailChecks.ui(
@@ -532,16 +542,6 @@ final class ViewerPhotoLoadChecks {
       view.dispatchTouchEvent(event);
     } finally {
       event.recycle();
-    }
-  }
-
-  private static void captureDisplay(Instrumentation test, File dir, String name) throws Exception {
-    Bitmap screen = test.getUiAutomation().takeScreenshot();
-    require(screen != null, "composed viewer display available");
-    try (FileOutputStream out = new FileOutputStream(new File(dir, name + ".png"))) {
-      require(screen.compress(Bitmap.CompressFormat.PNG, 100, out), "save composed viewer display");
-    } finally {
-      screen.recycle();
     }
   }
 
