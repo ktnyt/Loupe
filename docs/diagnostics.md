@@ -130,7 +130,7 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 
 `viewer.bind` はビューへの画像設定、`viewer.draw` は対象Bitmapの描画です。同じbindが自然なハードウェアフレームで描かれ、提出通知を受けた時点でも接続と世代が有効なときだけ `viewer.frame_commit` を記録します。提出通知までの時間にはcallbackの配信待ちが含まれ、ディスプレイの走査完了は測りません。取得不能、置換、離脱、失敗は `viewer.end` の有限な理由で区別します。記録停止や保存範囲外で必要なイベントが欠ける場合があります。
 
-`python3 scripts/analyze-diagnostics.py <previous.jsonl> <events.jsonl>` の `viewers` に、同じsession・requestの段階と `first_frame_commit_ms` が出ます。必要なイベントや順序を確認できない時間は `null` です。通常一覧の比較には `origin=grid` の行を使い、既存の連写heroは `images` を参照します。比較では端末、対象、キャッシュ条件、操作、記録設定をそろえます。
+`python3 scripts/analyze-diagnostics.py <previous.jsonl> <events.jsonl>` の `viewers` に、同じsession・requestの段階と `first_frame_commit_ms` が出ます。必要なイベントや順序を確認できない時間は `null` です。`first_frame_commit_ms` はログで確認できた有効な提出のうち最初の時刻です。先行段階の提出記録が欠けている場合、実際の初回提出時刻とは断定できません。通常一覧の比較には `origin=grid` の行を使い、既存の連写heroは `images` を参照します。比較では端末、対象、キャッシュ条件、操作、記録設定をそろえます。
 
 専用AVDの `am instrument -w -e mode viewer-frame-trace jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` は合成画像で通常一覧からの起点、供給を制御した実ハードウェア描画、置換・離脱・再生成、記録再開、部分失敗、ソフトウェア描画と未描画、ZIPの項目制限を確認します。`python3 scripts/test-diagnostics.py` は既存ログ、順序、ローテーションの重複や欠落を検査します。
 
