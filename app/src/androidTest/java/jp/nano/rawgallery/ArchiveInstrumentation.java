@@ -1237,6 +1237,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);
+    if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
+      result.append(": ").append(diagnostic.detail);
     result.append('\n');
     for (StackTraceElement frame : failure.getStackTrace())
       result.append("  at ").append(frame).append('\n');

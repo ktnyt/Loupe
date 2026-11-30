@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -20,24 +21,74 @@ import java.util.UUID;
 final class LibraryMediaFixture implements AutoCloseable {
   private static final int ALBUMS = 24;
   private static final int PHOTOS_PER_ALBUM = 3;
+  private static final String LIBRARY_ROOT = "DCIM/GR World/Loupe-CI-";
   private final Context context;
   private final List<Uri> inserted = new ArrayList<>();
 
   LibraryMediaFixture(Context context) throws Exception {
-    if (!"ranchu".equals(Build.HARDWARE)
-        || context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
-            != PackageManager.PERMISSION_GRANTED
-        || !new PhotoRepository(context).scan("すべて").isEmpty()) {
-      throw new AssertionError("Rich library fixtures require an empty Android emulator");
+    boolean ranchu = "ranchu".equals(Build.HARDWARE);
+    boolean mediaImagesGranted =
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
+            == PackageManager.PERMISSION_GRANTED;
+    if (!ranchu || !mediaImagesGranted) {
+      throw new GuardFailure(ranchu, mediaImagesGranted, null);
     }
+    List<PhotoRepository.Photo> existing = new PhotoRepository(context).scan("すべて");
+    if (!existing.isEmpty()) throw new GuardFailure(ranchu, mediaImagesGranted, existing);
     this.context = context;
+  }
+
+  static final class GuardFailure extends AssertionError {
+    final String detail;
+
+    GuardFailure(boolean ranchu, boolean mediaImagesGranted, List<PhotoRepository.Photo> rows) {
+      super("Rich library fixtures require an empty Android emulator");
+      detail = "ranchu=" + ranchu + " mediaImagesGranted=" + mediaImagesGranted + scanSummary(rows);
+    }
+
+    private static String scanSummary(List<PhotoRepository.Photo> rows) {
+      if (rows == null) return " scan=skipped";
+      int mediaPrimary = 0, mediaSecondary = 0, documents = 0, archived = 0, other = 0;
+      int cameraSyncMedia = 0, libraryFixtureMedia = 0;
+      for (PhotoRepository.Photo row : rows) {
+        if (row.isArchived()) {
+          archived++;
+        } else if (MediaStore.AUTHORITY.equals(row.uri.getAuthority())) {
+          if (PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(row.uri))) mediaPrimary++;
+          else mediaSecondary++;
+          if (row.folder.startsWith("Pictures/CameraSync/")
+              || row.folder.startsWith("Movies/CameraSync/")) cameraSyncMedia++;
+          if (row.folder.startsWith(LIBRARY_ROOT)) libraryFixtureMedia++;
+        } else if (DocumentsContract.isTreeUri(row.uri)) {
+          documents++;
+        } else {
+          other++;
+        }
+      }
+      return " scanRows="
+          + rows.size()
+          + " mediaPrimary="
+          + mediaPrimary
+          + " mediaSecondary="
+          + mediaSecondary
+          + " documents="
+          + documents
+          + " archived="
+          + archived
+          + " other="
+          + other
+          + " cameraSyncMedia="
+          + cameraSyncMedia
+          + " libraryFixtureMedia="
+          + libraryFixtureMedia;
+    }
   }
 
   void seed() throws Exception {
     byte[] jpeg = jpeg();
     ContentResolver resolver = context.getContentResolver();
     Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-    String root = "DCIM/GR World/Loupe-CI-" + UUID.randomUUID() + "/";
+    String root = LIBRARY_ROOT + UUID.randomUUID() + "/";
     for (int album = 0; album < ALBUMS; album++) {
       for (int photo = 0; photo < PHOTOS_PER_ALBUM; photo++) {
         ContentValues row = new ContentValues();
