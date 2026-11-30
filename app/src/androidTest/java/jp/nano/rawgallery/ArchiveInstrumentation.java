@@ -1139,7 +1139,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("foreground-preview-lanes".equals(mode)) {
-        String expectedSerial = cameraPilotArguments.getString("expectedSerial", "true");
+        String expectedSerial = cameraPilotArguments.getString("expectedSerial", "false");
         if (!"true".equals(expectedSerial) && !"false".equals(expectedSerial))
           throw new IllegalArgumentException("Invalid expectedSerial");
         results.putString(
@@ -1248,6 +1248,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof ViewerTraceChecks.AdmissionFailure diagnostic)
       result.append(":").append(diagnostic.detail);
+    if (failure instanceof ForegroundPreviewChecks.Failure)
+      result.append(": ").append(failure.getMessage());
     result.append('\n');
     for (StackTraceElement frame : failure.getStackTrace())
       result.append("  at ").append(frame).append('\n');

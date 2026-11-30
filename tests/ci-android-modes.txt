@@ -8,7 +8,7 @@ camera-ledger-teardown
 index-signature
 gallery-photo-key-compat
 thumbnail-cancellation
-foreground-preview-lanes expectedSerial true
+foreground-preview-lanes expectedSerial false
 photo-storage-import-guard
 index-apply-race
 media-observer-lifecycle

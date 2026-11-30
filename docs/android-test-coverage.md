@@ -66,3 +66,5 @@ adb -s SERIAL shell am instrument -w \
 失敗時の出力を確認するときは、同じコマンドに `-e controlled-failure visibility-deadline` を加える。ローテーション条件を1回実行し、観測の制限時間を0msとして意図的に失敗させる。Androidの結果コードは `0`。試行のJSONで、元の観測エラー、最終行を含む32件の読み戻し、専用のファイルと設定の削除を確認する。集計には `outcome=pass` かつ `performance_sample=true` の試行だけを使い、失敗やウォームアップは含めない。実際の書き込みタイムアウトやログ欠落を起こす検査は別途必要。
 
 ログと設定は試行ごとの専用ディレクトリと専用のSharedPreferencesへ書く。既存のログと設定を保持し、停止後に専用品だけを削除する。プロセス内の採番・欠落累計と停止済みrecorderの識別子は本体の停止処理に従い、初期化せずに計測プロセスを終了する。このモードは合成入力での診断書き込みを測る。元のContextへ戻すAPIがないImportLogの計測、実際のUSB取り込みや画面表示、端末の物理ストレージへの永続化は別の検証が必要。[Issue #257](https://github.com/ktnyt/Loupe/issues/257)
+
+`foreground-preview-lanes` のCIは `expectedSerial=false` で予約ビューア枠の実描画を検査する。保存した直列版との対照は同じfixtureで `expectedSerial=true` を明示する。
