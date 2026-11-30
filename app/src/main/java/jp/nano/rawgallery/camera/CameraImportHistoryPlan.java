@@ -48,19 +48,44 @@ public final class CameraImportHistoryPlan {
   /** A matching common receipt may account for a repaired JPEG's different stored byte count. */
   public boolean known(
       String name, long bytes, long shot, boolean verifyAll, String receiptUri, long storedBytes) {
-    if (verifyAll || destinations == null) return false;
+    return known(name, bytes, shot, verifyAll, receiptUri, storedBytes, false);
+  }
+
+  boolean known(
+      String name, long bytes, long shot, boolean verifyAll, CameraImportLedger.Content receipt) {
+    return known(
+        name,
+        bytes,
+        shot,
+        verifyAll,
+        receipt == null ? null : receipt.uri,
+        receipt == null ? -1 : receipt.storedBytes,
+        receipt != null && receipt.sourceBytes == bytes && receipt.preservesOriginalBytes());
+  }
+
+  private boolean known(
+      String name,
+      long bytes,
+      long shot,
+      boolean verifyAll,
+      String receiptUri,
+      long storedBytes,
+      boolean exactReceipt) {
+    boolean ori = MediaTypes.INSTANCE.isOri(name);
+    if (verifyAll || destinations == null || (ori && !exactReceipt)) return false;
     List<Entry> rows = history.get(key(name, bytes, shot));
     if (rows == null) return false;
     Set<String> uris = new HashSet<>();
     for (Entry row : rows) {
       if (row.deleted) return false;
       if (validUri(row.uri)
-          || OriMediaStore.filesUri(row.uri)
-              && (MediaTypes.INSTANCE.isOri(name) || row.uri.equals(receiptUri))) uris.add(row.uri);
+          || OriMediaStore.filesUri(row.uri) && (ori || row.uri.equals(receiptUri)))
+        uris.add(row.uri);
       else if (!"existing".equals(row.uri)) return false;
     }
     if (uris.size() != 1) return false;
     String uri = uris.iterator().next();
+    if (ori && !uri.equals(receiptUri)) return false;
     Destination present = destinations.get(uri);
     long expected = uri.equals(receiptUri) && storedBytes > 0 ? storedBytes : bytes;
     return expected > 0 && present != null && present.published && present.bytes == expected;

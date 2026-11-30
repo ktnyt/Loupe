@@ -347,9 +347,7 @@ public final class CameraPhotoImporter {
       CameraImportFile source, CameraImportLedger.Content content) throws SavedPhotoConflict {
     if (MediaTypes.INSTANCE.isOri(source.name)
         && content != null
-        && (content.sourceBytes != content.storedBytes
-            || !content.sourceSha.equals(content.storedSha)))
-      throw new SavedPhotoConflict("以前の保存版とORIの原本が一致しません。");
+        && !content.preservesOriginalBytes()) throw new SavedPhotoConflict("以前の保存版とORIの原本が一致しません。");
   }
 
   private void requireLibraryPermission() throws IOException {

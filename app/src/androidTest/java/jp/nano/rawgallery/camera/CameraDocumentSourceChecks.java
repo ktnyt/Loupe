@@ -734,6 +734,7 @@ public final class CameraDocumentSourceChecks {
     Context context = instrumentation.getTargetContext();
     sdIndexRecovery(context);
     legacyReceiptRequiresRead(context);
+    classifyOriReceipts(context);
     if ("jp.nano.rawgallery.sd166".equals(context.getPackageName())
         && ("ranchu".equals(android.os.Build.HARDWARE)
             || "goldfish".equals(android.os.Build.HARDWARE))) {
@@ -750,7 +751,7 @@ public final class CameraDocumentSourceChecks {
       conditionalPendingCleanup(context);
       migrateReplacementWitness(context);
     }
-    return "PASS sd-original permission=true mapping=true pinnedVolume=true verifiedIndexAbsence=true boundedIndexRecovery=true boundedMetadataHandoff=true requiredOriginal=true noFallback=true immutable=true cancel=true revoke=true bounds=true legacyReceiptRevalidated=true";
+    return "PASS sd-original permission=true mapping=true pinnedVolume=true verifiedIndexAbsence=true boundedIndexRecovery=true boundedMetadataHandoff=true requiredOriginal=true noFallback=true immutable=true cancel=true revoke=true bounds=true legacyReceiptRevalidated=true exactOriClassifiers=true";
   }
 
   private static void receiptTupleAfterListing() throws IOException {
@@ -1335,6 +1336,92 @@ public final class CameraDocumentSourceChecks {
       throw new AssertionError("Unsupported video request proceeded");
     } catch (MountedCameraCard.Unavailable expected) {
       require(expected.getMessage().contains("動画"), "Unsupported video is reported explicitly");
+    }
+  }
+
+  private static void classifyOriReceipts(Context context) throws IOException {
+    String token = UUID.randomUUID().toString();
+    String commonName = "camera-ori-classification-" + token + ".db";
+    String legacyName = "camera-ori-legacy-classification-" + token + ".db";
+    String sourceId = CameraDocumentSource.originalSourceId(CameraSourceKey.sd(SOURCE, 1_000_000));
+    String[] names = {"NORMALIZED.oRi", "SIZE.ORI", "EXACT.ORI", "LEGACY.JPG"};
+    try (var ledger = new CameraImportLedger(context, commonName);
+        var history = new HistoryDb(context, legacyName)) {
+      var entries = new ArrayList<CameraDocumentSource.Entry>();
+      var destinations = new HashMap<String, CameraImportHistoryPlan.Destination>();
+      var receipts = new ArrayList<CameraImportLedger.Content>();
+      String images = "content://media/external_primary/images/media/";
+      for (int i = 0; i < names.length; i++) {
+        var source =
+            new CameraImportFile(sourceId, "DCIM/" + names[i], 100, "1700000000000", 1_700_000_000);
+        String incoming = Integer.toString(i + 1).repeat(64);
+        String stored = i == 0 || i == 3 ? "f".repeat(64) : incoming;
+        long savedLength = i == 1 || i == 3 ? 105 : 100;
+        String uri = images + (10 + i);
+        var receipt =
+            ledger.adopt(
+                source, incoming, stored, savedLength, uri, i == 3 ? "JPEG" : "RAW", "fixture");
+        receipts.add(receipt);
+        entries.add(new CameraDocumentSource.Entry(Uri.EMPTY, source));
+        history.recordImport(
+            "synthetic",
+            token,
+            new ImportedKey(source.name, source.bytes, source.captureSeconds),
+            uri);
+        destinations.put(uri, new CameraImportHistoryPlan.Destination(savedLength, true));
+      }
+      String other = images + 99;
+      history.recordImport("wrong", token, new ImportedKey(names[2], 100, 1_700_000_000), other);
+      destinations.put(other, new CameraImportHistoryPlan.Destination(100, true));
+
+      // This is ordinary verifyAll=false registered-SD classification, with the preselected
+      // common receipts keyed by the exact current source metadata.
+      for (var state :
+          List.of(
+              CameraPhotoImporter.ReceiptStorage.HISTORY,
+              CameraPhotoImporter.ReceiptStorage.ABSENT)) {
+        var metrics = new CameraImportMetrics(context, "synthetic-ori-classification");
+        var candidates =
+            CameraDifferentialService.classifySd(
+                entries,
+                true,
+                () -> false,
+                metrics,
+                ledger::sourceSnapshot,
+                () -> {},
+                () -> {},
+                receipt -> state);
+        require(
+            candidates.equals(entries.subList(0, 2))
+                && metrics.candidates == 2
+                && metrics.known == (state == CameraPhotoImporter.ReceiptStorage.HISTORY ? 2 : 0)
+                && metrics.savedOffline
+                    == (state == CameraPhotoImporter.ReceiptStorage.ABSENT ? 2 : 0),
+            "Registered SD rejects normalized ORI history before either known or offline counting");
+      }
+
+      // The USB photo classifier uses both legacy destination history and this common receipt.
+      var plan =
+          new CameraImportHistoryPlan(history.photoImportRecords("synthetic", token), destinations);
+      long shot = entries.get(0).file.captureSeconds;
+      require(
+          !plan.known(names[0], 100, shot, false, receipts.get(0))
+              && !plan.known(names[1], 100, shot, false, receipts.get(1))
+              && !plan.known(names[2], 100, shot, false, null)
+              && !plan.known(names[2], 100, shot, false, receipts.get(2).uri, 100)
+              && plan.known(names[2], 100, shot, false, receipts.get(2))
+              && !plan.known(names[2], 100, shot, true, receipts.get(2))
+              && plan.known(names[3], 100, shot, false, receipts.get(3)),
+          "USB legacy history requires an exact ORI witness while keeping exact cross-format and repaired JPEG matches");
+      var mismatched =
+          new CameraImportHistoryPlan(history.photoImportRecords("wrong", token), destinations);
+      require(
+          !mismatched.known(names[2], 100, shot, false, receipts.get(2)),
+          "A positive ORI common receipt cannot authorize another legacy destination");
+    } finally {
+      boolean commonRemoved = context.deleteDatabase(commonName);
+      boolean legacyRemoved = context.deleteDatabase(legacyName);
+      require(commonRemoved && legacyRemoved, "Remove both isolated classification fixtures");
     }
   }
 

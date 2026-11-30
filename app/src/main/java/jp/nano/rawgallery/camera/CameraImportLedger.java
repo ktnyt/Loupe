@@ -201,6 +201,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     public final long sourceBytes, storedBytes;
     final long createdAt;
 
+    boolean preservesOriginalBytes() {
+      return sourceBytes == storedBytes && sourceSha.equals(storedSha);
+    }
+
     Content(Cursor c) {
       sourceSha = c.getString(0);
       sourceBytes = c.getLong(1);

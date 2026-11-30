@@ -1007,7 +1007,9 @@ public final class CameraDifferentialService extends Service {
                 ? history.get(file.sourceKey())
                 : null;
         // A source receipt records an import. The old destination's current state is independent.
-        if (receipt != null && receipt.sourceBytes == file.bytes) {
+        if (receipt != null
+            && receipt.sourceBytes == file.bytes
+            && (!MediaTypes.INSTANCE.isOri(file.name) || receipt.preservesOriginalBytes())) {
           switch (receiptStorage.apply(receipt)) {
             case ABSENT -> metrics.savedOffline++;
             case HISTORY -> metrics.known++;
