@@ -1,0 +1,25 @@
+// Invoked only by build-apks.sh. Leave the checkout's normal Android model and outputs alone.
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        def inputs = project.file(project.providers.gradleProperty('inspectionInputs').get())
+        def output = project.file(project.providers.gradleProperty('inspectionOutput').get())
+        project.layout.buildDirectory.set(new File(output, 'app'))
+        def components = project.extensions.getByName('androidComponents')
+        components.finalizeDsl { android ->
+            android.defaultConfig.applicationId = 'jp.nano.rawgallery.healthcheck'
+            android.defaultConfig.testApplicationId = 'jp.nano.rawgallery.healthcheck.test'
+            android.defaultConfig.testInstrumentationRunner =
+                    'jp.nano.rawgallery.inspection.IsolationInstrumentation'
+            android.sourceSets.debug.manifest.srcFile(new File(inputs, 'app-manifest.xml'))
+            def tests = new File(inputs, 'instrumentation')
+            android.sourceSets.androidTest.setRoot(tests.absolutePath)
+            android.sourceSets.androidTest.java.setSrcDirs([new File(tests, 'java')])
+            android.sourceSets.androidTest.assets.setSrcDirs([])
+            android.externalNativeBuild.cmake.buildStagingDirectory = new File(output, 'cmake')
+        }
+        components.beforeVariants(components.selector().withBuildType('release')) { variant ->
+            variant.enable = false
+        }
+    }
+}
