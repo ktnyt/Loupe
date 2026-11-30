@@ -7,6 +7,7 @@ camera-ledger
 camera-ledger-teardown
 index-signature
 gallery-photo-key-compat
+thumbnail-cancellation
 photo-storage-import-guard
 index-apply-race
 media-observer-lifecycle
@@ -89,6 +90,7 @@ gallery-position libraryFixture true
 gallery-screen
 viewer-screen
 viewer-load
+viewer-frame-trace
 gallery-material3
 expressive-ui
 system-insets

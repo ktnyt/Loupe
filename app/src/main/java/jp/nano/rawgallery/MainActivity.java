@@ -27,8 +27,8 @@ public final class MainActivity extends DiagnosticActivity {
       MUTED = GalleryUi.MUTED,
       ACCENT = GalleryUi.ACCENT;
   private final ExecutorService scans = new DiagnosticExecutor("MainActivity.scans", 1),
-      images = new DiagnosticExecutor("MainActivity.images", 2),
       actions = new DiagnosticExecutor("MainActivity.actions", 1);
+  private final DiagnosticExecutor images = new DiagnosticExecutor("MainActivity.images", 2);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final LruCache<String, Bitmap> thumbs =
       new LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -38,6 +38,7 @@ public final class MainActivity extends DiagnosticActivity {
       };
   // Access under the thumbs monitor so eviction and in-flight cache admission are atomic.
   private long thumbCacheEpoch;
+  private final Set<ImageLoad> scrollingThumbnails = new HashSet<>();
   private final ExecutorService historyReads = new DiagnosticExecutor("MainActivity.history", 1);
   private Map<String, List<ShareHistoryUi.Item>> shareHistory = Collections.emptyMap();
   private boolean historyLoaded,
@@ -270,6 +271,8 @@ public final class MainActivity extends DiagnosticActivity {
       };
   private volatile int generation = 0;
   private Future<?> viewing;
+  private ViewerTrace viewerTrace;
+  private ZoomImageView viewerTraceImage;
   private boolean detail = false;
   private boolean rankingScreen = false;
   private android.os.Parcelable rankingResultState;
@@ -454,6 +457,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void base() {
+    endViewerTrace(ViewerTrace.DETACHED);
     presentedSelection = null;
     refreshSingleBest = () -> {};
     refreshExpandedChoice = () -> {};
@@ -555,7 +559,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (viewing != null) viewing.cancel(true);
     detail = false;
     rankingScreen = false;
-    generation++;
+    advanceImageGeneration();
     activePreview = null;
     base();
     if (burstMembers != null && !selecting) {
@@ -651,7 +655,7 @@ public final class MainActivity extends DiagnosticActivity {
             burstMembers = new ArrayList<>(members);
             burstPosition = 0;
             gallery();
-          } else showPhoto(members.get(0));
+          } else showPhoto(members.get(0), false, ViewerTrace.GRID);
         });
     // The grid is rebuilt by this listener, so emit before detaching it.
     grid.setHapticFeedbackEnabled(false);
@@ -715,6 +719,34 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static final class ImageLoad {
     volatile boolean cancelled, complete;
+    final long request;
+    CancellationSignal providerCancellation;
+    BooleanSupplier removeQueued;
+
+    ImageLoad(long request) {
+      this.request = request;
+    }
+  }
+
+  private int advanceImageGeneration() {
+    generation++;
+    for (ImageLoad load : List.copyOf(scrollingThumbnails)) cancelImageLoad(load);
+    return generation;
+  }
+
+  private void cancelImageLoad(ImageLoad load) {
+    if (load.cancelled) return;
+    load.cancelled = true;
+    if (!scrollingThumbnails.remove(load)) return;
+    if (load.removeQueued != null && load.removeQueued.getAsBoolean())
+      DiagnosticLog.event("image.discard", load.request);
+    load.removeQueued = null;
+    load.providerCancellation.cancel();
+  }
+
+  private void finishScrollingThumbnail(ImageLoad load) {
+    scrollingThumbnails.remove(load);
+    load.removeQueued = null;
   }
 
   private String imageKey(PhotoRepository.Photo photo, int edge) {
@@ -730,6 +762,23 @@ public final class MainActivity extends DiagnosticActivity {
       PhotoRepository.Photo photo,
       int size,
       java.util.function.Consumer<Boolean> complete) {
+    previewInto(image, photo, size, complete, false);
+  }
+
+  private void scrollingThumbnailInto(
+      ImageView image,
+      PhotoRepository.Photo photo,
+      int size,
+      java.util.function.Consumer<Boolean> complete) {
+    previewInto(image, photo, size, complete, true);
+  }
+
+  private void previewInto(
+      ImageView image,
+      PhotoRepository.Photo photo,
+      int size,
+      java.util.function.Consumer<Boolean> complete,
+      boolean scrollingThumbnail) {
     long request = DiagnosticLog.id();
     if (DiagnosticLog.currentRecorder() != null) {
       DiagnosticLog.event(
@@ -745,8 +794,8 @@ public final class MainActivity extends DiagnosticActivity {
           photo.isVideo() ? "VIDEO" : photo.isJpeg() ? "JPEG" : "RAW");
     }
     String key = imageKey(photo, size);
-    if (image.getTag() instanceof ImageLoad) ((ImageLoad) image.getTag()).cancelled = true;
-    ImageLoad load = new ImageLoad();
+    if (image.getTag() instanceof ImageLoad old) cancelImageLoad(old);
+    ImageLoad load = new ImageLoad(request);
     image.setTag(load);
     if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).loading();
     image.setImageDrawable(null);
@@ -782,8 +831,8 @@ public final class MainActivity extends DiagnosticActivity {
     synchronized (thumbs) {
       cacheEpoch = thumbCacheEpoch;
     }
-    long previous = DiagnosticLog.use(request);
-    images.execute(
+    if (scrollingThumbnail) load.providerCancellation = new CancellationSignal();
+    Runnable work =
         () -> {
           if (cancelled.getAsBoolean()) {
             DiagnosticLog.event("image.discard", request);
@@ -792,30 +841,42 @@ public final class MainActivity extends DiagnosticActivity {
           try {
             Bitmap bitmap =
                 size <= 600 || photo.isVideo()
-                    ? repository.thumbnailForDisplay(photo, size, cancelled)
+                    ? repository.thumbnailForDisplay(
+                        photo, size, cancelled, load.providerCancellation)
                     : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
               DiagnosticLog.event("image.discard", request);
               return;
             }
-            synchronized (thumbs) {
-              if (cacheEpoch == thumbCacheEpoch) thumbs.put(key, bitmap);
-            }
+            if (!scrollingThumbnail) cacheThumbnail(key, cacheEpoch, bitmap);
             DiagnosticLog.event("image.post", request);
-            main.post(
-                () -> {
-                  if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
-                    load.complete = true;
-                    if (image instanceof DiagnosticImageView)
-                      ((DiagnosticImageView) image).bound(request);
-                    image.setImageBitmap(bitmap);
-                    image.setStateDescription("表示済み");
-                    DiagnosticLog.event("image.bind", request);
-                    complete.accept(true);
-                  } else DiagnosticLog.event("image.discard", request);
-                });
-            PreviewPlaceholders.get(this).remember(photo, bitmap);
+            boolean posted =
+                main.post(
+                    () -> {
+                      if (scrollingThumbnail) finishScrollingThumbnail(load);
+                      if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
+                        load.complete = true;
+                        if (scrollingThumbnail) {
+                          cacheThumbnail(key, cacheEpoch, bitmap);
+                          PreviewPlaceholders.get(this).remember(photo, bitmap);
+                        }
+                        if (image instanceof DiagnosticImageView)
+                          ((DiagnosticImageView) image).bound(request);
+                        image.setImageBitmap(bitmap);
+                        image.setStateDescription("表示済み");
+                        DiagnosticLog.event("image.bind", request);
+                        complete.accept(true);
+                      } else {
+                        if (scrollingThumbnail) bitmap.recycle();
+                        DiagnosticLog.event("image.discard", request);
+                      }
+                    });
+            if (!scrollingThumbnail) PreviewPlaceholders.get(this).remember(photo, bitmap);
+            else if (!posted) {
+              bitmap.recycle();
+              DiagnosticLog.event("image.discard", request);
+            }
           } catch (Exception e) {
             if (cancelled.getAsBoolean()) {
               DiagnosticLog.event("image.discard", request);
@@ -824,6 +885,7 @@ public final class MainActivity extends DiagnosticActivity {
             DiagnosticLog.event("image.fail", request, "error", e.getClass().getSimpleName());
             main.post(
                 () -> {
+                  if (scrollingThumbnail) finishScrollingThumbnail(load);
                   if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
                     load.complete = true;
                     image.setStateDescription("読み込めませんでした");
@@ -833,8 +895,27 @@ public final class MainActivity extends DiagnosticActivity {
                   } else DiagnosticLog.event("image.discard", request);
                 });
           }
-        });
-    DiagnosticLog.use(previous);
+        };
+    long previous = DiagnosticLog.use(request);
+    try {
+      if (scrollingThumbnail) {
+        scrollingThumbnails.add(load);
+        try {
+          load.removeQueued = images.executeRemovable(work);
+        } catch (RejectedExecutionException rejected) {
+          finishScrollingThumbnail(load);
+          throw rejected;
+        }
+      } else images.execute(work);
+    } finally {
+      DiagnosticLog.use(previous);
+    }
+  }
+
+  private void cacheThumbnail(String key, long cacheEpoch, Bitmap bitmap) {
+    synchronized (thumbs) {
+      if (cacheEpoch == thumbCacheEpoch) thumbs.put(key, bitmap);
+    }
   }
 
   private String burstSavedNotice;
@@ -2105,7 +2186,7 @@ public final class MainActivity extends DiagnosticActivity {
     detail = false;
     rankingScreen = false;
     burstMembers = null;
-    generation++;
+    advanceImageGeneration();
     base();
     subtitle = new TextView(this);
     listStatus = new StatusView(this);
@@ -2190,7 +2271,7 @@ public final class MainActivity extends DiagnosticActivity {
                           ((TextView) cell.getChildAt(2)).setText(album.count + "枚");
                           cell.setContentDescription(
                               "アルバム、" + album.folder + "、" + album.count + "枚");
-                          previewInto(
+                          scrollingThumbnailInto(
                               cover,
                               album.cover,
                               600,
@@ -2626,7 +2707,7 @@ public final class MainActivity extends DiagnosticActivity {
         cell.setContentDescription(cell.getContentDescription() + "、" + cell.badges.rank);
       cell.badges.failed = false;
       cell.badges.invalidate();
-      previewInto(
+      scrollingThumbnailInto(
           image,
           p,
           400,
@@ -2791,30 +2872,40 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void showPhoto(int position, boolean fromRanking) {
+    showPhoto(position, fromRanking, ViewerTrace.OTHER);
+  }
+
+  private void showPhoto(int position, boolean fromRanking, String origin) {
+    PhotoRepository.Photo photo =
+        position >= 0 && position < photos.size() ? photos.get(position) : null;
+    boolean video = photo != null && photo.isVideo();
+    ViewerTrace trace = photo != null && !video ? ViewerTrace.open(origin) : null;
     watchRankings();
     DiagnosticLog.event("screen.photo", 0, "position", position);
     rememberGallery();
-    if (position < 0 || position >= photos.size()) return;
-    if (photos.get(position).isVideo()) {
-      PhotoRepository.Photo video = photos.get(position);
+    if (photo == null) return;
+    if (video) {
+      endViewerTrace(ViewerTrace.SUPERSEDED);
       startActivity(
-          new Intent(this, VideoActivity.class).setData(video.uri).putExtra("name", video.name));
+          new Intent(this, VideoActivity.class).setData(photo.uri).putExtra("name", photo.name));
       return;
     }
+    endViewerTrace(ViewerTrace.SUPERSEDED);
     if (viewing != null) viewing.cancel(true);
     detail = true;
     rankingScreen = false;
     returnToRanking = fromRanking;
     index = position;
     activePreview = null;
-    int token = ++generation;
-    PhotoRepository.Photo photo = photos.get(position);
+    int token = advanceImageGeneration();
     base();
+    viewerTrace = trace;
     root.setBackgroundColor(Color.BLACK);
     PhotoViewerUi viewer = new PhotoViewerUi(this, photo);
     root.addView(viewer, new LinearLayout.LayoutParams(-1, 0, 1));
     FrameLayout photoFrame = viewer.stage;
     ZoomImageView image = viewer.image;
+    if (trace != null) viewerTraceImage = image;
     String photoDescription = image.getContentDescription().toString();
     refreshShareBadges =
         () -> {
@@ -2927,6 +3018,7 @@ public final class MainActivity extends DiagnosticActivity {
           };
       refreshExpandedChoice.run();
     }
+    BooleanSupplier current = () -> !isDestroyed() && detail && token == generation;
     viewing =
         actions.submit(
             () ->
@@ -2935,12 +3027,12 @@ public final class MainActivity extends DiagnosticActivity {
                     repository,
                     photo,
                     main,
-                    () -> !isDestroyed() && detail && token == generation,
+                    current,
                     new ViewerPhotoLoad.Display() {
                       @Override
                       public void preview(PhotoRepository.Preview preview, Bitmap bitmap) {
                         activePreview = preview;
-                        image.setBitmap(bitmap);
+                        image.setViewerBitmap(bitmap, false, trace, ViewerTrace.PREVIEW, current);
                         model.setText(preview.model);
                         dimensions.setText(photo.name);
                         loadStatus.companion(StatusView.Symbol.PREVIEW);
@@ -2960,7 +3052,7 @@ public final class MainActivity extends DiagnosticActivity {
                         viewer.refreshStatus();
                         image.setStateDescription("元のファイルを表示しています");
                         activePreview = full;
-                        image.setBitmap(high, true);
+                        image.setViewerBitmap(high, true, trace, ViewerTrace.ORIGINAL, current);
                         model.setText(
                             full.model
                                 .replace("RICOH IMAGING COMPANY, LTD.", "RICOH")
@@ -3024,7 +3116,16 @@ public final class MainActivity extends DiagnosticActivity {
                         if (activePreview == null) model.setText("");
                         dimensions.setText(photo.name);
                       }
-                    }));
+                    },
+                    trace));
+  }
+
+  private void endViewerTrace(String reason) {
+    if (viewerTrace == null) return;
+    if (viewerTraceImage != null) viewerTraceImage.finishViewerBind(reason);
+    viewerTrace.endAll(reason);
+    viewerTrace = null;
+    viewerTraceImage = null;
   }
 
   private LibraryScreen libraryScreen() {
@@ -3227,7 +3328,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (viewing != null) viewing.cancel(true);
     detail = true;
     rankingScreen = true;
-    int token = ++generation;
+    int token = advanceImageGeneration();
     base();
     if (ranking.done()) {
       showRankingResult(token);
@@ -3894,10 +3995,11 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   protected void onDestroy() {
+    endViewerTrace(ViewerTrace.DETACHED);
     stopWatchingRankings();
     mediaRefreshClosed = true;
     if (selectionTags != null) selectionTags.dismiss();
-    generation++;
+    advanceImageGeneration();
     shareAttempt++;
     if (shareProgress != null) shareProgress.dismiss();
     if (shareDialog != null) shareDialog.dismiss();
