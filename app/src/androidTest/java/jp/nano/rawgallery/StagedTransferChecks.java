@@ -212,6 +212,7 @@ final class StagedTransferChecks {
               isolated,
               ordered,
               inspected,
+              java.util.Set.of(),
               OriGalleryCapture.candidates(ledger, ordered),
               java.util.Map.of(),
               OriGalleryCapture.Previous.parse(null),

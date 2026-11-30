@@ -211,6 +211,105 @@ final class OriGalleryCaptureChecks {
               && fullReads.get() == 2,
           "Receipt changes invalidate a cached fallback before rereading bytes");
     }
+    previewlessRefresh(context, secondary);
+  }
+
+  private static void previewlessRefresh(Context context, String secondary) throws Exception {
+    String folder = UUID.randomUUID().toString();
+    // Keep fixture revisions distinct even if an earlier run left a published original.
+    try (var fixture = new PhotoStorageChecks.Fixture(context, secondary, folder + "-RAW");
+        var ledger = fixture.ledger()) {
+      var isolated = fixture.isolatedContext();
+      byte[] bytes =
+          ByteBuffer.allocate(96)
+              .order(ByteOrder.LITTLE_ENDIAN)
+              .putInt(0x4f524949)
+              .putInt(8)
+              .putShort((short) 0)
+              .putInt(0)
+              .put(folder.getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+              .array();
+      var source = fixture.source("previewless:", "NO-PREVIEW.ORI", bytes);
+      var importer = new CameraPhotoImporter(isolated, ledger, PhotoStorage.PRIMARY);
+      var result =
+          importer.importPhoto(source, out -> out.write(bytes), folder, false, true, () -> false);
+      require(result.imported, "Import a valid Olympus original without an embedded JPEG");
+      var photo = fixture.photo(result.uri);
+      require(
+          photo.taken <= 0
+              && photo.mediaRevision != null
+              && result.uri.equals(photo.mediaRevision.canonical()),
+          "Previewless gallery row carries the exact published Files revision");
+      String canonical = result.uri.toString();
+      var candidate = ledger.oriCaptures(List.of(canonical)).get(canonical);
+      require(
+          candidate != null
+              && candidate.bytes() == bytes.length
+              && candidate.seconds() == source.captureSeconds,
+          "Previewless row has a positive capture receipt");
+
+      var deny = new AtomicBoolean(true);
+      var inspections = new AtomicInteger();
+      GalleryIndex.MetadataInspector inspector =
+          (archive, selected) -> {
+            if (selected.uri.equals(photo.uri)) {
+              inspections.incrementAndGet();
+              if (deny.get()) throw new java.io.IOException("synthetic unavailable original");
+            }
+            return archive.inspectMetadata(selected);
+          };
+      Runnable unexpectedHash =
+          () -> {
+            throw new AssertionError("Missing metadata cannot start a capture proof");
+          };
+      require(
+          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+              && inspections.get() == 1
+              && deferredIndex(isolated)
+              && indexedTaken(isolated, photo.uri) <= 0,
+          "An unavailable original leaves an ordinary retry, with no receipt date");
+      deny.set(false);
+      require(
+          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+              && inspections.get() == 2
+              && !deferredIndex(isolated)
+              && indexedTaken(isolated, photo.uri) <= 0,
+          "An ordinary retry completes the actual scan and settles the previewless revision");
+      require(
+          !GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+              && inspections.get() == 2,
+          "A second ordinary refresh neither rebuilds the index nor inspects the same original");
+
+      var repository = new PhotoRepository(isolated);
+      try {
+        repository.sourcePreview(photo);
+        throw new AssertionError("Previewless ORI cannot produce a JPEG preview");
+      } catch (RawPreview.NoPreview expected) {
+        // Original data remains available independently of the preview.
+      }
+      var sharing = new SharePreparation(isolated, repository).prepare(List.of(photo), true);
+      var export = sharing.files.get(0);
+      try {
+        require(
+            export.getName().endsWith(".ori")
+                && java.util.Arrays.equals(
+                    bytes, java.nio.file.Files.readAllBytes(export.toPath())),
+            "Previewless original export retains the filename extension and exact bytes");
+      } finally {
+        require(export.delete(), "Remove the isolated previewless export");
+      }
+
+      ledger.bind(
+          new CameraImportFile(
+              "previewless:unknown", source.relativePath, bytes.length, source.sourceStamp, 0),
+          ledger.known(source));
+      require(
+          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+              && inspections.get() == 3
+              && !deferredIndex(isolated)
+              && indexedTaken(isolated, photo.uri) <= 0,
+          "Changed receipt still invalidates the fresh index without supplying a fallback date");
+    }
   }
 
   private static void yieldsAfterFirstChunk(
@@ -245,6 +344,7 @@ final class OriGalleryCaptureChecks {
               context,
               image,
               Map.of(ArchiveStore.key(photo), metadata),
+              java.util.Set.of(),
               candidates,
               Map.of(),
               OriGalleryCapture.Previous.parse(null),
@@ -301,6 +401,7 @@ final class OriGalleryCaptureChecks {
         context,
         selection,
         inspected,
+        java.util.Set.of(),
         candidates,
         Map.of(),
         OriGalleryCapture.Previous.parse(null),

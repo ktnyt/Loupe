@@ -264,6 +264,23 @@ final class GalleryIndex extends SQLiteOpenHelper {
       CameraImportLedger ledger,
       Runnable oriFullRead)
       throws Exception {
+    return rebuild(context, force, cancelled, ledger, oriFullRead, ArchiveStore::inspectMetadata);
+  }
+
+  @FunctionalInterface
+  interface MetadataInspector {
+    ArchiveStore.RawMetadata inspect(ArchiveStore store, PhotoRepository.Photo photo)
+        throws Exception;
+  }
+
+  static boolean rebuild(
+      Context context,
+      boolean force,
+      BooleanSupplier cancelled,
+      CameraImportLedger ledger,
+      Runnable oriFullRead,
+      MetadataInspector inspectMetadata)
+      throws Exception {
     Context c = context.getApplicationContext();
     DiagnosticLog.init(c);
     long request = DiagnosticLog.id();
@@ -313,6 +330,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
       DiagnosticLog.event("index.metadata_start", request);
       Map<String, ArchiveStore.RawMetadata> metadata;
+      Set<Uri> noPreviews = new HashSet<>();
       int probes = 0, numbered = 0, failures = 0;
       long probeMillis = 0;
       try (ArchiveStore store = new ArchiveStore(c)) {
@@ -339,8 +357,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 if (!p.isVideo()) meta = store.readMetadata(key);
                 if (meta == null) {
                   try {
-                    meta = store.inspectMetadata(p);
+                    meta = inspectMetadata.inspect(store, p);
                     insert = !p.isVideo();
+                  } catch (RawPreview.NoPreview unavailable) {
+                    // A descriptor close failure still makes this inspection retryable.
+                    if (unavailable.getSuppressed().length == 0) noPreviews.add(p.uri);
                   } catch (Exception unavailable) {
                     // A vanished or unreadable original has no new metadata to cache.
                   }
@@ -400,7 +421,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
       var captures = OriGalleryCapture.candidates(ledger, photos);
       String captureSignature =
           OriGalleryCapture.apply(
-              c, photos, metadata, captures, previousOri, previous, cancelled, oriFullRead);
+              c,
+              photos,
+              metadata,
+              noPreviews,
+              captures,
+              previousOri,
+              previous,
+              cancelled,
+              oriFullRead);
       if (cancelled.getAsBoolean()
           || !captures.isEmpty() && !captures.equals(OriGalleryCapture.candidates(ledger, photos)))
         return false;

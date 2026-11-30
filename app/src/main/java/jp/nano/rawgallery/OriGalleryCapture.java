@@ -1,6 +1,7 @@
 package jp.nano.rawgallery;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import java.io.IOException;
@@ -81,6 +82,7 @@ final class OriGalleryCapture {
       Context context,
       List<PhotoRepository.Photo> photos,
       Map<String, ArchiveStore.RawMetadata> metadata,
+      Set<Uri> noPreviews,
       Map<String, OriCapture> candidates,
       Map<String, PhotoRepository.Photo> previousPhotos,
       Previous previousProof,
@@ -103,7 +105,8 @@ final class OriGalleryCapture {
       }
       var meta = metadata.get(ArchiveStore.key(photo));
       var revision = photo.mediaRevision;
-      if (revision == null || meta != null && meta.taken > 0) continue;
+      if (revision == null || noPreviews.contains(photo.uri) || meta != null && meta.taken > 0)
+        continue;
       var candidate = candidates.get(revision.canonical().toString());
       if (candidate == null || candidate.bytes() != photo.size) continue;
       String proof =

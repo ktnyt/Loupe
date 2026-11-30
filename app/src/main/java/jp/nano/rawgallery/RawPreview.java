@@ -33,6 +33,13 @@ public final class RawPreview {
     }
   }
 
+  /** The scan finished without a displayable embedded JPEG. */
+  static final class NoPreview extends IOException {
+    private NoPreview() {
+      super("埋め込みJPEGが見つかりません");
+    }
+  }
+
   public static final class Result {
     public final long offset;
     public final int length, width, height, orientation;
@@ -114,7 +121,7 @@ public final class RawPreview {
     Result best =
         p.candidates.stream()
             .max(Comparator.comparingLong(r -> (long) r.width * r.height))
-            .orElseThrow(() -> new IOException("埋め込みJPEGが見つかりません"));
+            .orElseThrow(NoPreview::new);
     p.jpegMetadata(best);
     return new Result(
         best.offset,
