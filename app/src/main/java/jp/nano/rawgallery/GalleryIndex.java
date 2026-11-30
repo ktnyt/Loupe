@@ -233,10 +233,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
     return BURST_GAP_PREFIX
         + burstGapMillis
         + BURST_RULE_MARKER
+        + "saf-pending-v1:"
         + media
         + ":move-v1:"
         + moveRevision
-        + ":capture-order-v1:video-v1:archive-v3:saf-pending-v1:"
+        + ":capture-order-v1:video-v1:archive-v3:"
         + archiveRevision
         + ":"
         + e2Revision
