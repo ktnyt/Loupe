@@ -89,6 +89,11 @@ public final class StagedLedgerChecks {
     }
   }
 
+  @FunctionalInterface
+  public interface PendingOriCheck {
+    void check(Uri canonical, String pendingName) throws Exception;
+  }
+
   public static Uri publishOriFixture(
       Context context,
       CameraImportLedger ledger,
@@ -96,6 +101,18 @@ public final class StagedLedgerChecks {
       String folder,
       CameraImportFile source,
       byte[] bytes)
+      throws Exception {
+    return publishOriFixture(context, ledger, volume, folder, source, bytes, null);
+  }
+
+  public static Uri publishOriFixture(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile source,
+      byte[] bytes,
+      PendingOriCheck whilePending)
       throws Exception {
     try (var copy =
         CameraImportCopy.prepare(
@@ -107,7 +124,21 @@ public final class StagedLedgerChecks {
               context,
               ledger,
               volume,
-              ignored -> {},
+              boundary -> {
+                if (boundary != CameraPhotoPublisher.Boundary.FILE_VERIFIED || whilePending == null)
+                  return;
+                var pending =
+                    ledger.pending().stream()
+                        .filter(row -> source.sourceKey().equals(row.source.sourceKey()))
+                        .findFirst()
+                        .orElseThrow();
+                require(pending.ready && pending.uri != null, "Held publication is ready");
+                try {
+                  whilePending.check(Uri.parse(pending.uri), pending.pendingName);
+                } catch (Exception failure) {
+                  throw new AssertionError("Inspect the held synthetic ORI", failure);
+                }
+              },
               (uri, fields, args) -> {
                 Cursor cursor = resolver.query(uri, fields, args, null);
                 snapshotOriProviderView(views, cursor, uri);

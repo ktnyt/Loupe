@@ -12,9 +12,13 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.Pattern;
 import org.json.*;
 
 public final class PhotoRepository {
+  private static final String EXTERNAL_DOCUMENTS = "com.android.externalstorage.documents";
+  private static final Pattern PENDING_FILE = Pattern.compile("\\.pending-[0-9]+-[^/]+");
+
   record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
 
   public static final class Photo {
@@ -395,10 +399,9 @@ public final class PhotoRepository {
           scanTree(tree, child, result, depth + 1);
           continue;
         }
+        if (pendingCameraSyncDocument(tree.getAuthority(), child)) continue;
         if (!RawFormats.accepts(name) && !VideoFormats.accepts(name)) continue;
-        boolean external =
-            "com.android.externalstorage.documents".equals(tree.getAuthority())
-                && child.contains(":");
+        boolean external = EXTERNAL_DOCUMENTS.equals(tree.getAuthority()) && child.contains(":");
         int separator = external ? child.indexOf(':') : -1;
         String volume = external ? child.substring(0, separator).toLowerCase(Locale.ROOT) : "";
         String relative = child.substring(separator + 1);
@@ -441,19 +444,31 @@ public final class PhotoRepository {
     return path == null ? folder : path.substring(0, path.lastIndexOf('/') + 1);
   }
 
+  static boolean pendingCameraSyncDocument(String authority, String document) {
+    if (!EXTERNAL_DOCUMENTS.equals(authority)) return false;
+    String path = cameraSyncDocumentPath(document);
+    // A SAF open can trigger a media scan even when the provider refuses to read the pending file.
+    return path != null
+        && PENDING_FILE.matcher(path.substring(path.lastIndexOf('/') + 1)).matches();
+  }
+
   static String cameraSyncDocumentPath(Uri uri) {
-    if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
+    if (!EXTERNAL_DOCUMENTS.equals(uri.getAuthority())) return null;
     try {
-      String document = DocumentsContract.getDocumentId(uri);
-      int separator = document.indexOf(':');
-      if (separator <= 0) return null;
-      String path = document.substring(separator + 1);
-      return path.startsWith("Pictures/CameraSync/") && path.lastIndexOf('/') < path.length() - 1
-          ? path
-          : null;
+      return cameraSyncDocumentPath(DocumentsContract.getDocumentId(uri));
     } catch (IllegalArgumentException invalidDocument) {
       return null;
     }
+  }
+
+  private static String cameraSyncDocumentPath(String document) {
+    if (document == null) return null;
+    int separator = document.indexOf(':');
+    if (separator <= 0) return null;
+    String path = document.substring(separator + 1);
+    return path.startsWith("Pictures/CameraSync/") && path.lastIndexOf('/') < path.length() - 1
+        ? path
+        : null;
   }
 
   static boolean isPrimaryStagedDocument(Photo photo) {

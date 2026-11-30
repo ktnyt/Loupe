@@ -236,7 +236,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         + media
         + ":move-v1:"
         + moveRevision
-        + ":capture-order-v1:video-v1:archive-v3:"
+        + ":capture-order-v1:video-v1:archive-v3:saf-pending-v1:"
         + archiveRevision
         + ":"
         + e2Revision
