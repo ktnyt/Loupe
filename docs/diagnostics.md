@@ -209,3 +209,5 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 既定のbackend計測は対象抽出、記録開始、`run`完了を分ける。`-e profile_runner service` ではMainActivityと保存先画面を起動し、実サービスの開始から終了状態までを測る。画面の完了表示も観測するが、実際の確認ボタンからの応答時間ではない。どちらも計測後に全保存バイトと両履歴、元URIの不在を確認し、今回生成したfixtureだけを片付ける。
 
 枚数は最大1900、1枚は1KiB〜16MiB、合計は512MiBまで。元ファイルは直前に作成するため、OSキャッシュが温まっている可能性がある。実SDや既存実写真の初回読み込み、1900枚の大容量写真の性能の証拠にはしない。比較結果と実測条件はIssueに記録する。
+
+E2の取消判定が共有公開ロック内で行う同期ネットワーク照会は、生成枠のadmission待ち時間には含まれない。公開ロックの待機・保持も未計測であり、admissionが短いことだけでE2とビューアの競合がないとは判断しない。[Issue #317](https://github.com/ktnyt/Loupe/issues/317)で別に追跡する。
