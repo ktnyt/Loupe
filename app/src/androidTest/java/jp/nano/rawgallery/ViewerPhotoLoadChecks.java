@@ -311,19 +311,22 @@ final class ViewerPhotoLoadChecks {
     RectF[] before = {null};
     File captures = new File(activity.getCacheDir(), "consistency-checks");
     require(captures.isDirectory() || captures.mkdirs(), "viewer capture directory");
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          RankingResultChecks.set(activity, "photos", List.of(photo, next));
+          RankingResultChecks.set(activity, "bundles", List.of(List.of(0), List.of(1)));
+          RankingResultChecks.call(activity, "gallery");
+        });
+    GalleryScreenChecks.settle(test, activity);
     // ViewerPhotoLoad publishes its preview before acquiring this existing original-cache monitor.
     synchronized (OriginalCache.class) {
       TagDetailChecks.ui(
           test,
           () -> {
-            RankingResultChecks.set(activity, "photos", List.of(photo, next));
-            try {
-              var method = MainActivity.class.getDeclaredMethod("showPhoto", int.class);
-              method.setAccessible(true);
-              method.invoke(activity, 0);
-            } catch (ReflectiveOperationException e) {
-              throw new AssertionError(e);
-            }
+            ThumbnailCell tile =
+                GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
+            require(tile != null && tile.performClick(), "open the zoom fixture from the gallery");
           });
       long deadline = SystemClock.uptimeMillis() + 10000;
       boolean[] preview = {false};
@@ -381,6 +384,15 @@ final class ViewerPhotoLoadChecks {
         () -> {
           require(!viewer(activity).image.isZoomed(), "a different photo starts fitted");
           activity.onBackPressed();
+        });
+    ConsistencyLayoutChecks.frame(test, (View) RankingResultChecks.get(activity, "root"));
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          var returned = (android.widget.BaseAdapter) RankingResultChecks.get(activity, "adapter");
+          require(
+              !(boolean) RankingResultChecks.get(activity, "detail") && returned.getCount() == 2,
+              "Back renders both zoom fixtures in the gallery");
         });
   }
 
