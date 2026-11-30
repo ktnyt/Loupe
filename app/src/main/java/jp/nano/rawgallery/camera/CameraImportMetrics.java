@@ -153,10 +153,6 @@ public final class CameraImportMetrics {
               + " internal_publish_ns="
               + internalPublishNs;
     android.util.Log.i("CameraImportMetrics", line);
-    context
-        .getSharedPreferences("camera_import_metrics", 0)
-        .edit()
-        .putString("last", line)
-        .commit();
+    context.getSharedPreferences("camera_import_metrics", 0).edit().putString("last", line).apply();
   }
 }

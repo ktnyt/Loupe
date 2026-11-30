@@ -39,6 +39,7 @@ final class ExifParityChecks {
   }
 
   static String run(Context target) throws Exception {
+    verifyJpegNames();
     File root = Files.createTempDirectory(target.getCacheDir().toPath(), "exif-parity-").toFile();
     try (AutoCloseable cleanup =
         () -> {
@@ -529,6 +530,31 @@ final class ExifParityChecks {
       require(!padding.exists(), "the separate source write performed an actual trim");
     } finally {
       Files.deleteIfExists(padding.toPath());
+    }
+  }
+
+  private static void verifyJpegNames() {
+    for (String name :
+        List.of(
+            "a.jpg",
+            "a.JPEG",
+            "a.JpEg",
+            "",
+            ".jpg",
+            "a.raw.jpg",
+            "a.jpg.raw",
+            "a.jpg ",
+            "a\n.jpg",
+            "a.jpg\n",
+            "a\r.jpeg",
+            "a.jpeg\r",
+            "a\u2028.jpg",
+            "a.jpg\u2028",
+            "a\u2029.jpeg",
+            "a.jpeg\u2029")) {
+      boolean old = name.toLowerCase(Locale.ROOT).matches(".*\\.(jpg|jpeg)$");
+      var photo = new PhotoRepository.Photo(null, name, "", 0, 0, 0);
+      require(photo.isJpeg() == old, "JPEG name classification matches the previous expression");
     }
   }
 
