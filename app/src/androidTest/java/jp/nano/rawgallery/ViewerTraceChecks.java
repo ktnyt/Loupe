@@ -39,6 +39,45 @@ final class ViewerTraceChecks {
   private static final String SECRET = "synthetic-secret-URI-path-exception";
   private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
 
+  private record SessionRequest(int session, long request) {}
+
+  static final class AdmissionFailure extends AssertionError {
+    final String detail;
+
+    AdmissionFailure(boolean interrupted, List<JSONObject> rows) {
+      StringBuilder state =
+          new StringBuilder(interrupted ? " expected=interrupted" : " expected=cancelled");
+      state.append(" count=").append(rows.size());
+      for (JSONObject row : rows.subList(0, Math.min(rows.size(), 6))) {
+        String role =
+            switch (row.optString("event")) {
+              case "repository.admission_start" -> "start";
+              case "repository.admission_end" -> "end";
+              case "repository.admission_bypass" -> "bypass";
+              default -> "unknown";
+            };
+        String outcome =
+            switch (row.optString("outcome")) {
+              case "acquired" -> "acquired";
+              case "cancelled" -> "cancelled";
+              case "interrupted" -> "interrupted";
+              default -> "unknown";
+            };
+        state
+            .append(" [session=")
+            .append(row.optInt("session"))
+            .append(" role=")
+            .append(role)
+            .append(" wait_ns=")
+            .append(row.optLong("wait_ns", -1))
+            .append(" outcome=")
+            .append(outcome)
+            .append(']');
+      }
+      detail = state.toString();
+    }
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     DiagnosticLog.init(context);
@@ -48,6 +87,7 @@ final class ViewerTraceChecks {
     try {
       stop(context);
       require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
+      checkAdmissionSessionIsolation();
       checkSerialAdmission(context);
       require(DiagnosticLog.startRecording(context), "start viewer recording");
       require(
@@ -337,13 +377,13 @@ final class ViewerTraceChecks {
           "serial acquisition and both bypasses exported");
       for (long request : new long[] {cancelled, interrupted}) {
         var attempts = admissions(rows, request);
-        require(
-            names(attempts)
-                    .equals(List.of("repository.admission_start", "repository.admission_end"))
-                && attempts.get(1).optLong("wait_ns") > 0
-                && (request == cancelled ? "cancelled" : "interrupted")
-                    .equals(attempts.get(1).optString("outcome")),
-            "serial abort records elapsed wait and its observed cause");
+        boolean interruptExpected = request == interrupted;
+        if (!names(attempts)
+                .equals(List.of("repository.admission_start", "repository.admission_end"))
+            || attempts.get(1).optLong("wait_ns") <= 0
+            || !(interruptExpected ? "interrupted" : "cancelled")
+                .equals(attempts.get(1).optString("outcome")))
+          throw new AdmissionFailure(interruptExpected, attempts);
       }
       require(
           names(admissions(rows, restarted)).equals(List.of("repository.admission_start")),
@@ -597,20 +637,24 @@ final class ViewerTraceChecks {
   }
 
   private static List<JSONObject> admissions(List<JSONObject> rows, long owner) {
-    List<Long> scopes =
+    List<SessionRequest> scopes =
         rows.stream()
             .filter(
                 row ->
                     row.optLong("parent") == owner
                         && ("repository.preview.start".equals(row.optString("event"))
                             || "repository.sourcePreview.start".equals(row.optString("event"))))
-            .map(row -> row.optLong("request"))
+            .map(row -> new SessionRequest(row.optInt("session"), row.optLong("request")))
             .toList();
     return rows.stream()
         .filter(
             row ->
                 row.optString("event").startsWith("repository.admission_")
-                    && (row.optLong("parent") == owner || scopes.contains(row.optLong("parent"))))
+                    && (scopes.contains(
+                            new SessionRequest(row.optInt("session"), row.optLong("parent")))
+                        || (row.optLong("parent") == owner
+                            && scopes.stream()
+                                .anyMatch(scope -> scope.session() == row.optInt("session")))))
         .toList();
   }
 
@@ -824,6 +868,24 @@ final class ViewerTraceChecks {
         return false;
     }
     return true;
+  }
+
+  private static void checkAdmissionSessionIsolation() throws Exception {
+    var retainedStart =
+        synthetic("repository.admission_start", 1).put("session", 1).put("parent", 42);
+    var retainedEnd = synthetic("repository.admission_end", 2).put("session", 1).put("parent", 42);
+    var scope =
+        synthetic("repository.preview.start", 3)
+            .put("session", 2)
+            .put("parent", 100)
+            .put("request", 42);
+    var start = synthetic("repository.admission_start", 4).put("session", 2).put("parent", 42);
+    var end = synthetic("repository.admission_end", 5).put("session", 2).put("parent", 42);
+    var direct = synthetic("repository.admission_bypass", 6).put("session", 2).put("parent", 100);
+    var rows = List.of(retainedStart, retainedEnd, scope, start, end, direct);
+    require(
+        admissions(rows, 100).equals(List.of(start, end, direct)),
+        "retained sessions cannot duplicate the fixture's admission rows");
   }
 
   private static void checkExport() throws Exception {
