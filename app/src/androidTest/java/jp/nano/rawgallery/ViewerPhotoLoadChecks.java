@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,7 +73,8 @@ final class ViewerPhotoLoadChecks {
             RankingResultChecks.call(original, "gallery");
           });
       GalleryScreenChecks.settle(test, original);
-      checkTrimAndReload(test, original, first);
+      checkTrimAndReload(
+          test, original, first, jpg(folder, "trim-in-flight.jpg", 144, Color.WHITE));
 
       PhotoViewerUi[] superseded = new PhotoViewerUi[3];
       TagDetailChecks.ui(
@@ -136,7 +138,7 @@ final class ViewerPhotoLoadChecks {
       checkZoomReplacement(test, original, jpg(folder, "zoom.jpg", 1800, 1200, Color.BLUE), second);
       checkRecreation(test, original, recreated);
       return "PASS viewer stages and gallery click, rapid next/previous, stale/current failure, Back, "
-          + "recreation, rejected delivery, odd-edge thumbnail, cache trim and reload, zoom/pan across "
+          + "recreation, rejected delivery, odd-edge thumbnail, cache trim with in-flight gallery and placeholder delivery, reload, zoom/pan across "
           + "original replacement and reset on paging"
           + providerResult
           + largeResult;
@@ -257,34 +259,162 @@ final class ViewerPhotoLoadChecks {
   }
 
   private static void checkTrimAndReload(
-      Instrumentation test, MainActivity activity, PhotoRepository.Photo photo) throws Exception {
+      Instrumentation test,
+      MainActivity activity,
+      PhotoRepository.Photo photo,
+      PhotoRepository.Photo pending)
+      throws Exception {
     var thumbnails = (LruCache<?, ?>) RankingResultChecks.get(activity, "thumbs");
     var placeholders = PreviewPlaceholders.get(activity);
-    Field field = PreviewPlaceholders.class.getDeclaredField("decoded");
-    field.setAccessible(true);
-    var decoded = (LruCache<?, ?>) field.get(placeholders);
+    Field cacheField = PreviewPlaceholders.class.getDeclaredField("decoded");
+    cacheField.setAccessible(true);
+    var decoded = (LruCache<?, ?>) cacheField.get(placeholders);
     String key = PreviewPlaceholders.key(photo);
     Bitmap before = (Bitmap) thumbnails.snapshot().get(key + ":400");
     require(before != null, "visible gallery thumbnail is cached");
     placeholders.store(photo, before);
     Bitmap placeholder = loadPlaceholder(placeholders, photo);
     require(decoded.snapshot().get(key) == placeholder, "placeholder cache is populated");
-    TagDetailChecks.ui(
-        test,
+
+    var images = (ExecutorService) RankingResultChecks.get(activity, "images");
+    Field readsField = PreviewPlaceholders.class.getDeclaredField("reads");
+    readsField.setAccessible(true);
+    var reads = (ExecutorService) readsField.get(placeholders);
+    var photos = RankingResultChecks.get(activity, "photos");
+    var bundles = RankingResultChecks.get(activity, "bundles");
+    String pendingKey = PreviewPlaceholders.key(pending);
+    placeholders.store(pending, before);
+    CountDownLatch held = new CountDownLatch(3);
+    CountDownLatch releaseImages = new CountDownLatch(1), releaseReads = new CountDownLatch(1);
+    List<Future<?>> gates = new ArrayList<>();
+    ThumbnailCell[] cell = {null};
+    Object[] request = {null};
+    try {
+      gates.add(holdWorker(images, held, releaseImages));
+      gates.add(holdWorker(images, held, releaseImages));
+      gates.add(holdWorker(reads, held, releaseReads));
+      require(
+          held.await(5, TimeUnit.SECONDS), "both image workers and placeholder reader are held");
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            RankingResultChecks.set(activity, "photos", List.of(pending));
+            RankingResultChecks.set(activity, "bundles", List.of(List.of(0)));
+            RankingResultChecks.call(activity, "gallery");
+          });
+      ConsistencyLayoutChecks.frame(test, (View) RankingResultChecks.get(activity, "root"));
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            cell[0] =
+                GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
+            require(cell[0] != null, "the gallery attached a cell for the pending request");
+            request[0] = cell[0].image.getTag();
+            require(
+                request[0] != null && cell[0].image.getDrawable() == null,
+                "new gallery request is queued and hasn't delivered");
+            activity.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+            activity.getApplication().onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+            require(
+                thumbnails.size() == 0 && decoded.size() == 0, "trim evicts both bitmap caches");
+            require(
+                !before.isRecycled() && !placeholder.isRecycled(), "display references stay valid");
+          });
+
+      releaseReads.countDown();
+      reads.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      test.waitForIdleSync();
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            require(
+                cell[0].isAttachedToWindow()
+                    && cell[0].image.getTag() == request[0]
+                    && "読み込み中".equals(cell[0].image.getStateDescription())
+                    && cell[0].image.getDrawable() instanceof BitmapDrawable,
+                "pre-trim placeholder reaches the current gallery cell");
+            require(
+                !decoded.snapshot().containsKey(pendingKey),
+                "pre-trim placeholder stays out of the LRU");
+          });
+
+      releaseImages.countDown();
+      drainImageWorkers(images);
+      test.waitForIdleSync();
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            require(
+                cell[0].isAttachedToWindow()
+                    && cell[0].image.getTag() == request[0]
+                    && "表示済み".equals(cell[0].image.getStateDescription())
+                    && cell[0].image.getDrawable() instanceof BitmapDrawable finalImage
+                    && finalImage.getBitmap().getWidth() == 144,
+                "pre-trim thumbnail reaches the same current gallery cell");
+            require(
+                !thumbnails.snapshot().containsKey(pendingKey + ":400"),
+                "pre-trim thumbnail stays out of the LRU");
+            RankingResultChecks.call(activity, "gallery");
+          });
+
+      ConsistencyLayoutChecks.frame(test, (View) RankingResultChecks.get(activity, "root"));
+      drainImageWorkers(images);
+      test.waitForIdleSync();
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            ThumbnailCell next =
+                GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
+            Object cached = thumbnails.snapshot().get(pendingKey + ":400");
+            require(
+                next != null
+                    && next.image.getTag() != request[0]
+                    && next.image.getDrawable() instanceof BitmapDrawable image
+                    && image.getBitmap() == cached,
+                "post-trim gallery request displays and caches the thumbnail");
+          });
+      Bitmap again = loadPlaceholder(placeholders, pending);
+      require(decoded.snapshot().get(pendingKey) == again, "post-trim placeholder is cached");
+    } finally {
+      releaseReads.countDown();
+      releaseImages.countDown();
+      try {
+        for (Future<?> gate : gates) gate.get(5, TimeUnit.SECONDS);
+        drainImageWorkers(images);
+        reads.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      } finally {
+        TagDetailChecks.ui(
+            test,
+            () -> {
+              RankingResultChecks.set(activity, "photos", photos);
+              RankingResultChecks.set(activity, "bundles", bundles);
+              RankingResultChecks.call(activity, "gallery");
+            });
+        GalleryScreenChecks.settle(test, activity);
+      }
+    }
+  }
+
+  private static void drainImageWorkers(ExecutorService images) throws Exception {
+    // An empty submission can pass while the other image worker still owns earlier work.
+    CountDownLatch ready = new CountDownLatch(2), release = new CountDownLatch(1);
+    try {
+      holdWorker(images, ready, release);
+      holdWorker(images, ready, release);
+      require(ready.await(5, TimeUnit.SECONDS), "both image workers drained their earlier work");
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static Future<?> holdWorker(
+      ExecutorService executor, CountDownLatch held, CountDownLatch release) {
+    return executor.submit(
         () -> {
-          activity.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
-          activity.getApplication().onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
-          require(thumbnails.size() == 0 && decoded.size() == 0, "trim evicts both bitmap caches");
-          require(
-              !before.isRecycled() && !placeholder.isRecycled(), "display references stay valid");
-          RankingResultChecks.call(activity, "gallery");
+          held.countDown();
+          release.await();
+          return null;
         });
-    GalleryScreenChecks.settle(test, activity);
-    Bitmap after = (Bitmap) thumbnails.snapshot().get(key + ":400");
-    require(after != null && after != before && !after.isRecycled(), "gallery reloads after trim");
-    Bitmap again = loadPlaceholder(placeholders, photo);
-    require(
-        again != placeholder && placeholders.has(photo), "durable placeholder reloads after trim");
   }
 
   private static Bitmap loadPlaceholder(
