@@ -227,6 +227,8 @@ public final class PhotoRepository {
   private static final Object PREVIEW_LOCK = new Object();
   private static final Object BACKGROUND_LOCK = new Object();
   private static final Object PUBLISH_LOCK = new Object();
+  // Shared by repositories that use the same source directory, separate from generation locks.
+  private static final Map<File, Integer> SOURCE_READS = new HashMap<>();
   private final Object processingLock;
   private final File legacyPreviews;
   private final java.util.function.Supplier<PhotoMove> stagedReader;
@@ -988,10 +990,7 @@ public final class PhotoRepository {
       if (staged != null) staged.delete();
       if (stagedMeta != null) stagedMeta.delete();
       // Background and foreground use separate source files, including for the same photo.
-      if (source.file.getParentFile().equals(previews)) {
-        source.file.delete();
-        new File(previews, key + ".json").delete();
-      }
+      if (ownsSource(source)) deleteUnusedSource(source.file, new File(previews, key + ".json"));
     }
   }
 
@@ -1036,9 +1035,9 @@ public final class PhotoRepository {
         });
   }
 
-  /** Called with a materialized original, never with the small archive proxy. */
+  /** Returns a path for a materialized original, without a scoped hold on an embedded preview. */
   public Preview fullPreview(Photo p) throws IOException {
-    if (!"file".equals(p.uri.getScheme())) throw new IOException("オリジナルの取得が必要です");
+    requireMaterializedOriginal(p);
     if (!p.isJpeg()) return sourcePreview(p);
     File f = new File(p.uri.getPath());
     ExifInterface exif = new ExifInterface(f);
@@ -1058,6 +1057,45 @@ public final class PhotoRepository {
         exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1));
   }
 
+  private static void requireMaterializedOriginal(Photo p) throws IOException {
+    if (!"file".equals(p.uri.getScheme())) throw new IOException("オリジナルの取得が必要です");
+  }
+
+  @FunctionalInterface
+  interface PreviewReader<T> {
+    T read(Preview preview) throws IOException;
+  }
+
+  /** Reads the materialized original or its embedded RAW preview within the callback. */
+  <T> T withFullPreview(Photo p, PreviewReader<T> reader) throws IOException {
+    if (p.isJpeg()) return reader.read(fullPreview(p));
+    requireMaterializedOriginal(p);
+    return withSourcePreview(p, reader);
+  }
+
+  /**
+   * Protects a repository-owned source until the reader returns or throws. Callers finish all
+   * source file I/O inside the callback. The callback holds neither generation nor reader locks.
+   */
+  <T> T withSourcePreview(Photo p, PreviewReader<T> reader) throws IOException {
+    Preview preview = sourcePreview(p, readProof(p), () -> false, true);
+    try {
+      return reader.read(preview);
+    } finally {
+      if (ownsSource(preview)) {
+        synchronized (SOURCE_READS) {
+          SOURCE_READS.computeIfPresent(
+              preview.file, (file, count) -> count == 1 ? null : count - 1);
+        }
+      }
+    }
+  }
+
+  private boolean ownsSource(Preview preview) {
+    return previews.equals(preview.file.getParentFile()) && preview.file.getName().endsWith(".jpg");
+  }
+
+  /** Returns preview metadata and path. Use withSourcePreview when opening the source file. */
   public Preview sourcePreview(Photo p) throws IOException {
     return sourcePreview(p, readProof(p), () -> false);
   }
@@ -1065,12 +1103,28 @@ public final class PhotoRepository {
   private Preview sourcePreview(
       Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
       throws IOException {
+    return sourcePreview(p, staged, cancelled, false);
+  }
+
+  private Preview sourcePreview(
+      Photo p,
+      PhotoMove.StagedRead staged,
+      java.util.function.BooleanSupplier cancelled,
+      boolean protectRead)
+      throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
       DiagnosticLog.event("repository.lock_wait", span.id);
       synchronized (processingLock) {
         DiagnosticLog.event("repository.lock_acquired", span.id);
         try {
-          return sourcePreviewLocked(p, staged, cancelled);
+          Preview preview = sourcePreviewLocked(p, staged, cancelled);
+          // Register before another generation can trim this source or compact and remove it.
+          if (protectRead && ownsSource(preview)) {
+            synchronized (SOURCE_READS) {
+              SOURCE_READS.merge(preview.file, 1, Integer::sum);
+            }
+          }
+          return preview;
         } catch (IOException | RuntimeException e) {
           DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
           throw e;
@@ -1095,6 +1149,7 @@ public final class PhotoRepository {
     File jpg = new File(previews, key + ".jpg"), meta = new File(previews, key + ".json");
     DiagnosticLog.event(
         "cache.source", DiagnosticLog.parent(), "hit", jpg.isFile() && meta.isFile());
+    boolean brokenPair = false;
     if (jpg.isFile() && meta.isFile()) {
       try {
         JSONObject j = new JSONObject(readText(meta));
@@ -1107,10 +1162,13 @@ public final class PhotoRepository {
             j.getInt("height"),
             j.getInt("orientation"));
       } catch (Exception ignored) {
-        jpg.delete();
-        meta.delete();
+        brokenPair = true;
       }
     }
+    synchronized (SOURCE_READS) {
+      if (SOURCE_READS.containsKey(jpg)) throw new IOException("プレビューの参照が変わりました。");
+    }
+    if (brokenPair) deleteUnusedSource(jpg, meta);
     if (staged != null) {
       var opened = openProof(staged);
       try (var source = new DescriptorSource(opened.descriptor(), staged.bytes())) {
@@ -1374,16 +1432,18 @@ public final class PhotoRepository {
     for (File f : files)
       if (total > 256L * 1024 * 1024 && !f.equals(keep)) {
         long n = f.length();
-        if (f.delete()) {
+        if (deleteUnusedSource(f, new File(previews, f.getName().replace(".jpg", ".json"))))
           total -= n;
-          new File(
-                  previews,
-                  f.getName().endsWith(".webp")
-                      ? f.getName() + ".json"
-                      : f.getName().replace(".jpg", ".json"))
-              .delete();
-        }
       }
+  }
+
+  private static boolean deleteUnusedSource(File jpg, File meta) {
+    synchronized (SOURCE_READS) {
+      if (SOURCE_READS.containsKey(jpg)) return false;
+      boolean deleted = jpg.delete();
+      if (deleted || !jpg.exists()) meta.delete();
+      return deleted;
+    }
   }
 
   /** Applies the RAW orientation once; BitmapFactory does not apply JPEG EXIF orientation. */
