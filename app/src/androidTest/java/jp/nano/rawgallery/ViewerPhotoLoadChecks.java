@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -194,6 +195,8 @@ final class ViewerPhotoLoadChecks {
       int providerWidth = provider.getWidth(), providerHeight = provider.getHeight();
       provider.recycle();
 
+      ScrollingGrid[] grid = {null};
+      int[] generation = {0};
       TagDetailChecks.ui(
           test,
           () -> {
@@ -201,20 +204,89 @@ final class ViewerPhotoLoadChecks {
             RankingResultChecks.set(activity, "bundles", List.of(List.of(0)));
             RankingResultChecks.set(activity, "albumFolder", path);
             RankingResultChecks.call(activity, "gallery");
+            grid[0] = (ScrollingGrid) RankingResultChecks.get(activity, "grid");
+            generation[0] = (int) RankingResultChecks.get(activity, "generation");
           });
-      GalleryScreenChecks.settle(test, activity);
-      int[] displayed = {0};
+      require(grid[0] != null, "MediaStore gallery attached a grid");
+      int displayed =
+          awaitProviderThumbnail(
+              test, activity, grid[0], generation[0], photo, providerWidth, providerHeight);
+      return "; MediaStore " + providerWidth + "×" + providerHeight + " → long edge " + displayed;
+    } finally {
+      resolver.delete(row, null, null);
+    }
+  }
+
+  private static int awaitProviderThumbnail(
+      Instrumentation test,
+      MainActivity activity,
+      ScrollingGrid grid,
+      int generation,
+      PhotoRepository.Photo photo,
+      int providerWidth,
+      int providerHeight)
+      throws Exception {
+    // One no-op can finish on the free worker while the current provider request is still active.
+    Class<?> imageLoad = Class.forName(MainActivity.class.getName() + "$ImageLoad");
+    Field request = imageLoad.getDeclaredField("request");
+    Field complete = imageLoad.getDeclaredField("complete");
+    Field cancelled = imageLoad.getDeclaredField("cancelled");
+    for (Field field : List.of(request, complete, cancelled)) field.setAccessible(true);
+    var images = (ThreadPoolExecutor) RankingResultChecks.get(activity, "images");
+    long deadline = SystemClock.uptimeMillis() + 15000;
+    String[] state = {"none"};
+    int[] displayed = {0};
+    do {
       TagDetailChecks.ui(
           test,
           () -> {
-            ThumbnailCell tile =
-                GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
-            require(tile != null, "MediaStore gallery tile");
-            require(tile.image.getDrawable() instanceof BitmapDrawable, "bound MediaStore image");
+            int currentGeneration = (int) RankingResultChecks.get(activity, "generation");
+            boolean currentGrid = RankingResultChecks.get(activity, "grid") == grid;
+            ThumbnailCell tile = currentGrid ? GalleryScreenChecks.firstPhoto(grid) : null;
+            boolean attached = tile != null && tile.isAttachedToWindow();
+            int position = attached ? grid.getPositionForView(tile) : -1;
+            boolean target = position >= 0 && grid.getItemAtPosition(position) == photo;
+            Object load = attached ? tile.image.getTag() : null;
+            boolean loaded, stopped;
+            long loadId;
+            try {
+              boolean hasLoad = imageLoad.isInstance(load);
+              loaded = hasLoad && complete.getBoolean(load);
+              stopped = hasLoad && cancelled.getBoolean(load);
+              loadId = hasLoad ? request.getLong(load) : -1;
+            } catch (IllegalAccessException e) {
+              throw new AssertionError("MediaStore load fields unavailable", e);
+            }
+            state[0] =
+                "generation="
+                    + currentGeneration
+                    + "/"
+                    + generation
+                    + " gridCurrent="
+                    + currentGrid
+                    + " attached="
+                    + attached
+                    + " target="
+                    + target
+                    + " request="
+                    + loadId
+                    + " complete="
+                    + loaded
+                    + " cancelled="
+                    + stopped
+                    + " active="
+                    + images.getActiveCount()
+                    + " queued="
+                    + images.getQueue().size();
+            if (!target || currentGeneration != generation || !loaded || stopped) return;
+
+            require(
+                tile.image.getDrawable() instanceof BitmapDrawable,
+                "bound MediaStore image: " + state[0]);
             Bitmap bitmap = ((BitmapDrawable) tile.image.getDrawable()).getBitmap();
             require(
                 "表示済み".contentEquals(tile.image.getStateDescription()),
-                "final MediaStore image is displayed");
+                "final MediaStore image is displayed: " + state[0]);
             displayed[0] = Math.max(bitmap.getWidth(), bitmap.getHeight());
             require(
                 displayed[0] == Math.min(400, Math.max(providerWidth, providerHeight)),
@@ -226,15 +298,10 @@ final class ViewerPhotoLoadChecks {
                     <= 1,
                 "visible MediaStore thumbnail preserves aspect ratio");
           });
-      return "; MediaStore "
-          + providerWidth
-          + "×"
-          + providerHeight
-          + " → long edge "
-          + displayed[0];
-    } finally {
-      resolver.delete(row, null, null);
-    }
+      if (displayed[0] != 0) return displayed[0];
+      Thread.sleep(16);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("Timed out waiting for current MediaStore thumbnail: " + state[0]);
   }
 
   private static String checkLargeDecode(String filename) throws Exception {

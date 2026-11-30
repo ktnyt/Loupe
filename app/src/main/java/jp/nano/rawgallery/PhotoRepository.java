@@ -5,6 +5,8 @@ import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.provider.*;
 import android.system.*;
 import androidx.exifinterface.media.ExifInterface;
@@ -790,16 +792,26 @@ public final class PhotoRepository {
 
   Bitmap thumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
       throws IOException {
-    return thumbnail(p, edge, cancelled, false);
+    return thumbnail(p, edge, cancelled, false, null);
   }
 
   Bitmap thumbnailForDisplay(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
       throws IOException {
-    return thumbnail(p, edge, cancelled, true);
+    return thumbnailForDisplay(p, edge, cancelled, null);
+  }
+
+  Bitmap thumbnailForDisplay(
+      Photo p, int edge, java.util.function.BooleanSupplier cancelled, CancellationSignal signal)
+      throws IOException {
+    return thumbnail(p, edge, cancelled, true, signal);
   }
 
   private Bitmap thumbnail(
-      Photo p, int edge, java.util.function.BooleanSupplier cancelled, boolean bounded)
+      Photo p,
+      int edge,
+      java.util.function.BooleanSupplier cancelled,
+      boolean bounded,
+      CancellationSignal signal)
       throws IOException {
     checkPreparation(cancelled);
     var staged = readProof(p);
@@ -807,14 +819,19 @@ public final class PhotoRepository {
     Uri actual = p.uri;
     if ("media".equals(actual.getAuthority())) {
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("thumbnail.provider")) {
+        if (signal != null) {
+          checkPreparation(cancelled);
+          signal.throwIfCanceled();
+        }
         Bitmap bitmap =
             context
                 .getContentResolver()
-                .loadThumbnail(actual, new android.util.Size(edge, edge), null);
+                .loadThumbnail(actual, new android.util.Size(edge, edge), signal);
         if (bitmap == null) throw new IOException("No provider thumbnail");
         boolean transferred = false;
         try {
           checkPreparation(cancelled);
+          if (signal != null) signal.throwIfCanceled();
           if (!actual.equals(currentMediaUri(context, p)))
             throw new IOException("サムネイルの参照が変わりました。");
           // Size is a hint to the provider. This bounds the retained image after Android decodes
@@ -837,9 +854,15 @@ public final class PhotoRepository {
           if (!transferred) bitmap.recycle();
         }
       } catch (IOException | RuntimeException e) {
+        if (signal != null && e instanceof OperationCanceledException aborted) throw aborted;
         checkPreparation(cancelled);
+        if (signal != null) signal.throwIfCanceled();
         currentMediaUri(context, p);
       }
+    }
+    if (signal != null) {
+      checkPreparation(cancelled);
+      signal.throwIfCanceled();
     }
     if (p.isVideo()) return videoThumbnail(p, edge, cancelled);
     return thumbnailBitmap(preview(p, cancelled), edge, bounded);

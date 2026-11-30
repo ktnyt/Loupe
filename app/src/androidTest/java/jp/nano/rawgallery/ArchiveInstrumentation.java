@@ -1138,6 +1138,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("thumbnail-cancellation".equals(mode)) {
+        results.putString("stream", ThumbnailCancellationChecks.run(this));
+        finish(-1, results);
+        return;
+      }
       if ("gallery-photo-key-compat".equals(mode)) {
         results.putString("stream", GalleryPhotoKeyCompatibilityChecks.run(this));
         finish(-1, results);
@@ -1231,6 +1236,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
         || failure instanceof jp.nano.rawgallery.camera.StagedLedgerChecks.CheckFailure)
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
+      result.append(": ").append(diagnostic.detail);
+    if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
+      result.append(": ").append(diagnostic.detail);
+    if (failure instanceof StagedTransferBackgroundChecks.OfflineJobTimeout diagnostic)
       result.append(": ").append(diagnostic.detail);
     result.append('\n');
     for (StackTraceElement frame : failure.getStackTrace())

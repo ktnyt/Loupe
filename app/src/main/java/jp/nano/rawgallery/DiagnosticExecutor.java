@@ -1,8 +1,9 @@
 package jp.nano.rawgallery;
 
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 
-/** Instrumentation only: preserves FIFO and existing worker count. */
+/** Traces FIFO work and supports removal of explicitly removable queued tasks. */
 final class DiagnosticExecutor extends ThreadPoolExecutor {
   private final String name;
 
@@ -13,9 +14,17 @@ final class DiagnosticExecutor extends ThreadPoolExecutor {
 
   @Override
   public void execute(Runnable command) {
+    enqueue(command, false);
+  }
+
+  BooleanSupplier executeRemovable(Runnable command) {
+    return enqueue(command, true);
+  }
+
+  private BooleanSupplier enqueue(Runnable command, boolean removable) {
     long request = DiagnosticLog.id(), parent = DiagnosticLog.parent();
     DiagnosticLog.event("task.enqueue", request, "pool", name, "queued", getQueue().size());
-    super.execute(
+    Runnable task =
         () -> {
           long old = DiagnosticLog.use(parent);
           DiagnosticLog.event("task.start", request, "pool", name);
@@ -43,6 +52,18 @@ final class DiagnosticExecutor extends ThreadPoolExecutor {
             DiagnosticLog.event("task.end", request, "pool", name);
             DiagnosticLog.use(old);
           }
-        });
+        };
+    super.execute(task);
+    if (!removable) return null;
+    return () -> {
+      if (!remove(task)) return false;
+      long old = DiagnosticLog.use(parent);
+      try {
+        DiagnosticLog.event("task.cancel", request);
+      } finally {
+        DiagnosticLog.use(old);
+      }
+      return true;
+    };
   }
 }

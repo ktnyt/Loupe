@@ -11,6 +11,8 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.system.Os;
+import android.system.OsConstants;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -36,6 +38,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongConsumer;
 import jp.nano.rawgallery.camera.Camera;
 import jp.nano.rawgallery.camera.CameraImportCopy;
 import jp.nano.rawgallery.camera.CameraImportFile;
@@ -554,7 +557,120 @@ final class CameraImportLedgerChecks {
       require(
           Arrays.equals(alteredFixture, readMedia(context, corruptInitial.uri)),
           "strict check does not overwrite the externally changed saved copy");
+      rejectsChangedSavedMtime(context, ledger, runId, ownedFolders);
     }
+  }
+
+  private static void rejectsChangedSavedMtime(
+      Context context, CameraImportLedger ledger, String runId, Set<String> ownedFolders)
+      throws Exception {
+    String folderName = "LoupeSynthetic-" + runId + "-mtime";
+    String folder = CameraPhotoPublisher.folder(folderName, false);
+    ownedFolders.add(folder);
+    byte[] bytes = jpegWithComment(0x553L, "MTIME001");
+    var source = source("wifi:mtime-fixture", "DCIM/100CAM/MTIME.JPG", bytes, "mtime-stamp", 0);
+    var importer = new CameraPhotoImporter(context, ledger, PhotoStorage.PRIMARY);
+    var saved = importPhoto(importer, source, bytes, folderName, false, true);
+    var recorded = ledger.known(source);
+    require(saved.imported && recorded != null, "mtime fixture is published and recorded");
+    byte[] stored = readMedia(context, saved.uri);
+    require(
+        recorded.storedBytes == stored.length && recorded.storedSha.equals(sha256(stored)),
+        "mtime fixture bytes match the saved digest");
+    var resolver = context.getContentResolver();
+    File target;
+    try (Cursor row =
+        resolver.query(
+            saved.uri,
+            new String[] {
+              MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+              MediaStore.MediaColumns.RELATIVE_PATH,
+              MediaStore.MediaColumns.DATA
+            },
+            null,
+            null,
+            null)) {
+      require(
+          row != null
+              && row.getCount() == 1
+              && row.moveToFirst()
+              && context.getPackageName().equals(row.getString(0))
+              && folder.equals(row.getString(1))
+              && !row.isNull(2),
+          "mtime mutation is restricted to the owned fixture row");
+      target = new File(row.getString(2));
+    }
+    long modified = target.lastModified();
+    require(
+        modified > 0 && Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS),
+        "mtime fixture is a regular file");
+    long contents = ledger.contentCount(), receipts = ledger.receiptCount();
+    var staged = ledger.stagedCounts();
+    var mutated = new AtomicBoolean();
+    var constructor =
+        CameraPhotoImporter.class.getDeclaredConstructor(
+            Context.class, CameraImportLedger.class, String.class, LongConsumer.class);
+    constructor.setAccessible(true);
+    LongConsumer changeMtime =
+        ignored -> {
+          if (mutated.compareAndSet(false, true))
+            require(target.setLastModified(modified + 60_000), "change owned fixture mtime");
+        };
+    try (var witness = resolver.openFileDescriptor(saved.uri, "r")) {
+      require(witness != null, "open mtime fixture witness");
+      var before = Os.fstat(witness.getFileDescriptor());
+      var checking = constructor.newInstance(context, ledger, PhotoStorage.PRIMARY, changeMtime);
+      try {
+        checking.importPhoto(
+            source,
+            out -> {
+              throw new AssertionError("saved-file recheck must not read the import source");
+            },
+            folderName,
+            true,
+            false,
+            () -> false);
+        throw new AssertionError("saved-file recheck accepted changed mtime");
+      } catch (IOException refused) {
+        if (!"Saved photo changed".equals(refused.getMessage())
+            || Arrays.stream(refused.getStackTrace())
+                .noneMatch(
+                    frame ->
+                        CameraPhotoImporter.class.getName().equals(frame.getClassName())
+                            && "requireSameSavedFile".equals(frame.getMethodName()))) {
+          throw new AssertionError(
+              "mtime must reach the saved-file descriptor comparison", refused);
+        }
+      }
+      var after = Os.fstat(witness.getFileDescriptor());
+      require(
+          mutated.get()
+              && OsConstants.S_ISREG(after.st_mode)
+              && before.st_dev == after.st_dev
+              && before.st_ino == after.st_ino
+              && before.st_size == after.st_size
+              && before.st_mtime != after.st_mtime
+              && Arrays.equals(stored, readMedia(context, saved.uri)),
+          "fixture changed mtime without replacing the file or changing bytes");
+    } finally {
+      if (mutated.get()) require(target.setLastModified(modified), "restore owned fixture mtime");
+    }
+    var retained = ledger.known(source);
+    require(
+        retained != null
+            && recorded.uri.equals(retained.uri)
+            && recorded.sourceSha.equals(retained.sourceSha)
+            && recorded.sourceBytes == retained.sourceBytes
+            && recorded.storedSha.equals(retained.storedSha)
+            && recorded.storedBytes == retained.storedBytes
+            && recorded.kind.equals(retained.kind)
+            && recorded.captureGroup.equals(retained.captureGroup)
+            && ledger.contentCount() == contents
+            && ledger.receiptCount() == receipts
+            && ledger.stagedCounts().equals(staged)
+            && ledger.pending().isEmpty()
+            && countOwnedVisible(context, folder) == 1,
+        "mtime rejection preserves its saved row and ledger");
   }
 
   private static void crossRouteAndAssociation(
