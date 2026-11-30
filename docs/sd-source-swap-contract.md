@@ -55,7 +55,7 @@
 | 完全なDCIM走査で空、動画だけ、種別の絞り込みで0、全件取り込み済み | それぞれ選択範囲に写真なし、動画非対応、種別の変更、既存履歴が保証する取り込み済みを区別する。 |
 | 同じカードから初回・再試行・再取り込み | 新規・変更・未知・明示確認は既存SHAと履歴の検査を通し、通常の再取り込みは完全な一覧とオリジナル受領記録の履歴条件が一致した分だけ取り込み済みとする。二重取り込みせず、既存の保存先とカード上の写真を保持する。 |
 
-既存の集計は `camera_import_metrics.last` またはlogcatの `CameraImportMetrics` で確認できる。`route=saf-sd`、`scope=operation` の `outcome`、`listed`、`needsContent`、`processed`、`saved`、`contentMatches`、`sourceBytes`、`listingMs` を使う。未確定は `listed=-1`、`needsContent=-1`。確定扱いの0件と区別する。ログには操作経路の手動・自動の区別がなく、最新値の時刻はlogcatと照合する。
+既存の集計は `camera_import_metrics.last` またはlogcatの `CameraImportMetrics` で確認できる。`last` は非同期でdiskへ保存する補助計測で、プロセス終了時の保存完了や取り込み成功の証拠として扱わない。`route=saf-sd`、`scope=operation` の `outcome`、`listed`、`needsContent`、`processed`、`saved`、`contentMatches`、`sourceBytes`、`listingMs` を使う。未確定は `listed=-1`、`needsContent=-1`。確定扱いの0件と区別する。ログには操作経路の手動・自動の区別がなく、最新値の時刻はlogcatと照合する。
 
 実機の追加確認は、最初の操作と表示文言、フォルダ指定時に元・先が区別できたか、選んだDCIMのDocumentsProvider上で確認できる写真件数と一覧の完了状態、MediaStoreで同じ元カードに見える行数の順。診断中は名前・URI・個別IDを出力せず、オリジナルバイトを取得しない。実装と実機検証はこの草案に含まれない。
 
