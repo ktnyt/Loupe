@@ -446,7 +446,8 @@ final class E2Cleanup {
           && !thumb.getParentFile().mkdirs()
           && !thumb.getParentFile().isDirectory()) throw new IOException("サムネイルを保存できません");
       PhotoRepository.Preview saved =
-          CompactPreview.save(new PhotoRepository(c).fullPreview(copy), thumb, EDGE);
+          new PhotoRepository(c)
+              .withFullPreview(copy, source -> CompactPreview.save(source, thumb, EDGE));
       Bitmap test = PhotoRepository.bitmap(saved, EDGE);
       test.recycle();
       Files.deleteIfExists(new File(thumb.getParentFile(), key + ".webp").toPath());
