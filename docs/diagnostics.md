@@ -142,6 +142,8 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 
 書き出しの `viewer.start.parent` は正のタスクIDの場合だけ残り、タスクのpoolは actions / images の固定名だけを許可します。解析結果の `spans` は確認できた開始・終了の全組を含み、actions / images については確認できた投入から開始までの時間も残します。 `viewers` の各段階では、同じsessionのactionsタスクまで親をたどり、段階の時間内に収まる `repository_spans` と `admission` を結びます。関連を証明できない待ち時間は `null` です。記録停止・再開や欠落が観測された段階は結合しません。キャッシュやデコードの親子spanには重複する時間があるため合算しません。記録をOFFにすると取得試行用の新しいオブジェクト、時計の読み取り、イベント引数を作りません。
 
+E2の取消判定が共有公開ロック内で行う同期ネットワーク照会は、生成枠のadmission待ち時間には含まれない。公開ロックの待機・保持も未計測であり、admissionが短いことだけでE2とビューアの競合がないとは判断しない。[Issue #317](https://github.com/ktnyt/Loupe/issues/317)で別に追跡する。
+
 ## 新規取り込みから一覧反映まで
 
 `media.changed`はMediaStoreの変更通知。`index.start/end`を同じrequestで結び、`index.scan_start/end`、`index.metadata_start/end`、`index.publish_start/published`で走査・メタデータ解析・連写判定後の索引公開を区別する。`index.end`は終了境界であり、成功・変更ありの証拠には`index.published`を使う。変更なし・中断・例外ではpublishedを記録しない。
@@ -209,5 +211,3 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 既定のbackend計測は対象抽出、記録開始、`run`完了を分ける。`-e profile_runner service` ではMainActivityと保存先画面を起動し、実サービスの開始から終了状態までを測る。画面の完了表示も観測するが、実際の確認ボタンからの応答時間ではない。どちらも計測後に全保存バイトと両履歴、元URIの不在を確認し、今回生成したfixtureだけを片付ける。
 
 枚数は最大1900、1枚は1KiB〜16MiB、合計は512MiBまで。元ファイルは直前に作成するため、OSキャッシュが温まっている可能性がある。実SDや既存実写真の初回読み込み、1900枚の大容量写真の性能の証拠にはしない。比較結果と実測条件はIssueに記録する。
-
-E2の取消判定が共有公開ロック内で行う同期ネットワーク照会は、生成枠のadmission待ち時間には含まれない。公開ロックの待機・保持も未計測であり、admissionが短いことだけでE2とビューアの競合がないとは判断しない。[Issue #317](https://github.com/ktnyt/Loupe/issues/317)で別に追跡する。
