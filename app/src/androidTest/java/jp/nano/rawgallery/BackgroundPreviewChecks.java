@@ -1,14 +1,19 @@
 package jp.nano.rawgallery;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.SystemClock;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Set;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Holds a background operation open: foreground completion must not depend on its release. */
 final class BackgroundPreviewChecks {
@@ -23,9 +28,7 @@ final class BackgroundPreviewChecks {
     byte[] original = Files.readAllBytes(source.toPath());
     PhotoRepository foreground = new PhotoRepository(context);
     PhotoRepository background = new PhotoRepository(context, true);
-    PhotoRepository.Photo first = photo(source, 1),
-        concurrent = photo(source, 2),
-        cancelled = photo(source, 3);
+    PhotoRepository.Photo first = photo(source, 1), concurrent = photo(source, 2);
     ExecutorService workers = Executors.newFixedThreadPool(2);
     CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
     try {
@@ -84,10 +87,7 @@ final class BackgroundPreviewChecks {
       b.get(5, TimeUnit.SECONDS);
       Bitmap decoded = PhotoRepository.bitmap(foreground.preview(concurrent), 200);
       decoded.recycle();
-      AtomicInteger boundaries = new AtomicInteger();
-      if (background.prepare(cancelled, () -> boundaries.incrementAndGet() >= 4))
-        throw new AssertionError("did not stop after source stage");
-      if (foreground.prepared(cancelled)) throw new AssertionError("cancelled result published");
+      checkCancellationAtPublication(context, source);
       PhotoRepository.Preview damaged = foreground.preview(first);
       try (FileOutputStream out = new FileOutputStream(damaged.file)) {
         out.write(new byte[] {1, 2, 3});
@@ -119,18 +119,171 @@ final class BackgroundPreviewChecks {
       }
       if (!Arrays.equals(original, Files.readAllBytes(source.toPath())))
         throw new AssertionError("source changed");
-      return "PASS background held open while foreground miss completes, prepared hit while foreground is busy, large JPEG prefix, concurrent publication, stage cancellation, corrupt derived recovery, original unchanged\n";
+      return "PASS background held open while foreground miss completes, prepared hit while foreground is busy, large JPEG prefix, concurrent publication, cancellation at publish and prune, corrupt derived recovery, original unchanged\n";
     } finally {
       release.countDown();
       workers.shutdownNow();
       workers.awaitTermination(5, TimeUnit.SECONDS);
       source.delete();
-      for (PhotoRepository.Photo p : new PhotoRepository.Photo[] {first, concurrent, cancelled}) {
+      for (PhotoRepository.Photo p : new PhotoRepository.Photo[] {first, concurrent}) {
         String key = PhotoRepository.previewKey(p);
         new File(context.getFilesDir(), "prepared-previews/" + key + ".webp").delete();
         new File(context.getFilesDir(), "prepared-previews/" + key + ".webp.json").delete();
       }
     }
+  }
+
+  private static void checkCancellationAtPublication(Context context, File original)
+      throws Exception {
+    File directory =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "publish-cancel-").toFile();
+    Context isolated =
+        new ContextWrapper(context) {
+          @Override
+          public Context getApplicationContext() {
+            return this;
+          }
+
+          @Override
+          public File getCacheDir() {
+            return directory;
+          }
+
+          @Override
+          public File getFilesDir() {
+            return directory;
+          }
+        };
+    ExecutorService workers = Executors.newSingleThreadExecutor();
+    try {
+      var background = new PhotoRepository(isolated, true);
+      var field = PhotoRepository.class.getDeclaredField("PUBLISH_LOCK");
+      field.setAccessible(true);
+      Object lock = field.get(null);
+      var pending = photo(original, 3);
+      String key = PhotoRepository.previewKey(pending);
+      File sources = new File(directory, "preview-preparation-source");
+      File publishDir = new File(directory, "prepared-previews");
+      var stopped = new AtomicBoolean();
+      var ready = new CountDownLatch(1);
+      var continueToLock = new CountDownLatch(1);
+      var writer = new AtomicReference<Thread>();
+      Future<Boolean> publication =
+          workers.submit(
+              () -> {
+                writer.set(Thread.currentThread());
+                return background.prepare(
+                    pending,
+                    () -> {
+                      if (stopped.get()) return true;
+                      if (!Thread.holdsLock(lock)
+                          && ready.getCount() != 0
+                          && new File(sources, key + ".jpg").isFile()
+                          && new File(sources, key + ".json").isFile()
+                          && hasCompactPart(sources, false)
+                          && hasCompactPart(sources, true)) {
+                        ready.countDown();
+                        awaitGate(continueToLock);
+                      }
+                      return false;
+                    });
+              });
+      try {
+        awaitGate(ready);
+        synchronized (lock) {
+          continueToLock.countDown();
+          awaitPublishWait(writer, "compact");
+          stopped.set(true);
+        }
+      } finally {
+        continueToLock.countDown();
+      }
+      boolean refusedPublication =
+          !publication.get(5, TimeUnit.SECONDS)
+              && !new File(publishDir, key + ".webp").exists()
+              && !new File(publishDir, key + ".webp.json").exists()
+              && !hasCompactPart(sources, false)
+              && !hasCompactPart(sources, true);
+
+      var published = background.preview(photo(original, 4));
+      File metadata = new File(published.file.getPath() + ".json");
+      byte[] previousImage = Files.readAllBytes(published.file.toPath());
+      byte[] previousMetadata = Files.readAllBytes(metadata.toPath());
+      var cancelPrune = new AtomicBoolean();
+      var pruner = new AtomicReference<Thread>();
+      Future<?> pruning;
+      synchronized (lock) {
+        pruning =
+            workers.submit(
+                () -> {
+                  pruner.set(Thread.currentThread());
+                  background.prunePrepared(Set.of(key), cancelPrune::get);
+                });
+        awaitPublishWait(pruner, "prunePrepared");
+        cancelPrune.set(true);
+      }
+      pruning.get(5, TimeUnit.SECONDS);
+      boolean preservedPrune =
+          published.file.isFile()
+              && metadata.isFile()
+              && Arrays.equals(previousImage, Files.readAllBytes(published.file.toPath()))
+              && Arrays.equals(previousMetadata, Files.readAllBytes(metadata.toPath()));
+      checkCancellationResults(refusedPublication, preservedPrune);
+    } finally {
+      workers.shutdownNow();
+      if (!workers.awaitTermination(5, TimeUnit.SECONDS))
+        throw new AssertionError("publication fixture worker did not finish");
+      try (var files = Files.walk(directory.toPath())) {
+        for (var file : files.sorted(Comparator.reverseOrder()).toList())
+          Files.deleteIfExists(file);
+      }
+    }
+  }
+
+  private static void checkCancellationResults(boolean refusedPublication, boolean preservedPrune) {
+    if (!refusedPublication && !preservedPrune)
+      throw new AssertionError("cancelled writer published and cancelled prune deleted a pair");
+    if (!refusedPublication) throw new AssertionError("cancelled writer published");
+    if (!preservedPrune) throw new AssertionError("cancelled prune deleted a pair");
+  }
+
+  /** The isolated caller owns the only compact in this source directory. */
+  static boolean hasCompactPart(File sources, boolean metadata) {
+    File[] parts =
+        sources.listFiles(
+            (directory, name) ->
+                name.endsWith(".part")
+                    && (metadata
+                        ? name.startsWith("compact-meta-")
+                        : name.startsWith("compact-") && !name.startsWith("compact-meta-")));
+    return parts != null
+        && Arrays.stream(parts).anyMatch(file -> file.isFile() && file.length() > 0);
+  }
+
+  private static void awaitGate(CountDownLatch latch) {
+    try {
+      if (!latch.await(5, TimeUnit.SECONDS)) throw new AssertionError("publish latch timed out");
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("publish latch interrupted", stopped);
+    }
+  }
+
+  private static void awaitPublishWait(AtomicReference<Thread> worker, String method)
+      throws InterruptedException {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    while (SystemClock.uptimeMillis() < deadline) {
+      Thread thread = worker.get();
+      if (thread != null
+          && thread.getState() == Thread.State.BLOCKED
+          && Arrays.stream(thread.getStackTrace())
+              .anyMatch(
+                  frame ->
+                      PhotoRepository.class.getName().equals(frame.getClassName())
+                          && method.equals(frame.getMethodName()))) return;
+      Thread.sleep(5);
+    }
+    throw new AssertionError("worker did not reach the publication monitor");
   }
 
   private static void checkPreparedHitDuringForegroundWork(

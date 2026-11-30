@@ -790,6 +790,7 @@ public final class PhotoRepository {
       String key = name.substring(0, name.indexOf(".webp"));
       if (!keep.contains(key))
         synchronized (PUBLISH_LOCK) {
+          if (cancelled.getAsBoolean()) return;
           file.delete();
         }
     }
@@ -1170,6 +1171,7 @@ public final class PhotoRepository {
       requireCurrentProof(p, proof);
       checkPreparation(cancelled);
       synchronized (PUBLISH_LOCK) {
+        checkPreparation(cancelled);
         Preview winner = readPreparedPreview(webp, meta, proof);
         if (winner != null) return winner;
         if (webp.isFile() && meta.isFile()) throw new IOException("プレビューの参照が変わりました。");
@@ -1194,6 +1196,7 @@ public final class PhotoRepository {
       checkPreparation(cancelled);
       PreparedIdentity incompatible;
       synchronized (PUBLISH_LOCK) {
+        checkPreparation(cancelled);
         if (!(webp.isFile() && meta.isFile()) && old.isFile() && oldMeta.isFile())
           publishPreparedPair(old, oldMeta, webp, meta);
         Preview hit = readPreparedPreview(webp, meta, proof);
@@ -1204,6 +1207,7 @@ public final class PhotoRepository {
       requireCurrentProof(p, proof);
       checkPreparation(cancelled);
       synchronized (PUBLISH_LOCK) {
+        checkPreparation(cancelled);
         if (!incompatible.equals(PreparedIdentity.read(webp, meta))) continue;
         java.nio.file.Files.delete(meta.toPath());
         java.nio.file.Files.delete(webp.toPath());
