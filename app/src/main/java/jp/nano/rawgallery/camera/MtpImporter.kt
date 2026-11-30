@@ -9,11 +9,14 @@ import android.mtp.MtpDevice
 import android.mtp.MtpObjectInfo
 import android.net.Uri
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.util.function.BooleanSupplier
 
 /** MTP セッションを開き、写真・RAW・動画の差分取り込みを行う (仕様書 5 章の手順 3〜6) */
 object MtpImporter {
     private const val TAG = "MtpImporter"
+    private const val ORI_CHUNK_BYTES = 64 * 1024
 
     /** スキャンで照会する format code。0 (全件) に加え、全件に含めてこない機種がある枠を明示する */
     private val SCAN_FORMATS =
@@ -310,7 +313,7 @@ object MtpImporter {
                         // dateCreated が 0 の機種では dateModified で代用 (仕様書 9 の未決事項)
                         shotAt = (if (info.dateCreated != 0L) info.dateCreated else info.dateModified) / 1000,
                     )
-                val wasDeleted = known[key.asString()]
+                val wasDeleted = historyDeletion(key, known)
                 if (wasDeleted != null) {
                     skipped++
                     // 削除に成功したはずのキーと完全一致のファイルがまた見えている
@@ -375,7 +378,7 @@ object MtpImporter {
                         cancelledDuringProof,
                     )
                 // 保存が完了してから履歴に記録する順序 (仕様書 5.4)
-                db.recordImport(camera.model, camera.serial, t.key, saved.uri.toString())
+                if (recordSavedTransfer(db, camera, t.key, saved)) resurrected++
                 if (saved.imported) {
                     imported++
                     if (deleteAfterImport) importedHandles.add(t to saved)
@@ -411,7 +414,11 @@ object MtpImporter {
                     deleted++
                     deletedHandles.add(t.handle)
                     // 復活検出の基準として記録する (E-P7 実測: 成功応答後に復活する)
-                    db.markDeleted(camera.model, camera.serial, t.key)
+                    if (MediaTypes.isOri(t.key.fileName)) {
+                        db.markOriDeleted(camera.model, camera.serial, t.key, destination.uri.toString())
+                    } else {
+                        db.markDeleted(camera.model, camera.serial, t.key)
+                    }
                 } else {
                     ImportLog.w(TAG, "deleteObject refused")
                 }
@@ -480,11 +487,43 @@ object MtpImporter {
 
     private fun elapsed(start: Long) = System.currentTimeMillis() - start
 
-    private data class SavedTransfer(
+    @JvmStatic
+    @JvmName("historyDeletion")
+    internal fun historyDeletion(
+        key: ImportedKey,
+        known: Map<String, Boolean>,
+    ): Boolean? = if (MediaTypes.isOri(key.fileName)) null else known[key.asString()]
+
+    internal fun interface PartialObject {
+        fun read(
+            offset: Long,
+            length: Long,
+            buffer: ByteArray,
+        ): Long
+    }
+
+    internal data class SavedTransfer(
         val uri: Uri,
         val fingerprint: MediaSaver.SavedFingerprint?,
         val imported: Boolean = true,
     )
+
+    @JvmStatic
+    @JvmName("recordSavedTransfer")
+    internal fun recordSavedTransfer(
+        history: HistoryDb,
+        camera: Camera,
+        key: ImportedKey,
+        saved: SavedTransfer,
+    ): Boolean {
+        if (MediaTypes.isOri(key.fileName)) {
+            val previouslyDeleted =
+                history.recordVerifiedOri(camera.model, camera.serial, key, saved.uri.toString())
+            return !saved.imported && previouslyDeleted
+        }
+        history.recordImport(camera.model, camera.serial, key, saved.uri.toString())
+        return false
+    }
 
     private fun saveOne(
         context: Context,
@@ -497,6 +536,17 @@ object MtpImporter {
         verifyBeforeDeletion: Boolean,
         cancelled: BooleanSupplier,
     ): SavedTransfer {
+        if (MediaTypes.isOri(key.fileName)) {
+            return saveOri(
+                context,
+                CameraImportLedger.get(context),
+                key,
+                camera,
+                volume,
+                verifyBeforeDeletion,
+                cancelled,
+            ) { offset, length, buffer -> mtp.getPartialObject(handle, offset, length, buffer) }
+        }
         // MTP からいったんキャッシュへ、その後 MediaStore へ。
         // 動画では本体の空き容量をファイルサイズ分使う点に注意
         val suffix = "." + key.fileName.substringAfterLast('.', "bin")
@@ -510,7 +560,7 @@ object MtpImporter {
             }
             // E-P7 の壊れた OffsetTime を保存前に無害化する。放置すると MediaStore の
             // スキャナが撮影日時の解析に失敗し、datetaken が -1 (1970 扱い) になる
-            if (!MediaTypes.isVideo(key.fileName) && !MediaTypes.isOri(key.fileName)) {
+            if (!MediaTypes.isVideo(key.fileName)) {
                 val patched = ExifOffsetFix.patchIfBroken(tmp)
                 if (patched > 0) ImportLog.i(TAG, "patched $patched broken offset tag(s)")
             }
@@ -521,16 +571,6 @@ object MtpImporter {
                 } else {
                     null
                 }
-            if (MediaTypes.isOri(key.fileName)) {
-                val ledger = CameraImportLedger.get(context)
-                val importer = CameraPhotoImporter(context, ledger, volume)
-                importer.recover(cancelled)
-                val source =
-                    CameraImportFile("mtp:${camera.model}:${camera.serial}", key.fileName, bytes, key.shotAt.toString(), key.shotAt)
-                val saved =
-                    importer.importPhoto(source, { out -> tmp.inputStream().use { it.copyTo(out) } }, camera.folder, false, true, cancelled)
-                return SavedTransfer(saved.uri, fingerprint, saved.imported)
-            }
             val uri =
                 MediaSaver.save(context, saveName, key.shotAt, camera, volume, bytes) { out ->
                     tmp.inputStream().use { it.copyTo(out) }
@@ -539,5 +579,70 @@ object MtpImporter {
         } finally {
             tmp.delete()
         }
+    }
+
+    @JvmStatic
+    @JvmName("saveOri")
+    @Throws(IOException::class)
+    internal fun saveOri(
+        context: Context,
+        ledger: CameraImportLedger,
+        key: ImportedKey,
+        camera: Camera,
+        volume: String,
+        verifyBeforeDeletion: Boolean,
+        cancelled: BooleanSupplier,
+        reader: PartialObject,
+    ): SavedTransfer {
+        val source =
+            CameraImportFile("mtp:${camera.model}:${camera.serial}", key.fileName, key.fileSize, key.shotAt.toString(), key.shotAt)
+        CameraPhotoPublisher.check(cancelled)
+        val temporary = File.createTempFile("camimport", ".part", context.cacheDir)
+        try {
+            temporary.outputStream().use { copyOri(reader, source.bytes, it, cancelled) }
+            val importer = CameraPhotoImporter(context, ledger, volume)
+            importer.recover(cancelled)
+            val fingerprint =
+                if (verifyBeforeDeletion) {
+                    MediaSaver.SavedFingerprint(source.bytes, CameraImportCopy.sha256(temporary, cancelled))
+                } else {
+                    null
+                }
+            val saved =
+                importer.importPhoto(
+                    source,
+                    { out -> temporary.inputStream().use { it.copyTo(out) } },
+                    camera.folder,
+                    false,
+                    true,
+                    cancelled,
+                )
+            return SavedTransfer(saved.uri, fingerprint, saved.imported)
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun copyOri(
+        reader: PartialObject,
+        bytes: Long,
+        out: OutputStream,
+        cancelled: BooleanSupplier,
+    ) {
+        val buffer = ByteArray(minOf(ORI_CHUNK_BYTES.toLong(), bytes).toInt())
+        var offset = 0L
+        while (offset < bytes) {
+            CameraPhotoPublisher.check(cancelled)
+            val requested = minOf(bytes - offset, buffer.size.toLong())
+            val received = reader.read(offset, requested, buffer)
+            CameraPhotoPublisher.check(cancelled)
+            if (received != requested) throw IOException("MTP ORI transfer size changed")
+            out.write(buffer, 0, received.toInt())
+            offset += received
+        }
+        CameraPhotoPublisher.check(cancelled)
+        val trailing = reader.read(bytes, 1, buffer)
+        CameraPhotoPublisher.check(cancelled)
+        if (trailing != 0L) throw IOException("MTP ORI end could not be verified")
     }
 }

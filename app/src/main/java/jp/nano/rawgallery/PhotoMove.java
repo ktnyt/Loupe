@@ -1335,8 +1335,10 @@ final class PhotoMove implements AutoCloseable {
       Map<String, String> cameraEvidence,
       LegacyArchiveMoveProof.Records archive)
       throws IOException {
-    boolean pinned =
-        staged != null || item.hasHistoricalProof() || OriMediaStore.filesUri(item.source());
+    boolean ori = OriMediaStore.filesUri(item.source());
+    boolean pinned = staged != null || item.hasHistoricalProof() || ori;
+    boolean manualOri = ori && staged == null && !item.hasHistoricalProof();
+    boolean retainFiles = staged != null || manualOri;
     if (staged != null) {
       if (!staged.sourceUri().equals(item.source())
           || !staged.storedSha().equals(item.expectedSha())
@@ -1571,12 +1573,16 @@ final class PhotoMove implements AutoCloseable {
     if (source != null) {
       Media exactSource = requireSource(item);
       if (pinned) requirePinnedMetadata(exactSource, verified, volume);
+      String sourceEpoch =
+          manualOri ? LegacyArchiveMoveProof.epoch(context, exactSource.volume()) : null;
+      if (manualOri && (sourceEpoch == null || !exactSource.hasGenerationIdentity()))
+        throw new Failure("移動元の写真を確認できません。", FailureReason.SOURCE_IDENTITY);
       long started = SystemClock.elapsedRealtimeNanos();
       VerifiedStagedFile stagedSource = null;
       try {
-        if (staged == null)
+        if (retainFiles) stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
+        else
           verify(sourceUri, item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
-        else stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
       } finally {
         metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
       }
@@ -1594,11 +1600,11 @@ final class PhotoMove implements AutoCloseable {
         faults.after(Boundary.BEFORE_SOURCE_DELETE);
         if (item.hasHistoricalProof())
           source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
-        else if (staged != null) source = requireSource(item);
-        // For a staged original, hash the target again after remapping and immediately before
-        // deletion. A raw file write can precede a MediaStore revision notification.
+        else if (retainFiles) source = requireSource(item);
+        // A raw write can precede a MediaStore revision notification. Hash the
+        // target again after remapping, with its descriptor held until deletion.
         try (VerifiedStagedFile retainedTarget =
-            staged == null ? null : verifyStagedTargetForDeletion(target, item, stopped, metrics)) {
+            retainFiles ? verifyStagedTargetForDeletion(target, item, stopped, metrics) : null) {
           Media current = requireOwned(target);
           if (pinned) {
             requireTargetRevision(item, current, volume);
@@ -1612,7 +1618,7 @@ final class PhotoMove implements AutoCloseable {
               || !verified.version().equals(current.version())
               || item.hasHistoricalProof() && !matchesCompleted(item.pendingCompletion(), current))
             throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
-          if (staged != null) source = requireSource(item);
+          if (retainFiles) source = requireSource(item);
           String exactVersion =
               GENERATION_MODIFIED
                   + "=? AND "
@@ -1625,7 +1631,7 @@ final class PhotoMove implements AutoCloseable {
           var args =
               new ArrayList<>(
                   List.of(Long.toString(source.generationModified()), context.getPackageName()));
-          if (staged != null) {
+          if (retainFiles) {
             exactVersion += " AND " + GENERATION_ADDED + "=?";
             args.add(Long.toString(source.generationAdded()));
           }
@@ -1636,6 +1642,9 @@ final class PhotoMove implements AutoCloseable {
               requireSource(item);
               retainedTarget.requireLinked(resolver);
               retained.requireLinked(resolver);
+              if (manualOri
+                  && !sourceEpoch.equals(LegacyArchiveMoveProof.epoch(context, source.volume())))
+                throw new Failure("移動元の保存先が変更されました。", FailureReason.SOURCE_IDENTITY);
               check(stopped);
               retainedTarget.requireUnchanged();
               retained.requireUnchanged();

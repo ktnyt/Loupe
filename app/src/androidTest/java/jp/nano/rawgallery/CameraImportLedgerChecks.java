@@ -14,6 +14,7 @@ import android.provider.MediaStore;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -27,11 +28,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import jp.nano.rawgallery.camera.Camera;
 import jp.nano.rawgallery.camera.CameraImportCopy;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
@@ -40,7 +45,11 @@ import jp.nano.rawgallery.camera.CameraImportLegacy;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.ExifOffsetFix;
+import jp.nano.rawgallery.camera.HistoryDb;
+import jp.nano.rawgallery.camera.ImportedKey;
 import jp.nano.rawgallery.camera.MediaSaver;
+import jp.nano.rawgallery.camera.MediaTypes;
+import jp.nano.rawgallery.camera.MtpImporter;
 import jp.nano.rawgallery.camera.OriMediaStore;
 
 /** Synthetic-only checks for cross-route identity and publication recovery. */
@@ -61,6 +70,9 @@ final class CameraImportLedgerChecks {
         () -> {
           crossRouteAndAssociation(context, fixture.runId, fixture.crossRoute, fixture.folders);
           oriOriginals(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          String mtpHistory = "camera-mtp-history-check-" + fixture.runId + ".db";
+          fixture.databases.add(new OwnedDatabase(mtpHistory, DatabaseRole.CROSS_ROUTE, null));
+          mtpOriReads(context, fixture.runId, fixture.crossRoute, mtpHistory, fixture.folders);
           emptyLegacyLookupDoesNotReadSource(context, fixture.runId);
           fixture.phase = Phase.SAVED_DESTINATION;
           savedDestinationRegressions(
@@ -72,7 +84,7 @@ final class CameraImportLedgerChecks {
           }
         });
     return "PASS camera ledger: cross-route receipts, strict content identity, JPEG/RAW association, "
-        + "ORI originals, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
+        + "ORI originals, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
   }
 
   private enum Phase {
@@ -656,6 +668,172 @@ final class CameraImportLedgerChecks {
         sha256(bytes).equals("f2c7a1dfbfcc6093b28373a1616569b8bd9c2d91cb708480b8312d510c57fbd6"),
         "SHA-256 of public E-M5 Mark II fixture");
     return bytes;
+  }
+
+  private static void mtpOriReads(
+      Context context, String runId, String database, String historyName, Set<String> ownedFolders)
+      throws Exception {
+    String folder = "LoupeSynthetic-" + runId + "-mtp";
+    ownedFolders.add(CameraPhotoPublisher.folder(folder, true));
+    var camera =
+        new Camera("MTP synthetic", runId, folder, true, Set.of(MediaTypes.Kind.RAW), false);
+    byte[] first = Arrays.copyOf(olympusRaw("+09:00", runId), 65_549);
+    byte[] changed = first.clone();
+    changed[changed.length - 1] ^= 1;
+    ImportedKey key = new ImportedKey("MTP-COLLISION.oRi", first.length, 1794737473L);
+    require(
+        Boolean.TRUE.equals(
+                MtpImporter.historyDeletion(
+                    new ImportedKey("OTHER.ORF", 1, 1), Map.of("OTHER.ORF|1|1", true)))
+            && MtpImporter.historyDeletion(key, Map.of(key.asString(), true)) == null
+            && MtpImporter.historyDeletion(key, Map.of(key.asString(), false)) == null,
+        "MTP history still skips other RAWs but never proves an ORI's bytes");
+    try (var ledger = new CameraImportLedger(context, database);
+        var history = new HistoryDb(context, historyName)) {
+      var firstSave = exactMtpOri(context, ledger, key, camera, first);
+      long firstCapture = oriCapture(ledger, firstSave.getUri());
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, firstSave),
+          "A new MTP ORI is not a resurrection");
+      var same = exactMtpOri(context, ledger, key, camera, first);
+      require(
+          firstSave.getImported()
+              && !same.getImported()
+              && same.getUri().equals(firstSave.getUri()),
+          "Repeated MTP history keys still read bytes and only exact matches skip saves");
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, same)
+              && history.photoImportRecords(camera.getModel(), camera.getSerial()).size() == 1,
+          "Repeated exact MTP ORI matches do not append history rows");
+      var changedSave = exactMtpOri(context, ledger, key, camera, changed);
+      require(
+          changedSave.getImported() && !changedSave.getUri().equals(firstSave.getUri()),
+          "The same MTP history key with different bytes creates a new original");
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, changedSave),
+          "A new original with an old MTP key is not a resurrection");
+      history.markOriDeleted(
+          camera.getModel(), camera.getSerial(), key, changedSave.getUri().toString());
+      var records = history.photoImportRecords(camera.getModel(), camera.getSerial());
+      require(
+          records.size() == 2
+              && records.stream()
+                  .anyMatch(
+                      entry -> entry.uri.equals(firstSave.getUri().toString()) && !entry.deleted)
+              && records.stream()
+                  .anyMatch(
+                      entry -> entry.uri.equals(changedSave.getUri().toString()) && entry.deleted),
+          "Deletion marks only the verified MTP destination, even if its camera key is reused");
+      var oldBytes = exactMtpOri(context, ledger, key, camera, first);
+      var deletedBytes = exactMtpOri(context, ledger, key, camera, changed);
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, oldBytes)
+              && MtpImporter.recordSavedTransfer(history, camera, key, deletedBytes)
+              && history.photoImportRecords(camera.getModel(), camera.getSerial()).size() == 2,
+          "Only a verified match of the previously deleted copy reports resurrection");
+      assertOriPublication(context, firstSave.getUri(), first, firstCapture);
+      assertOriPublication(
+          context, changedSave.getUri(), changed, oriCapture(ledger, changedSave.getUri()));
+      require(
+          MediaSaver.INSTANCE.canReadSavedFile(
+              context, changedSave.getUri(), changedSave.getFingerprint(), () -> false),
+          "A successful MTP ORI carries a full readable saved-copy fingerprint");
+
+      long receipts = ledger.receiptCount();
+      long contents = ledger.contentCount();
+      int historyRows = history.photoImportRecords(camera.getModel(), camera.getSerial()).size();
+      Set<String> temporary = mtpTemporaryNames(context);
+      for (long invalid : new long[] {0, CameraImportFile.MAX_BYTES + 1}) {
+        try {
+          MtpImporter.saveOri(
+              context,
+              ledger,
+              new ImportedKey("LIMIT.ORI", invalid, key.getShotAt()),
+              camera,
+              PhotoStorage.PRIMARY,
+              true,
+              () -> false,
+              (offset, length, buffer) -> {
+                throw new AssertionError("Invalid MTP size must fail before asking for any bytes");
+              });
+          throw new AssertionError("MTP accepted invalid declared ORI size");
+        } catch (IllegalArgumentException expected) {
+          require(temporary.equals(mtpTemporaryNames(context)), "Invalid size leaves no cache");
+        }
+      }
+      AtomicBoolean cancelled = new AtomicBoolean();
+      List<MtpImporter.PartialObject> broken =
+          List.of(
+              (offset, length, data) -> length - 1,
+              (offset, length, data) -> length + 1,
+              (offset, length, data) -> offset == first.length ? 1 : length,
+              (offset, length, data) -> {
+                cancelled.set(true);
+                return length;
+              });
+      for (int index = 0; index < broken.size(); index++) {
+        try {
+          MtpImporter.saveOri(
+              context,
+              ledger,
+              new ImportedKey("BAD-" + index + ".ORI", first.length, key.getShotAt()),
+              camera,
+              PhotoStorage.PRIMARY,
+              true,
+              cancelled::get,
+              broken.get(index));
+          throw new AssertionError("Invalid MTP ORI returned a saved/deletion result");
+        } catch (IOException rejected) {
+          require(
+              !cancelled.get() || rejected instanceof InterruptedIOException,
+              "Cancellation is reported instead of accepting a partial result");
+          require(
+              ledger.receiptCount() == receipts
+                  && ledger.contentCount() == contents
+                  && history.photoImportRecords(camera.getModel(), camera.getSerial()).size()
+                      == historyRows
+                  && temporary.equals(mtpTemporaryNames(context)),
+              "Malformed or cancelled MTP ORI creates no receipt, content row or leaked cache");
+        }
+      }
+    }
+  }
+
+  private static MtpImporter.SavedTransfer exactMtpOri(
+      Context context, CameraImportLedger ledger, ImportedKey key, Camera camera, byte[] bytes)
+      throws IOException {
+    var offsetRead = new AtomicInteger();
+    var calls = new AtomicInteger();
+    var result =
+        MtpImporter.saveOri(
+            context,
+            ledger,
+            key,
+            camera,
+            PhotoStorage.PRIMARY,
+            true,
+            () -> false,
+            (offset, length, buffer) -> {
+              calls.incrementAndGet();
+              require(offset == offsetRead.get() && length <= 65_536, "Bound each MTP request");
+              if (offset == bytes.length) {
+                require(length == 1, "Request only one byte to verify the MTP end");
+                return 0;
+              }
+              int count = Math.toIntExact(length);
+              require(offset + count <= bytes.length, "No MTP chunk exceeds the declaration");
+              System.arraycopy(bytes, (int) offset, buffer, 0, count);
+              offsetRead.addAndGet(count);
+              return count;
+            });
+    require(calls.get() == 3 && offsetRead.get() == bytes.length, "Read the complete MTP original");
+    return result;
+  }
+
+  private static Set<String> mtpTemporaryNames(Context context) {
+    String[] files = context.getCacheDir().list((ignored, name) -> name.startsWith("camimport"));
+    require(files != null, "Observe test MTP cache cleanup");
+    return Set.of(files);
   }
 
   private static void oriOriginals(

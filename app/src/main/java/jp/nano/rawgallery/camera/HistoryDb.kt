@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 
 data class Camera(
     val model: String,
@@ -231,6 +232,48 @@ class HistoryDb
                     key.fileName,
                     key.fileSize,
                     key.shotAt,
+                ),
+            )
+        }
+
+        /** Record a proved ORI once per camera key and saved original. Return its deletion flag. */
+        internal fun recordVerifiedOri(
+            model: String,
+            serial: String,
+            key: ImportedKey,
+            destUri: String,
+        ): Boolean =
+            writableDatabase.transaction {
+                val deleted =
+                    rawQuery(
+                        "SELECT COUNT(*),MAX(deleted_at) FROM imported WHERE camera_model=? AND camera_serial=? " +
+                            "AND file_name=? AND file_size=? AND shot_at=? AND dest_uri=?",
+                        arrayOf(model, serial, key.fileName, key.fileSize.toString(), key.shotAt.toString(), destUri),
+                    ).use { rows ->
+                        check(rows.moveToFirst())
+                        if (rows.getLong(0) == 0L) null else !rows.isNull(1)
+                    }
+                if (deleted == null) recordImport(model, serial, key, destUri)
+                deleted ?: false
+            }
+
+        fun markOriDeleted(
+            model: String,
+            serial: String,
+            key: ImportedKey,
+            destUri: String,
+        ) {
+            writableDatabase.execSQL(
+                "UPDATE imported SET deleted_at=? WHERE camera_model=? AND camera_serial=? " +
+                    "AND file_name=? AND file_size=? AND shot_at=? AND dest_uri=?",
+                arrayOf<Any>(
+                    System.currentTimeMillis() / 1000,
+                    model,
+                    serial,
+                    key.fileName,
+                    key.fileSize,
+                    key.shotAt,
+                    destUri,
                 ),
             )
         }
