@@ -24,6 +24,8 @@ public final class PhotoRepository {
   record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
 
   public static final class Photo {
+    private static final Pattern JPEG_NAME = Pattern.compile(".*\\.(jpg|jpeg)$");
+
     private record FolderRule(String part, String group) {}
 
     private static final FolderRule[] CAMERA_FOLDER_RULES = {
@@ -140,7 +142,7 @@ public final class PhotoRepository {
     }
 
     public boolean isJpeg() {
-      return name.toLowerCase(Locale.ROOT).matches(".*\\.(jpg|jpeg)$");
+      return JPEG_NAME.matcher(name.toLowerCase(Locale.ROOT)).matches();
     }
 
     String albumFolder() {

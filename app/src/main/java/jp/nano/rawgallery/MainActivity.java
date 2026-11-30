@@ -253,8 +253,7 @@ public final class MainActivity extends DiagnosticActivity {
   private final IndexRefreshRequests refreshRequests = new IndexRefreshRequests();
   private boolean pendingIndexUpdate;
   private long indexUpdateVersion;
-  private final long startedAt = SystemClock.elapsedRealtime();
-  private boolean reportedAlbums, reportedCover;
+  private boolean reportedAlbums;
   private boolean mediaRefreshClosed;
   private final Runnable mediaChanged =
       () -> {
@@ -738,7 +737,9 @@ public final class MainActivity extends DiagnosticActivity {
     if (load.cancelled) return;
     load.cancelled = true;
     if (!scrollingThumbnails.remove(load)) return;
-    if (load.removeQueued != null && load.removeQueued.getAsBoolean())
+    if (load.removeQueued != null
+        && load.removeQueued.getAsBoolean()
+        && DiagnosticLog.currentRecorder() != null)
       DiagnosticLog.event("image.discard", load.request);
     load.removeQueued = null;
     load.providerCancellation.cancel();
@@ -802,12 +803,13 @@ public final class MainActivity extends DiagnosticActivity {
     int token = generation;
     java.util.function.BooleanSupplier cancelled = () -> load.cancelled || token != generation;
     Bitmap cached = thumbs.get(key);
-    DiagnosticLog.event("image.memory", request, "hit", cached != null);
+    if (DiagnosticLog.currentRecorder() != null)
+      DiagnosticLog.event("image.memory", request, "hit", cached != null);
     if (cached != null) {
       load.complete = true;
       if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).bound(request);
       image.setImageBitmap(cached);
-      DiagnosticLog.event("image.bind", request);
+      if (DiagnosticLog.currentRecorder() != null) DiagnosticLog.event("image.bind", request);
       complete.accept(true);
       return;
     }
@@ -815,7 +817,8 @@ public final class MainActivity extends DiagnosticActivity {
     if (provisional == null && size > 600) provisional = thumbs.get(imageKey(photo, 600));
     if (provisional != null) {
       image.setImageBitmap(provisional);
-      DiagnosticLog.event("image.provisional", request, "kind", "thumbnail");
+      if (DiagnosticLog.currentRecorder() != null)
+        DiagnosticLog.event("image.provisional", request, "kind", "thumbnail");
     } else if (size >= 400 && size <= 600) {
       PreviewPlaceholders.get(this)
           .load(
@@ -824,7 +827,8 @@ public final class MainActivity extends DiagnosticActivity {
               bitmap -> {
                 image.setImageBitmap(bitmap);
                 image.setStateDescription("読み込み中");
-                DiagnosticLog.event("image.placeholder", request);
+                if (DiagnosticLog.currentRecorder() != null)
+                  DiagnosticLog.event("image.placeholder", request);
               });
     }
     long cacheEpoch;
@@ -835,7 +839,8 @@ public final class MainActivity extends DiagnosticActivity {
     Runnable work =
         () -> {
           if (cancelled.getAsBoolean()) {
-            DiagnosticLog.event("image.discard", request);
+            if (DiagnosticLog.currentRecorder() != null)
+              DiagnosticLog.event("image.discard", request);
             return;
           }
           try {
@@ -846,11 +851,12 @@ public final class MainActivity extends DiagnosticActivity {
                     : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
-              DiagnosticLog.event("image.discard", request);
+              if (DiagnosticLog.currentRecorder() != null)
+                DiagnosticLog.event("image.discard", request);
               return;
             }
             if (!scrollingThumbnail) cacheThumbnail(key, cacheEpoch, bitmap);
-            DiagnosticLog.event("image.post", request);
+            if (DiagnosticLog.currentRecorder() != null) DiagnosticLog.event("image.post", request);
             boolean posted =
                 main.post(
                     () -> {
@@ -865,24 +871,29 @@ public final class MainActivity extends DiagnosticActivity {
                           ((DiagnosticImageView) image).bound(request);
                         image.setImageBitmap(bitmap);
                         image.setStateDescription("表示済み");
-                        DiagnosticLog.event("image.bind", request);
+                        if (DiagnosticLog.currentRecorder() != null)
+                          DiagnosticLog.event("image.bind", request);
                         complete.accept(true);
                       } else {
                         if (scrollingThumbnail) bitmap.recycle();
-                        DiagnosticLog.event("image.discard", request);
+                        if (DiagnosticLog.currentRecorder() != null)
+                          DiagnosticLog.event("image.discard", request);
                       }
                     });
             if (!scrollingThumbnail) PreviewPlaceholders.get(this).remember(photo, bitmap);
             else if (!posted) {
               bitmap.recycle();
-              DiagnosticLog.event("image.discard", request);
+              if (DiagnosticLog.currentRecorder() != null)
+                DiagnosticLog.event("image.discard", request);
             }
           } catch (Exception e) {
             if (cancelled.getAsBoolean()) {
-              DiagnosticLog.event("image.discard", request);
+              if (DiagnosticLog.currentRecorder() != null)
+                DiagnosticLog.event("image.discard", request);
               return;
             }
-            DiagnosticLog.event("image.fail", request, "error", e.getClass().getSimpleName());
+            if (DiagnosticLog.currentRecorder() != null)
+              DiagnosticLog.event("image.fail", request, "error", e.getClass().getSimpleName());
             main.post(
                 () -> {
                   if (scrollingThumbnail) finishScrollingThumbnail(load);
@@ -890,9 +901,12 @@ public final class MainActivity extends DiagnosticActivity {
                     load.complete = true;
                     image.setStateDescription("読み込めませんでした");
                     image.setContentDescription(photo.name + "、プレビューを読み込めませんでした");
-                    DiagnosticLog.event("image.failure_applied", request);
+                    if (DiagnosticLog.currentRecorder() != null)
+                      DiagnosticLog.event("image.failure_applied", request);
                     complete.accept(false);
-                  } else DiagnosticLog.event("image.discard", request);
+                  } else if (DiagnosticLog.currentRecorder() != null) {
+                    DiagnosticLog.event("image.discard", request);
+                  }
                 });
           }
         };
@@ -2271,21 +2285,7 @@ public final class MainActivity extends DiagnosticActivity {
                           ((TextView) cell.getChildAt(2)).setText(album.count + "枚");
                           cell.setContentDescription(
                               "アルバム、" + album.folder + "、" + album.count + "枚");
-                          scrollingThumbnailInto(
-                              cover,
-                              album.cover,
-                              600,
-                              success -> {
-                                if (success && !reportedCover) {
-                                  reportedCover = true;
-                                  cover.postOnAnimation(
-                                      () ->
-                                          android.util.Log.i(
-                                              "YohakuStartup",
-                                              "album_cover_ms="
-                                                  + (SystemClock.elapsedRealtime() - startedAt)));
-                                }
-                              });
+                          scrollingThumbnailInto(cover, album.cover, 600, success -> {});
                           return cell;
                         }
                       });
@@ -2305,13 +2305,7 @@ public final class MainActivity extends DiagnosticActivity {
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
                   if (!albums.isEmpty() && !reportedAlbums) {
                     reportedAlbums = true;
-                    albumGrid.postOnAnimation(
-                        () -> {
-                          reportFullyDrawn();
-                          android.util.Log.i(
-                              "YohakuStartup",
-                              "album_list_ms=" + (SystemClock.elapsedRealtime() - startedAt));
-                        });
+                    albumGrid.postOnAnimation(this::reportFullyDrawn);
                   }
                 });
           } catch (Exception e) {

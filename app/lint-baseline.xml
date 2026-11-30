@@ -15,39 +15,6 @@
     <issue
         id="ApplySharedPref"
         message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
-        errorLine1="        context.getSharedPreferences(&quot;camera_import_metrics&quot;,0).edit().putString(&quot;last&quot;,line).commit();"
-        errorLine2="                                                                                              ~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/camera/CameraImportMetrics.java"
-            line="42"
-            column="95"/>
-    </issue>
-
-    <issue
-        id="ApplySharedPref"
-        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
-        errorLine1="      rollback.commit();"
-        errorLine2="               ~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RankingStore.java"
-            line="73"
-            column="16"/>
-    </issue>
-
-    <issue
-        id="ApplySharedPref"
-        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
-        errorLine1="          rollback.commit();"
-        errorLine2="                   ~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RankingStore.java"
-            line="114"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="ApplySharedPref"
-        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
         errorLine1="        restore.putString(newKey, value(previous, newKey)).putString(LATEST, value(previous, LATEST)).commit();"
         errorLine2="                                                                                                      ~~~~~~~~">
         <location
@@ -203,17 +170,6 @@
             file="src/main/AndroidManifest.xml"
             line="67"
             column="87"/>
-    </issue>
-
-    <issue
-        id="DiscouragedApi"
-        message="Use of `scheduleAtFixedRate` is strongly discouraged because it can lead to unexpected behavior when Android processes become cached (tasks may unexpectedly execute hundreds or thousands of times in quick succession when a process changes from cached to uncached); prefer using `scheduleWithFixedDelay`"
-        errorLine1="      check = size &lt;= LIMIT ? null : TRANSFER_WATCHER.scheduleAtFixedRate(() -> {"
-        errorLine2="                                     ^">
-        <location
-            file="src/main/java/jp/nano/rawgallery/E2Archive.java"
-            line="476"
-            column="38"/>
     </issue>
 
     <issue
