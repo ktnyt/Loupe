@@ -57,8 +57,9 @@ Android generic-file publication/scanning may clear provider `DATE_TAKEN`; a nul
 provider date is expected for a verified ORI Files row and is not a missing
 original or a replacement identity. A nonnull provider date must remain compatible
 with the pinned metadata. Keep the existing gallery capture ordering from parsed
-original metadata and the durable source capture record; do not substitute the
-import time for a missing provider capture date or rewrite the original. Provider
+original metadata and the durable source capture record. When a verified source
+capture is available, do not substitute import time for a missing provider date
+or rewrite the original. Provider
 collision suffixes remain permitted only under the existing no-clobber policy while preserving `.ORI`; do not adopt a same-name
 sentinel. No fake row, related sibling dependency, raw filesystem rename or new
 permission is part of this publication path.
@@ -74,6 +75,26 @@ creating duplicate originals or deleting an unverified source. No ledger schema
 change follows merely from storing a canonical Files URI.
 
 ## Preview and original export
+
+When completed original metadata inspection finds no capture EXIF, use a positive
+receipt capture only with a unique current URI/hash/length witness and one
+nonconflicting positive capture value. Batch exact concrete Files URI lookups.
+Missing metadata caches, conflicting receipts and unknown dates do not establish
+that witness. Before the first display fallback, verify original bytes and the
+owned published ORI row before and after the read. A SAF-preferred document must
+also be proven to refer to the same file, rather than matching a path or size.
+
+Reuse the existing gallery index only for an identical canonical URI, volume
+epoch, birth/modification revision, size and receipt-candidate fingerprint. A
+forced refresh of that verified revision must not reread the full original.
+Changed receipts or media invalidate the proof; read errors and cancellation do
+not become a permanent negative result. Keep verification off the UI thread and
+preserve cancellation. Do not change the SD-source attestation table, provider
+metadata, backup metadata or archive/tag identities for this display fallback.
+After move byte verification, the same exact receipt witness may supply the
+existing move identity's sort time before remapping history, including when the
+gallery has never been opened. Unknown or conflicting proof never borrows a date
+from a stale or unrelated row.
 
 Use existing extension-aware discovery, RAW preview and original-export paths.
 An embedded preview is not a full RAW demosaic. Preserve the source extension for
