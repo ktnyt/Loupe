@@ -183,10 +183,14 @@ public final class StagedLedgerChecks {
   public enum ReadyOriRevisionPoint {
     AFTER_READY,
     DURING_HASH,
-    CHURN
+    CHURN,
+    STALE_COMPARE,
+    STOP_AFTER_REFRESH,
+    DAMAGED_BYTES,
+    WRONG_NAME
   }
 
-  public static void reproduceReadyOriRevisionFailure(
+  public static void verifyReadyOriRevision(
       Context context,
       CameraImportLedger ledger,
       String volume,
@@ -198,27 +202,172 @@ public final class StagedLedgerChecks {
     var target = new CameraImportLedger.StagingTarget(volume, "feed-face");
     var journal = new CameraImportLedger.Pending[1];
     var updates = new int[1];
+    var reads = new int[1];
+    var published = new boolean[1];
     var publisher =
         new CameraPhotoPublisher(
             context,
             ledger,
             target,
             boundary -> {
+              if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED) published[0] = true;
               if (boundary != CameraPhotoPublisher.Boundary.FILE_VERIFIED) return;
               journal[0] = ledger.pending().get(0);
-              if (change == ReadyOriRevisionPoint.AFTER_READY) {
-                advanceSameOriRow(context, journal[0], bytes);
-                updates[0]++;
+              switch (change) {
+                case AFTER_READY -> {
+                  advanceSameOriRow(context, journal[0], bytes);
+                  updates[0]++;
+                }
+                case STALE_COMPARE, STOP_AFTER_REFRESH -> {
+                  var observed = advanceSameOriRow(context, journal[0], bytes);
+                  require(
+                      ledger.refreshReadyOri(journal[0], observed),
+                      "Simulate exact refreshed READY pin");
+                  updates[0]++;
+                  if (change == ReadyOriRevisionPoint.STOP_AFTER_REFRESH) throw new SimulatedStop();
+                }
+                case DAMAGED_BYTES -> damageReadyOri(context, journal[0], bytes);
+                case WRONG_NAME -> renameReadyOri(context, journal[0]);
+                default -> {}
               }
             });
     publisher.setReadCounter(
         count -> {
-          if (journal[0] != null
-              && change != ReadyOriRevisionPoint.AFTER_READY
-              && (updates[0] == 0 || change == ReadyOriRevisionPoint.CHURN)) {
+          if (journal[0] == null || published[0]) return;
+          reads[0]++;
+          if ((change == ReadyOriRevisionPoint.DURING_HASH && updates[0] == 0)
+              || change == ReadyOriRevisionPoint.CHURN) {
             advanceSameOriRow(context, journal[0], bytes);
             updates[0]++;
           }
+        });
+    boolean returnsPublished =
+        change == ReadyOriRevisionPoint.AFTER_READY || change == ReadyOriRevisionPoint.DURING_HASH;
+    try (var copy =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
+      try {
+        Uri result =
+            publisher.publish(
+                source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
+        require(
+            returnsPublished && result.toString().equals(journal[0].uri),
+            "Publish the same verified READY row without allocating another");
+      } catch (SimulatedStop stopped) {
+        require(change == ReadyOriRevisionPoint.STOP_AFTER_REFRESH, "Stop after refreshing READY");
+      } catch (IOException refusal) {
+        String reason =
+            switch (change) {
+              case CHURN -> "Pending ORI modification changed during verification";
+              case STALE_COMPARE -> "Staged publication revision changed";
+              case DAMAGED_BYTES -> "Saved photo fingerprint mismatch";
+              case WRONG_NAME -> "Publication target identity or status changed";
+              default -> "";
+            };
+        require(
+            reason.equals(refusal.getMessage()),
+            change + " expected refusal, observed " + refusal.getMessage());
+      }
+    }
+    int expectedReads =
+        switch (change) {
+          case AFTER_READY, STALE_COMPARE, DAMAGED_BYTES -> 1;
+          case DURING_HASH, CHURN -> 2;
+          case STOP_AFTER_REFRESH, WRONG_NAME -> 0;
+        };
+    require(
+        reads[0] == expectedReads, "Bounded READY reads for " + change + " observed " + reads[0]);
+    if (!returnsPublished) {
+      require(
+          !published[0]
+              && ledger.pending().size() == 1
+              && ledger.pending().get(0).ready
+              && ledger.receiptCount() == 0
+              && ledger.stagedCounts().pending() == 0,
+          "Refused or interrupted READY stays unpublished, with no receipt/outbox");
+      if (change == ReadyOriRevisionPoint.DAMAGED_BYTES
+          || change == ReadyOriRevisionPoint.WRONG_NAME) return;
+    }
+    CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+    CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
+    var receipt = ledger.known(source);
+    require(
+        ledger.pending().isEmpty()
+            && ledger.receiptCount() == 1
+            && ledger.stagedCounts().pending() == 1
+            && receipt != null
+            && receipt.uri.equals(journal[0].uri)
+            && receipt.storedSha.equals(hash(bytes)),
+        "Exactly one receipt and one outbox item recover on the original row");
+  }
+
+  private static void damageReadyOri(Context context, CameraImportLedger.Pending p, byte[] bytes) {
+    byte[] bad = bytes.clone();
+    bad[bad.length - 1] ^= 1;
+    try (var out = context.getContentResolver().openOutputStream(Uri.parse(p.uri), "wt")) {
+      require(out != null, "Open exact owned synthetic ORI");
+      out.write(bad);
+    } catch (IOException failure) {
+      throw new AssertionError("Could not modify synthetic ORI", failure);
+    }
+  }
+
+  private static void renameReadyOri(Context context, CameraImportLedger.Pending p) {
+    var values = new ContentValues();
+    values.put(
+        MediaStore.MediaColumns.DISPLAY_NAME, "__loupe_" + java.util.UUID.randomUUID() + ".orf");
+    var args = new Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    require(
+        context.getContentResolver().update(Uri.parse(p.uri), values, args) == 1,
+        "Rename only the generated READY row");
+  }
+
+  public static void rejectWrongReadyOriDate(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile source,
+      byte[] bytes)
+      throws Exception {
+    var resolver = context.getContentResolver();
+    boolean[] changed = {false};
+    int[] reads = {0};
+    var publisher =
+        new CameraPhotoPublisher(
+            context,
+            ledger,
+            volume,
+            boundary -> {
+              if (boundary == CameraPhotoPublisher.Boundary.FILE_VERIFIED) changed[0] = true;
+            },
+            (uri, fields, args) -> {
+              Cursor actual = resolver.query(uri, fields, args, null);
+              if (actual == null || !changed[0]) return actual;
+              int dateColumn = actual.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN);
+              return new android.database.CursorWrapper(actual) {
+                @Override
+                public boolean isNull(int column) {
+                  return column != dateColumn && super.isNull(column);
+                }
+
+                @Override
+                public int getType(int column) {
+                  return column == dateColumn ? Cursor.FIELD_TYPE_INTEGER : super.getType(column);
+                }
+
+                @Override
+                public long getLong(int column) {
+                  return column == dateColumn
+                      ? source.captureSeconds * 1000 + 1000
+                      : super.getLong(column);
+                }
+              };
+            });
+    publisher.setReadCounter(
+        n -> {
+          if (changed[0]) reads[0]++;
         });
     try (var copy =
         CameraImportCopy.prepare(
@@ -226,39 +375,23 @@ public final class StagedLedgerChecks {
       try {
         publisher.publish(
             source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
-        throw new AssertionError("Expected the current READY revision guard to refuse");
+        throw new AssertionError("Wrong nonnull READY date must not publish");
       } catch (IOException refusal) {
-        String exactReason =
-            change == ReadyOriRevisionPoint.AFTER_READY
-                ? "Staged publication revision changed"
-                : "Publication target changed during verification";
         require(
-            exactReason.equals(refusal.getMessage()) && updates[0] == 1,
-            "Deterministic " + change + " reached " + refusal.getMessage());
+            "Pending ORI does not match its authorized original".equals(refusal.getMessage()),
+            "Incompatible provider capture refused: " + refusal.getMessage());
       }
     }
     require(
-        ledger.pending().size() == 1
+        reads[0] == 0
+            && ledger.pending().size() == 1
             && ledger.pending().get(0).ready
             && ledger.receiptCount() == 0
             && ledger.stagedCounts().pending() == 0,
-        "Unpublished READY proof is durable and no receipt or outbox is committed");
-    try {
-      CameraPhotoPublisher.recoverStaged(context, ledger, () -> false);
-      throw new AssertionError("Current recovery must expose the same READY pin mismatch");
-    } catch (IOException refusal) {
-      require(
-          "Staged publication revision changed".equals(refusal.getMessage()),
-          "Stable recovery reason: " + refusal.getMessage());
-    }
-    android.util.Log.i(
-        "LoupeStagedSafChecks",
-        "deterministicOriReadyRefusal="
-            + change
-            + " exactBytesSame=true unchangedShape=true advancedGeneration=true");
+        "A bad date never reads, re-pins, publishes or commits the pending original");
   }
 
-  private static void advanceSameOriRow(
+  private static CameraImportLedger.PublicationRevision advanceSameOriRow(
       Context context, CameraImportLedger.Pending row, byte[] expected) {
     try {
       Uri uri = Uri.parse(row.uri);
@@ -331,6 +464,7 @@ public final class StagedLedgerChecks {
             original != null && java.util.Arrays.equals(expected, original.readAllBytes()),
             "Same MEDIA row retains the exact fixture bytes");
       }
+      return new CameraImportLedger.PublicationRevision(epoch, after.birth(), after.modified());
     } catch (IOException e) {
       throw new AssertionError("Could not advance synthetic revision", e);
     }

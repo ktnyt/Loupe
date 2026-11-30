@@ -625,6 +625,42 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         != 1) throw new IllegalStateException("Missing verified publication");
   }
 
+  /** Re-pin only the already authorized ORI original, and only against its old durable pin. */
+  synchronized boolean refreshReadyOri(Pending expected, PublicationRevision observed) {
+    if (!expected.ready
+        || !MediaTypes.INSTANCE.isOri(expected.source.name)
+        || !OriMediaStore.filesUri(expected.uri)
+        || expected.stagingRevision == null
+        || !expected.stagingRevision.sameBirth(observed)
+        || expected.stagingRevision.modified() >= observed.modified()
+        || !expected.sourceSha.equals(expected.storedSha)
+        || expected.source.bytes != expected.storedBytes) return false;
+    ContentValues values = new ContentValues();
+    values.put("staged_revision", observed.encode());
+    return getWritableDatabase()
+            .update(
+                "pending",
+                values,
+                "ready=1 AND token=? AND target_uri=? AND staged_revision=?"
+                    + " AND source_sha=? AND source_bytes=? AND stored_sha=? AND stored_bytes=?"
+                    + " AND pending_name=? AND final_name=? AND relative_folder=? AND capture_seconds=? AND volume=?",
+                new String[] {
+                  expected.token,
+                  expected.uri,
+                  expected.stagingRevision.encode(),
+                  expected.sourceSha,
+                  Long.toString(expected.source.bytes),
+                  expected.storedSha,
+                  Long.toString(expected.storedBytes),
+                  expected.pendingName,
+                  expected.finalName,
+                  expected.relativeFolder,
+                  Long.toString(expected.source.captureSeconds),
+                  expected.volume
+                })
+        == 1;
+  }
+
   public synchronized Pending pending(String token) {
     try (Cursor c =
         getReadableDatabase()

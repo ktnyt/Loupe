@@ -256,7 +256,25 @@ public final class CameraPhotoPublisher {
       long generationAdded,
       long generationModified,
       String mime,
-      Long taken) {}
+      Long taken) {
+    boolean onlyModificationAdvanced(State after) {
+      return generationModified < after.generationModified
+          && generationAdded == after.generationAdded
+          && pending == after.pending
+          && trashed == after.trashed
+          && Objects.equals(owner, after.owner)
+          && Objects.equals(name, after.name)
+          && Objects.equals(folder, after.folder)
+          && Objects.equals(mime, after.mime)
+          && Objects.equals(taken, after.taken);
+    }
+  }
+
+  private static final class OriPendingRevisionAdvanced extends IOException {
+    OriPendingRevisionAdvanced() {
+      super("Pending ORI modification changed during verification");
+    }
+  }
 
   private record Revision(State row, String epoch) {
     CameraImportLedger.PublicationRevision publication() {
@@ -686,6 +704,8 @@ public final class CameraPhotoPublisher {
       throws IOException {
     String version = epoch(p.volume);
     State before = requirePublicationRow(p, uri, pending);
+    boolean readyOri = p.ready && pending && ori(p);
+    if (readyOri) requireReadyOriWitness(p, uri, new Revision(before, version));
     try (InputStream in =
         resolver.openInputStream(ori(p) ? MediaStore.setRequireOriginal(uri) : uri)) {
       if (in == null) throw new IOException("Saved photo could not be read");
@@ -706,9 +726,37 @@ public final class CameraPhotoPublisher {
       throw new AssertionError(impossible);
     }
     State after = requirePublicationRow(p, uri, pending);
-    if (!before.equals(after) || !version.equals(epoch(p.volume)))
+    if (readyOri) check(cancelled);
+    boolean sameEpoch = version.equals(epoch(p.volume));
+    if (!before.equals(after) || !sameEpoch) {
+      if (readyOri && sameEpoch && before.onlyModificationAdvanced(after))
+        throw new OriPendingRevisionAdvanced();
       throw new IOException("Publication target changed during verification");
+    }
     return new Revision(after, version);
+  }
+
+  private static void requireReadyOriWitness(CameraImportLedger.Pending p, Uri uri, Revision seen)
+      throws IOException {
+    if (!OriMediaStore.filesUri(p.uri)
+        || !p.uri.equals(uri.toString())
+        || p.stagingRevision == null
+        || !p.stagingRevision.sameBirth(seen.publication())
+        || seen.row().generationModified() < p.stagingRevision.modified()
+        || !p.sourceSha.equals(p.storedSha)
+        || p.source.bytes != p.storedBytes
+        || seen.row().taken() != null && seen.row().taken() != p.source.captureSeconds * 1000)
+      throw new IOException("Pending ORI does not match its authorized original");
+  }
+
+  private Revision verifyReady(CameraImportLedger.Pending p, Uri uri, BooleanSupplier cancelled)
+      throws IOException {
+    try {
+      return verify(p, uri, true, cancelled);
+    } catch (OriPendingRevisionAdvanced advanced) {
+      check(cancelled);
+      return verify(p, uri, true, cancelled);
+    }
   }
 
   private Bundle exactPending(State row) {
@@ -748,10 +796,14 @@ public final class CameraPhotoPublisher {
     Revision verifiedPending = null;
     if (current.pending()) {
       requirePublicationContent(p);
-      verifiedPending = verify(p, uri, true, cancelled);
+      verifiedPending = verifyReady(p, uri, cancelled);
       if ((p.stagingTarget != null || ori(p))
-          && !verifiedPending.publication().equals(p.stagingRevision))
-        throw new IOException("Staged publication revision changed");
+          && !verifiedPending.publication().equals(p.stagingRevision)) {
+        if (!ori(p) || !ledger.refreshReadyOri(p, verifiedPending.publication()))
+          throw new IOException("Staged publication revision changed");
+        requirePublicationContent(p);
+        requirePendingRevision(p, uri, verifiedPending);
+      }
       if (!verifiedPending.epoch().equals(epoch(p.volume)))
         throw new IOException("Publication target volume changed");
       ContentValues values = new ContentValues();
