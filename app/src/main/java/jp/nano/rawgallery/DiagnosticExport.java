@@ -35,6 +35,23 @@ final class DiagnosticExport {
       Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
   private static final String[] EVENT_FILES = {"previous.jsonl", "events.jsonl"};
   private static final String CRASH_FILE = "last-crash.json";
+  private static final Set<String> VIEWER_EVENTS =
+      Set.of(
+          "viewer.open",
+          "viewer.start",
+          "viewer.decoded",
+          "viewer.bind",
+          "viewer.draw",
+          "viewer.frame_commit",
+          "viewer.end");
+  private static final Set<String> VIEWER_REASONS =
+      Set.of(
+          ViewerTrace.FAILED,
+          ViewerTrace.SUPERSEDED,
+          ViewerTrace.DETACHED,
+          ViewerTrace.STALE,
+          ViewerTrace.REJECTED,
+          ViewerTrace.UNAVAILABLE);
   private static final Set<String> EVENTS =
       Set.of(
           "action.back",
@@ -367,7 +384,8 @@ final class DiagnosticExport {
           JSONObject data = new JSONObject(line);
           String event = data.optString("event");
           String session = data.optString("session");
-          if (!EVENTS.contains(event)
+          boolean viewer = VIEWER_EVENTS.contains(event);
+          if ((!viewer && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -378,6 +396,13 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
+          if (viewer) {
+            if (!viewerFields(event, data, output)) continue;
+            output.put(
+                "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
+            safe.append(output).append('\n');
+            continue;
+          }
           for (String name : NUMBERS) {
             Number value = number(data.opt(name));
             if (value != null) output.put(name, value);
@@ -406,6 +431,43 @@ final class DiagnosticExport {
       }
     }
     return safe.toString();
+  }
+
+  private static boolean viewerFields(String event, JSONObject data, JSONObject output)
+      throws JSONException {
+    if (data.getLong("request") <= 0 || data.getLong("seq") <= 0 || data.getLong("ns") < 0)
+      return false;
+    Number dropped = number(data.opt("dropped"));
+    if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
+    if (event.equals("viewer.open")) {
+      Object origin = data.opt("origin");
+      if (!ViewerTrace.GRID.equals(origin) && !ViewerTrace.OTHER.equals(origin)) return false;
+      output.put("origin", origin);
+      return true;
+    }
+    Object stage = data.opt("stage");
+    if (!"preview".equals(stage) && !"original".equals(stage)) return false;
+    output.put("stage", stage);
+    switch (event) {
+      case "viewer.decoded":
+        for (String name : new String[] {"width", "height", "allocation_bytes"}) {
+          Number value = number(data.opt(name));
+          if (value == null || value.longValue() <= 0 || value.longValue() > Integer.MAX_VALUE)
+            return false;
+          output.put(name, value);
+        }
+        break;
+      case "viewer.draw":
+        if (!(data.opt("hardware") instanceof Boolean hardware)) return false;
+        output.put("hardware", hardware);
+        break;
+      case "viewer.end":
+        if (!(data.opt("reason") instanceof String reason) || !VIEWER_REASONS.contains(reason))
+          return false;
+        output.put("reason", reason);
+        break;
+    }
+    return true;
   }
 
   // JSONTokener recursively parses nested JSON. Bound the retained crash file's depth first.

@@ -793,6 +793,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("viewer-frame-trace".equals(cameraPilotArguments.getString("mode"))) {
+        results.putString("stream", ViewerTraceChecks.run(this));
+        finish(-1, results);
+        return;
+      }
       if (shareScreenTest) {
         results.putString("stream", ShareScreenChecks.run(this, tagWidth));
         finish(-1, results);

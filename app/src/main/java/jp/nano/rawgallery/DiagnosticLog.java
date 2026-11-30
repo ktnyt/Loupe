@@ -106,7 +106,9 @@ final class DiagnosticLog {
     Recorder started = new Recorder(sink);
     started.thread.start();
     latestRecorderToken = started.token;
-    recorder = started;
+    synchronized (DiagnosticLog.class) {
+      recorder = started;
+    }
     long version = 0;
     try {
       version =
@@ -202,7 +204,10 @@ final class DiagnosticLog {
   }
 
   static void event(String event, long request, Object... fields) {
-    Recorder target = recorder;
+    event(recorder, event, request, fields);
+  }
+
+  static void event(Recorder target, String event, long request, Object... fields) {
     if (target == null) return;
     try {
       JSONObject j =

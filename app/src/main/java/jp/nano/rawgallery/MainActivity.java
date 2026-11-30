@@ -270,6 +270,8 @@ public final class MainActivity extends DiagnosticActivity {
       };
   private volatile int generation = 0;
   private Future<?> viewing;
+  private ViewerTrace viewerTrace;
+  private ZoomImageView viewerTraceImage;
   private boolean detail = false;
   private boolean rankingScreen = false;
   private android.os.Parcelable rankingResultState;
@@ -454,6 +456,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void base() {
+    endViewerTrace(ViewerTrace.DETACHED);
     presentedSelection = null;
     refreshSingleBest = () -> {};
     refreshExpandedChoice = () -> {};
@@ -651,7 +654,7 @@ public final class MainActivity extends DiagnosticActivity {
             burstMembers = new ArrayList<>(members);
             burstPosition = 0;
             gallery();
-          } else showPhoto(members.get(0));
+          } else showPhoto(members.get(0), false, ViewerTrace.GRID);
         });
     // The grid is rebuilt by this listener, so emit before detaching it.
     grid.setHapticFeedbackEnabled(false);
@@ -2791,16 +2794,25 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void showPhoto(int position, boolean fromRanking) {
+    showPhoto(position, fromRanking, ViewerTrace.OTHER);
+  }
+
+  private void showPhoto(int position, boolean fromRanking, String origin) {
+    PhotoRepository.Photo photo =
+        position >= 0 && position < photos.size() ? photos.get(position) : null;
+    boolean video = photo != null && photo.isVideo();
+    ViewerTrace trace = photo != null && !video ? ViewerTrace.open(origin) : null;
     watchRankings();
     DiagnosticLog.event("screen.photo", 0, "position", position);
     rememberGallery();
-    if (position < 0 || position >= photos.size()) return;
-    if (photos.get(position).isVideo()) {
-      PhotoRepository.Photo video = photos.get(position);
+    if (photo == null) return;
+    if (video) {
+      endViewerTrace(ViewerTrace.SUPERSEDED);
       startActivity(
-          new Intent(this, VideoActivity.class).setData(video.uri).putExtra("name", video.name));
+          new Intent(this, VideoActivity.class).setData(photo.uri).putExtra("name", photo.name));
       return;
     }
+    endViewerTrace(ViewerTrace.SUPERSEDED);
     if (viewing != null) viewing.cancel(true);
     detail = true;
     rankingScreen = false;
@@ -2808,13 +2820,14 @@ public final class MainActivity extends DiagnosticActivity {
     index = position;
     activePreview = null;
     int token = ++generation;
-    PhotoRepository.Photo photo = photos.get(position);
     base();
+    viewerTrace = trace;
     root.setBackgroundColor(Color.BLACK);
     PhotoViewerUi viewer = new PhotoViewerUi(this, photo);
     root.addView(viewer, new LinearLayout.LayoutParams(-1, 0, 1));
     FrameLayout photoFrame = viewer.stage;
     ZoomImageView image = viewer.image;
+    if (trace != null) viewerTraceImage = image;
     String photoDescription = image.getContentDescription().toString();
     refreshShareBadges =
         () -> {
@@ -2927,6 +2940,7 @@ public final class MainActivity extends DiagnosticActivity {
           };
       refreshExpandedChoice.run();
     }
+    BooleanSupplier current = () -> !isDestroyed() && detail && token == generation;
     viewing =
         actions.submit(
             () ->
@@ -2935,12 +2949,12 @@ public final class MainActivity extends DiagnosticActivity {
                     repository,
                     photo,
                     main,
-                    () -> !isDestroyed() && detail && token == generation,
+                    current,
                     new ViewerPhotoLoad.Display() {
                       @Override
                       public void preview(PhotoRepository.Preview preview, Bitmap bitmap) {
                         activePreview = preview;
-                        image.setBitmap(bitmap);
+                        image.setViewerBitmap(bitmap, false, trace, ViewerTrace.PREVIEW, current);
                         model.setText(preview.model);
                         dimensions.setText(photo.name);
                         loadStatus.companion(StatusView.Symbol.PREVIEW);
@@ -2960,7 +2974,7 @@ public final class MainActivity extends DiagnosticActivity {
                         viewer.refreshStatus();
                         image.setStateDescription("元のファイルを表示しています");
                         activePreview = full;
-                        image.setBitmap(high, true);
+                        image.setViewerBitmap(high, true, trace, ViewerTrace.ORIGINAL, current);
                         model.setText(
                             full.model
                                 .replace("RICOH IMAGING COMPANY, LTD.", "RICOH")
@@ -3024,7 +3038,16 @@ public final class MainActivity extends DiagnosticActivity {
                         if (activePreview == null) model.setText("");
                         dimensions.setText(photo.name);
                       }
-                    }));
+                    },
+                    trace));
+  }
+
+  private void endViewerTrace(String reason) {
+    if (viewerTrace == null) return;
+    if (viewerTraceImage != null) viewerTraceImage.finishViewerBind(reason);
+    viewerTrace.endAll(reason);
+    viewerTrace = null;
+    viewerTraceImage = null;
   }
 
   private LibraryScreen libraryScreen() {
@@ -3894,6 +3917,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   protected void onDestroy() {
+    endViewerTrace(ViewerTrace.DETACHED);
     stopWatchingRankings();
     mediaRefreshClosed = true;
     if (selectionTags != null) selectionTags.dismiss();
