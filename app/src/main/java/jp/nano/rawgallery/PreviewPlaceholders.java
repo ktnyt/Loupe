@@ -18,11 +18,20 @@ final class PreviewPlaceholders extends SQLiteOpenHelper {
   private final ExecutorService writes = new DiagnosticExecutor("Placeholder.write", 1);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final LruCache<String, Bitmap> decoded = new LruCache<>(256);
+  private long decodedCacheEpoch;
   private final Set<String> pending = ConcurrentHashMap.newKeySet();
 
   static synchronized PreviewPlaceholders get(Context c) {
     if (instance == null) instance = new PreviewPlaceholders(c.getApplicationContext());
     return instance;
+  }
+
+  static synchronized void trimDecodedMemory() {
+    if (instance == null) return;
+    synchronized (instance.decoded) {
+      instance.decodedCacheEpoch++;
+      instance.decoded.evictAll();
+    }
   }
 
   private PreviewPlaceholders(Context c) {
@@ -51,6 +60,10 @@ final class PreviewPlaceholders extends SQLiteOpenHelper {
   }
 
   void load(PhotoRepository.Photo p, BooleanSupplier current, Consumer<Bitmap> result) {
+    long cacheEpoch;
+    synchronized (decoded) {
+      cacheEpoch = decodedCacheEpoch;
+    }
     reads.execute(
         () -> {
           if (!current.getAsBoolean()) return;
@@ -71,7 +84,9 @@ final class PreviewPlaceholders extends SQLiteOpenHelper {
                           | (image.rgba[j + 2] & 255);
                 bitmap =
                     Bitmap.createBitmap(pixels, image.width, image.height, Bitmap.Config.ARGB_8888);
-                decoded.put(key(p), bitmap);
+                synchronized (decoded) {
+                  if (cacheEpoch == decodedCacheEpoch) decoded.put(key(p), bitmap);
+                }
               }
             }
             Bitmap ready = bitmap;

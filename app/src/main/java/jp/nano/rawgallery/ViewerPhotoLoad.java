@@ -29,7 +29,7 @@ final class ViewerPhotoLoad {
       Display display) {
     try {
       PhotoRepository.Preview preview = repository.preview(photo);
-      Bitmap bitmap = PhotoRepository.bitmap(preview, 1600);
+      Bitmap bitmap = PhotoRepository.bitmapBounded(preview, 1600);
       postImage(main, current, bitmap, image -> display.preview(preview, image));
     } catch (Exception missingPreview) {
       postFailure(main, current, display::previewUnavailable);
@@ -37,9 +37,13 @@ final class ViewerPhotoLoad {
     if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) return;
     try {
       PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
-      PhotoRepository.Preview full = repository.fullPreview(original);
-      Bitmap high = PhotoRepository.bitmap(full, 4000);
-      postImage(main, current, high, image -> display.original(full, image));
+      repository.withFullPreview(
+          original,
+          full -> {
+            Bitmap high = PhotoRepository.bitmapBounded(full, 4000);
+            postImage(main, current, high, image -> display.original(full, image));
+            return null;
+          });
     } catch (Exception unavailable) {
       boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
       postFailure(main, current, () -> display.originalUnavailable(legacy));

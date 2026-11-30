@@ -2,9 +2,24 @@ package jp.nano.rawgallery;
 
 import android.app.Activity;
 import android.app.Application;
+import android.os.Build;
 import android.os.Bundle;
 
 public final class DiagnosticApplication extends Application {
+  @SuppressWarnings("deprecation")
+  static boolean shouldTrimBitmaps(int level) {
+    // Android 14 stopped delivering foreground memory pressure levels.
+    return level >= TRIM_MEMORY_UI_HIDDEN
+        || (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            && level >= TRIM_MEMORY_RUNNING_LOW);
+  }
+
+  @Override
+  public void onTrimMemory(int level) {
+    super.onTrimMemory(level);
+    if (shouldTrimBitmaps(level)) PreviewPlaceholders.trimDecodedMemory();
+  }
+
   @Override
   public void onCreate() {
     super.onCreate();

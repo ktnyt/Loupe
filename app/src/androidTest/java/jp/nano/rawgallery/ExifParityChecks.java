@@ -19,6 +19,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.*;
 import jp.nano.rawgallery.camera.CameraImportLegacy;
 
 /** Isolated, same-input EXIF comparison. All image and metadata bytes are synthetic. */
@@ -206,8 +207,9 @@ final class ExifParityChecks {
             observePlatformFill(() -> platform(new ByteArrayInputStream(filled)), expected);
         verifyShare(
             context, repository, store, provider, root, pixels, offsetMillis, zoneMillis / 1000);
+        verifySourceReadScope(context, provider, root, pixels);
         return "PASS EXIF same-input orientation 1-8, fallback, editor, dates, FF fill and owned"
-            + " JPEG sharing\n"
+            + " JPEG sharing; source read survives compaction/trim, repair and reclaim after release, handle failure/cancel\n"
             + "api="
             + Build.VERSION.SDK_INT
             + " platform_ff_file="
@@ -397,6 +399,139 @@ final class ExifParityChecks {
     provider.checkClosed(4);
   }
 
+  private static void verifySourceReadScope(
+      Context context, Sources provider, File root, byte[] pixels) throws Exception {
+    var reader = new PhotoRepository(context);
+    var generator = new PhotoRepository(context);
+    File raw = new File(root, "scope-fixture.tiff");
+    byte[] original = ExifParityData.embedded(6, pixels);
+    Files.write(raw.toPath(), original);
+    var protectedPhoto = photo(provider.add(raw), raw);
+    File sources = new File(root, "previews");
+    String key = PhotoRepository.previewKey(protectedPhoto);
+    File jpeg = new File(sources, key + ".jpg");
+    File meta = new File(sources, key + ".json");
+    File pressureRaw = new File(root, "scope-pressure.tiff");
+    Files.write(pressureRaw.toPath(), original);
+    Uri pressureUri = provider.add(pressureRaw);
+
+    var opened = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    ExecutorService worker = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> scoped =
+          worker.submit(
+              () ->
+                  reader.withSourcePreview(
+                      protectedPhoto,
+                      preview -> {
+                        require(
+                            preview.file.equals(jpeg) && preview.orientation == 6,
+                            "RAW source identity");
+                        try (var stream = new FileInputStream(preview.file)) {
+                          require(
+                              stream.read() == Byte.toUnsignedInt(pixels[0]),
+                              "source read started");
+                          opened.countDown();
+                          try {
+                            require(
+                                release.await(10, TimeUnit.SECONDS), "source read was released");
+                          } catch (InterruptedException cancelled) {
+                            Thread.currentThread().interrupt();
+                            throw new InterruptedIOException();
+                          }
+                          require(
+                              Arrays.equals(
+                                  Arrays.copyOfRange(pixels, 1, pixels.length),
+                                  stream.readAllBytes()),
+                              "active RAW source remains readable");
+                        }
+                        require(
+                            Arrays.equals(pixels, Files.readAllBytes(preview.file.toPath())),
+                            "the held RAW source can be reopened by path");
+                        return null;
+                      }));
+      try {
+        require(opened.await(10, TimeUnit.SECONDS), "RAW reader entered its scope");
+        generator.withSourcePreview(
+            protectedPhoto,
+            second -> {
+              require(second.file.equals(jpeg), "a second reader shares the same source");
+              return null;
+            });
+        generator.preview(protectedPhoto);
+        require(jpeg.isFile() && meta.isFile(), "compaction preserves a source pair being read");
+        triggerSourceTrim(generator, pressureRaw, pressureUri, jpeg, 2);
+        require(jpeg.isFile() && meta.isFile(), "trim preserves a source pair being read");
+        Files.write(meta.toPath(), new byte[] {0});
+        try {
+          generator.sourcePreview(protectedPhoto);
+          throw new AssertionError("cannot regenerate a broken pair while its source is held");
+        } catch (IOException expected) {
+          require(jpeg.isFile() && meta.length() == 1, "repair leaves the held source pair alone");
+        }
+      } finally {
+        release.countDown();
+      }
+      scoped.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      worker.shutdownNow();
+      require(worker.awaitTermination(10, TimeUnit.SECONDS), "RAW source test worker stopped");
+    }
+
+    var repaired = generator.sourcePreview(protectedPhoto);
+    require(
+        repaired.orientation == 6 && Arrays.equals(pixels, Files.readAllBytes(jpeg.toPath())),
+        "the broken pair can be repaired after the reader exits");
+    triggerSourceTrim(generator, pressureRaw, pressureUri, jpeg, 3);
+    require(!jpeg.exists() && !meta.exists(), "trim reclaims the released source pair");
+
+    for (boolean cancel : new boolean[] {false, true}) {
+      IOException expected =
+          cancel ? new InterruptedIOException() : new IOException("fixture failure");
+      try {
+        reader.withSourcePreview(
+            protectedPhoto,
+            preview -> {
+              require(
+                  Arrays.equals(pixels, Files.readAllBytes(preview.file.toPath())),
+                  "source read before failure or cancellation");
+              if (cancel) Thread.currentThread().interrupt();
+              throw expected;
+            });
+        throw new AssertionError("source reader failure was swallowed");
+      } catch (IOException actual) {
+        require(actual == expected, "source reader failure is preserved");
+        require(
+            !cancel || Thread.currentThread().isInterrupted(), "cancellation status is preserved");
+      } finally {
+        if (cancel) Thread.interrupted();
+      }
+      triggerSourceTrim(generator, pressureRaw, pressureUri, jpeg, cancel ? 5 : 4);
+      require(!jpeg.exists() && !meta.exists(), "trim reclaims source after callback failure");
+    }
+    require(
+        Arrays.equals(original, Files.readAllBytes(raw.toPath())), "source original was untouched");
+    provider.checkClosed(8);
+  }
+
+  private static void triggerSourceTrim(
+      PhotoRepository repository, File raw, Uri uri, File older, long version) throws IOException {
+    File padding = new File(older.getParentFile(), "sparse-trim-fixture.jpg");
+    try (var file = new RandomAccessFile(padding, "rw")) {
+      file.setLength(256L * 1024 * 1024);
+    }
+    require(older.setLastModified(1L), "source is older than the pressure fixture");
+    try {
+      repository.sourcePreview(
+          new PhotoRepository.Photo(uri, raw.getName(), "fixture/", raw.length(), version, 0));
+      require(!padding.exists(), "the separate source write performed an actual trim");
+    } finally {
+      Files.deleteIfExists(padding.toPath());
+    }
+  }
+
   private static PhotoRepository.Photo photo(Uri uri, File file) {
     return new PhotoRepository.Photo(uri, file.getName(), "fixture/", file.length(), 1, 0);
   }
@@ -405,6 +540,7 @@ final class ExifParityChecks {
       PhotoRepository.Preview preview, File original, int orientation, String name)
       throws IOException {
     Bitmap actual = PhotoRepository.bitmap(preview, WIDTH);
+    Bitmap bounded = PhotoRepository.bitmapBounded(preview, Math.max(WIDTH, HEIGHT));
     Bitmap expected = BitmapFactory.decodeFile(original.getPath());
     try {
       require(
@@ -412,6 +548,7 @@ final class ExifParityChecks {
               && actual.getWidth() == (orientation >= 5 ? HEIGHT : WIDTH)
               && actual.getHeight() == (orientation >= 5 ? WIDTH : HEIGHT),
           name + " oriented geometry");
+      require(bounded.sameAs(actual), name + " bounded decode preserves EXIF parity");
       for (int x : new int[] {12, WIDTH - 13})
         for (int y : new int[] {12, HEIGHT - 13}) {
           int[] mapped =
@@ -431,6 +568,7 @@ final class ExifParityChecks {
         }
     } finally {
       actual.recycle();
+      bounded.recycle();
       if (expected != null) expected.recycle();
     }
   }
