@@ -20,16 +20,24 @@ def viewer_elapsed(start, end):
     return round((end['ns'] - start['ns']) / 1e6, 3) if start and end else None
 
 
-def viewer_stage(rows, opened, invalid_open):
+def viewer_stage(rows, opened, invalid_open, replacement=None):
     by_step = collections.defaultdict(list)
     for event in rows:
+        # A replacement bind invalidates the earlier bitmap even if its end record was lost.
+        if (event['event'] == 'viewer.frame_commit' and replacement
+                and viewer_key(event) >= viewer_key(replacement)):
+            continue
         by_step[event['event']].append(event)
     invalid = invalid_open or any(len(items) > 1 for items in by_step.values())
     steps = [next(iter(by_step[step]), None) for step in VIEWER_STEPS]
     started, decoded, bound, drawn, committed = steps
     ended = next(iter(by_step['viewer.end']), None)
+    superseded = (replacement and bound and not committed and not ended
+                  and viewer_key(bound) < viewer_key(replacement))
     present = [event for event in [opened, *steps, ended] if event is not None]
     invalid |= any(viewer_key(a) >= viewer_key(b) for a, b in zip(present, present[1:]))
+    invalid |= bool(replacement and any(event and viewer_key(event) >= viewer_key(replacement)
+                                       for event in (bound, drawn)))
     invalid |= bool(committed and ended)
     invalid |= bool(ended and ended.get('reason') not in VIEWER_ENDS)
     invalid |= bool(drawn and type(drawn.get('hardware')) is not bool)
@@ -39,7 +47,7 @@ def viewer_stage(rows, opened, invalid_open):
                                     for k in dimensions))
     complete = bool(opened and not invalid and all(steps))
     status = ('invalid' if invalid else 'committed' if complete else
-              ended['reason'] if opened and ended else 'missing')
+              ended['reason'] if opened and ended else 'superseded' if superseded else 'missing')
     return dict(status=status,
                 start_to_decode_ms=None if invalid else viewer_elapsed(started, decoded),
                 open_to_bind_ms=None if invalid else viewer_elapsed(opened, bound),
@@ -59,9 +67,12 @@ def viewers(groups, conflicted):
         origin = opened.get('origin') if opened else None
         invalid_open = (len(opens) > 1 or (opened is not None and origin not in ('grid', 'other'))
                         or (session, request) in conflicted)
-        stages = {stage: viewer_stage([e for e in rows if e['event'] != 'viewer.open'
-                                       and e.get('stage') == stage], opened, invalid_open)
-                  for stage in VIEWER_STAGES}
+        stage_rows = {stage: [e for e in rows if e['event'] != 'viewer.open'
+                              and e.get('stage') == stage] for stage in VIEWER_STAGES}
+        replacement = next((e for e in stage_rows['original'] if e['event'] == 'viewer.bind'
+                            and opened and viewer_key(opened) < viewer_key(e)), None)
+        stages = {'preview': viewer_stage(stage_rows['preview'], opened, invalid_open, replacement),
+                  'original': viewer_stage(stage_rows['original'], opened, invalid_open)}
         first = min((v['open_to_frame_commit_ms'] for v in stages.values()
                      if v['open_to_frame_commit_ms'] is not None), default=None)
         result.append(dict(session=session, request=request, origin=None if invalid_open else origin,

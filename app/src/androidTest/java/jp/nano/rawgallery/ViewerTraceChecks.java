@@ -1,20 +1,28 @@
 package jp.nano.rawgallery;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.PixelFormat;
+import android.net.Uri;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
 /** Uses the real view traversal and retains selected callbacks to control delivery races. */
@@ -33,15 +41,14 @@ final class ViewerTraceChecks {
       stop(context);
       require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
       require(DiagnosticLog.startRecording(context), "start viewer recording");
-      long firstSequence = DiagnosticLog.id();
       require(ViewerPhotoLoadChecks.run(test).startsWith("PASS "), "ordinary gallery and viewer");
-      long fixtureSequence = DiagnosticLog.id();
       activity =
           (MainActivity)
               test.startActivitySync(
                   new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       MainActivity host = activity;
       GalleryScreenChecks.finishInitialIndex(test, host);
+      ViewerTrace grid = openGridOriginal(test, host);
       FrameLayout shell = new FrameLayout(host);
       Bitmap preview = bitmap(24), original = bitmap(48);
       ZoomImageView[] views = new ZoomImageView[1];
@@ -57,9 +64,10 @@ final class ViewerTraceChecks {
 
       ViewerTrace complete = trace();
       ui(test, () -> bind(image, complete, ViewerTrace.PREVIEW, preview));
-      ConsistencyLayoutChecks.frame(test, shell);
+      await(test, () -> !complete.pending(ViewerTrace.PREVIEW), "natural controlled preview frame");
       ui(test, () -> bind(image, complete, ViewerTrace.ORIGINAL, original));
-      ConsistencyLayoutChecks.frame(test, shell);
+      await(
+          test, () -> !complete.pending(ViewerTrace.ORIGINAL), "natural controlled original frame");
 
       ViewerTrace early = trace();
       ui(
@@ -144,12 +152,21 @@ final class ViewerTraceChecks {
           () -> {
             bind(image, software, ViewerTrace.PREVIEW, preview);
             drawInSoftware(image);
+          });
+      await(
+          test,
+          () -> !software.pending(ViewerTrace.PREVIEW),
+          "natural draw after software snapshot");
+      ui(
+          test,
+          () -> {
             image.setVisibility(View.INVISIBLE);
             bind(image, undrawn, ViewerTrace.PREVIEW, preview);
           });
       ConsistencyLayoutChecks.frame(test, shell);
       ui(test, () -> image.setVisibility(View.VISIBLE));
       ConsistencyLayoutChecks.frame(test, shell);
+      ViewerTrace nonHardware = softwareWindow(test, host, preview);
 
       ViewerTrace oldRecorder = trace();
       Runnable oldRecording = holdDrawnFrame(test, shell, image, oldRecorder, preview);
@@ -195,23 +212,7 @@ final class ViewerTraceChecks {
 
       List<JSONObject> rows =
           events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
-      require(
-          rows.stream()
-              .anyMatch(
-                  e ->
-                      e.optLong("seq") > firstSequence
-                          && "viewer.open".equals(e.optString("event"))
-                          && "grid".equals(e.optString("origin"))),
-          "normal gallery click opened an anonymous grid trace");
-      require(
-          rows.stream()
-              .anyMatch(
-                  e ->
-                      e.optLong("seq") > firstSequence
-                          && e.optLong("seq") < fixtureSequence
-                          && "original".equals(e.optString("stage"))
-                          && "viewer.frame_commit".equals(e.optString("event"))),
-          "ordinary viewer load committed an original bitmap");
+      gridOriginal(rows, grid);
       success(rows, complete, "preview", preview);
       success(rows, complete, "original", original);
       ended(rows, early, "preview", ViewerTrace.SUPERSEDED, false);
@@ -226,7 +227,13 @@ final class ViewerTraceChecks {
       success(rows, partialPreview, "original", original);
       success(rows, partialOriginal, "preview", preview);
       ended(rows, partialOriginal, "original", ViewerTrace.FAILED, false);
-      ended(rows, software, "preview", ViewerTrace.UNAVAILABLE, true);
+      success(rows, software, "preview", preview);
+      ended(rows, nonHardware, "preview", ViewerTrace.UNAVAILABLE, true);
+      require(
+          stage(rows, nonHardware, "preview").stream()
+              .anyMatch(
+                  e -> "viewer.draw".equals(e.optString("event")) && !e.optBoolean("hardware")),
+          "software window records its draw without a hardware submission");
       ended(rows, undrawn, "preview", ViewerTrace.UNAVAILABLE, false);
       require(
           names(stage(rows, oldRecorder, "preview"))
@@ -253,6 +260,137 @@ final class ViewerTraceChecks {
         if (restoreRecording) require(DiagnosticLog.startRecording(context), "restore recording");
       }
     }
+  }
+
+  private static ViewerTrace openGridOriginal(Instrumentation test, MainActivity host)
+      throws Exception {
+    File file = File.createTempFile("viewer-frame-grid-", ".jpg", host.getCacheDir());
+    try {
+      Bitmap pixels = bitmap(76);
+      try (var output = Files.newOutputStream(file.toPath())) {
+        require(pixels.compress(Bitmap.CompressFormat.JPEG, 85, output), "synthetic grid JPEG");
+      } finally {
+        pixels.recycle();
+      }
+      PhotoRepository.Photo photo =
+          new PhotoRepository.Photo(
+              Uri.fromFile(file), file.getName(), file.getParent(), file.length(), 0, 0);
+      ui(
+          test,
+          () -> {
+            RankingResultChecks.set(host, "photos", List.of(photo));
+            RankingResultChecks.set(host, "bundles", List.of(List.of(0)));
+            RankingResultChecks.set(host, "albumFolder", file.getParent());
+            RankingResultChecks.set(host, "filter", "すべて");
+            RankingResultChecks.set(host, "rankFilter", 0);
+            RankingResultChecks.set(host, "burstMembers", null);
+            RankingResultChecks.set(host, "pendingRestore", null);
+            RankingResultChecks.call(host, "gallery");
+          });
+      await(test, () -> gridCell(host) != null, "single-photo gallery cell laid out");
+      ViewerTrace[] selected = {null};
+      ui(
+          test,
+          () -> {
+            require(gridCell(host).performClick(), "accept ordinary grid selection");
+            selected[0] = (ViewerTrace) field(host, "viewerTrace");
+            require(selected[0] != null, "grid selection has a trace");
+          });
+      await(
+          test,
+          () -> !selected[0].pending(ViewerTrace.ORIGINAL),
+          "natural original frame from grid");
+      ui(test, host::onBackPressed);
+      return selected[0];
+    } finally {
+      Files.deleteIfExists(file.toPath());
+    }
+  }
+
+  private static ThumbnailCell gridCell(MainActivity host) {
+    return GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(host, "grid"));
+  }
+
+  private static ViewerTrace softwareWindow(Instrumentation test, MainActivity host, Bitmap bitmap)
+      throws Exception {
+    WindowManager[] panels = {null};
+    ZoomImageView[] image = {null};
+    boolean[] attached = {false};
+    ViewerTrace trace = trace();
+    try {
+      ui(
+          test,
+          () -> {
+            // The dialog's local manager avoids inheriting the activity window's renderer flag.
+            var window = new Dialog(host).getWindow();
+            window.clearFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+            panels[0] = window.getWindowManager();
+            var params =
+                new WindowManager.LayoutParams(
+                    140,
+                    140,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.OPAQUE);
+            params.token = host.getWindow().getDecorView().getWindowToken();
+            image[0] = new ZoomImageView(host);
+            panels[0].addView(image[0], params);
+            attached[0] = true;
+          });
+      await(
+          test,
+          () ->
+              image[0].isAttachedToWindow() && image[0].getWidth() > 0 && image[0].getHeight() > 0,
+          "software-only window laid out");
+      ui(
+          test,
+          () -> {
+            require(!image[0].isHardwareAccelerated(), "fixture has a software-only window");
+            bind(image[0], trace, ViewerTrace.PREVIEW, bitmap);
+          });
+      await(test, () -> !trace.pending(ViewerTrace.PREVIEW), "software window terminal");
+      return trace;
+    } finally {
+      ui(
+          test,
+          () -> {
+            if (attached[0]) panels[0].removeViewImmediate(image[0]);
+          });
+    }
+  }
+
+  private static void await(Instrumentation test, BooleanSupplier ready, String description)
+      throws InterruptedException {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    boolean[] done = {false};
+    do {
+      ui(test, () -> done[0] = ready.getAsBoolean());
+      if (done[0]) return;
+      Thread.sleep(16);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("Timed out: " + description);
+  }
+
+  private static void gridOriginal(List<JSONObject> rows, ViewerTrace trace) {
+    JSONObject open = open(rows, trace);
+    require("grid".equals(open.optString("origin")), "actual click opens a grid trace");
+    List<JSONObject> original = stage(rows, trace, "original");
+    require(
+        names(original)
+            .equals(
+                List.of(
+                    "viewer.start",
+                    "viewer.decoded",
+                    "viewer.bind",
+                    "viewer.draw",
+                    "viewer.frame_commit")),
+        "same grid request follows the real original pipeline: " + names(original));
+    require(
+        original.get(0).optLong("ns") >= open.optLong("ns")
+            && original.get(1).optInt("width") == 76
+            && original.get(1).optInt("height") == 76
+            && original.get(3).optBoolean("hardware"),
+        "grid original metrics and hardware draw");
   }
 
   private static void checkExport() throws Exception {
@@ -393,10 +531,24 @@ final class ViewerTraceChecks {
         "terminated " + stage + " once without a commit: " + reason + " " + names(actual));
   }
 
-  private static List<JSONObject> stage(List<JSONObject> rows, ViewerTrace trace, String stage) {
+  private static JSONObject open(List<JSONObject> rows, ViewerTrace trace) {
     long request = (long) field(trace, "request");
+    for (int i = rows.size() - 1; i >= 0; i--) {
+      JSONObject row = rows.get(i);
+      if (row.optLong("request") == request && "viewer.open".equals(row.optString("event")))
+        return row;
+    }
+    throw new AssertionError("Viewer request did not retain its open event");
+  }
+
+  private static List<JSONObject> stage(List<JSONObject> rows, ViewerTrace trace, String stage) {
+    JSONObject open = open(rows, trace);
     return rows.stream()
-        .filter(e -> e.optLong("request") == request && stage.equals(e.optString("stage")))
+        .filter(
+            e ->
+                e.optLong("request") == open.optLong("request")
+                    && e.optInt("session") == open.optInt("session")
+                    && stage.equals(e.optString("stage")))
         .toList();
   }
 

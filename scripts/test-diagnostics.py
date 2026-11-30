@@ -117,4 +117,35 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(one['first_frame_commit_ms'], 5)
         self.assertEqual(two['first_frame_commit_ms'], 6)
 
+    def test_original_bind_replaces_preview_even_without_end(self):
+        for preview_commit_ms, late_duplicate in ((6, False), (9, False), (6, True)):
+            with self.subTest(preview_commit_ms=preview_commit_ms, late_duplicate=late_duplicate):
+                preview = self.viewer_stage(2, 'preview')
+                original = self.viewer_stage(7, 'original')
+                for event, ns in zip(original, (6, 7, 8, 10, 11)):
+                    event['ns'] = ns*1000000
+                # Relative to open at 1 ms, the first valid original commit is 10 ms.
+                preview[-1]['ns'] = (preview_commit_ms + 1)*1000000
+                if late_duplicate:
+                    preview.append(self.viewer_row(12, 'frame_commit', ns=10, stage='preview'))
+                row, = self.run_viewers([self.viewer_row(1, 'open', origin='grid'),
+                                        *preview, *original])
+                self.assertEqual(row['original']['open_to_frame_commit_ms'], 10)
+                self.assertEqual(row['first_frame_commit_ms'], 6 if preview_commit_ms == 6 else 10)
+                self.assertEqual(row['preview']['status'],
+                                 'committed' if preview_commit_ms == 6 else 'superseded')
+                self.assertEqual(row['preview']['open_to_frame_commit_ms'],
+                                 6 if preview_commit_ms == 6 else None)
+
+    def test_unavailable_frame_retains_only_an_observed_draw(self):
+        for observed in (False, True):
+            with self.subTest(observed=observed):
+                events = [self.viewer_row(1, 'open', origin='other'),
+                          *self.viewer_stage(2, 'preview', hardware=False)[:4 if observed else 3],
+                          self.viewer_row(7, 'end', stage='preview', reason='unavailable')]
+                row, = self.run_viewers(events)
+                self.assertEqual(row['preview']['status'], 'unavailable')
+                self.assertEqual(row['preview']['open_to_draw_ms'], 4 if observed else None)
+                self.assertIsNone(row['first_frame_commit_ms'])
+
 if __name__ == '__main__': unittest.main()

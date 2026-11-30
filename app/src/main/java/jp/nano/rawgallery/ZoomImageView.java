@@ -70,16 +70,18 @@ public final class ZoomImageView extends View {
   /** A callback already taken by ViewRoot can outlive cancellation and the entire viewer. */
   private static final class ViewerFrame implements Runnable {
     final WeakReference<ZoomImageView> view;
+    final boolean hardware;
     boolean drawn;
 
-    ViewerFrame(ZoomImageView view) {
+    ViewerFrame(ZoomImageView view, boolean hardware) {
       this.view = new WeakReference<>(view);
+      this.hardware = hardware;
     }
 
     @Override
     public void run() {
       ZoomImageView target = view.get();
-      if (target != null) target.viewerFrameCommitted(this);
+      if (target != null) target.viewerFrameCompleted(this);
     }
   }
 
@@ -191,35 +193,34 @@ public final class ZoomImageView extends View {
   private boolean viewerPreDraw(ViewerBind binding) {
     if (viewerBind != binding) return true;
     if (!binding.pending() || !isAttachedToWindow()) finishViewerBind(ViewerTrace.STALE);
-    else if (!isHardwareAccelerated()) finishViewerBind(ViewerTrace.UNAVAILABLE);
     else if (binding.frame == null) {
-      binding.frame = new ViewerFrame(this);
-      binding.observer.registerFrameCommitCallback(binding.frame);
+      ViewerFrame frame = new ViewerFrame(this, isHardwareAccelerated());
+      binding.frame = frame;
+      if (frame.hardware) binding.observer.registerFrameCommitCallback(frame);
+      // Software traversal has no submission callback. End after this UI turn's draw, if any.
+      else if (!post(frame)) finishViewerBind(ViewerTrace.UNAVAILABLE);
     } else if (!binding.frame.drawn) finishViewerBind(ViewerTrace.UNAVAILABLE);
     return true;
   }
 
   private void viewerDrawn(Canvas canvas) {
     ViewerBind binding = viewerBind;
+    ViewerFrame frame = binding.frame;
+    // An offscreen software snapshot of a hardware window does not consume its observation.
+    if (frame == null || frame.drawn || frame.hardware != canvas.isHardwareAccelerated()) return;
     if (!binding.pending()) {
       finishViewerBind(ViewerTrace.STALE);
       return;
     }
-    if (binding.frame != null && binding.frame.drawn) return;
-    if (!canvas.isHardwareAccelerated()) {
-      binding.trace.drawn(binding.stage, false);
-      finishViewerBind(ViewerTrace.UNAVAILABLE);
-    } else if (binding.frame != null) {
-      binding.frame.drawn = true;
-      binding.trace.drawn(binding.stage, true);
-    }
+    frame.drawn = true;
+    binding.trace.drawn(binding.stage, frame.hardware);
   }
 
-  private void viewerFrameCommitted(ViewerFrame frame) {
+  private void viewerFrameCompleted(ViewerFrame frame) {
     ViewerBind binding = viewerBind;
     if (binding == null || binding.frame != frame) return;
     if (!binding.pending() || !isAttachedToWindow()) finishViewerBind(ViewerTrace.STALE);
-    else if (!frame.drawn) finishViewerBind(ViewerTrace.UNAVAILABLE);
+    else if (!frame.hardware || !frame.drawn) finishViewerBind(ViewerTrace.UNAVAILABLE);
     else {
       finishViewerBind(null);
       binding.trace.committed(binding.stage);
@@ -232,8 +233,10 @@ public final class ZoomImageView extends View {
     viewerBind = null;
     if (binding.observer != null && binding.observer.isAlive()) {
       binding.observer.removeOnPreDrawListener(binding.listener);
-      if (binding.frame != null) binding.observer.unregisterFrameCommitCallback(binding.frame);
+      if (binding.frame != null && binding.frame.hardware)
+        binding.observer.unregisterFrameCommitCallback(binding.frame);
     }
+    if (binding.frame != null && !binding.frame.hardware) removeCallbacks(binding.frame);
     if (reason != null) binding.trace.end(binding.stage, reason);
   }
 
