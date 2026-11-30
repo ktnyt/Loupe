@@ -115,8 +115,19 @@ epoch, birth/modification revision, size and receipt-candidate fingerprint. A
 forced refresh of that verified revision must not reread the full original.
 Changed receipts or media invalidate the proof; read errors and cancellation do
 not become a permanent negative result. Keep verification off the UI thread and
-preserve cancellation. Do not change the SD-source attestation table, provider
-metadata, backup metadata or archive/tag identities for this display fallback.
+preserve cancellation. A proof already reading must also yield to newly accepted
+foreground intake at a bounded stream boundary and release its existing metadata
+lease; it must not make intake wait for the full optional hash.
+
+Distinguish a deferred proof (busy, preempted or temporarily unreadable) from an
+actual identity/content/receipt mismatch. Deferred work stays retryable by an
+ordinary refresh after admission is available; it must not mark a failed proof
+fresh for the normal index interval. Retain prior display date/proof only when
+its complete identity and current receipt witness still match, and reuse that
+positive proof without another full hash when retrying. Actual mismatches or
+conflicting receipts invalidate it. Publishing other photos must not permanently
+cache a deferred date as unknown. Do not change the SD-source attestation table,
+provider metadata, backup metadata or archive/tag identities for this display fallback.
 After move byte verification, the same exact receipt witness may supply the
 existing move identity's sort time before remapping history, including when the
 gallery has never been opened. Unknown or conflicting proof never borrows a date
