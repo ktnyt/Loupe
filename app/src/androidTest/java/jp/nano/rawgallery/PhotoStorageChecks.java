@@ -4459,17 +4459,28 @@ final class PhotoStorageChecks {
     }
 
     List<Row> rows(String volume) throws IOException {
-      Uri root = MediaStore.Images.Media.getContentUri(volume);
+      Uri root = MediaStore.Files.getContentUri(volume);
       Bundle args = new Bundle();
       args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
       args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
-      args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, RELATIVE_PATH + "=?");
-      args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[] {path});
+      args.putString(
+          ContentResolver.QUERY_ARG_SQL_SELECTION,
+          RELATIVE_PATH
+              + "=? AND (media_type=1 OR ("
+              + DISPLAY_NAME
+              + " LIKE ? AND "
+              + MIME_TYPE
+              + "=?))");
+      args.putStringArray(
+          ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+          new String[] {path, "%.ori", "application/octet-stream"});
       List<Row> rows = new ArrayList<>();
       try (Cursor cursor =
           resolver.query(
               root,
-              new String[] {_ID, OWNER_PACKAGE_NAME, RELATIVE_PATH, IS_PENDING, IS_TRASHED},
+              new String[] {
+                _ID, OWNER_PACKAGE_NAME, RELATIVE_PATH, IS_PENDING, IS_TRASHED, MIME_TYPE
+              },
               args,
               null)) {
         if (cursor == null)
@@ -4477,7 +4488,11 @@ final class PhotoStorageChecks {
         while (cursor.moveToNext())
           rows.add(
               new Row(
-                  ContentUris.withAppendedId(root, cursor.getLong(0)),
+                  ContentUris.withAppendedId(
+                      "application/octet-stream".equals(cursor.getString(5))
+                          ? root
+                          : MediaStore.Images.Media.getContentUri(volume),
+                      cursor.getLong(0)),
                   cursor.getString(1),
                   cursor.getString(2),
                   cursor.getInt(3) != 0,

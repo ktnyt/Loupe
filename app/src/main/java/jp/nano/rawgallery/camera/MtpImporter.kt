@@ -315,6 +315,9 @@ object MtpImporter {
                     skipped++
                     // 削除に成功したはずのキーと完全一致のファイルがまた見えている
                     if (wasDeleted) resurrected++
+                } else if (MediaTypes.isOri(name)) {
+                    // ORI adoption requires a full hash, not the legacy header comparison.
+                    targets.add(Target(handle, info, key))
                 } else {
                     // 履歴に無くても保存先に同一ファイルが実在すれば取り込まない (整合チェック)。
                     // ただし名前の一致だけでは足りない: E-P7 は削除後に番号を使い回すため、
@@ -373,8 +376,12 @@ object MtpImporter {
                     )
                 // 保存が完了してから履歴に記録する順序 (仕様書 5.4)
                 db.recordImport(camera.model, camera.serial, t.key, saved.uri.toString())
-                imported++
-                if (deleteAfterImport) importedHandles.add(t to saved)
+                if (saved.imported) {
+                    imported++
+                    if (deleteAfterImport) importedHandles.add(t to saved)
+                } else {
+                    skipped++
+                }
             } catch (e: jp.nano.rawgallery.PhotoStorage.Unavailable) {
                 // Do not proceed to camera-side deletion after a storage error.
                 throw e
@@ -476,6 +483,7 @@ object MtpImporter {
     private data class SavedTransfer(
         val uri: Uri,
         val fingerprint: MediaSaver.SavedFingerprint?,
+        val imported: Boolean = true,
     )
 
     private fun saveOne(
@@ -513,6 +521,16 @@ object MtpImporter {
                 } else {
                     null
                 }
+            if (MediaTypes.isOri(key.fileName)) {
+                val ledger = CameraImportLedger.get(context)
+                val importer = CameraPhotoImporter(context, ledger, volume)
+                importer.recover(cancelled)
+                val source =
+                    CameraImportFile("mtp:${camera.model}:${camera.serial}", key.fileName, bytes, key.shotAt.toString(), key.shotAt)
+                val saved =
+                    importer.importPhoto(source, { out -> tmp.inputStream().use { it.copyTo(out) } }, camera.folder, false, true, cancelled)
+                return SavedTransfer(saved.uri, fingerprint, saved.imported)
+            }
             val uri =
                 MediaSaver.save(context, saveName, key.shotAt, camera, volume, bytes) { out ->
                     tmp.inputStream().use { it.copyTo(out) }

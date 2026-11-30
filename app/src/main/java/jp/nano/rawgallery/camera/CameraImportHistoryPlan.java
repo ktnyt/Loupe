@@ -54,7 +54,9 @@ public final class CameraImportHistoryPlan {
     Set<String> uris = new HashSet<>();
     for (Entry row : rows) {
       if (row.deleted) return false;
-      if (validUri(row.uri)) uris.add(row.uri);
+      if (validUri(row.uri)
+          || OriMediaStore.filesUri(row.uri)
+              && (MediaTypes.INSTANCE.isOri(name) || row.uri.equals(receiptUri))) uris.add(row.uri);
       else if (!"existing".equals(row.uri)) return false;
     }
     if (uris.size() != 1) return false;

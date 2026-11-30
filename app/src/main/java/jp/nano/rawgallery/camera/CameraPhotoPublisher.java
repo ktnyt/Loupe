@@ -192,6 +192,7 @@ public final class CameraPhotoPublisher {
       values.put(MediaStore.MediaColumns.IS_PENDING, 1);
       Uri target = resolver.insert(MediaStore.Images.Media.getContentUri(p.volume), values);
       if (target == null) throw new IOException("Photo insert failed");
+      if (ori(p)) target = OriMediaStore.uri(target);
       faults.after(Boundary.URI_INSERTED);
       ledger.attach(p.token, target.toString());
       p = ledger.pending(p.token);
@@ -220,7 +221,7 @@ public final class CameraPhotoPublisher {
       // READY is the durable admission to publication. A refused source check must leave
       // the row unready so recovery can only discard it, never publish it later.
       beforeCommit.check();
-      ledger.ready(p.token, stagingTarget == null ? null : verified.publication());
+      ledger.ready(p.token, stagingTarget != null || ori(p) ? verified.publication() : null);
       p = ledger.pending(p.token);
       faults.after(Boundary.FILE_VERIFIED);
       // An admitted publication must finish or recover with its receipt, even after a stop.
@@ -249,7 +250,9 @@ public final class CameraPhotoPublisher {
       String name,
       String folder,
       long generationAdded,
-      long generationModified) {}
+      long generationModified,
+      String mime,
+      long taken) {}
 
   private record Revision(State row, String epoch) {
     CameraImportLedger.PublicationRevision publication() {
@@ -321,6 +324,8 @@ public final class CameraPhotoPublisher {
       MediaStore.MediaColumns.IS_PENDING,
       MediaStore.MediaColumns.IS_TRASHED
     };
+    boolean ori = OriMediaStore.filesUri(uri.toString());
+    if (ori) fields = withOriMetadata(fields);
     try (Cursor row = query.query(uri, fields, includeAllPhotos())) {
       requireColumns(row, fields);
       if (!moveToOnlyMediaRow(row)) {
@@ -334,7 +339,8 @@ public final class CameraPhotoPublisher {
       }
       if (id(row) != expectedId
           || flag(row, MediaStore.MediaColumns.IS_PENDING)
-          || flag(row, MediaStore.MediaColumns.IS_TRASHED))
+          || flag(row, MediaStore.MediaColumns.IS_TRASHED)
+          || ori && !publishedOri(context, row))
         throw new IOException("Saved photo identity or status changed");
       requireComplete(row);
       return true;
@@ -355,7 +361,8 @@ public final class CameraPhotoPublisher {
       if (!volume.equals(MediaStore.getVolumeName(uri))
           || !expectedOwner.equals(owner)
           || size != content.storedBytes
-          || !CameraImportHistoryPlan.validUri(content.uri)) return null;
+          || !CameraImportHistoryPlan.validUri(content.uri) && !OriMediaStore.filesUri(content.uri))
+        return null;
       return new SdSavedPhotoRevision(
           content.uri, content.storedSha, size, epoch, generationAdded, generationModified);
     }
@@ -382,6 +389,8 @@ public final class CameraPhotoPublisher {
             MediaStore.MediaColumns.GENERATION_ADDED,
             MediaStore.MediaColumns.GENERATION_MODIFIED
           };
+          boolean ori = OriMediaStore.filesUri(uri.toString());
+          if (ori) fields = withOriMetadata(fields);
           try (Cursor row =
               context.getContentResolver().query(uri, fields, includeAllPhotos(), signal)) {
             requireColumns(row, fields);
@@ -400,7 +409,8 @@ public final class CameraPhotoPublisher {
                 || flag(row, fields[2])
                 || volume == null
                 || !MediaStore.getExternalVolumeNames(context).contains(volume)
-                || !MediaStore.VOLUME_EXTERNAL.equals(collection) && !collection.equals(volume))
+                || !MediaStore.VOLUME_EXTERNAL.equals(collection) && !collection.equals(volume)
+                || ori && !publishedOri(context, row))
               throw new IOException("Saved photo identity or status changed");
             String epoch = MediaStore.getVersion(context, volume);
             long added = nonnegative(row, fields[8]);
@@ -430,8 +440,37 @@ public final class CameraPhotoPublisher {
     return args;
   }
 
+  private static String[] withOriMetadata(String[] fields) {
+    return java.util.stream.Stream.concat(
+            java.util.Arrays.stream(fields),
+            java.util.stream.Stream.of(
+                MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.MIME_TYPE))
+        .distinct()
+        .toArray(String[]::new);
+  }
+
+  private static boolean publishedOri(Context context, Cursor row) {
+    return context
+            .getPackageName()
+            .equals(
+                row.getString(
+                    row.getColumnIndexOrThrow(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)))
+        && OriMediaStore.published(
+            row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)),
+            row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)),
+            row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)));
+  }
+
+  private static boolean ori(CameraImportLedger.Pending p) {
+    return MediaTypes.INSTANCE.isOri(p.source.name);
+  }
+
   private State state(Uri uri) throws IOException {
-    if (!CameraImportHistoryPlan.validUri(uri.toString()))
+    boolean ori = OriMediaStore.filesUri(uri.toString());
+    if (!CameraImportHistoryPlan.validUri(uri.toString()) && !ori)
       throw new IOException("Unexpected photo URI");
     PhotoStorage.requireMounted(context, uri);
     String[] fields = {
@@ -444,6 +483,14 @@ public final class CameraPhotoPublisher {
       MediaStore.MediaColumns.GENERATION_ADDED,
       MediaStore.MediaColumns.GENERATION_MODIFIED
     };
+    if (ori) {
+      fields =
+          java.util.stream.Stream.concat(
+                  java.util.Arrays.stream(fields),
+                  java.util.stream.Stream.of(
+                      MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_TAKEN))
+              .toArray(String[]::new);
+    }
     try (Cursor row = metadataQuery.query(uri, fields, includeAllPhotos())) {
       requireColumns(row, fields);
       if (!moveToOnlyMediaRow(row)) {
@@ -460,7 +507,16 @@ public final class CameraPhotoPublisher {
               row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)),
               row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)),
               nonnegative(row, MediaStore.MediaColumns.GENERATION_ADDED),
-              nonnegative(row, MediaStore.MediaColumns.GENERATION_MODIFIED));
+              nonnegative(row, MediaStore.MediaColumns.GENERATION_MODIFIED),
+              ori
+                  ? row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE))
+                  : null,
+              ori ? row.getLong(row.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)) : 0);
+      if (ori
+          && !(result.pending()
+              ? OriMediaStore.pending(result.name(), result.folder(), result.mime())
+              : OriMediaStore.published(result.name(), result.folder(), result.mime())))
+        throw new IOException("Unexpected ORI row");
       requireComplete(row);
       return result;
     }
@@ -476,7 +532,7 @@ public final class CameraPhotoPublisher {
     PhotoStorage.requireMounted(context, collection);
     if (p.uri != null) {
       Uri attached = Uri.parse(p.uri);
-      if (!CameraImportHistoryPlan.validUri(p.uri)
+      if (!(ori(p) ? OriMediaStore.filesUri(p.uri) : CameraImportHistoryPlan.validUri(p.uri))
           || !p.volume.equals(PhotoStorage.volumeOf(attached)))
         throw new IOException("Pending photo volume changed");
       return attached;
@@ -520,7 +576,9 @@ public final class CameraPhotoPublisher {
           || !flag(row, MediaStore.MediaColumns.IS_PENDING)
           || flag(row, MediaStore.MediaColumns.IS_TRASHED))
         throw new IOException("Pending photo identity or status changed");
-      Uri uri = ContentUris.withAppendedId(collection, id(row));
+      long id = id(row);
+      Uri uri =
+          ori(p) ? OriMediaStore.uri(p.volume, id) : ContentUris.withAppendedId(collection, id);
       requireComplete(row);
       ledger.attach(p.token, uri.toString());
       return uri;
@@ -541,7 +599,11 @@ public final class CameraPhotoPublisher {
     if (row.pending() != pending
         || !p.relativeFolder.equals(row.folder())
         || row.generationModified() < row.generationAdded()
-        || pending && !p.pendingName.equals(row.name()))
+        || pending && !p.pendingName.equals(row.name())
+        || ori(p)
+            && !pending
+            && (!OriMediaStore.publishedNameMatches(p.finalName, row.name())
+                || p.source.captureSeconds > 0 && p.source.captureSeconds * 1000 != row.taken()))
       throw new IOException("Publication target identity or status changed");
     return row;
   }
@@ -589,7 +651,8 @@ public final class CameraPhotoPublisher {
       throws IOException {
     String version = epoch(p.volume);
     State before = requirePublicationRow(p, uri, pending);
-    try (InputStream in = resolver.openInputStream(uri)) {
+    try (InputStream in =
+        resolver.openInputStream(ori(p) ? MediaStore.setRequireOriginal(uri) : uri)) {
       if (in == null) throw new IOException("Saved photo could not be read");
       MessageDigest sha = MessageDigest.getInstance("SHA-256");
       byte[] buf = new byte[65536];
@@ -651,13 +714,19 @@ public final class CameraPhotoPublisher {
     if (current.pending()) {
       requirePublicationContent(p);
       verifiedPending = verify(p, uri, true, cancelled);
-      if (p.stagingTarget != null && !verifiedPending.publication().equals(p.stagingRevision))
+      if ((p.stagingTarget != null || ori(p))
+          && !verifiedPending.publication().equals(p.stagingRevision))
         throw new IOException("Staged publication revision changed");
       if (!verifiedPending.epoch().equals(epoch(p.volume)))
         throw new IOException("Publication target volume changed");
       ContentValues values = new ContentValues();
       values.put(MediaStore.MediaColumns.DISPLAY_NAME, p.finalName);
       values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+      if (ori(p)) {
+        values.put(MediaStore.MediaColumns.MIME_TYPE, OriMediaStore.PUBLISHED_MIME);
+        if (p.source.captureSeconds > 0)
+          values.put(MediaStore.MediaColumns.DATE_TAKEN, p.source.captureSeconds * 1000);
+      }
       int updated;
       try {
         updated = resolver.update(uri, values, exactPending(verifiedPending.row()));
@@ -669,6 +738,9 @@ public final class CameraPhotoPublisher {
     }
     requirePublicationContent(p);
     Revision published = verify(p, uri, false, cancelled);
+    if (ori(p)
+        && (p.stagingRevision == null || !p.stagingRevision.sameBirth(published.publication())))
+      throw new IOException("Published ORI identity changed");
     if (verifiedPending != null
         && (!published.epoch().equals(verifiedPending.epoch())
             || published.row().generationAdded() != verifiedPending.row().generationAdded()))

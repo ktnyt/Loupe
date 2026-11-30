@@ -143,7 +143,7 @@ final class StagedTransferChecks {
       var source = fixture.source("sd-usb:", "STAGED.ORI", bytes);
       Uri original =
           StagedLedgerChecks.importOri(isolated, ledger, fixture.secondary, folder, source, bytes);
-      CameraImportLedgerChecks.assertOriPublication(isolated, original, bytes);
+      long capture = CameraImportLedgerChecks.assertOriPublication(isolated, original, bytes);
       var item = ledger.stagedTransfers().get(0);
       require(
           item.storedSha().equals(StagedLedgerChecks.hash(bytes)) && item.bytes() == bytes.length,
@@ -162,7 +162,21 @@ final class StagedTransferChecks {
           target.equals(PhotoStorage.volumeOf(relocated))
               && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
           "Verified ORI moved to the pinned external volume");
-      CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes);
+      require(
+          CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes) == capture,
+          "External transfer preserves the ORI capture time");
+      if (publicFixture) {
+        CameraImportLedgerChecks.rescanOri(isolated, relocated);
+        require(
+            CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes) == capture,
+            "Rescan retains the Files identity, capture time and ORI original");
+      }
+      require(
+          !StagedLedgerChecks.importOriResult(
+                      isolated, ledger, fixture.secondary, folder, source, bytes)
+                  .imported
+              && ledger.receiptCount() == 1,
+          "Rereading the same ORI adds no duplicate after relocation");
       var repository = new PhotoRepository(isolated);
       var photo = fixture.photo(relocated);
       if (publicFixture) {

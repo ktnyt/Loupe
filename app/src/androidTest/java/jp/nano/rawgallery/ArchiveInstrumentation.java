@@ -1031,12 +1031,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (cameraLedgerTest) {
-        results.putString(
-            "stream",
-            "yes".equals(cameraPilotArguments.getString("ori_provider_probe"))
-                ? CameraImportLedgerChecks.probeOriProvider(
-                    this, cameraPilotArguments.getString("public_ori_path"))
-                : CameraImportLedgerChecks.run(this));
+        results.putString("stream", CameraImportLedgerChecks.run(this));
         finish(-1, results);
         return;
       }

@@ -1,5 +1,6 @@
 package jp.nano.rawgallery.camera
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -230,20 +231,16 @@ object MediaSaver {
                     putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
                     putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
                 }
-            val cursor =
-                context.contentResolver.query(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    arrayOf(
-                        MediaStore.MediaColumns._ID,
-                        MediaStore.MediaColumns.SIZE,
-                        MediaStore.MediaColumns.IS_PENDING,
-                        MediaStore.MediaColumns.IS_TRASHED,
-                        MediaStore.MediaColumns.VOLUME_NAME,
-                    ),
-                    args,
-                    null,
-                ) ?: return null
-            cursor.use { c ->
+            val columns =
+                arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.IS_PENDING,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                )
+            val resolver = context.contentResolver
+            resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, columns, args, null)?.use { c ->
                 while (c.moveToNext()) {
                     if (c.isNull(1)) continue
                     val row = CameraImportHistoryPlan.Destination(c.getLong(1), c.getInt(2) == 0 && c.getInt(3) == 0)
@@ -252,7 +249,25 @@ object MediaSaver {
                     out["content://media/$volume/images/media/$id"] = row
                     if (volume == PhotoStorage.PRIMARY) out["content://media/external/images/media/$id"] = row
                 }
-            }
+            } ?: return null
+            args.putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND $ORI_SAVED_SELECTION",
+            )
+            args.putStringArray(
+                ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                arrayOf("Pictures/CameraSync/%") + oriSavedArgs(context),
+            )
+            resolver.query(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), columns, args, null)?.use { c ->
+                while (c.moveToNext()) {
+                    if (c.isNull(1)) continue
+                    val volume = c.getString(4) ?: continue
+                    val uri = OriMediaStore.uri(volume, c.getLong(0)).toString()
+                    if (OriMediaStore.filesUri(uri)) {
+                        out[uri] = CameraImportHistoryPlan.Destination(c.getLong(1), c.getInt(2) == 0 && c.getInt(3) == 0)
+                    }
+                }
+            } ?: return null
             out
         } catch (_: RuntimeException) {
             null

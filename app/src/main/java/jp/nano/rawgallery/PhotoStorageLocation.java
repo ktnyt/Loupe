@@ -120,7 +120,8 @@ record PhotoStorageLocation(
   }
 
   static String recordedVolume(String reference) {
-    if (!CameraImportHistoryPlan.validUri(reference)) return null;
+    if (!CameraImportHistoryPlan.validUri(reference)
+        && !jp.nano.rawgallery.camera.OriMediaStore.filesUri(reference)) return null;
     String volume = MediaStore.getVolumeName(Uri.parse(reference));
     return concrete(volume) ? volume : null;
   }

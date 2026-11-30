@@ -2,19 +2,14 @@ package jp.nano.rawgallery;
 
 import android.app.Instrumentation;
 import android.content.ContentResolver;
-import android.content.ContentUris;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.hardware.usb.UsbManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
-import android.webkit.MimeTypeMap;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -39,9 +34,12 @@ import java.util.concurrent.TimeUnit;
 import jp.nano.rawgallery.camera.CameraImportCopy;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraImportLegacy;
+import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.ExifOffsetFix;
+import jp.nano.rawgallery.camera.OriMediaStore;
 
 /** Synthetic-only checks for cross-route identity and publication recovery. */
 final class CameraImportLedgerChecks {
@@ -646,153 +644,6 @@ final class CameraImportLedgerChecks {
     }
   }
 
-  static String probeOriProvider(Instrumentation instrumentation, String publicOriPath)
-      throws Exception {
-    Context context = instrumentation.getTargetContext();
-    require(
-        BuildConfig.DEBUG
-            && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
-            && context.getSystemService(UsbManager.class).getDeviceList().isEmpty(),
-        "ORI provider probe requires a debug emulator without USB devices");
-    String volume = MediaStore.VOLUME_EXTERNAL_PRIMARY;
-    Uri images = MediaStore.Images.Media.getContentUri(volume);
-    Uri files = MediaStore.Files.getContentUri(volume);
-    ContentResolver resolver = context.getContentResolver();
-    String folder = "Pictures/CameraSync/LoupeOriProbe-" + UUID.randomUUID() + "/";
-    byte[] bytes = readPublicOri(publicOriPath);
-    var result = new StringBuilder("PASS ORI provider probe using the public E-M5 Mark II ORI\n");
-    result
-        .append("MimeTypeMap(ori)=")
-        .append(MimeTypeMap.getSingleton().getMimeTypeFromExtension("ori"))
-        .append('\n');
-    var cleanup = new ArrayList<Uri>();
-    try {
-      Uri anchor =
-          probeOriInsertion(
-              context,
-              result,
-              cleanup,
-              images,
-              folder,
-              "probe-existing.ORI",
-              "image/x-olympus-orf",
-              null,
-              null,
-              bytes);
-      probeOriInsertion(
-          context,
-          result,
-          cleanup,
-          images,
-          folder,
-          "probe-candidate.ORI",
-          "image/x-olympus-ori",
-          null,
-          null,
-          bytes);
-      if (anchor != null) {
-        probeOriInsertion(
-            context,
-            result,
-            cleanup,
-            files,
-            folder,
-            "probe-related.ORI",
-            "image/x-olympus-ori",
-            anchor,
-            null,
-            bytes);
-      } else {
-        result.append("related insertion skipped: no existing Olympus image row\n");
-      }
-      probeOriInsertion(
-          context,
-          result,
-          cleanup,
-          images,
-          folder + "FirstOriginal/",
-          "probe-pending.ORI.orf",
-          "image/x-olympus-orf",
-          null,
-          "probe-final.ORI",
-          bytes);
-    } finally {
-      for (Uri owned : cleanup)
-        require(resolver.delete(owned, null, null) == 1, "Remove the probe's owned row");
-    }
-    return result.toString();
-  }
-
-  private static Uri probeOriInsertion(
-      Context context,
-      StringBuilder result,
-      List<Uri> cleanup,
-      Uri collection,
-      String folder,
-      String requested,
-      String mime,
-      Uri relatedImage,
-      String finalFilesName,
-      byte[] bytes)
-      throws Exception {
-    ContentResolver resolver = context.getContentResolver();
-    var values = new ContentValues();
-    values.put(MediaStore.MediaColumns.DISPLAY_NAME, requested);
-    values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-    values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
-    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-    var extras = new Bundle();
-    if (relatedImage != null) extras.putParcelable(MediaStore.QUERY_ARG_RELATED_URI, relatedImage);
-    result.append("request=").append(requested).append(" mime=").append(mime).append('\n');
-    Uri inserted;
-    try {
-      inserted = resolver.insert(collection, values, extras);
-    } catch (RuntimeException refused) {
-      result.append("insert=").append(refused.getClass().getSimpleName()).append('\n');
-      return null;
-    }
-    if (inserted == null) {
-      result.append("insert=null\n");
-      return null;
-    }
-    long id = ContentUris.parseId(inserted);
-    String volume = MediaStore.getVolumeName(inserted);
-    Uri image = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id);
-    Uri files = MediaStore.Files.getContentUri(volume, id);
-    cleanup.add(files);
-    recordProbe(result, resolver, "pending", image, files, null);
-    Uri publication = finalFilesName == null ? inserted : files;
-    try (var output = resolver.openOutputStream(publication, "wt")) {
-      require(output != null, "Open probe output");
-      output.write(bytes);
-    }
-    values.clear();
-    values.put(
-        MediaStore.MediaColumns.DISPLAY_NAME, finalFilesName == null ? requested : finalFilesName);
-    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-    if (finalFilesName != null) {
-      values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
-      result
-          .append("same Files row publication display=")
-          .append(finalFilesName)
-          .append(" mime=application/octet-stream\n");
-    }
-    try {
-      result.append("update=").append(resolver.update(publication, values, extras)).append('\n');
-    } catch (RuntimeException refused) {
-      result.append("update=").append(refused.getClass().getSimpleName()).append('\n');
-    }
-    String path = recordProbe(result, resolver, "published", image, files, bytes);
-    if (path != null) {
-      CountDownLatch scanned = new CountDownLatch(1);
-      MediaScannerConnection.scanFile(
-          context, new String[] {path}, null, (ignoredPath, uri) -> scanned.countDown());
-      result.append("scan_completed=").append(scanned.await(12, TimeUnit.SECONDS)).append('\n');
-      recordProbe(result, resolver, "rescanned", image, files, bytes);
-    }
-    return image;
-  }
-
   static byte[] readPublicOri(String path) throws Exception {
     require(path != null, "Pass public_ori_path for the public E-M5 Mark II fixture");
     File sample = new File(path);
@@ -802,61 +653,6 @@ final class CameraImportLedgerChecks {
         sha256(bytes).equals("f2c7a1dfbfcc6093b28373a1616569b8bd9c2d91cb708480b8312d510c57fbd6"),
         "SHA-256 of public E-M5 Mark II fixture");
     return bytes;
-  }
-
-  private static String recordProbe(
-      StringBuilder result,
-      ContentResolver resolver,
-      String phase,
-      Uri image,
-      Uri files,
-      byte[] bytes) {
-    String path = null;
-    var columns =
-        new String[] {
-          MediaStore.MediaColumns._ID,
-          MediaStore.MediaColumns.DISPLAY_NAME,
-          MediaStore.MediaColumns.MIME_TYPE,
-          MediaStore.MediaColumns.IS_PENDING,
-          MediaStore.MediaColumns.DATA
-        };
-    var args = new Bundle();
-    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-    for (Uri query : List.of(image, files)) {
-      result.append(phase).append(query.equals(image) ? " Images" : " Files");
-      try (var row = resolver.query(query, columns, args, null)) {
-        if (row == null || !row.moveToFirst()) {
-          result.append(" absent\n");
-          continue;
-        }
-        String queriedPath = row.getString(4);
-        result
-            .append(" id=")
-            .append(row.getLong(0))
-            .append(" display=")
-            .append(row.getString(1))
-            .append(" mime=")
-            .append(row.getString(2))
-            .append(" pending=")
-            .append(row.getInt(3))
-            .append(" physical=")
-            .append(queriedPath == null ? "null" : new File(queriedPath).getName());
-        if (query.equals(files)) path = queriedPath;
-        if (bytes != null) {
-          try (var input = resolver.openInputStream(MediaStore.setRequireOriginal(query))) {
-            result
-                .append(" exact=")
-                .append(input != null && Arrays.equals(bytes, input.readAllBytes()));
-          } catch (IOException | RuntimeException failure) {
-            result.append(" read=").append(failure.getClass().getSimpleName());
-          }
-        }
-        result.append('\n');
-      } catch (RuntimeException failure) {
-        result.append(" query=").append(failure.getClass().getSimpleName()).append('\n');
-      }
-    }
-    return path;
   }
 
   private static void oriOriginals(
@@ -887,7 +683,13 @@ final class CameraImportLedgerChecks {
       for (int i = 0; i < names.size(); i++) {
         byte[] bytes = fixtures.get(i);
         var source = source("sd:synthetic-ori", "DCIM/100CAM/" + names.get(i), bytes, runId, 1);
-        var result = importPhoto(importer, source, bytes, folder, false, true);
+        CameraPhotoImporter.Result result;
+        try {
+          result = importPhoto(importer, source, bytes, folder, false, true);
+        } catch (IOException failure) {
+          if (source.name.endsWith(".oRi")) appendOriFailure(context, ledger, failure);
+          throw failure;
+        }
         require(result.imported && result.contentChecked, "Each distinct sibling is saved once");
         saved.add(result.uri);
         sources.add(source);
@@ -914,16 +716,100 @@ final class CameraImportLedgerChecks {
               && oriUri.equals(match.uri)
               && ledger.contentCount() == before + 3,
           "An identical ORI at a new source uses the existing content match");
+      try (var given = CameraImportCopy.prepare(context.getCacheDir(), identical, out -> out.write(ori), () -> false)) {
+        var legacy = CameraImportLegacy.existing(context, identical, given.file, () -> false);
+        require(legacy != null && oriUri.toString().equals(legacy.getUri())
+            && hash.equals(legacy.getSha256()), "Legacy Files adoption requires an exact original match");
+      }
+      recoverOriBesideSentinel(context, ledger, importer, folder, runId, oriUri, ori);
     }
   }
 
-  static void assertOriPublication(Context context, Uri uri, byte[] expected) throws IOException {
+  private static void recoverOriBesideSentinel(
+      Context context, CameraImportLedger ledger, CameraPhotoImporter importer, String folder,
+      String runId, Uri sentinel, byte[] sentinelBytes) throws Exception {
+    byte[] incoming = olympusRaw("+09:00", runId + "-replacement");
+    var source = source("wifi:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
+    long before = ledger.contentCount();
+    var publisher = new CameraPhotoPublisher(
+        context, ledger, boundary -> {
+          if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED) throw new SimulatedProcessLoss();
+        });
+    try (var copy = CameraImportCopy.prepare(
+        context.getCacheDir(), source, out -> out.write(incoming), () -> false)) {
+      try {
+        publisher.publish(source, copy.file, copy.sourceSha256, "RAW",
+            CameraPhotoPublisher.folder(folder, true), "ori-sentinel", () -> false);
+        throw new AssertionError("Interrupt after ORI publication before receipt");
+      } catch (SimulatedProcessLoss expected) {
+        require(ledger.pending().size() == 1 && ledger.known(source) == null,
+            "Visible ORI still has the READY journal before receipt recovery");
+      }
+    }
+    Uri sameRow = Uri.parse(ledger.pending().get(0).uri);
+    require(!sameRow.equals(sentinel), "Same-name sentinel kept a different Files identity");
+    importer.recover(() -> false);
+    importer.recover(() -> false);
+    require(ledger.pending().isEmpty() && ledger.contentCount() == before + 1
+        && sameRow.toString().equals(ledger.known(source).uri),
+        "Recovery commits the same published Files row once");
+    assertOriPublication(context, sameRow, incoming);
+    assertOriPublication(context, sentinel, sentinelBytes);
+  }
+
+  private static void appendOriFailure(
+      Context context, CameraImportLedger ledger, IOException failure) {
+    for (var pending : ledger.pending()) {
+      if (!"SIBLING.oRi".equals(pending.finalName) || pending.uri == null) continue;
+      String[] fields = {
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.MediaColumns.RELATIVE_PATH,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.IS_PENDING,
+        MediaStore.MediaColumns.GENERATION_ADDED,
+        MediaStore.MediaColumns.GENERATION_MODIFIED
+      };
+      try (var row =
+          context.getContentResolver().query(Uri.parse(pending.uri), fields, null, null, null)) {
+        boolean present = row != null && row.moveToFirst();
+        String detail =
+            present
+                ? " pickedFinal="
+                    + pending.finalName.equals(row.getString(0))
+                    + " oriExtension="
+                    + row.getString(0).toLowerCase(java.util.Locale.ROOT).endsWith(".ori")
+                    + " octetStream="
+                    + OriMediaStore.PUBLISHED_MIME.equals(row.getString(1))
+                    + " folderMatches="
+                    + pending.relativeFolder.equals(row.getString(2))
+                    + " requestedDate="
+                    + pending.source.captureSeconds * 1000
+                    + " providerDate="
+                    + (row.isNull(3) ? "null" : Long.toString(row.getLong(3)))
+                    + " pending="
+                    + row.getInt(4)
+                    + " birthConsistent="
+                    + (row.getLong(6) >= row.getLong(5))
+                : " rowMissing";
+        failure.addSuppressed(new FixtureDiagnostic("ORI publication" + detail, null));
+      } catch (RuntimeException unavailable) {
+        failure.addSuppressed(
+            new FixtureDiagnostic("ORI publication row not readable", unavailable));
+      }
+    }
+  }
+
+  static long assertOriPublication(Context context, Uri uri, byte[] expected) throws IOException {
+    long dateTaken;
+    require(OriMediaStore.filesUri(uri.toString()), "Canonical volume-specific ORI Files URI");
     var resolver = context.getContentResolver();
     var columns =
         new String[] {
           MediaStore.MediaColumns.DISPLAY_NAME,
           MediaStore.MediaColumns.MIME_TYPE,
-          MediaStore.MediaColumns.DATA
+          MediaStore.MediaColumns.DATA,
+          MediaStore.MediaColumns.DATE_TAKEN
         };
     try (var row = resolver.query(uri, columns, null, null, null)) {
       require(row != null && row.moveToFirst(), "Published ORI row is readable");
@@ -932,14 +818,32 @@ final class CameraImportLedgerChecks {
           name.toUpperCase(java.util.Locale.ROOT).endsWith(".ORI"),
           "Published MediaStore name retains ORI extension: " + name);
       require(
-          "image/x-olympus-orf".equals(row.getString(1)),
-          "Published Olympus RAW MIME: " + row.getString(1));
+          OriMediaStore.PUBLISHED_MIME.equals(row.getString(1)),
+          "Published ORI Files MIME: " + row.getString(1));
       require(new File(row.getString(2)).getName().equals(name), "Physical name matches ORI row");
+      dateTaken = row.getLong(3);
+      require(dateTaken > 0, "ORI publication preserves a nonzero capture time");
     }
     try (var input = resolver.openInputStream(MediaStore.setRequireOriginal(uri))) {
       require(
           input != null && Arrays.equals(expected, input.readAllBytes()), "Read back exact ORI");
     }
+    return dateTaken;
+  }
+
+  static void rescanOri(Context context, Uri uri) throws Exception {
+    String path;
+    try (var row =
+        context
+            .getContentResolver()
+            .query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
+      require(row != null && row.moveToFirst(), "Locate exact ORI for the scanner fixture");
+      path = row.getString(0);
+    }
+    CountDownLatch scanned = new CountDownLatch(1);
+    MediaScannerConnection.scanFile(
+        context, new String[] {path}, null, (ignoredPath, ignoredUri) -> scanned.countDown());
+    require(scanned.await(12, TimeUnit.SECONDS), "ORI rescan completed");
   }
 
   static byte[] olympusRaw(String offset, String marker) {
@@ -1156,15 +1060,13 @@ final class CameraImportLedgerChecks {
     List<Uri> candidates = new ArrayList<>();
     try (Cursor cursor =
         resolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            new String[] {MediaStore.MediaColumns._ID},
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            new String[] {MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME},
             args,
             null)) {
       if (cursor == null) throw new IOException("Could not find owned synthetic media for cleanup");
       while (cursor.moveToNext()) {
-        candidates.add(
-            Uri.withAppendedPath(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Long.toString(cursor.getLong(0))));
+        candidates.add(MediaStore.Files.getContentUri(cursor.getString(1), cursor.getLong(0)));
       }
     }
     FixtureDiagnostic first = null;
@@ -1182,7 +1084,8 @@ final class CameraImportLedgerChecks {
       throws IOException {
     if (!"content".equals(uri.getScheme())
         || !"media".equals(uri.getAuthority())
-        || !uri.getPath().matches("/(?:external|external_primary)/images/media/[0-9]+")) {
+        || !CameraImportHistoryPlan.validUri(uri.toString())
+            && !OriMediaStore.filesUri(uri.toString())) {
       throw new IOException("Refusing to delete unexpected synthetic media URI");
     }
     Bundle args = new Bundle();

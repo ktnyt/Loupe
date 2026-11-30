@@ -51,7 +51,8 @@ record SdSavedPhotoRevision(
   static SdSavedPhotoRevision capture(
       Context context, CameraImportLedger.Content content, BooleanSupplier stopped)
       throws IOException {
-    if (!CameraImportHistoryPlan.validUri(content.uri)) return null;
+    boolean ori = OriMediaStore.filesUri(content.uri);
+    if (!CameraImportHistoryPlan.validUri(content.uri) && !ori) return null;
     Uri uri = Uri.parse(content.uri);
     String volume = MediaStore.getVolumeName(uri);
     if (volume == null || MediaStore.VOLUME_EXTERNAL.equals(volume)) return null;
@@ -65,14 +66,27 @@ record SdSavedPhotoRevision(
             args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
             args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
             ContentResolver resolver = context.getContentResolver();
-            try (var file = resolver.openFileDescriptor(uri, "r", signal)) {
+            try (var file =
+                resolver.openFileDescriptor(
+                    ori ? MediaStore.setRequireOriginal(uri) : uri, "r", signal)) {
               if (file == null) return null;
               var stat = Os.fstat(file.getFileDescriptor());
               if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != content.storedBytes)
                 return null;
             }
             SdSavedPhotoRevision observed;
-            try (Cursor cursor = resolver.query(uri, FIELDS, args, signal)) {
+            String[] fields = FIELDS;
+            if (ori) {
+              fields =
+                  java.util.stream.Stream.concat(
+                          java.util.Arrays.stream(FIELDS),
+                          java.util.stream.Stream.of(
+                              MediaStore.MediaColumns.DISPLAY_NAME,
+                              MediaStore.MediaColumns.RELATIVE_PATH,
+                              MediaStore.MediaColumns.MIME_TYPE))
+                      .toArray(String[]::new);
+            }
+            try (Cursor cursor = resolver.query(uri, fields, args, signal)) {
               observed =
                   observed(
                       cursor,
@@ -81,6 +95,10 @@ record SdSavedPhotoRevision(
                       volume,
                       context.getPackageName(),
                       before);
+              if (ori
+                  && observed != null
+                  && !OriMediaStore.published(
+                      cursor.getString(8), cursor.getString(9), cursor.getString(10))) return null;
             }
             return observed != null && before.equals(MediaStore.getVersion(context, volume))
                 ? observed

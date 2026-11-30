@@ -571,7 +571,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         && (!raw.equals(replacement.sourceSha) || source.bytes != replacement.sourceBytes))
       throw new IllegalArgumentException("Invalid replacement witness");
     String token = UUID.randomUUID().toString();
-    String ext = source.name.substring(source.name.lastIndexOf('.'));
+    String ext =
+        MediaTypes.INSTANCE.isOri(source.name)
+            ? ".orf"
+            : source.name.substring(source.name.lastIndexOf('.'));
     ContentValues v = new ContentValues();
     v.put("token", token);
     v.put("source_id", source.sourceId);

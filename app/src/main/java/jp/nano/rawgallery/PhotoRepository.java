@@ -297,8 +297,10 @@ public final class PhotoRepository {
             if (!epoch.isEmpty())
               revision =
                   new MediaRevision(
-                      ContentUris.withAppendedId(
-                          MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
+                      jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name)
+                          ? jp.nano.rawgallery.camera.OriMediaStore.uri(volume, c.getLong(0))
+                          : ContentUris.withAppendedId(
+                              MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
                       epoch,
                       c.getLong(8),
                       c.getLong(9));

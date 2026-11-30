@@ -173,7 +173,11 @@ public final class CameraPhotoImporter {
         CameraPhotoPublisher.savedRevision(context, uri, cancelled);
     if (before == null) return false;
     var resolver = context.getContentResolver();
-    try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
+    Uri original =
+        OriMediaStore.filesUri(content.uri)
+            ? android.provider.MediaStore.setRequireOriginal(uri)
+            : uri;
+    try (ParcelFileDescriptor file = resolver.openFileDescriptor(original, "r")) {
       if (file == null) throw new IOException("Saved photo unavailable");
       StructStat opened = Os.fstat(file.getFileDescriptor());
       if (!OsConstants.S_ISREG(opened.st_mode) || opened.st_size != content.storedBytes)
@@ -199,7 +203,7 @@ public final class CameraPhotoImporter {
         sha.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
       if (size != content.storedBytes || !sha.toString().equals(content.storedSha))
         throw savedPhotoChanged(content, clearSdOnMismatch);
-      try (ParcelFileDescriptor current = resolver.openFileDescriptor(uri, "r")) {
+      try (ParcelFileDescriptor current = resolver.openFileDescriptor(original, "r")) {
         if (current == null
             || !sameFile(opened, Os.fstat(current.getFileDescriptor()))
             || !sameFile(opened, Os.fstat(file.getFileDescriptor())))
@@ -269,7 +273,8 @@ public final class CameraPhotoImporter {
             && indexed.stream()
                 .allMatch(name -> PhotoStorage.PRIMARY.equals(name) || observed.containsKey(name));
     return text -> {
-      if (!CameraImportHistoryPlan.validUri(text)) return ReceiptStorage.VERIFY;
+      if (!CameraImportHistoryPlan.validUri(text) && !OriMediaStore.filesUri(text))
+        return ReceiptStorage.VERIFY;
       String volume = android.provider.MediaStore.getVolumeName(Uri.parse(text));
       if (PhotoStorage.PRIMARY.equals(volume)
           || android.provider.MediaStore.VOLUME_EXTERNAL.equals(volume)
