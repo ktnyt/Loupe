@@ -31,6 +31,7 @@ import android.view.WindowManager;
 import android.view.inspector.WindowInspector;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -172,14 +173,12 @@ final class ShareHistoryScreenChecks {
             decoration(viewer.shared);
           });
       capture(test, activity, captures, prefix + "-viewer-many", null, width, font);
-      ViewerScreenChecks.clickSecondary(test, activity, "拡大");
-      awaitZoomActionDismissal(test, activity);
+      clickZoomWithoutSheetAnimation(test, activity);
       ui(
           test,
           () -> require(ViewerScreenChecks.viewer(activity).image.isZoomed(), "Viewer zoomed"));
       capture(test, activity, captures, prefix + "-viewer-zoom", null, width, font);
-      ViewerScreenChecks.clickSecondary(test, activity, "拡大");
-      awaitZoomActionDismissal(test, activity);
+      clickZoomWithoutSheetAnimation(test, activity);
       information(test, activity, captures, prefix + "-info-many", width, font, true);
       ui(
           test,
@@ -487,6 +486,45 @@ final class ShareHistoryScreenChecks {
             require(
                 (boolean) get(activity, "detail") && get(activity, "activePreview") != null,
                 "Generated photo loaded"));
+  }
+
+  private static void clickZoomWithoutSheetAnimation(Instrumentation test, MainActivity activity)
+      throws Exception {
+    PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
+    var actionSheet = PhotoViewerUi.class.getDeclaredField("actionSheet");
+    actionSheet.setAccessible(true);
+    ui(
+        test,
+        () -> {
+          viewer.openActions();
+          try {
+            BottomSheetDialog sheet = (BottomSheetDialog) actionSheet.get(viewer);
+            require(sheet != null && sheet.isShowing(), "Viewer zoom action sheet opened");
+            sheet.getWindow().setWindowAnimations(0);
+            sheet.setDismissWithAnimation(false);
+          } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+    View menu = ShareScreenChecks.modal(test, activity);
+    ConsistencyLayoutChecks.frame(test, menu);
+    test.waitForIdleSync();
+    ui(
+        test,
+        () -> {
+          var zoom = viewer.actionButton("拡大");
+          Rect visible = new Rect();
+          require(
+              zoom != null
+                  && zoom.isShown()
+                  && zoom.getRootView() == menu
+                  && zoom.getGlobalVisibleRect(visible)
+                  && visible.width() == zoom.getWidth()
+                  && visible.height() == zoom.getHeight(),
+              "Zoom action is visible in the focused sheet");
+          require(zoom.performClick(), "Viewer zoom action clicked");
+        });
+    awaitZoomActionDismissal(test, activity);
   }
 
   private static void awaitZoomActionDismissal(Instrumentation test, MainActivity activity)
