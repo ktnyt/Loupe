@@ -103,6 +103,27 @@ delete comparison. A same-length raw destination write before a provider revisio
 notification must retain the source and report failure. Retain existing history,
 retry and remapping behavior; do not expand this change to other file formats.
 
+## Pending originals and SAF gallery discovery
+
+Unpublished provider-managed originals are private to the publication flow. In
+local ExternalStorageProvider SAF trees under the managed CameraSync folder,
+exclude the provider-emitted physical `.pending-<digits>-<name>` wrapper before
+RAW discovery, gallery indexing or metadata/preview descriptor opens. This also
+covers existing RAW formats such as RW2. The persisted tree grant does not make
+an unpublished original a gallery photo. A SAF read can trigger the provider's
+media scanner before the open is refused; do not rely on that refusal to avoid
+metadata changes during publication.
+
+Use the physical document-ID basename and the exact provider/managed-folder
+boundary, not a generic hidden-file rule. Ordinary hidden originals, unwrapped
+names, malformed/near-miss wrappers and unrelated document providers retain their
+current eligibility. Do not add per-photo publication queries, another store or
+permission, weaken row/date/hash publication checks, or suppress the real gallery
+to make tests pass. Hold a synthetic publication with the activity and grants
+active: raw SAF children must show the exact physical pending file while normal
+library scan/index excludes it. Resume publication and verify the final `.ORI`,
+exact bytes/receipt and existing cross-volume identity checks.
+
 ## READY metadata revision recovery
 
 An owned pending ORI with a durable READY pin may acquire a newer provider
