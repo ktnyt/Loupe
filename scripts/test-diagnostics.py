@@ -29,6 +29,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(result['images'][0]['tap_to_first_frame_ms'], 2200)
         self.assertEqual(result['images'][0]['bind_ms'], 1990)
         self.assertIsNone(result['images'][1]['tap_to_first_frame_ms'])
+        self.assertEqual(result['viewers'], [])
 
     def test_missing_frame_stays_unknown(self):
         with tempfile.TemporaryDirectory() as d:
@@ -38,5 +39,82 @@ class TimelineTest(unittest.TestCase):
             result = m.analyze([p])
         self.assertIsNone(result['images'][0]['frame_commit_ms'])
         self.assertEqual(result['dropped'], 3)
+
+    def viewer_row(self, seq, event, request=1, session='view', ns=None, **extra):
+        return dict(session=session, seq=seq, request=request, event='viewer.' + event,
+                    ns=(seq if ns is None else ns)*1000000, **extra)
+
+    def viewer_stage(self, first, stage, request=1, session='view', hardware=True):
+        return [self.viewer_row(first + i, name, request, session, stage=stage, **fields)
+                for i, (name, fields) in enumerate((('start', {}),
+                       ('decoded', dict(width=21, height=12, allocation_bytes=1008)),
+                       ('bind', {}), ('draw', dict(hardware=hardware)), ('frame_commit', {})))]
+
+    def run_viewers(self, events):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)/'events.jsonl'
+            p.write_text('\n'.join(json.dumps(e) for e in reversed(events)))
+            result = m.analyze([p, p])
+            self.assertFalse(any(span['stage'] == 'viewer' for span in result['longest_spans']))
+            return result['viewers']
+
+    def test_dual_frame_and_original_after_superseded_preview(self):
+        events = [self.viewer_row(1, 'open', origin='grid'),
+                  *self.viewer_stage(2, 'preview'), *self.viewer_stage(7, 'original'),
+                  self.viewer_row(12, 'open', request=2, origin='other'),
+                  self.viewer_row(13, 'end', request=2, stage='preview', reason='superseded'),
+                  *self.viewer_stage(14, 'original', request=2)]
+        first, second = self.run_viewers(events)
+        self.assertEqual(first['origin'], 'grid')
+        self.assertEqual(first['first_frame_commit_ms'], 5)
+        self.assertEqual(first['preview']['status'], 'committed')
+        self.assertEqual(first['preview']['start_to_decode_ms'], 1)
+        self.assertEqual(first['preview']['open_to_bind_ms'], 3)
+        self.assertEqual(first['original']['allocation_bytes'], 1008)
+        self.assertEqual(first['original']['open_to_frame_commit_ms'], 10)
+        self.assertEqual(second['origin'], 'other')
+        self.assertEqual(second['preview']['status'], 'superseded')
+        self.assertEqual(second['first_frame_commit_ms'], 6)
+
+    def test_incomplete_out_of_order_and_old_submissions_stay_unknown(self):
+        for omitted in ('viewer.open', 'viewer.draw', 'viewer.frame_commit'):
+            with self.subTest(omitted=omitted):
+                events = [self.viewer_row(1, 'open', origin='grid'),
+                          *self.viewer_stage(2, 'preview')]
+                row, = self.run_viewers([e for e in events if e['event'] != omitted])
+                self.assertEqual(row['preview']['status'], 'missing')
+                self.assertIsNone(row['first_frame_commit_ms'])
+        for mutation in ('reversed', 'duplicate', 'conflicting', 'old', 'software', 'wrong stage'):
+            with self.subTest(mutation=mutation):
+                events = [self.viewer_row(1, 'open', origin='grid'),
+                          *self.viewer_stage(2, 'preview', hardware=mutation != 'software')]
+                if mutation == 'reversed':
+                    events[-1]['ns'] = 1_500_000
+                elif mutation == 'duplicate':
+                    events.append(self.viewer_row(7, 'frame_commit', stage='preview'))
+                elif mutation == 'conflicting':
+                    events.append({**events[-1], 'ns': 7_000_000})
+                elif mutation == 'old':
+                    events.append(self.viewer_row(7, 'end', ns=5, stage='preview', reason='detached'))
+                elif mutation == 'wrong stage':
+                    events[-1]['stage'] = 'secret-path'
+                row, = self.run_viewers(events)
+                self.assertEqual(row['preview']['status'],
+                                 'missing' if mutation == 'wrong stage' else 'invalid')
+                self.assertIsNone(row['first_frame_commit_ms'])
+                self.assertNotIn('secret-path', repr(row))
+
+    def test_sessions_and_partial_failure_are_separate(self):
+        events = [self.viewer_row(1, 'open', session='one', origin='grid'),
+                  *self.viewer_stage(2, 'preview', session='one'),
+                  self.viewer_row(7, 'end', session='one', stage='original', reason='failed'),
+                  self.viewer_row(1, 'open', session='two', origin='other'),
+                  self.viewer_row(2, 'end', session='two', stage='preview', reason='failed'),
+                  *self.viewer_stage(3, 'original', session='two')]
+        one, two = self.run_viewers(events)
+        self.assertEqual(one['original']['status'], 'failed')
+        self.assertEqual(two['preview']['status'], 'failed')
+        self.assertEqual(one['first_frame_commit_ms'], 5)
+        self.assertEqual(two['first_frame_commit_ms'], 6)
 
 if __name__ == '__main__': unittest.main()

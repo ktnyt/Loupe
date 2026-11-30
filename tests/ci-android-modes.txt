@@ -89,6 +89,7 @@ gallery-position libraryFixture true
 gallery-screen
 viewer-screen
 viewer-load
+viewer-frame-trace
 gallery-material3
 expressive-ui
 system-insets

@@ -27,20 +27,47 @@ final class ViewerPhotoLoad {
       Handler main,
       BooleanSupplier current,
       Display display) {
+    read(context, repository, photo, main, current, display, null);
+  }
+
+  static void read(
+      Context context,
+      PhotoRepository repository,
+      PhotoRepository.Photo photo,
+      Handler main,
+      BooleanSupplier current,
+      Display display,
+      ViewerTrace trace) {
+    if (trace != null) trace.started(ViewerTrace.PREVIEW);
     try {
       PhotoRepository.Preview preview = repository.preview(photo);
       Bitmap bitmap = PhotoRepository.bitmap(preview, 1600);
-      postImage(main, current, bitmap, image -> display.preview(preview, image));
+      if (trace != null) trace.decoded(ViewerTrace.PREVIEW, bitmap);
+      postImage(
+          main,
+          current,
+          bitmap,
+          image -> display.preview(preview, image),
+          trace,
+          ViewerTrace.PREVIEW);
     } catch (Exception missingPreview) {
+      if (trace != null) trace.end(ViewerTrace.PREVIEW, ViewerTrace.FAILED);
       postFailure(main, current, display::previewUnavailable);
     }
-    if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) return;
+    if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) {
+      if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.STALE);
+      return;
+    }
+    if (trace != null) trace.started(ViewerTrace.ORIGINAL);
     try {
       PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
       PhotoRepository.Preview full = repository.fullPreview(original);
       Bitmap high = PhotoRepository.bitmap(full, 4000);
-      postImage(main, current, high, image -> display.original(full, image));
+      if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);
+      postImage(
+          main, current, high, image -> display.original(full, image), trace, ViewerTrace.ORIGINAL);
     } catch (Exception unavailable) {
+      if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.FAILED);
       boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
       postFailure(main, current, () -> display.originalUnavailable(legacy));
     }
@@ -49,11 +76,27 @@ final class ViewerPhotoLoad {
   /** Until delivery succeeds, the load owns the decoded image. */
   static void postImage(
       Handler main, BooleanSupplier current, Bitmap bitmap, Consumer<Bitmap> show) {
+    postImage(main, current, bitmap, show, null, ViewerTrace.PREVIEW);
+  }
+
+  private static void postImage(
+      Handler main,
+      BooleanSupplier current,
+      Bitmap bitmap,
+      Consumer<Bitmap> show,
+      ViewerTrace trace,
+      int stage) {
     if (!main.post(
         () -> {
           if (current.getAsBoolean()) show.accept(bitmap);
-          else bitmap.recycle();
-        })) bitmap.recycle();
+          else {
+            bitmap.recycle();
+            if (trace != null) trace.end(stage, ViewerTrace.STALE);
+          }
+        })) {
+      bitmap.recycle();
+      if (trace != null) trace.end(stage, ViewerTrace.REJECTED);
+    }
   }
 
   private static void postFailure(Handler main, BooleanSupplier current, Runnable failed) {

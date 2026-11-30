@@ -3,6 +3,8 @@ package jp.nano.rawgallery;
 import android.content.Context;
 import android.graphics.*;
 import android.view.*;
+import java.lang.ref.WeakReference;
+import java.util.function.BooleanSupplier;
 
 public final class ZoomImageView extends View {
   private Bitmap bitmap;
@@ -44,6 +46,42 @@ public final class ZoomImageView extends View {
   private final RectF drawDestination = new RectF();
   private final ScaleGestureDetector scale;
   private final GestureDetector gesture;
+  private ViewerBind viewerBind;
+
+  private static final class ViewerBind {
+    final ViewerTrace trace;
+    final int stage;
+    final BooleanSupplier current;
+    ViewTreeObserver observer;
+    ViewTreeObserver.OnPreDrawListener listener;
+    ViewerFrame frame;
+
+    ViewerBind(ViewerTrace trace, int stage, BooleanSupplier current) {
+      this.trace = trace;
+      this.stage = stage;
+      this.current = current;
+    }
+
+    boolean pending() {
+      return trace.pending(stage) && current.getAsBoolean();
+    }
+  }
+
+  /** A callback already taken by ViewRoot can outlive cancellation and the entire viewer. */
+  private static final class ViewerFrame implements Runnable {
+    final WeakReference<ZoomImageView> view;
+    boolean drawn;
+
+    ViewerFrame(ZoomImageView view) {
+      this.view = new WeakReference<>(view);
+    }
+
+    @Override
+    public void run() {
+      ZoomImageView target = view.get();
+      if (target != null) target.viewerFrameCommitted(this);
+    }
+  }
 
   public ZoomImageView(Context c) {
     super(c);
@@ -106,7 +144,18 @@ public final class ZoomImageView extends View {
 
   /** A same-photo presentation change can retain its normalized zoom pose. */
   public void setBitmap(Bitmap b, boolean preservePose) {
+    setViewerBitmap(b, preservePose, null, ViewerTrace.PREVIEW, null);
+  }
+
+  void setViewerBitmap(
+      Bitmap b, boolean preservePose, ViewerTrace trace, int stage, BooleanSupplier current) {
+    finishViewerBind(ViewerTrace.SUPERSEDED);
     bitmap = b;
+    if (b != null && trace != null && trace.pending(stage)) {
+      viewerBind = new ViewerBind(trace, stage, current);
+      trace.bound(stage);
+      if (isAttachedToWindow()) observeViewerBind();
+    }
     if (!preservePose) {
       zoom = 1;
       dx = 0;
@@ -114,6 +163,78 @@ public final class ZoomImageView extends View {
     }
     zoomChanged();
     invalidate();
+  }
+
+  @Override
+  protected void onAttachedToWindow() {
+    super.onAttachedToWindow();
+    if (viewerBind != null) observeViewerBind();
+  }
+
+  @Override
+  protected void onDetachedFromWindow() {
+    finishViewerBind(ViewerTrace.DETACHED);
+    super.onDetachedFromWindow();
+  }
+
+  private void observeViewerBind() {
+    ViewerBind binding = viewerBind;
+    if (!binding.pending()) {
+      finishViewerBind(ViewerTrace.STALE);
+      return;
+    }
+    binding.observer = getViewTreeObserver();
+    binding.listener = () -> viewerPreDraw(binding);
+    binding.observer.addOnPreDrawListener(binding.listener);
+  }
+
+  private boolean viewerPreDraw(ViewerBind binding) {
+    if (viewerBind != binding) return true;
+    if (!binding.pending() || !isAttachedToWindow()) finishViewerBind(ViewerTrace.STALE);
+    else if (!isHardwareAccelerated()) finishViewerBind(ViewerTrace.UNAVAILABLE);
+    else if (binding.frame == null) {
+      binding.frame = new ViewerFrame(this);
+      binding.observer.registerFrameCommitCallback(binding.frame);
+    } else if (!binding.frame.drawn) finishViewerBind(ViewerTrace.UNAVAILABLE);
+    return true;
+  }
+
+  private void viewerDrawn(Canvas canvas) {
+    ViewerBind binding = viewerBind;
+    if (!binding.pending()) {
+      finishViewerBind(ViewerTrace.STALE);
+      return;
+    }
+    if (binding.frame != null && binding.frame.drawn) return;
+    if (!canvas.isHardwareAccelerated()) {
+      binding.trace.drawn(binding.stage, false);
+      finishViewerBind(ViewerTrace.UNAVAILABLE);
+    } else if (binding.frame != null) {
+      binding.frame.drawn = true;
+      binding.trace.drawn(binding.stage, true);
+    }
+  }
+
+  private void viewerFrameCommitted(ViewerFrame frame) {
+    ViewerBind binding = viewerBind;
+    if (binding == null || binding.frame != frame) return;
+    if (!binding.pending() || !isAttachedToWindow()) finishViewerBind(ViewerTrace.STALE);
+    else if (!frame.drawn) finishViewerBind(ViewerTrace.UNAVAILABLE);
+    else {
+      finishViewerBind(null);
+      binding.trace.committed(binding.stage);
+    }
+  }
+
+  void finishViewerBind(String reason) {
+    ViewerBind binding = viewerBind;
+    if (binding == null) return;
+    viewerBind = null;
+    if (binding.observer != null && binding.observer.isAlive()) {
+      binding.observer.removeOnPreDrawListener(binding.listener);
+      if (binding.frame != null) binding.observer.unregisterFrameCommitCallback(binding.frame);
+    }
+    if (reason != null) binding.trace.end(binding.stage, reason);
   }
 
   protected void onDraw(Canvas c) {
@@ -131,6 +252,8 @@ public final class ZoomImageView extends View {
     float x = (getWidth() - w) / 2 + dx, y = (getHeight() - h) / 2 + dy;
     drawDestination.set(x, y, x + w, y + h);
     c.drawBitmap(bitmap, null, drawDestination, paint);
+    if (viewerBind != null && !drawDestination.isEmpty() && !c.quickReject(drawDestination))
+      viewerDrawn(c);
   }
 
   public boolean onTouchEvent(MotionEvent e) {

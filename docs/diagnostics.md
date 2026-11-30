@@ -124,6 +124,16 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 
 `am instrument -w -e mode sheets jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation`はダミーの短い/長い/入力Sheetの初回・同一Dialog再表示を検査する。onShowを置換した経路でも診断を保持する。入場アニメーション後のsurfaceの位置・寸法の安定性、bottom sheet本体の利用可能幅/640dp上限、メニューcontentの高さ48%上限、項目選択を確認する。MaterialAlertDialogはnative中央配置を使い、非ゼロの寸法を確認する。scrimを含むwindow decorの寸法をsheet本体の寸法として扱わない。長いリストはfontScale 1.3倍の条件でも検査し、端末の文字サイズ設定は変更しない。実際のTalkBack、IME、OSアニメーションは録画・操作で別途確認する。
 
+## 通常ビューアの実画像フレーム
+
+`viewer.open` は静止画を開く選択をアプリが受理した時刻です。`origin` は単独の一覧セルから開く `grid` と、それ以外の `other` に分かれます。同じ匿名requestで `preview` と `original` の各段階を記録します。`viewer.start` はワーカーが段階を開始した時刻、`viewer.decoded` は実Bitmapを得た時刻で、幅・高さ・1枚分の割当バイト数を含みます。PSSやピークメモリは別に測ります。
+
+`viewer.bind` はビューへの画像設定、`viewer.draw` は対象Bitmapの描画です。同じbindが自然なハードウェアフレームで描かれ、提出通知を受けた時点でも接続と世代が有効なときだけ `viewer.frame_commit` を記録します。提出通知までの時間にはcallbackの配信待ちが含まれ、ディスプレイの走査完了は測りません。取得不能、置換、離脱、失敗は `viewer.end` の有限な理由で区別します。記録停止や保存範囲外で必要なイベントが欠ける場合があります。
+
+`python3 scripts/analyze-diagnostics.py <previous.jsonl> <events.jsonl>` の `viewers` に、同じsession・requestの段階と `first_frame_commit_ms` が出ます。必要なイベントや順序を確認できない時間は `null` です。通常一覧の比較には `origin=grid` の行を使い、既存の連写heroは `images` を参照します。比較では端末、対象、キャッシュ条件、操作、記録設定をそろえます。
+
+専用AVDの `am instrument -w -e mode viewer-frame-trace jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` は合成画像で通常一覧からの起点、供給を制御した実ハードウェア描画、置換・離脱・再生成、記録再開、部分失敗、ソフトウェア描画と未描画、ZIPの項目制限を確認します。`python3 scripts/test-diagnostics.py` は既存ログ、順序、ローテーションの重複や欠落を検査します。
+
 ## 新規取り込みから一覧反映まで
 
 `media.changed`はMediaStoreの変更通知。`index.start/end`を同じrequestで結び、`index.scan_start/end`、`index.metadata_start/end`、`index.publish_start/published`で走査・メタデータ解析・連写判定後の索引公開を区別する。`index.end`は終了境界であり、成功・変更ありの証拠には`index.published`を使う。変更なし・中断・例外ではpublishedを記録しない。

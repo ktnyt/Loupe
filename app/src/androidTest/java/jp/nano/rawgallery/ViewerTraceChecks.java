@@ -1,0 +1,468 @@
+package jp.nano.rawgallery;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.View;
+import android.view.ViewTreeObserver;
+import android.widget.FrameLayout;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
+
+/** Uses the real view traversal and retains selected callbacks to control delivery races. */
+final class ViewerTraceChecks {
+  private static final long FIXTURE_REQUEST = 3701;
+  private static final String SECRET = "synthetic-secret-URI-path-exception";
+  private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
+
+  static String run(Instrumentation test) throws Exception {
+    Context context = test.getTargetContext();
+    DiagnosticLog.init(context);
+    boolean restoreRecording = DiagnosticLog.currentRecorder() != null;
+    MainActivity activity = null;
+    Activity recreated = null;
+    try {
+      stop(context);
+      require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
+      require(DiagnosticLog.startRecording(context), "start viewer recording");
+      long firstSequence = DiagnosticLog.id();
+      require(ViewerPhotoLoadChecks.run(test).startsWith("PASS "), "ordinary gallery and viewer");
+      long fixtureSequence = DiagnosticLog.id();
+      activity =
+          (MainActivity)
+              test.startActivitySync(
+                  new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      MainActivity host = activity;
+      GalleryScreenChecks.finishInitialIndex(test, host);
+      FrameLayout shell = new FrameLayout(host);
+      Bitmap preview = bitmap(24), original = bitmap(48);
+      ZoomImageView[] views = new ZoomImageView[1];
+      ui(
+          test,
+          () -> {
+            views[0] = new ZoomImageView(host);
+            shell.addView(views[0]);
+            host.setContentView(shell);
+          });
+      ZoomImageView image = views[0];
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace complete = trace();
+      ui(test, () -> bind(image, complete, ViewerTrace.PREVIEW, preview));
+      ConsistencyLayoutChecks.frame(test, shell);
+      ui(test, () -> bind(image, complete, ViewerTrace.ORIGINAL, original));
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace early = trace();
+      ui(
+          test,
+          () -> {
+            bind(image, early, ViewerTrace.PREVIEW, preview);
+            bind(image, early, ViewerTrace.ORIGINAL, original);
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace delayed = trace();
+      Runnable delayedPreview = holdDrawnFrame(test, shell, image, delayed, preview);
+      ui(
+          test,
+          () -> {
+            drawInSoftware(image);
+            bind(image, delayed, ViewerTrace.ORIGINAL, original);
+            delayedPreview.run();
+            delayedPreview.run();
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace previous = trace(), next = trace();
+      Runnable oldPhoto = holdDrawnFrame(test, shell, image, previous, preview);
+      ui(
+          test,
+          () -> {
+            bind(image, next, ViewerTrace.ORIGINAL, original);
+            oldPhoto.run();
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace stale = trace();
+      AtomicBoolean current = new AtomicBoolean(true);
+      Runnable obsoleteGeneration =
+          holdDrawnFrame(
+              test,
+              shell,
+              image,
+              () -> {
+                stale.started(ViewerTrace.PREVIEW);
+                stale.decoded(ViewerTrace.PREVIEW, preview);
+                image.setViewerBitmap(preview, false, stale, ViewerTrace.PREVIEW, current::get);
+              });
+      ui(
+          test,
+          () -> {
+            current.set(false);
+            obsoleteGeneration.run();
+          });
+
+      ViewerTrace detached = trace();
+      Runnable left = holdDrawnFrame(test, shell, image, detached, preview);
+      ui(
+          test,
+          () -> {
+            shell.removeView(image);
+            left.run();
+            shell.addView(image);
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace partialPreview = trace(), partialOriginal = trace();
+      ui(
+          test,
+          () -> {
+            fail(partialPreview, ViewerTrace.PREVIEW);
+            bind(image, partialPreview, ViewerTrace.ORIGINAL, original);
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+      ui(
+          test,
+          () -> {
+            bind(image, partialOriginal, ViewerTrace.PREVIEW, preview);
+            fail(partialOriginal, ViewerTrace.ORIGINAL);
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace software = trace(), undrawn = trace();
+      ui(
+          test,
+          () -> {
+            bind(image, software, ViewerTrace.PREVIEW, preview);
+            drawInSoftware(image);
+            image.setVisibility(View.INVISIBLE);
+            bind(image, undrawn, ViewerTrace.PREVIEW, preview);
+          });
+      ConsistencyLayoutChecks.frame(test, shell);
+      ui(test, () -> image.setVisibility(View.VISIBLE));
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace oldRecorder = trace();
+      Runnable oldRecording = holdDrawnFrame(test, shell, image, oldRecorder, preview);
+      stop(context);
+      require(DiagnosticLog.startRecording(context), "restart viewer recording");
+      ui(test, oldRecording);
+      ViewerTrace newRecorder = trace();
+      ui(test, () -> bind(image, newRecorder, ViewerTrace.PREVIEW, preview));
+      ConsistencyLayoutChecks.frame(test, shell);
+
+      ViewerTrace recreatedTrace = trace();
+      Runnable oldActivity = holdDrawnFrame(test, shell, image, recreatedTrace, preview);
+      Instrumentation.ActivityMonitor monitor =
+          test.addMonitor(MainActivity.class.getName(), null, false);
+      try {
+        ui(test, host::recreate);
+        recreated = test.waitForMonitorWithTimeout(monitor, 15000);
+        require(recreated != null && recreated != host, "activity recreated");
+      } finally {
+        test.removeMonitor(monitor);
+      }
+      test.waitForIdleSync();
+      ui(
+          test,
+          () -> {
+            require(
+                host.isDestroyed() && !image.isAttachedToWindow(),
+                "old viewer detached on recreate");
+            oldActivity.run();
+          });
+
+      stop(context);
+      ui(
+          test,
+          () -> {
+            ViewerTrace off = ViewerTrace.open(ViewerTrace.OTHER);
+            require(off == null, "disabled bind has no trace");
+            image.setViewerBitmap(original, true, off, ViewerTrace.ORIGINAL, () -> true);
+            require(
+                field(image, "viewerBind") == null && field(image, "bitmap") == original,
+                "disabled bind preserves ordinary ownership without an observer");
+          });
+
+      List<JSONObject> rows =
+          events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+      require(
+          rows.stream()
+              .anyMatch(
+                  e ->
+                      e.optLong("seq") > firstSequence
+                          && "viewer.open".equals(e.optString("event"))
+                          && "grid".equals(e.optString("origin"))),
+          "normal gallery click opened an anonymous grid trace");
+      require(
+          rows.stream()
+              .anyMatch(
+                  e ->
+                      e.optLong("seq") > firstSequence
+                          && e.optLong("seq") < fixtureSequence
+                          && "original".equals(e.optString("stage"))
+                          && "viewer.frame_commit".equals(e.optString("event"))),
+          "ordinary viewer load committed an original bitmap");
+      success(rows, complete, "preview", preview);
+      success(rows, complete, "original", original);
+      ended(rows, early, "preview", ViewerTrace.SUPERSEDED, false);
+      success(rows, early, "original", original);
+      ended(rows, delayed, "preview", ViewerTrace.SUPERSEDED, true);
+      success(rows, delayed, "original", original);
+      ended(rows, previous, "preview", ViewerTrace.SUPERSEDED, true);
+      success(rows, next, "original", original);
+      ended(rows, stale, "preview", ViewerTrace.STALE, true);
+      ended(rows, detached, "preview", ViewerTrace.DETACHED, true);
+      ended(rows, partialPreview, "preview", ViewerTrace.FAILED, false);
+      success(rows, partialPreview, "original", original);
+      success(rows, partialOriginal, "preview", preview);
+      ended(rows, partialOriginal, "original", ViewerTrace.FAILED, false);
+      ended(rows, software, "preview", ViewerTrace.UNAVAILABLE, true);
+      ended(rows, undrawn, "preview", ViewerTrace.UNAVAILABLE, false);
+      require(
+          names(stage(rows, oldRecorder, "preview"))
+              .equals(List.of("viewer.start", "viewer.decoded", "viewer.bind", "viewer.draw")),
+          "stale callback never wrote to restarted recorder");
+      success(rows, newRecorder, "preview", preview);
+      ended(rows, recreatedTrace, "preview", ViewerTrace.DETACHED, true);
+      checkExport();
+      return "PASS viewer frame trace: grid opening, hardware preview/original, replacement and "
+          + "detachment, recreation, recorder isolation, partial failure, software/undrawn and export";
+    } finally {
+      try {
+        stop(context);
+      } finally {
+        MainActivity old = activity;
+        Activity fresh = recreated;
+        ui(
+            test,
+            () -> {
+              if (old != null && !old.isDestroyed()) old.finish();
+              if (fresh != null && !fresh.isDestroyed()) fresh.finish();
+            });
+        test.waitForIdleSync();
+        if (restoreRecording) require(DiagnosticLog.startRecording(context), "restore recording");
+      }
+    }
+  }
+
+  private static void checkExport() throws Exception {
+    String source =
+        String.join(
+            "\n",
+            synthetic("viewer.open", 1).put("origin", "grid").toString(),
+            synthetic("viewer.decoded", 2)
+                .put("stage", "preview")
+                .put("width", 2)
+                .put("height", 3)
+                .put("allocation_bytes", 24)
+                .toString(),
+            synthetic("viewer.draw", 3).put("stage", "original").put("hardware", true).toString(),
+            synthetic("viewer.end", 4)
+                .put("stage", "original")
+                .put("reason", "detached")
+                .toString(),
+            synthetic("viewer.end", 5).put("stage", "preview").put("reason", SECRET).toString(),
+            synthetic("viewer.bind", 6).put("stage", SECRET).toString(),
+            synthetic("viewer.open", 7).put("origin", SECRET).toString(),
+            synthetic("viewer.decoded", 8)
+                .put("stage", "preview")
+                .put("width", -3)
+                .put("height", 3)
+                .put("allocation_bytes", 24)
+                .toString(),
+            synthetic("viewer.draw", 9).put("stage", "preview").put("hardware", "true").toString(),
+            synthetic("viewer.secret", 10).toString());
+    Map<String, String> exported =
+        DiagnosticExportChecks.unzip(
+            DiagnosticExport.archive(
+                Map.of("events.jsonl", source.getBytes(StandardCharsets.UTF_8))));
+    List<JSONObject> rows = events(exported);
+    require(
+        !exported.get("events.jsonl").contains(SECRET) && rows.size() == 4,
+        "viewer export strips forbidden fields and rejects invalid rows");
+    require(
+        "grid".equals(rows.get(0).getString("origin"))
+            && rows.get(1).getInt("allocation_bytes") == 24
+            && rows.get(2).getBoolean("hardware")
+            && "detached".equals(rows.get(3).getString("reason"))
+            && !rows.get(1).has("position"),
+        "viewer export keeps only event-specific fields");
+  }
+
+  private static JSONObject synthetic(String event, int seq) throws Exception {
+    return new JSONObject()
+        .put("event", event)
+        .put("seq", seq)
+        .put("ns", seq * 100)
+        .put("request", FIXTURE_REQUEST)
+        .put("session", SESSION)
+        .put("position", 8253)
+        .put("uri", SECRET)
+        .put("path", SECRET)
+        .put("exception", SECRET)
+        .put("name", SECRET);
+  }
+
+  private static List<JSONObject> events(Map<String, String> entries) throws Exception {
+    List<JSONObject> events = new ArrayList<>();
+    for (String entry : List.of("previous.jsonl", "events.jsonl"))
+      for (String line : entries.getOrDefault(entry, "").split("\n"))
+        if (!line.isEmpty()) events.add(new JSONObject(line));
+    return events;
+  }
+
+  private static Runnable holdDrawnFrame(
+      Instrumentation test, View shell, ZoomImageView view, ViewerTrace trace, Bitmap bitmap)
+      throws Exception {
+    return holdDrawnFrame(test, shell, view, () -> bind(view, trace, ViewerTrace.PREVIEW, bitmap));
+  }
+
+  private static Runnable holdDrawnFrame(
+      Instrumentation test, View shell, ZoomImageView view, Runnable bind) throws Exception {
+    Runnable[] held = {null};
+    ui(
+        test,
+        () -> {
+          bind.run();
+          ViewTreeObserver observer = view.getViewTreeObserver();
+          observer.addOnPreDrawListener(
+              new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                  Object binding = field(view, "viewerBind");
+                  if (binding == null) return true;
+                  Runnable frame = (Runnable) field(binding, "frame");
+                  if (frame != null && observer.unregisterFrameCommitCallback(frame)) {
+                    held[0] = frame;
+                    observer.removeOnPreDrawListener(this);
+                  }
+                  return true;
+                }
+              });
+        });
+    ConsistencyLayoutChecks.frame(test, shell);
+    ui(
+        test,
+        () ->
+            require(
+                held[0] != null && (boolean) field(held[0], "drawn"),
+                "held callback belongs to a natural hardware draw"));
+    return held[0];
+  }
+
+  private static void success(
+      List<JSONObject> rows, ViewerTrace trace, String stage, Bitmap bitmap) {
+    List<JSONObject> actual = stage(rows, trace, stage);
+    require(
+        names(actual)
+            .equals(
+                List.of(
+                    "viewer.start",
+                    "viewer.decoded",
+                    "viewer.bind",
+                    "viewer.draw",
+                    "viewer.frame_commit")),
+        "complete " + stage + " sequence: " + names(actual));
+    JSONObject decode = actual.get(1);
+    require(
+        decode.optInt("width") == bitmap.getWidth()
+            && decode.optInt("height") == bitmap.getHeight()
+            && decode.optInt("allocation_bytes") == bitmap.getAllocationByteCount()
+            && actual.get(3).optBoolean("hardware"),
+        "decoded bitmap metrics and hardware draw");
+  }
+
+  private static void ended(
+      List<JSONObject> rows, ViewerTrace trace, String stage, String reason, boolean drew) {
+    List<JSONObject> actual = stage(rows, trace, stage);
+    require(
+        actual.stream().filter(ViewerTraceChecks::terminal).count() == 1
+            && "viewer.end".equals(actual.get(actual.size() - 1).optString("event"))
+            && reason.equals(actual.get(actual.size() - 1).optString("reason"))
+            && names(actual).stream().filter("viewer.draw"::equals).count() == (drew ? 1 : 0),
+        "terminated " + stage + " once without a commit: " + reason + " " + names(actual));
+  }
+
+  private static List<JSONObject> stage(List<JSONObject> rows, ViewerTrace trace, String stage) {
+    long request = (long) field(trace, "request");
+    return rows.stream()
+        .filter(e -> e.optLong("request") == request && stage.equals(e.optString("stage")))
+        .toList();
+  }
+
+  private static List<String> names(List<JSONObject> rows) {
+    return rows.stream().map(e -> e.optString("event")).toList();
+  }
+
+  private static boolean terminal(JSONObject row) {
+    return "viewer.end".equals(row.optString("event"))
+        || "viewer.frame_commit".equals(row.optString("event"));
+  }
+
+  private static void bind(ZoomImageView image, ViewerTrace trace, int stage, Bitmap bitmap) {
+    trace.started(stage);
+    trace.decoded(stage, bitmap);
+    image.setViewerBitmap(bitmap, false, trace, stage, () -> true);
+  }
+
+  private static void fail(ViewerTrace trace, int stage) {
+    trace.started(stage);
+    trace.end(stage, ViewerTrace.FAILED);
+  }
+
+  private static void drawInSoftware(ZoomImageView image) {
+    Bitmap target =
+        Bitmap.createBitmap(image.getWidth(), image.getHeight(), Bitmap.Config.ARGB_8888);
+    try {
+      image.draw(new Canvas(target));
+    } finally {
+      target.recycle();
+    }
+  }
+
+  private static Bitmap bitmap(int size) {
+    Bitmap image = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    image.eraseColor(size == 24 ? 0xffc47130 : 0xff36a25a);
+    return image;
+  }
+
+  private static ViewerTrace trace() {
+    ViewerTrace trace = ViewerTrace.open(ViewerTrace.OTHER);
+    require(trace != null, "recorder produced a trace");
+    return trace;
+  }
+
+  private static Object field(Object receiver, String name) {
+    try {
+      Field field = receiver.getClass().getDeclaredField(name);
+      field.setAccessible(true);
+      return field.get(receiver);
+    } catch (ReflectiveOperationException error) {
+      throw new AssertionError(error);
+    }
+  }
+
+  private static void stop(Context context) {
+    DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
+    if (recorder != null)
+      require(DiagnosticLog.stopRecording(context, recorder), "stop viewer recording");
+  }
+
+  private static void ui(Instrumentation test, Runnable action) {
+    TagDetailChecks.ui(test, action);
+  }
+
+  private static void require(boolean value, String message) {
+    if (!value) throw new AssertionError(message);
+  }
+}
