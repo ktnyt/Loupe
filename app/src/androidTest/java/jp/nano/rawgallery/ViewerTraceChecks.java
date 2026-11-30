@@ -41,7 +41,8 @@ final class ViewerTraceChecks {
       stop(context);
       require(ViewerTrace.open(ViewerTrace.GRID) == null, "disabled open has no trace");
       require(DiagnosticLog.startRecording(context), "start viewer recording");
-      require(ViewerPhotoLoadChecks.run(test).startsWith("PASS "), "ordinary gallery and viewer");
+      require(
+          ViewerPhotoLoadChecks.run(test, null).startsWith("PASS "), "ordinary gallery and viewer");
       activity =
           (MainActivity)
               test.startActivitySync(

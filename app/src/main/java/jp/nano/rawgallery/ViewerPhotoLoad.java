@@ -67,7 +67,12 @@ final class ViewerPhotoLoad {
             Bitmap high = PhotoRepository.bitmapBounded(full, 4000);
             if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);
             postImage(
-                main, current, high, image -> display.original(full, image), trace, ViewerTrace.ORIGINAL);
+                main,
+                current,
+                high,
+                image -> display.original(full, image),
+                trace,
+                ViewerTrace.ORIGINAL);
             return null;
           });
     } catch (Exception unavailable) {
