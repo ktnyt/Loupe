@@ -38,9 +38,11 @@ final class ViewerPhotoLoad {
       BooleanSupplier current,
       Display display,
       ViewerTrace trace) {
+    BooleanSupplier cancelled =
+        () -> Thread.currentThread().isInterrupted() || !current.getAsBoolean();
     if (trace != null) trace.started(ViewerTrace.PREVIEW);
     try {
-      PhotoRepository.Preview preview = repository.preview(photo);
+      PhotoRepository.Preview preview = repository.previewForViewer(photo, cancelled);
       Bitmap bitmap = PhotoRepository.bitmapBounded(preview, 1600);
       if (trace != null) trace.decoded(ViewerTrace.PREVIEW, bitmap);
       postImage(
@@ -61,8 +63,9 @@ final class ViewerPhotoLoad {
     if (trace != null) trace.started(ViewerTrace.ORIGINAL);
     try {
       PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
-      repository.withFullPreview(
+      repository.withFullPreviewForViewer(
           original,
+          cancelled,
           full -> {
             Bitmap high = PhotoRepository.bitmapBounded(full, 4000);
             if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);

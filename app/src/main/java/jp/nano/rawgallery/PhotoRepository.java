@@ -14,6 +14,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import org.json.*;
 
@@ -906,30 +907,50 @@ public final class PhotoRepository {
     return preview(p, cancelled, readProof(p));
   }
 
+  Preview previewForViewer(Photo p, BooleanSupplier cancelled) throws IOException {
+    checkViewerCancellation(cancelled, null);
+    return preview(p, cancelled, readProof(p), true);
+  }
+
+  private Preview preview(Photo p, BooleanSupplier cancelled, PhotoMove.StagedRead staged)
+      throws IOException {
+    return preview(p, cancelled, staged, false);
+  }
+
   private Preview preview(
-      Photo p, java.util.function.BooleanSupplier cancelled, PhotoMove.StagedRead staged)
+      Photo p, BooleanSupplier cancelled, PhotoMove.StagedRead staged, boolean viewer)
       throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.preview")) {
       try {
+        Preview hit = null;
         if (!p.isVideo() && !p.isArchived()) {
           String key = previewKey(p);
           synchronized (PUBLISH_LOCK) {
             checkPreparation(cancelled);
-            Preview hit =
+            hit =
                 readPreparedPreview(
                     new File(prepared, key + ".webp"),
                     new File(prepared, key + ".webp.json"),
                     staged);
-            if (hit != null) {
-              DiagnosticLog.event("cache.compact", span.id, "hit", true);
-              return hit;
-            }
+            if (hit != null) DiagnosticLog.event("cache.compact", span.id, "hit", true);
           }
         }
+        if (hit != null) {
+          if (viewer) ViewerAdmission.bypass("prepared_hit");
+          return hit;
+        }
+        if (viewer) checkViewerCancellation(cancelled, null);
         DiagnosticLog.event("repository.lock_wait", span.id);
-        synchronized (processingLock) {
-          DiagnosticLog.event("repository.lock_acquired", span.id);
-          return previewLocked(p, cancelled, staged);
+        ViewerAdmission admission = viewer ? ViewerAdmission.start() : null;
+        try {
+          synchronized (processingLock) {
+            if (admission != null) admission.acquired();
+            DiagnosticLog.event("repository.lock_acquired", span.id);
+            if (viewer) checkViewerCancellation(cancelled, admission);
+            return previewLocked(p, cancelled, staged);
+          }
+        } finally {
+          if (admission != null) admission.finish();
         }
       } catch (IOException | RuntimeException e) {
         DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
@@ -960,6 +981,62 @@ public final class PhotoRepository {
       throws IOException {
     if (cancelled.getAsBoolean())
       throw new java.io.InterruptedIOException("Preview preparation paused");
+  }
+
+  private static void checkViewerCancellation(BooleanSupplier cancelled, ViewerAdmission admission)
+      throws InterruptedIOException {
+    String outcome =
+        Thread.currentThread().isInterrupted()
+            ? "interrupted"
+            : cancelled.getAsBoolean() ? "cancelled" : "acquired";
+    if (admission != null) admission.outcome = outcome;
+    if (!"acquired".equals(outcome)) throw new InterruptedIOException("Preview preparation paused");
+  }
+
+  /** Serial monitor wait, timed only when a recorder is active at the attempt. */
+  private static final class ViewerAdmission {
+    private final DiagnosticLog.Recorder recorder;
+    private final long id;
+    private final long startedNs;
+    private long waitNs;
+    private String outcome;
+
+    private ViewerAdmission(DiagnosticLog.Recorder recorder) {
+      this.recorder = recorder;
+      id = DiagnosticLog.id();
+      DiagnosticLog.event(recorder, "repository.admission_start", id, "lane", "serial");
+      startedNs = SystemClock.elapsedRealtimeNanos();
+    }
+
+    static ViewerAdmission start() {
+      DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
+      return recorder == null ? null : new ViewerAdmission(recorder);
+    }
+
+    static void bypass(String reason) {
+      DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
+      if (recorder != null)
+        DiagnosticLog.event(
+            recorder, "repository.admission_bypass", DiagnosticLog.id(), "reason", reason);
+    }
+
+    void acquired() {
+      waitNs = SystemClock.elapsedRealtimeNanos() - startedNs;
+    }
+
+    void finish() {
+      if (outcome != null && DiagnosticLog.currentRecorder() == recorder)
+        DiagnosticLog.event(
+            recorder,
+            "repository.admission_end",
+            id,
+            "lane",
+            "serial",
+            "outcome",
+            outcome,
+            "wait_ns",
+            waitNs);
+    }
   }
 
   private Preview previewLocked(Photo p, java.util.function.BooleanSupplier cancelled)
@@ -1128,13 +1205,33 @@ public final class PhotoRepository {
     return withSourcePreview(p, reader);
   }
 
+  <T> T withFullPreviewForViewer(Photo p, BooleanSupplier cancelled, PreviewReader<T> reader)
+      throws IOException {
+    checkViewerCancellation(cancelled, null);
+    requireMaterializedOriginal(p);
+    if (p.isJpeg()) {
+      ViewerAdmission.bypass("jpeg_full");
+      Preview preview = fullPreview(p);
+      checkViewerCancellation(cancelled, null);
+      return reader.read(preview);
+    }
+    return withSourcePreview(p, cancelled, reader, true);
+  }
+
   /**
    * Protects a repository-owned source until the reader returns or throws. Callers finish all
    * source file I/O inside the callback. The callback holds neither generation nor reader locks.
    */
   <T> T withSourcePreview(Photo p, PreviewReader<T> reader) throws IOException {
-    Preview preview = sourcePreview(p, readProof(p), () -> false, true);
+    return withSourcePreview(p, () -> false, reader, false);
+  }
+
+  private <T> T withSourcePreview(
+      Photo p, BooleanSupplier cancelled, PreviewReader<T> reader, boolean viewer)
+      throws IOException {
+    Preview preview = sourcePreview(p, readProof(p), cancelled, true, viewer);
     try {
+      if (viewer) checkViewerCancellation(cancelled, null);
       return reader.read(preview);
     } finally {
       if (ownsSource(preview)) {
@@ -1158,32 +1255,41 @@ public final class PhotoRepository {
   private Preview sourcePreview(
       Photo p, PhotoMove.StagedRead staged, java.util.function.BooleanSupplier cancelled)
       throws IOException {
-    return sourcePreview(p, staged, cancelled, false);
+    return sourcePreview(p, staged, cancelled, false, false);
   }
 
   private Preview sourcePreview(
       Photo p,
       PhotoMove.StagedRead staged,
       java.util.function.BooleanSupplier cancelled,
-      boolean protectRead)
+      boolean protectRead,
+      boolean viewer)
       throws IOException {
     try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
+      if (viewer) checkViewerCancellation(cancelled, null);
       DiagnosticLog.event("repository.lock_wait", span.id);
-      synchronized (processingLock) {
-        DiagnosticLog.event("repository.lock_acquired", span.id);
-        try {
-          Preview preview = sourcePreviewLocked(p, staged, cancelled);
-          // Register before another generation can trim this source or compact and remove it.
-          if (protectRead && ownsSource(preview)) {
-            synchronized (SOURCE_READS) {
-              SOURCE_READS.merge(preview.file, 1, Integer::sum);
+      ViewerAdmission admission = viewer ? ViewerAdmission.start() : null;
+      try {
+        synchronized (processingLock) {
+          if (admission != null) admission.acquired();
+          DiagnosticLog.event("repository.lock_acquired", span.id);
+          try {
+            if (viewer) checkViewerCancellation(cancelled, admission);
+            Preview preview = sourcePreviewLocked(p, staged, cancelled);
+            // Register before another generation can trim this source or compact and remove it.
+            if (protectRead && ownsSource(preview)) {
+              synchronized (SOURCE_READS) {
+                SOURCE_READS.merge(preview.file, 1, Integer::sum);
+              }
             }
+            return preview;
+          } catch (IOException | RuntimeException e) {
+            DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
+            throw e;
           }
-          return preview;
-        } catch (IOException | RuntimeException e) {
-          DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
-          throw e;
         }
+      } finally {
+        if (admission != null) admission.finish();
       }
     }
   }
