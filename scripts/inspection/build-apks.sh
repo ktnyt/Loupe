@@ -15,6 +15,14 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_HOME or ANDROID_SDK_ROOT}}
 unset LOUPE_SIGNING_KEYSTORE LOUPE_RELEASE_KEYSTORE LOUPE_RELEASE_STORE_PASSWORD
 unset LOUPE_RELEASE_KEY_ALIAS LOUPE_RELEASE_KEY_PASSWORD
 
+# Stage only the shared test sources by name, even when building another checkout.
+builder_root=$(cd "$inputs/../.." && pwd -P)
+fixture_sources="$output/build/fixture-sources"
+mkdir -p "$fixture_sources"
+cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewChecks.java" \
+   "$builder_root/app/src/sharedTest/java/jp/nano/rawgallery/ExifParityData.java" \
+   "$fixture_sources/"
+
 "$source_checkout/gradlew" --project-dir "$source_checkout" \
   --project-cache-dir "$output/project-cache" --offline --no-daemon --max-workers=2 \
   --init-script "$inputs/inspection.init.gradle" \

@@ -20,6 +20,8 @@ CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEの
 
 `thumbnail-cancellation` uses isolated synthetic MediaStore thumbnail reads to hold both image workers and check the gallery adapter. Rebinding removes obsolete queued work and cancels a running request without cancelling another cell. It checks the active FIFO, late result disposal, normal fallback, frame submission, memory-cache eviction, navigation and Activity destruction. Provider support for cancellation and flick-to-display latency are separate observations.
 
+`foreground-preview-lanes` は専用AVDの合成検査。通常の一覧セルAが生成枠を取得し、読取専用providerで停止している間に、別キーBを実際の一覧セルから開く。Bの一覧表示用400pxメモリキャッシュだけを用意し、compact・source・オリジナルのキャッシュが空であることを確認する。直列版ではBが取得待ちに入り、Aの解除後に初めて実画像を描画しフレームを提出する。`expectedSerial=false` の候補版ではAの解除前の描画と提出を要求する。別の通常要求もAの解除を待つことを確かめる。専用クローンのrunnerも同じfixtureを含む。端末上の実写真や性能値は扱わない。
+
 `camera-pilot-staged-transfer` verifies synthetic staged publication, durable queue recovery and verified relocation. `camera-pilot-staged-transfer-ui` captures distinct intake/external-transfer states on a USB-free emulator. Its `ui_profile narrow` variant uses an actual 320dp display width and font1.3, then restores the previous display overrides. The `width 320` and `font 1.3` variants also cover 320dp/font1.0 and 400dp/font1.3. These checks never authorize physical USB refresh or original-card writes. Real-card intake, source-absent background continuation, destination identity and readback are separate device checks. See [the staged transfer contract](staged-sd-transfer.md).
 
 ## 専用の準備が必要なモード

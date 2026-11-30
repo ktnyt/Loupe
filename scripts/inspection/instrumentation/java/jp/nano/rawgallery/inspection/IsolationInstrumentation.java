@@ -12,19 +12,26 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import jp.nano.rawgallery.ForegroundPreviewChecks;
 
 public final class IsolationInstrumentation extends Instrumentation {
   private static final String TARGET = "jp.nano.rawgallery.healthcheck";
   private static final String TEST = TARGET + ".test";
-  private boolean validMode;
+  private boolean validMode, foreground, expectedSerial;
 
   @Override
   public void onCreate(Bundle arguments) {
     super.onCreate(arguments);
-    validMode =
-        arguments != null
-            && arguments.size() == 1
-            && "isolation".equals(arguments.getString("mode"));
+    if (arguments != null) {
+      String mode = arguments.getString("mode");
+      String serial = arguments.getString("expectedSerial");
+      foreground =
+          arguments.size() == 2
+              && "foreground-preview-lanes".equals(mode)
+              && ("true".equals(serial) || "false".equals(serial));
+      expectedSerial = "true".equals(serial);
+      validMode = foreground || (arguments.size() == 1 && "isolation".equals(mode));
+    }
     start();
   }
 
@@ -73,6 +80,19 @@ public final class IsolationInstrumentation extends Instrumentation {
       // Instrumentation output carries only fixed labels and booleans.
     }
     boolean pass = validMode && packages && uids && privateData && mediaDenied && scratch;
+    if (pass && foreground) {
+      try {
+        result.putString("stream", ForegroundPreviewChecks.run(this, expectedSerial));
+        finish(Activity.RESULT_OK, result);
+      } catch (ForegroundPreviewChecks.Failure failure) {
+        result.putString("stream", "FAIL foreground preview: " + failure.getMessage() + "\n");
+        finish(Activity.RESULT_CANCELED, result);
+      } catch (Exception | AssertionError failure) {
+        result.putString("stream", "FAIL foreground preview: fixture error\n");
+        finish(Activity.RESULT_CANCELED, result);
+      }
+      return;
+    }
     result.putString(
         "stream",
         (pass ? "PASS" : "FAIL")

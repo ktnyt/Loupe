@@ -14,7 +14,7 @@ gradle.beforeProject { project ->
             android.sourceSets.debug.manifest.srcFile(new File(inputs, 'app-manifest.xml'))
             def tests = new File(inputs, 'instrumentation')
             android.sourceSets.androidTest.setRoot(tests.absolutePath)
-            android.sourceSets.androidTest.java.setSrcDirs([new File(tests, 'java')])
+            android.sourceSets.androidTest.java.setSrcDirs([new File(tests, 'java'), new File(output, 'fixture-sources')])
             android.sourceSets.androidTest.assets.setSrcDirs([])
             android.externalNativeBuild.cmake.buildStagingDirectory = new File(output, 'cmake')
         }
