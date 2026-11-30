@@ -143,7 +143,8 @@ final class StagedTransferChecks {
       var source = fixture.source("sd-usb:", "STAGED.ORI", bytes);
       Uri original =
           StagedLedgerChecks.importOri(isolated, ledger, fixture.secondary, folder, source, bytes);
-      long capture = CameraImportLedgerChecks.assertOriPublication(isolated, original, bytes);
+      long capture = CameraImportLedgerChecks.oriCapture(ledger, original);
+      CameraImportLedgerChecks.assertOriPublication(isolated, original, bytes, capture);
       var item = ledger.stagedTransfers().get(0);
       require(
           item.storedSha().equals(StagedLedgerChecks.hash(bytes)) && item.bytes() == bytes.length,
@@ -163,13 +164,12 @@ final class StagedTransferChecks {
               && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
           "Verified ORI moved to the pinned external volume");
       require(
-          CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes) == capture,
-          "External transfer preserves the ORI capture time");
+          CameraImportLedgerChecks.oriCapture(ledger, relocated) == capture,
+          "External transfer keeps the logical capture timestamp");
+      CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes, capture);
       if (publicFixture) {
         CameraImportLedgerChecks.rescanOri(isolated, relocated);
-        require(
-            CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes) == capture,
-            "Rescan retains the Files identity, capture time and ORI original");
+        CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes, capture);
       }
       require(
           !StagedLedgerChecks.importOriResult(
@@ -180,6 +180,14 @@ final class StagedTransferChecks {
       var repository = new PhotoRepository(isolated);
       var photo = fixture.photo(relocated);
       if (publicFixture) {
+        try (var archive = new ArchiveStore(isolated)) {
+          var metadata = archive.inspectMetadata(photo);
+          var ordered = new java.util.ArrayList<>(List.of(photo));
+          GalleryIndex.orderByCapture(ordered, java.util.Map.of(ArchiveStore.key(photo), metadata));
+          require(
+              metadata.taken > 0 && ordered.get(0).taken == metadata.taken,
+              "Gallery ordering reads the public ORI's captured time from unchanged metadata");
+        }
         var preview = repository.sourcePreview(photo);
         var bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;

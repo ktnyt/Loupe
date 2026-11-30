@@ -206,6 +206,7 @@ final class PhotoMove implements AutoCloseable {
       long modified,
       long added,
       long taken,
+      boolean takenKnown,
       long generationAdded,
       long generationModified,
       boolean generationsKnown,
@@ -2171,9 +2172,11 @@ final class PhotoMove implements AutoCloseable {
       throws IOException {
     long taken = source.taken();
     boolean capturePreserved =
-        taken > 0
-            ? taken == target.taken()
-            : (taken == 0 || taken == -1) && (target.taken() == 0 || target.taken() == -1);
+        OriMediaStore.filesUri(target.uri().toString())
+            ? !target.takenKnown() || source.takenKnown() && source.taken() == target.taken()
+            : taken > 0
+                ? taken == target.taken()
+                : (taken == 0 || taken == -1) && (target.taken() == 0 || target.taken() == -1);
     if (!volume.equals(target.volume())
         || !source.path().equals(target.path())
         || !capturePreserved
@@ -2599,6 +2602,7 @@ final class PhotoMove implements AutoCloseable {
         c.getLong(7),
         c.getLong(8),
         c.getLong(9),
+        !c.isNull(9),
         c.getLong(10),
         c.getLong(11),
         !c.isNull(10) && !c.isNull(11),

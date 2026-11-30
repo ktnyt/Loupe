@@ -27,7 +27,10 @@ verification; importing existing ORF/JPEG files retains its current behavior.
 The existing publication, source identity, verified-byte, history, and no-clobber
 contracts remain authoritative. An SD import directed to removable storage uses
 the internal durable intake and pinned asynchronous transfer described in
-`staged-sd-transfer.md`. No source originals are renamed, modified, or deleted.
+`staged-sd-transfer.md`. SD source originals are not renamed, modified, or deleted.
+MTP retains its existing explicit `deleteAfterImport` preference and only applies
+it after a newly saved original is verified; this change does not enable that
+preference or change other formats' deletion behavior.
 
 The registered SD path still requires the bounded, verified MediaStore original
 mapping described in `camera-differential-import.md`. Do not add a generic SAF,

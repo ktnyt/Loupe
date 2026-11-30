@@ -74,6 +74,8 @@ import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.ImportedKey;
 import jp.nano.rawgallery.camera.MediaSaver;
+import jp.nano.rawgallery.camera.OriMediaStore;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 final class PhotoStorageChecks {
   private static final String TARGET_PACKAGE = "jp.nano.rawgallery.sd162";
@@ -121,6 +123,10 @@ final class PhotoStorageChecks {
     checkJournalUpgrades(base, secondary);
     try (Fixture fixture = new Fixture(base, secondary)) {
       moveImportedPhotos(fixture);
+    }
+    String oriFolder = UUID.randomUUID().toString();
+    try (Fixture fixture = new Fixture(base, secondary, oriFolder + "-RAW")) {
+      moveOriManually(fixture, oriFolder);
     }
     for (PhotoMove.Boundary boundary : PhotoMove.Boundary.values()) {
       try (Fixture fixture = new Fixture(base, secondary)) {
@@ -195,7 +201,7 @@ final class PhotoStorageChecks {
     }
     return "PASS photo storage "
         + secondary
-        + ": selected import, bulk move and original bytes, ledger and legacy history,"
+        + ": selected import, bulk move and original bytes including ORI, ledger and legacy history,"
         + " tags, rank, sharing, same-name files, retries after "
         + Arrays.toString(PhotoMove.Boundary.values())
         + ", verified-copy space estimate, cancellation, unavailable target, stale and reset history, "
@@ -868,6 +874,78 @@ final class PhotoStorageChecks {
         database.rawQuery(
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?", new String[] {name})) {
       return tables.moveToFirst();
+    }
+  }
+
+  private static void moveOriManually(Fixture fixture, String folder) throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = CameraImportLedgerChecks.olympusRaw("   :  ", fixture.id);
+    var source = fixture.source("sd-usb:", "MANUAL.ORI", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var move = fixture.move(ledger, history, boundary -> {})) {
+      var importer = new CameraPhotoImporter(context, ledger, PRIMARY);
+      var saved =
+          importer.importPhoto(source, out -> out.write(bytes), folder, false, true, () -> false);
+      require(
+          saved.imported && ledger.stagedCounts().pending() == 0,
+          "Manual ORI fixture is published without a staged transfer");
+      long capture = CameraImportLedgerChecks.oriCapture(ledger, saved.uri);
+      var key = new ImportedKey(source.name, bytes.length, capture);
+      history.recordImport(MODEL, fixture.id, key, saved.uri.toString());
+
+      byte[] other = jpeg(0xff435779);
+      Uri jpegImage = fixture.insert(PRIMARY, "OTHER.JPG", other);
+      Uri filesAlias = OriMediaStore.uri(jpegImage);
+      String otherSha = StagedLedgerChecks.hash(other);
+      var untrusted = fixture.source("sd-usb:", "LOOKALIKE.ORI", other);
+      ledger.adopt(
+          untrusted,
+          otherSha,
+          otherSha,
+          other.length,
+          filesAlias.toString(),
+          "RAW",
+          "mislabelled-fixture");
+
+      require(
+          PhotoStorage.select(context, fixture.secondary)
+              && fixture.secondary.equals(PhotoStorage.selected(context)),
+          "Select the isolated fixture's SD destination");
+      var plan = move.plan(fixture.secondary);
+      require(
+          plan.items().size() == 1
+              && plan.items().get(0).source().equals(saved.uri.toString())
+              && plan.skipped() == 1,
+          "Manual planning admits the verified managed ORI, excludes an ordinary Files alias");
+      move.begin(plan);
+      require(
+          move.run(() -> false, ignored -> {}).done() == 1 && move.batch() == null,
+          "Manual ORI transfer completes and closes its journal");
+
+      Uri destination = Uri.parse(ledger.known(source).uri);
+      require(
+          fixture.secondary.equals(PhotoStorage.volumeOf(destination))
+              && !destination.equals(saved.uri)
+              && fixture.rows(PRIMARY).stream().map(Row::uri).toList().equals(List.of(jpegImage))
+              && Arrays.equals(other, fixture.read(jpegImage))
+              && filesAlias.toString().equals(ledger.known(untrusted).uri),
+          "Only the verified source moves; the unrelated file and record remain intact");
+      CameraImportLedgerChecks.assertOriPublication(context, destination, bytes, capture);
+      var photo = fixture.photo(destination);
+      require(
+          source.name.equals(photo.name)
+              && fixture.path.equals(photo.folder)
+              && CameraImportLedgerChecks.oriCapture(ledger, destination) == capture
+              && history.photoImportRecords(MODEL, fixture.id).stream()
+                  .anyMatch(
+                      entry ->
+                          key.asString().equals(entry.key)
+                              && destination.toString().equals(entry.uri)),
+          "Manual move retains the ORI name, folder, capture and both histories");
+      try (var input = PhotoRepository.original(context, photo)) {
+        require(Arrays.equals(bytes, input.readAllBytes()), "Gallery opens the exact moved ORI");
+      }
     }
   }
 

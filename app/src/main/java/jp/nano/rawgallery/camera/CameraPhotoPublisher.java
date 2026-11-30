@@ -252,7 +252,7 @@ public final class CameraPhotoPublisher {
       long generationAdded,
       long generationModified,
       String mime,
-      long taken) {}
+      Long taken) {}
 
   private record Revision(State row, String epoch) {
     CameraImportLedger.PublicationRevision publication() {
@@ -511,7 +511,7 @@ public final class CameraPhotoPublisher {
               ori
                   ? row.getString(row.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE))
                   : null,
-              ori ? row.getLong(row.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)) : 0);
+              ori ? nullableCaptureTime(row) : null);
       if (ori
           && !(result.pending()
               ? OriMediaStore.pending(result.name(), result.folder(), result.mime())
@@ -520,6 +520,14 @@ public final class CameraPhotoPublisher {
       requireComplete(row);
       return result;
     }
+  }
+
+  private static Long nullableCaptureTime(Cursor row) throws IOException {
+    int date = row.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN);
+    if (row.isNull(date)) return null;
+    if (row.getType(date) != Cursor.FIELD_TYPE_INTEGER)
+      throw new IOException("Unexpected ORI capture metadata");
+    return row.getLong(date);
   }
 
   private void owned(State state) throws IOException {
@@ -603,7 +611,7 @@ public final class CameraPhotoPublisher {
         || ori(p)
             && !pending
             && (!OriMediaStore.publishedNameMatches(p.finalName, row.name())
-                || p.source.captureSeconds > 0 && p.source.captureSeconds * 1000 != row.taken()))
+                || row.taken() != null && p.source.captureSeconds * 1000 != row.taken()))
       throw new IOException("Publication target identity or status changed");
     return row;
   }

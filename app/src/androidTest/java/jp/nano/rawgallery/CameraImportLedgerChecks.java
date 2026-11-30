@@ -33,9 +33,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import jp.nano.rawgallery.camera.CameraImportCopy;
 import jp.nano.rawgallery.camera.CameraImportFile;
+import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraImportLegacy;
-import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.ExifOffsetFix;
@@ -703,7 +703,7 @@ final class CameraImportLedgerChecks {
       require(
           stored != null && hash.equals(stored.storedSha) && stored.storedBytes == ori.length,
           "ORI original and stored fingerprints are identical");
-      assertOriPublication(context, oriUri, ori);
+      assertOriPublication(context, oriUri, ori, oriCapture(ledger, oriUri));
       for (int i = 0; i < sources.size(); i++) {
         var result = importPhoto(importer, sources.get(i), fixtures.get(i), folder, false, true);
         require(!result.imported && saved.get(i).equals(result.uri), "Reread adds no duplicates");
@@ -716,33 +716,57 @@ final class CameraImportLedgerChecks {
               && oriUri.equals(match.uri)
               && ledger.contentCount() == before + 3,
           "An identical ORI at a new source uses the existing content match");
-      try (var given = CameraImportCopy.prepare(context.getCacheDir(), identical, out -> out.write(ori), () -> false)) {
+      try (var given =
+          CameraImportCopy.prepare(
+              context.getCacheDir(), identical, out -> out.write(ori), () -> false)) {
         var legacy = CameraImportLegacy.existing(context, identical, given.file, () -> false);
-        require(legacy != null && oriUri.toString().equals(legacy.getUri())
-            && hash.equals(legacy.getSha256()), "Legacy Files adoption requires an exact original match");
+        require(
+            legacy != null
+                && oriUri.toString().equals(legacy.getUri())
+                && hash.equals(legacy.getSha256()),
+            "Legacy Files adoption requires an exact original match");
       }
       recoverOriBesideSentinel(context, ledger, importer, folder, runId, oriUri, ori);
     }
   }
 
   private static void recoverOriBesideSentinel(
-      Context context, CameraImportLedger ledger, CameraPhotoImporter importer, String folder,
-      String runId, Uri sentinel, byte[] sentinelBytes) throws Exception {
+      Context context,
+      CameraImportLedger ledger,
+      CameraPhotoImporter importer,
+      String folder,
+      String runId,
+      Uri sentinel,
+      byte[] sentinelBytes)
+      throws Exception {
     byte[] incoming = olympusRaw("+09:00", runId + "-replacement");
-    var source = source("wifi:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
+    var source =
+        source("wifi:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
     long before = ledger.contentCount();
-    var publisher = new CameraPhotoPublisher(
-        context, ledger, boundary -> {
-          if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED) throw new SimulatedProcessLoss();
-        });
-    try (var copy = CameraImportCopy.prepare(
-        context.getCacheDir(), source, out -> out.write(incoming), () -> false)) {
+    var publisher =
+        new CameraPhotoPublisher(
+            context,
+            ledger,
+            boundary -> {
+              if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED)
+                throw new SimulatedProcessLoss();
+            });
+    try (var copy =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(incoming), () -> false)) {
       try {
-        publisher.publish(source, copy.file, copy.sourceSha256, "RAW",
-            CameraPhotoPublisher.folder(folder, true), "ori-sentinel", () -> false);
+        publisher.publish(
+            source,
+            copy.file,
+            copy.sourceSha256,
+            "RAW",
+            CameraPhotoPublisher.folder(folder, true),
+            "ori-sentinel",
+            () -> false);
         throw new AssertionError("Interrupt after ORI publication before receipt");
       } catch (SimulatedProcessLoss expected) {
-        require(ledger.pending().size() == 1 && ledger.known(source) == null,
+        require(
+            ledger.pending().size() == 1 && ledger.known(source) == null,
             "Visible ORI still has the READY journal before receipt recovery");
       }
     }
@@ -750,11 +774,17 @@ final class CameraImportLedgerChecks {
     require(!sameRow.equals(sentinel), "Same-name sentinel kept a different Files identity");
     importer.recover(() -> false);
     importer.recover(() -> false);
-    require(ledger.pending().isEmpty() && ledger.contentCount() == before + 1
-        && sameRow.toString().equals(ledger.known(source).uri),
+    require(
+        ledger.pending().isEmpty()
+            && ledger.contentCount() == before + 1
+            && sameRow.toString().equals(ledger.known(source).uri),
         "Recovery commits the same published Files row once");
-    assertOriPublication(context, sameRow, incoming);
-    assertOriPublication(context, sentinel, sentinelBytes);
+    long expectedCapture = source.captureSeconds;
+    require(
+        oriCapture(ledger, sameRow) == expectedCapture,
+        "Recovery preserves the exact durable capture timestamp");
+    assertOriPublication(context, sameRow, incoming, expectedCapture);
+    assertOriPublication(context, sentinel, sentinelBytes, oriCapture(ledger, sentinel));
   }
 
   private static void appendOriFailure(
@@ -800,8 +830,17 @@ final class CameraImportLedgerChecks {
     }
   }
 
-  static long assertOriPublication(Context context, Uri uri, byte[] expected) throws IOException {
-    long dateTaken;
+  static long oriCapture(CameraImportLedger ledger, Uri uri) {
+    var receipts = ledger.moveReceipts().get(uri.toString());
+    require(
+        receipts != null && !receipts.isEmpty(), "Managed ORI has durable camera capture metadata");
+    long capture = receipts.get(0).capture();
+    require(capture > 0, "The fixture's durable source capture time is nonzero");
+    return capture;
+  }
+
+  static void assertOriPublication(Context context, Uri uri, byte[] expected, long capture)
+      throws IOException {
     require(OriMediaStore.filesUri(uri.toString()), "Canonical volume-specific ORI Files URI");
     var resolver = context.getContentResolver();
     var columns =
@@ -821,14 +860,14 @@ final class CameraImportLedgerChecks {
           OriMediaStore.PUBLISHED_MIME.equals(row.getString(1)),
           "Published ORI Files MIME: " + row.getString(1));
       require(new File(row.getString(2)).getName().equals(name), "Physical name matches ORI row");
-      dateTaken = row.getLong(3);
-      require(dateTaken > 0, "ORI publication preserves a nonzero capture time");
+      require(
+          row.isNull(3) || row.getLong(3) == capture * 1000,
+          "Generic provider capture may be null or must match the durable source capture");
     }
     try (var input = resolver.openInputStream(MediaStore.setRequireOriginal(uri))) {
       require(
           input != null && Arrays.equals(expected, input.readAllBytes()), "Read back exact ORI");
     }
-    return dateTaken;
   }
 
   static void rescanOri(Context context, Uri uri) throws Exception {
