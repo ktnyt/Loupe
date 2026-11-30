@@ -74,6 +74,25 @@ Interrupted publication and transfer must reconcile the same durable row without
 creating duplicate originals or deleting an unverified source. No ledger schema
 change follows merely from storing a canonical Files URI.
 
+## MTP proof and manual deletion boundaries
+
+ORI MTP intake must not treat a filename/size/timestamp history key as proof of
+current source content or a readable saved original. Re-read the bounded source
+and apply the existing exact-byte ledger/publication proof before reporting a
+content match. Validate the declared positive size against `CameraImportFile.MAX_BYTES`
+before creating the transfer cache; enforce that declared bound during transfer,
+including a bounded end check, and preserve cancellation and temporary cleanup.
+A short, excess, failed or cancelled transfer creates no receipt and authorizes
+no source deletion. Existing non-ORI MTP behavior is outside this extension.
+
+For manual ORI relocation, retain verified source and target file descriptors
+through the final destructive boundary, as for a staged original. Immediately
+before source deletion, require exact SHA/length, descriptor linkage and unchanged
+file witnesses, current owned row/volume identity, and source row birth in the
+delete comparison. A same-length raw destination write before a provider revision
+notification must retain the source and report failure. Retain existing history,
+retry and remapping behavior; do not expand this change to other file formats.
+
 ## READY metadata revision recovery
 
 An owned pending ORI with a durable READY pin may acquire a newer provider
