@@ -173,7 +173,11 @@ public final class CameraPhotoImporter {
         CameraPhotoPublisher.savedRevision(context, uri, cancelled);
     if (before == null) return false;
     var resolver = context.getContentResolver();
-    try (ParcelFileDescriptor file = resolver.openFileDescriptor(uri, "r")) {
+    Uri original =
+        OriMediaStore.filesUri(content.uri)
+            ? android.provider.MediaStore.setRequireOriginal(uri)
+            : uri;
+    try (ParcelFileDescriptor file = resolver.openFileDescriptor(original, "r")) {
       if (file == null) throw new IOException("Saved photo unavailable");
       StructStat opened = Os.fstat(file.getFileDescriptor());
       if (!OsConstants.S_ISREG(opened.st_mode) || opened.st_size != content.storedBytes)
@@ -199,7 +203,7 @@ public final class CameraPhotoImporter {
         sha.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
       if (size != content.storedBytes || !sha.toString().equals(content.storedSha))
         throw savedPhotoChanged(content, clearSdOnMismatch);
-      try (ParcelFileDescriptor current = resolver.openFileDescriptor(uri, "r")) {
+      try (ParcelFileDescriptor current = resolver.openFileDescriptor(original, "r")) {
         if (current == null
             || !sameFile(opened, Os.fstat(current.getFileDescriptor()))
             || !sameFile(opened, Os.fstat(file.getFileDescriptor())))
@@ -269,7 +273,8 @@ public final class CameraPhotoImporter {
             && indexed.stream()
                 .allMatch(name -> PhotoStorage.PRIMARY.equals(name) || observed.containsKey(name));
     return text -> {
-      if (!CameraImportHistoryPlan.validUri(text)) return ReceiptStorage.VERIFY;
+      if (!CameraImportHistoryPlan.validUri(text) && !OriMediaStore.filesUri(text))
+        return ReceiptStorage.VERIFY;
       String volume = android.provider.MediaStore.getVolumeName(Uri.parse(text));
       if (PhotoStorage.PRIMARY.equals(volume)
           || android.provider.MediaStore.VOLUME_EXTERNAL.equals(volume)
@@ -338,6 +343,13 @@ public final class CameraPhotoImporter {
         source, copy, folderHint, stableSource, verifyAll, cancelled, beforeCommit, attempt, false);
   }
 
+  private static void requireExactOriMatch(
+      CameraImportFile source, CameraImportLedger.Content content) throws SavedPhotoConflict {
+    if (MediaTypes.INSTANCE.isOri(source.name)
+        && content != null
+        && !content.preservesOriginalBytes()) throw new SavedPhotoConflict("以前の保存版とORIの原本が一致しません。");
+  }
+
   private void requireLibraryPermission() throws IOException {
     String read =
         android.os.Build.VERSION.SDK_INT >= 33
@@ -363,6 +375,7 @@ public final class CameraPhotoImporter {
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
       CameraImportLedger.Content known = ledger.known(source);
+      requireExactOriMatch(source, known);
       if (savedOffline(known)) {
         beforeCommit.check();
         return new Result(Uri.parse(known.uri), false, false, 0, true);
@@ -388,6 +401,7 @@ public final class CameraPhotoImporter {
     }
     try (prepared) {
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
+      requireExactOriMatch(source, existing);
       if (savedOffline(existing)) {
         beforeCommit.check();
         return new Result(Uri.parse(existing.uri), false, false, source.bytes, true);
@@ -415,13 +429,15 @@ public final class CameraPhotoImporter {
                   context,
                   source,
                   prepared.file,
+                  prepared.sourceSha256,
                   cancelled,
                   n -> {
                     if (metrics != null) metrics.legacyBytes += n;
                   })
               : null;
-      // Preserve the original digest; only this owned temporary copy may be repaired.
-      ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
+      // ORI originals retain every source byte, including any broken offset tags.
+      if (!MediaTypes.INSTANCE.isOri(source.name))
+        ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
       CameraImportLegacy.Metadata metadata =
           CameraImportLegacy.metadata(prepared.file, source.captureSeconds);
       CameraImportFile eventSource =

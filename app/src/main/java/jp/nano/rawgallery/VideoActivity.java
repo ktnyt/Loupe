@@ -14,6 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.TextView;
 import android.widget.VideoView;
+import java.io.IOException;
 
 /** Local video playback. Opening or resuming never starts audio without a play action. */
 public final class VideoActivity extends DiagnosticActivity {
@@ -143,8 +144,9 @@ public final class VideoActivity extends DiagnosticActivity {
       return;
     }
     try {
+      PhotoRepository.requireReadableLibraryUri(source);
       video.setVideoURI(source);
-    } catch (RuntimeException unavailable) {
+    } catch (IOException | RuntimeException unavailable) {
       fail();
     }
   }

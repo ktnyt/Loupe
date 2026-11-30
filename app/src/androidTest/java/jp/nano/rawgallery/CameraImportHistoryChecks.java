@@ -7,6 +7,7 @@ import android.content.pm.ProviderInfo;
 import android.database.*;
 import android.net.Uri;
 import android.os.*;
+import android.provider.MediaStore;
 import java.util.*;
 import jp.nano.rawgallery.camera.*;
 
@@ -21,7 +22,7 @@ final class CameraImportHistoryChecks {
     snapshot(test.getTargetContext());
     folder(test.getTargetContext());
     retryPaths(test.getTargetContext());
-    return "PASS camera-import-history: 4800 known, two unknown, URI identity, missing, ambiguous, deleted, strict, null/denied, pending/trash and one-query snapshot passed";
+    return "PASS camera-import-history: 4800 known, two unknown, URI identity, missing, ambiguous, deleted, strict, null/denied, pending/trash and bulk Images/ORI Files snapshot passed";
   }
 
   public static void policy() {
@@ -292,9 +293,14 @@ final class CameraImportHistoryChecks {
     }
   }
 
+  private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+  private static final Uri FILES = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+
   private static final class Provider extends ContentProvider {
-    int queries, bodies;
-    int mode;
+    final List<Uri> queries = new ArrayList<>();
+    int bodies;
+    Uri unavailable;
+    boolean denied;
 
     @Override
     public boolean onCreate() {
@@ -303,15 +309,54 @@ final class CameraImportHistoryChecks {
 
     @Override
     public Cursor query(Uri u, String[] projection, String selection, String[] args, String sort) {
-      queries++;
-      if (mode == 1) return null;
-      if (mode == 2) throw new SecurityException("denied");
-      MatrixCursor c =
-          new MatrixCursor(
-              new String[] {"_id", "_size", "is_pending", "is_trashed", "volume_name"});
-      c.addRow(new Object[] {11, 100, 0, 0, "external_primary"});
-      c.addRow(new Object[] {12, 100, 1, 0, "external_primary"});
-      c.addRow(new Object[] {13, 100, 0, 1, "external_primary"});
+      throw new AssertionError("Expected bulk metadata query with explicit visibility");
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] columns, Bundle args, CancellationSignal signal) {
+      queries.add(uri);
+      require(
+          Arrays.equals(
+                  columns, new String[] {"_id", "_size", "is_pending", "is_trashed", "volume_name"})
+              && args.getInt(MediaStore.QUERY_ARG_MATCH_PENDING) == MediaStore.MATCH_INCLUDE
+              && args.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED) == MediaStore.MATCH_INCLUDE,
+          "Bulk metadata projection includes pending and trashed status");
+      String selection = args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION);
+      String[] values = args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS);
+      if (IMAGES.equals(uri)) {
+        require(selection == null && values == null, "Images query retains legacy coverage");
+      } else {
+        require(
+            FILES.equals(uri)
+                && "relative_path LIKE ? AND _display_name LIKE ? AND mime_type=? AND owner_package_name=?"
+                    .equals(selection)
+                && Arrays.equals(
+                    values,
+                    new String[] {
+                      "Pictures/CameraSync/%",
+                      "%.ori",
+                      "application/octet-stream",
+                      getContext().getPackageName()
+                    }),
+            "Files query is scoped to owned, managed ORI rows");
+      }
+      if (uri.equals(unavailable)) {
+        if (denied) throw new SecurityException("denied");
+        return null;
+      }
+      MatrixCursor c = new MatrixCursor(columns);
+      if (IMAGES.equals(uri)) {
+        c.addRow(new Object[] {11, 100, 0, 0, "external_primary"});
+        c.addRow(new Object[] {12, 100, 1, 0, "external_primary"});
+        c.addRow(new Object[] {13, 100, 0, 1, "external_primary"});
+      } else {
+        c.addRow(new Object[] {21, 120, 0, 0, "external_primary"});
+        c.addRow(new Object[] {22, 121, 0, 0, "e777-1d15"});
+        c.addRow(new Object[] {23, 120, 1, 0, "external_primary"});
+        c.addRow(new Object[] {24, 120, 0, 1, "e777-1d15"});
+        c.addRow(new Object[] {25, null, 0, 0, "external_primary"});
+        c.addRow(new Object[] {26, 120, 0, 0, "external"});
+      }
       return c;
     }
 
@@ -363,7 +408,8 @@ final class CameraImportHistoryChecks {
     Map<String, CameraImportHistoryPlan.Destination> snapshot =
         MediaSaver.INSTANCE.photoDestinationSnapshot(context);
     require(
-        provider.queries == 1 && provider.bodies == 0, "one metadata query with zero body reads");
+        provider.queries.equals(List.of(IMAGES, FILES)) && provider.bodies == 0,
+        "Exactly one metadata query per collection with zero body reads");
     require(
         snapshot != null && snapshot.get("content://media/external/images/media/11").published,
         "published URI");
@@ -377,12 +423,32 @@ final class CameraImportHistoryChecks {
     require(
         !snapshot.containsKey("content://media/external/images/media/99"),
         "wrong URI not substituted");
-    provider.mode = 1;
-    require(MediaSaver.INSTANCE.photoDestinationSnapshot(context) == null, "null is unknown");
-    provider.mode = 2;
-    require(MediaSaver.INSTANCE.photoDestinationSnapshot(context) == null, "denied is unknown");
+    require(
+        snapshot.get("content://media/external_primary/file/21").published
+            && snapshot.get("content://media/e777-1d15/file/22").published
+            && snapshot.get("content://media/e777-1d15/file/22").bytes == 121
+            && !snapshot.get("content://media/external_primary/file/23").published
+            && !snapshot.get("content://media/e777-1d15/file/24").published
+            && !snapshot.containsKey("content://media/external_primary/file/25")
+            && !snapshot.containsKey("content://media/external/file/21")
+            && !snapshot.containsKey("content://media/external/file/26")
+            && !snapshot.containsKey("content://media/external_primary/images/media/21"),
+        "ORI rows retain their concrete volume, pending/trash status and Files namespace");
+    for (Uri unavailable : List.of(IMAGES, FILES)) {
+      provider.unavailable = unavailable;
+      for (boolean denied : new boolean[] {false, true}) {
+        provider.denied = denied;
+        provider.queries.clear();
+        require(
+            MediaSaver.INSTANCE.photoDestinationSnapshot(context) == null
+                && provider.queries.equals(
+                    unavailable.equals(IMAGES) ? List.of(IMAGES) : List.of(IMAGES, FILES)),
+            "Null or denial of either collection makes the complete snapshot unknown");
+      }
+    }
+    provider.queries.clear();
     Context denied =
-        new ContextWrapper(target) {
+        new ContextWrapper(context) {
           @Override
           public int checkSelfPermission(String permission) {
             return PackageManager.PERMISSION_DENIED;
@@ -391,6 +457,7 @@ final class CameraImportHistoryChecks {
     require(
         MediaSaver.INSTANCE.photoDestinationSnapshot(denied) == null,
         "missing full permission is unknown");
-    require(provider.queries == 3 && provider.bodies == 0, "failures never read body");
+    require(
+        provider.queries.isEmpty() && provider.bodies == 0, "Missing permission prevents all I/O");
   }
 }

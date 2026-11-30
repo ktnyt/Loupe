@@ -201,6 +201,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     public final long sourceBytes, storedBytes;
     final long createdAt;
 
+    boolean preservesOriginalBytes() {
+      return sourceBytes == storedBytes && sourceSha.equals(storedSha);
+    }
+
     Content(Cursor c) {
       sourceSha = c.getString(0);
       sourceBytes = c.getLong(1);
@@ -571,7 +575,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         && (!raw.equals(replacement.sourceSha) || source.bytes != replacement.sourceBytes))
       throw new IllegalArgumentException("Invalid replacement witness");
     String token = UUID.randomUUID().toString();
-    String ext = source.name.substring(source.name.lastIndexOf('.'));
+    String ext =
+        MediaTypes.INSTANCE.isOri(source.name)
+            ? ".orf"
+            : source.name.substring(source.name.lastIndexOf('.'));
     ContentValues v = new ContentValues();
     v.put("token", token);
     v.put("source_id", source.sourceId);
@@ -620,6 +627,42 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     if (getWritableDatabase()
             .update("pending", v, "token=? AND target_uri IS NOT NULL", new String[] {token})
         != 1) throw new IllegalStateException("Missing verified publication");
+  }
+
+  /** Re-pin only the already authorized ORI original, and only against its old durable pin. */
+  synchronized boolean refreshReadyOri(Pending expected, PublicationRevision observed) {
+    if (!expected.ready
+        || !MediaTypes.INSTANCE.isOri(expected.source.name)
+        || !OriMediaStore.filesUri(expected.uri)
+        || expected.stagingRevision == null
+        || !expected.stagingRevision.sameBirth(observed)
+        || expected.stagingRevision.modified() >= observed.modified()
+        || !expected.sourceSha.equals(expected.storedSha)
+        || expected.source.bytes != expected.storedBytes) return false;
+    ContentValues values = new ContentValues();
+    values.put("staged_revision", observed.encode());
+    return getWritableDatabase()
+            .update(
+                "pending",
+                values,
+                "ready=1 AND token=? AND target_uri=? AND staged_revision=?"
+                    + " AND source_sha=? AND source_bytes=? AND stored_sha=? AND stored_bytes=?"
+                    + " AND pending_name=? AND final_name=? AND relative_folder=? AND capture_seconds=? AND volume=?",
+                new String[] {
+                  expected.token,
+                  expected.uri,
+                  expected.stagingRevision.encode(),
+                  expected.sourceSha,
+                  Long.toString(expected.source.bytes),
+                  expected.storedSha,
+                  Long.toString(expected.storedBytes),
+                  expected.pendingName,
+                  expected.finalName,
+                  expected.relativeFolder,
+                  Long.toString(expected.source.captureSeconds),
+                  expected.volume
+                })
+        == 1;
   }
 
   public synchronized Pending pending(String token) {
@@ -971,6 +1014,48 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       }
     }
     return sizes;
+  }
+
+  /** A unique original fingerprint and capture shared by every receipt for this exact location. */
+  public record OriCapture(String sha256, long bytes, long seconds) {}
+
+  public synchronized Map<String, OriCapture> oriCaptures(Collection<String> uris) {
+    List<String> exact =
+        uris.stream()
+            .filter(OriMediaStore::filesUri)
+            .distinct()
+            .collect(java.util.stream.Collectors.toList());
+    Map<String, OriCapture> captures = new HashMap<>();
+    SQLiteDatabase db = getReadableDatabase();
+    for (int offset = 0; offset < exact.size(); offset += 400) {
+      List<String> batch = exact.subList(offset, Math.min(offset + 400, exact.size()));
+      String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+      try (Cursor rows =
+          db.rawQuery(
+              "SELECT c.dest_uri,MIN(c.stored_sha),MIN(c.stored_bytes),MIN(r.capture_seconds)"
+                  + " FROM contents c LEFT JOIN receipts r ON c.source_sha=r.source_sha"
+                  + " WHERE c.dest_uri IN ("
+                  + placeholders
+                  + ") GROUP BY c.dest_uri"
+                  + " HAVING COUNT(DISTINCT c.source_sha)=1 AND MIN(c.kind)='RAW'"
+                  + " AND MIN(c.source_sha)=MIN(c.stored_sha) AND MIN(c.source_bytes)=MIN(c.stored_bytes)"
+                  + " AND MIN(r.source_bytes)=MIN(c.stored_bytes) AND MAX(r.source_bytes)=MIN(c.stored_bytes)"
+                  + " AND MIN(r.capture_seconds)>0 AND MIN(r.capture_seconds)=MAX(r.capture_seconds)",
+              batch.toArray(new String[0]))) {
+        while (rows.moveToNext()) {
+          String hash = rows.getString(1);
+          long bytes = rows.getLong(2);
+          long seconds = rows.getLong(3);
+          if (hash != null
+              && hash.matches("[0-9a-f]{64}")
+              && bytes > 0
+              && bytes <= CameraImportFile.MAX_BYTES
+              && seconds <= Long.MAX_VALUE / 1000)
+            captures.put(rows.getString(0), new OriCapture(hash, bytes, seconds));
+        }
+      }
+    }
+    return captures;
   }
 
   /** Move only the locations; the contents and per-transport receipts keep their keys. */

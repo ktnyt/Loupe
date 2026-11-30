@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -257,6 +258,60 @@ final class VideoChecks {
     reportPlayback(test, "PAUSED", pausedElapsed, baseline, latest[0]);
   }
 
+  private static void load(VideoActivity activity) {
+    try {
+      var load = VideoActivity.class.getDeclaredMethod("load");
+      load.setAccessible(true);
+      load.invoke(activity);
+    } catch (ReflectiveOperationException failure) {
+      throw new RuntimeException(failure);
+    }
+  }
+
+  private static void checkPendingPlaybackSource(VideoActivity activity, Button play) {
+    String authority = "com.android.externalstorage.documents";
+    String filename = ".pending-1796542375-CLIP.mp4";
+    Uri pending =
+        DocumentsContract.buildDocumentUri(
+            authority, "primary:Pictures/CameraSync/Test/" + filename);
+    Uri nonmanaged =
+        DocumentsContract.buildDocumentUri(authority, "primary:Movies/CameraSync/Test/" + filename);
+    var original = (VideoView) get(activity, "video");
+    var originalSource = (Uri) get(activity, "source");
+    List<Uri> playerSources = new ArrayList<>();
+    var recordingPlayer =
+        new VideoView(activity) {
+          @Override
+          public void setVideoURI(Uri source) {
+            playerSources.add(source);
+          }
+        };
+    try {
+      set(activity, "video", recordingPlayer);
+      set(activity, "source", pending);
+      load(activity);
+      TagDetailChecks.require(
+          playerSources.isEmpty()
+              && (boolean) get(activity, "failed")
+              && play.isEnabled()
+              && "再試行".contentEquals(play.getText()),
+          "Managed pending video fails before player setup");
+      TagDetailChecks.require(
+          play.performClick() && playerSources.isEmpty() && (boolean) get(activity, "failed"),
+          "Retry never hands the pending document to the player");
+
+      set(activity, "source", nonmanaged);
+      TagDetailChecks.require(
+          play.performClick()
+              && playerSources.equals(List.of(nonmanaged))
+              && !(boolean) get(activity, "failed"),
+          "Nonmanaged video URI still reaches player setup");
+    } finally {
+      set(activity, "video", original);
+      set(activity, "source", originalSource);
+    }
+  }
+
   private static void capture(Instrumentation test, Activity activity, String name)
       throws Exception {
     test.waitForIdleSync();
@@ -496,13 +551,7 @@ final class VideoChecks {
                 activity,
                 "source",
                 Uri.fromFile(new File(movie.getParentFile(), "missing-video.mp4")));
-            try {
-              java.lang.reflect.Method load = VideoActivity.class.getDeclaredMethod("load");
-              load.setAccessible(true);
-              load.invoke(activity);
-            } catch (ReflectiveOperationException error) {
-              throw new RuntimeException(error);
-            }
+            load(activity);
           });
       await(test, () -> (boolean) get(activity, "failed"), "missing source failure");
       TagDetailChecks.ui(
@@ -521,6 +570,7 @@ final class VideoChecks {
       await(test, () -> (boolean) get(activity, "prepared"), "retry recovers");
       TagDetailChecks.ui(
           test, () -> TagDetailChecks.require(!video.isPlaying(), "retry never autoplays"));
+      TagDetailChecks.ui(test, () -> checkPendingPlaybackSource(activity, play));
       TagDetailChecks.ui(test, activity::finish);
       player = null;
       test.waitForIdleSync();
@@ -529,7 +579,7 @@ final class VideoChecks {
           () ->
               TagDetailChecks.require(
                   !(boolean) RankingResultChecks.get(screen, "detail"), "return keeps gallery"));
-      return "PASS video synthetic MP4 MediaStore-discovery/thumbnail/gallery/play/pause/seek/background/return/error/retry "
+      return "PASS video synthetic MP4 MediaStore-discovery/thumbnail/gallery/play/pause/seek/background/return/error/retry and pending SAF playback guard "
           + width
           + "dp font="
           + font

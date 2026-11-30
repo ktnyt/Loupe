@@ -5,14 +5,17 @@ import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
 import android.app.Instrumentation;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -24,7 +27,7 @@ final class StagedTransferChecks {
   static final String MODE = "camera-pilot-staged-transfer";
   private static final int COLOR = 0xff3489b3;
 
-  static String run(Instrumentation instrumentation) throws Exception {
+  static String run(Instrumentation instrumentation, String publicOriPath) throws Exception {
     Context context = instrumentation.getTargetContext();
     require(
         BuildConfig.DEBUG
@@ -32,8 +35,28 @@ final class StagedTransferChecks {
             && context.getSystemService(UsbManager.class).getDeviceList().isEmpty(),
         "Staged transfer checks require a debug emulator with no physical USB devices");
     validatesAbsenceCursor();
+    verifiesNullableCaptureWrites();
     String target = PhotoStorageChecks.secondaryVolume(context);
+    for (var change : StagedLedgerChecks.ReadyOriRevisionPoint.values()) {
+      try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+          var ledger = fixture.ledger()) {
+        byte[] bytes = OriGalleryCaptureChecks.withoutCapture();
+        var source = fixture.source("synthetic:", "READY.ORI", bytes);
+        StagedLedgerChecks.verifyReadyOriRevision(
+            fixture.isolatedContext(), ledger, target, fixture.path, source, bytes, change);
+      }
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target);
+        var ledger = fixture.ledger()) {
+      byte[] bytes = OriGalleryCaptureChecks.withoutCapture();
+      var source = fixture.source("synthetic:", "READY-DATE.ORI", bytes);
+      StagedLedgerChecks.rejectWrongReadyOriDate(
+          fixture.isolatedContext(), ledger, PhotoStorage.PRIMARY, fixture.path, source, bytes);
+    }
     PhotoStorageChecks.checkJournalUpgrades(context, target);
+    checkOriOriginal(context, target, null);
+    OriGalleryCaptureChecks.run(context, target);
+    if (publicOriPath != null) checkOriOriginal(context, target, publicOriPath);
     for (var boundary :
         List.of(
             CameraPhotoPublisher.Boundary.FILE_VERIFIED,
@@ -116,8 +139,133 @@ final class StagedTransferChecks {
     }
     StagedReadSafetyChecks.run(instrumentation, target);
     StagedSafChecks.run(instrumentation, target);
-    return "PASS staged transfer: publication/outbox restart, every move interruption, exact identity/bytes,"
-        + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation";
+    return "PASS staged transfer: pending RAW excluded from active SAF gallery and cached reads, old index refreshed; deterministic same-row READY reproof, bounded churn, stale pin, integrity and restart; publication/outbox restart, every move interruption, ORI identity/bytes/export,"
+        + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation"
+        + (publicOriPath == null
+            ? ""
+            : "; verified public E-M5 Mark II original and embedded preview");
+  }
+
+  private static void checkOriOriginal(Context context, String target, String publicOriPath)
+      throws Exception {
+    String folder = UUID.randomUUID().toString();
+    boolean publicFixture = publicOriPath != null;
+    byte[] bytes =
+        publicFixture
+            ? CameraImportLedgerChecks.readPublicOri(publicOriPath)
+            : CameraImportLedgerChecks.olympusRaw("   :  ", folder);
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target, folder + "-RAW");
+        var ledger = fixture.ledger();
+        var history = fixture.history()) {
+      Context isolated = fixture.isolatedContext();
+      var source = fixture.source("sd-usb:", "STAGED.ORI", bytes);
+      if (!publicFixture) {
+        StagedLedgerChecks.rejectAlteredOri(isolated, ledger, target, fixture.path, source, bytes);
+        require(
+            fixture.rows(PhotoStorage.PRIMARY).isEmpty() && fixture.rows(target).isEmpty(),
+            "Reject altered ORI before allocating any provider row");
+      }
+      Uri original =
+          StagedLedgerChecks.importOri(isolated, ledger, fixture.secondary, folder, source, bytes);
+      long capture = CameraImportLedgerChecks.oriCapture(ledger, original);
+      CameraImportLedgerChecks.assertOriPublication(isolated, original, bytes, capture);
+      var item = ledger.stagedTransfers().get(0);
+      require(
+          item.storedSha().equals(StagedLedgerChecks.hash(bytes)) && item.bytes() == bytes.length,
+          "ORI outbox keeps the exact length and SHA-256");
+      try (var mover =
+              new PhotoMove(
+                  isolated, ledger, history, new PhotoMoveStore(isolated, true), point -> {});
+          var journal = new PhotoMoveStore(isolated, true)) {
+        mover.prepareStaged(item, () -> true);
+        require(mover.run(() -> false, batch -> {}).done() == 1, "Complete staged ORI transfer");
+        ledger.acknowledgeStaged(item);
+        journal.finish();
+      }
+      Uri relocated = Uri.parse(ledger.known(source).uri);
+      require(
+          target.equals(PhotoStorage.volumeOf(relocated))
+              && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
+          "Verified ORI moved to the pinned external volume");
+      require(
+          CameraImportLedgerChecks.oriCapture(ledger, relocated) == capture,
+          "External transfer keeps the logical capture timestamp");
+      CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes, capture);
+      if (publicFixture) {
+        CameraImportLedgerChecks.rescanOri(isolated, relocated);
+        CameraImportLedgerChecks.assertOriPublication(isolated, relocated, bytes, capture);
+      }
+      require(
+          !StagedLedgerChecks.importOriResult(
+                      isolated, ledger, fixture.secondary, folder, source, bytes)
+                  .imported
+              && ledger.receiptCount() == 1,
+          "Rereading the same ORI adds no duplicate after relocation");
+      var repository = new PhotoRepository(isolated);
+      var photo = fixture.photo(relocated);
+      if (publicFixture) {
+        try (var archive = new ArchiveStore(isolated)) {
+          var metadata = archive.inspectMetadata(photo);
+          var ordered = new java.util.ArrayList<>(List.of(photo));
+          var inspected = java.util.Map.of(ArchiveStore.key(photo), metadata);
+          OriGalleryCapture.apply(
+              isolated,
+              ordered,
+              inspected,
+              java.util.Set.of(),
+              OriGalleryCapture.candidates(ledger, ordered),
+              java.util.Map.of(),
+              OriGalleryCapture.Previous.parse(null),
+              () -> false,
+              () -> {
+                throw new AssertionError("ORI with a parsed EXIF date must not hash the original");
+              });
+          GalleryIndex.orderByCapture(ordered, inspected);
+          require(
+              metadata.taken > 0 && ordered.get(0).taken == metadata.taken,
+              "Gallery ordering reads the public ORI's captured time from unchanged metadata");
+        }
+        var preview = repository.sourcePreview(photo);
+        var bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(preview.file.getPath(), bounds);
+        require(
+            preview.width == 3200
+                && preview.height == 2400
+                && bounds.outWidth == 3200
+                && bounds.outHeight == 2400,
+            "Public ORI has the expected decodable embedded JPEG");
+      }
+      var result = new SharePreparation(isolated, repository).prepare(List.of(photo), true);
+      var export = result.files.get(0);
+      try {
+        require(
+            export.getName().endsWith(".ori")
+                && "image/x-olympus-orf".equals(result.mimeType)
+                && Arrays.equals(bytes, Files.readAllBytes(export.toPath())),
+            "Original-format ORI export retains extension, MIME and bytes");
+      } finally {
+        require(export.delete(), "Remove isolated ORI export");
+      }
+    }
+  }
+
+  private static void verifiesNullableCaptureWrites() {
+    var values = new ContentValues();
+    PhotoMove.putCaptureDate(values, 0, false, true);
+    require(
+        !values.containsKey(MediaStore.MediaColumns.DATE_TAKEN),
+        "Unknown ORI date stays nullable on providers retaining supplied values");
+    long capture = 1_767_326_645_000L;
+    PhotoMove.putCaptureDate(values, capture, true, true);
+    require(
+        values.getAsLong(MediaStore.MediaColumns.DATE_TAKEN) == capture,
+        "Known ORI capture can be retained by the provider");
+    values.clear();
+    PhotoMove.putCaptureDate(values, 0, false, false);
+    require(
+        values.getAsLong(MediaStore.MediaColumns.DATE_TAKEN) == 0,
+        "Existing image move retains its capture write behavior");
   }
 
   private static void validatesAbsenceCursor() throws Exception {

@@ -12,9 +12,13 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.Pattern;
 import org.json.*;
 
 public final class PhotoRepository {
+  private static final String EXTERNAL_DOCUMENTS = "com.android.externalstorage.documents";
+  private static final Pattern PENDING_FILE = Pattern.compile("\\.pending-[0-9]+-[^/]+");
+
   record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
 
   public static final class Photo {
@@ -91,6 +95,11 @@ public final class PhotoRepository {
               + mediaRevision.modified()
               + ":"
               + mediaRevision.canonical();
+    }
+
+    Photo withTaken(long capture) {
+      return new Photo(
+          uri, name, folder, size, modified, capture, added, created, movedIdentity, mediaRevision);
     }
 
     Photo withIdentity(PhotoMoveStore.Identity identity) {
@@ -286,7 +295,8 @@ public final class PhotoRepository {
           if (folder == null || name == null || volume == null) continue;
           String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
           MediaRevision revision = null;
-          if (!PhotoStorage.PRIMARY.equals(volume)
+          boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
+          if ((ori || !PhotoStorage.PRIMARY.equals(volume))
               && folder.startsWith("Pictures/CameraSync/")
               && RawFormats.accepts(name)
               && !c.isNull(8)
@@ -297,8 +307,10 @@ public final class PhotoRepository {
             if (!epoch.isEmpty())
               revision =
                   new MediaRevision(
-                      ContentUris.withAppendedId(
-                          MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
+                      ori
+                          ? jp.nano.rawgallery.camera.OriMediaStore.uri(volume, c.getLong(0))
+                          : ContentUris.withAppendedId(
+                              MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
                       epoch,
                       c.getLong(8),
                       c.getLong(9));
@@ -387,10 +399,9 @@ public final class PhotoRepository {
           scanTree(tree, child, result, depth + 1);
           continue;
         }
+        if (pendingCameraSyncDocument(tree.getAuthority(), child)) continue;
         if (!RawFormats.accepts(name) && !VideoFormats.accepts(name)) continue;
-        boolean external =
-            "com.android.externalstorage.documents".equals(tree.getAuthority())
-                && child.contains(":");
+        boolean external = EXTERNAL_DOCUMENTS.equals(tree.getAuthority()) && child.contains(":");
         int separator = external ? child.indexOf(':') : -1;
         String volume = external ? child.substring(0, separator).toLowerCase(Locale.ROOT) : "";
         String relative = child.substring(separator + 1);
@@ -411,7 +422,11 @@ public final class PhotoRepository {
                 originalFolder,
                 c.getLong(3),
                 c.getLong(4) / 1000,
-                previous != null ? previous.taken : 0,
+                previous != null
+                        && (!jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name)
+                            || previous.size == c.getLong(3))
+                    ? previous.taken
+                    : 0,
                 0,
                 0,
                 null,
@@ -429,19 +444,44 @@ public final class PhotoRepository {
     return path == null ? folder : path.substring(0, path.lastIndexOf('/') + 1);
   }
 
+  static boolean pendingCameraSyncDocument(String authority, String document) {
+    if (!EXTERNAL_DOCUMENTS.equals(authority)) return false;
+    return isPendingCameraSyncPath(cameraSyncDocumentPath(document));
+  }
+
+  private static boolean isPendingCameraSyncPath(String path) {
+    return path != null
+        && PENDING_FILE.matcher(path.substring(path.lastIndexOf('/') + 1)).matches();
+  }
+
+  static final class PendingSafDocument extends IOException {
+    private PendingSafDocument() {
+      super("公開前のファイルは開けません。");
+    }
+  }
+
+  static void requireReadableLibraryUri(Uri uri) throws PendingSafDocument {
+    // A SAF open can trigger a media scan even when the provider refuses to read the pending file.
+    if (isPendingCameraSyncPath(cameraSyncDocumentPath(uri))) throw new PendingSafDocument();
+  }
+
   static String cameraSyncDocumentPath(Uri uri) {
-    if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
+    if (!EXTERNAL_DOCUMENTS.equals(uri.getAuthority())) return null;
     try {
-      String document = DocumentsContract.getDocumentId(uri);
-      int separator = document.indexOf(':');
-      if (separator <= 0) return null;
-      String path = document.substring(separator + 1);
-      return path.startsWith("Pictures/CameraSync/") && path.lastIndexOf('/') < path.length() - 1
-          ? path
-          : null;
+      return cameraSyncDocumentPath(DocumentsContract.getDocumentId(uri));
     } catch (IllegalArgumentException invalidDocument) {
       return null;
     }
+  }
+
+  private static String cameraSyncDocumentPath(String document) {
+    if (document == null) return null;
+    int separator = document.indexOf(':');
+    if (separator <= 0) return null;
+    String path = document.substring(separator + 1);
+    return path.startsWith("Pictures/CameraSync/") && path.lastIndexOf('/') < path.length() - 1
+        ? path
+        : null;
   }
 
   static boolean isPrimaryStagedDocument(Photo photo) {
@@ -497,6 +537,7 @@ public final class PhotoRepository {
       String directory = root.substring(colon + 1);
       if (!directory.isEmpty() && !path.startsWith(directory + "/")) continue;
       String prefix = root.substring(0, colon + 1);
+      if (pendingCameraSyncDocument(tree.getAuthority(), prefix + path)) continue;
       Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, prefix + path);
       try (Cursor row = documentRows.query(document)) {
         if (row == null
@@ -584,19 +625,29 @@ public final class PhotoRepository {
   }
 
   static boolean matchesStagedDocument(Context context, Uri canonical, Photo document) {
-    ContentResolver resolver = context.getContentResolver();
-    try (var media = resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
-        var view = resolver.openFileDescriptor(document.uri, "r")) {
-      var witness = StagedFileWitness.read(media, document.size);
-      witness.requireSame(view);
-      witness.requireSame(media);
+    try {
+      verifyStagedDocument(context, canonical, document);
       return true;
     } catch (IOException | RuntimeException unavailable) {
       return false;
     }
   }
 
+  static void verifyStagedDocument(Context context, Uri canonical, Photo document)
+      throws IOException {
+    requireReadableLibraryUri(document.uri);
+    ContentResolver resolver = context.getContentResolver();
+    try (var media = resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
+        var view = resolver.openFileDescriptor(document.uri, "r")) {
+      if (media == null || view == null) throw new IOException("Original document unavailable");
+      var witness = StagedFileWitness.read(media, document.size);
+      witness.requireSame(view);
+      witness.requireSame(media);
+    }
+  }
+
   static boolean currentDocumentMatches(Context context, Photo photo) throws IOException {
+    requireReadableLibraryUri(photo.uri);
     try (Cursor row = queryDocument(context, photo.uri)) {
       return jp.nano.rawgallery.camera.CameraPhotoPublisher.moveToOnlyMediaRow(row)
           && row.getType(0) == Cursor.FIELD_TYPE_INTEGER
@@ -1148,6 +1199,7 @@ public final class PhotoRepository {
   }
 
   static InputStream original(Context c, Photo p, PhotoMove.StagedRead proof) throws IOException {
+    requireReadableLibraryUri(p.uri);
     if (proof != null) {
       try (var mover = new PhotoMove(c)) {
         return new ParcelFileDescriptor.AutoCloseInputStream(
@@ -1163,10 +1215,12 @@ public final class PhotoRepository {
 
   InputStream original(Photo p, PhotoMove.StagedRead proof) throws IOException {
     if (proof == null) return original(context, p, null);
+    requireReadableLibraryUri(p.uri);
     return new ParcelFileDescriptor.AutoCloseInputStream(openProof(proof).descriptor());
   }
 
   PhotoMove.StagedRead readProof(Photo photo) throws IOException {
+    requireReadableLibraryUri(photo.uri);
     if (!mayHaveStagedProof(photo)) return null;
     try (var mover = stagedReader.get()) {
       return mover.stagedRead(photo);
@@ -1181,6 +1235,7 @@ public final class PhotoRepository {
   }
 
   static PhotoMove.StagedRead stagedRead(Context context, Photo photo) throws IOException {
+    requireReadableLibraryUri(photo.uri);
     if (!mayHaveStagedProof(photo)) return null;
     try (PhotoMove mover = new PhotoMove(context)) {
       return mover.stagedRead(photo);

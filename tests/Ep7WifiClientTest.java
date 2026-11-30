@@ -27,6 +27,10 @@ public final class Ep7WifiClientTest {
     return "VER_100\n/DCIM/100OLYMP,P1010001.ORF," + size + ",32,20000,10000\n";
   }
 
+  static String ori(long size) {
+    return "/DCIM/100OLYMP,P1010001.oRi," + size + ",32,20000,10000\n";
+  }
+
   public static void main(String[] args) throws Exception {
     var row = Ep7WifiClient.parseList(file(100), "/DCIM/100OLYMP").get(0);
     require(row.bytes == 100 && row.photo() && !row.directory, "ORF metadata");
@@ -64,10 +68,13 @@ public final class Ep7WifiClientTest {
               response =
                   (dir.equals("/DCIM")
                           ? "VER_100\n/DCIM,100OLYMP,0,16,0,0\n"
-                          : file(content.length))
+                          : file(content.length) + ori(content.length))
                       .getBytes();
             } else {
-              require(path.equals("/DCIM/100OLYMP/P1010001.ORF"), "original path only");
+              require(
+                  path.equals("/DCIM/100OLYMP/P1010001.ORF")
+                      || path.equals("/DCIM/100OLYMP/P1010001.oRi"),
+                  "original path only");
               gets.incrementAndGet();
               response = content;
               if (mode.get() == 1) response = Arrays.copyOf(content, 100);
@@ -107,8 +114,20 @@ public final class Ep7WifiClientTest {
       client.probe();
       require(subdirectories.get() == 0, "connection probe must not recurse");
       var listing = client.list();
-      require(listing.photos.size() == 1 && listing.seconds > 0, "recursive list");
-      var entry = listing.photos.get(0);
+      require(listing.photos.size() == 2 && listing.seconds > 0, "recursive list");
+      var oriEntry =
+          listing.photos.stream()
+              .filter(photo -> photo.name().endsWith(".oRi"))
+              .findFirst()
+              .orElseThrow();
+      ByteArrayOutputStream oriStream = new ByteArrayOutputStream();
+      client.copyOriginal(oriEntry, oriStream);
+      require(Arrays.equals(content, oriStream.toByteArray()), "mixed-case ORI original stream");
+      var entry =
+          listing.photos.stream()
+              .filter(photo -> photo.name().endsWith(".ORF"))
+              .findFirst()
+              .orElseThrow();
       ByteArrayOutputStream streamed = new ByteArrayOutputStream();
       client.copyOriginal(entry, streamed);
       require(Arrays.equals(content, streamed.toByteArray()), "common import original-byte stream");

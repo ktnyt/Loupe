@@ -2,16 +2,21 @@ package jp.nano.rawgallery;
 
 import android.app.Instrumentation;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -23,14 +28,29 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import jp.nano.rawgallery.camera.Camera;
 import jp.nano.rawgallery.camera.CameraImportCopy;
 import jp.nano.rawgallery.camera.CameraImportFile;
+import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraImportLegacy;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.ExifOffsetFix;
+import jp.nano.rawgallery.camera.HistoryDb;
+import jp.nano.rawgallery.camera.ImportedKey;
+import jp.nano.rawgallery.camera.MediaSaver;
+import jp.nano.rawgallery.camera.MediaTypes;
+import jp.nano.rawgallery.camera.MtpImporter;
+import jp.nano.rawgallery.camera.OriMediaStore;
 
 /** Synthetic-only checks for cross-route identity and publication recovery. */
 final class CameraImportLedgerChecks {
@@ -49,6 +69,12 @@ final class CameraImportLedgerChecks {
         fixture,
         () -> {
           crossRouteAndAssociation(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          oriOriginals(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          rejectsNormalizedOriMatch(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          String mtpHistory = "camera-mtp-history-check-" + fixture.runId + ".db";
+          fixture.databases.add(new OwnedDatabase(mtpHistory, DatabaseRole.CROSS_ROUTE, null));
+          mtpOriReads(context, fixture.runId, fixture.crossRoute, mtpHistory, fixture.folders);
+          emptyLegacyLookupDoesNotReadSource(context, fixture.runId);
           fixture.phase = Phase.SAVED_DESTINATION;
           savedDestinationRegressions(
               context, fixture.runId, fixture.savedDestination, fixture.folders);
@@ -59,7 +85,7 @@ final class CameraImportLedgerChecks {
           }
         });
     return "PASS camera ledger: cross-route receipts, strict content identity, JPEG/RAW association, "
-        + "missing/corrupt saved-copy recovery, and recovery at every publication boundary";
+        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
   }
 
   private enum Phase {
@@ -634,6 +660,573 @@ final class CameraImportLedgerChecks {
     }
   }
 
+  static byte[] readPublicOri(String path) throws Exception {
+    require(path != null, "Pass public_ori_path for the public E-M5 Mark II fixture");
+    File sample = new File(path);
+    require(sample.length() == 14_648_489, "Size of public E-M5 Mark II fixture");
+    byte[] bytes = Files.readAllBytes(sample.toPath());
+    require(
+        sha256(bytes).equals("f2c7a1dfbfcc6093b28373a1616569b8bd9c2d91cb708480b8312d510c57fbd6"),
+        "SHA-256 of public E-M5 Mark II fixture");
+    return bytes;
+  }
+
+  private static void rejectsNormalizedOriMatch(
+      Context context, String runId, String database, Set<String> folders) throws Exception {
+    String folder = "LoupeSynthetic-" + runId + "-ori-normalized";
+    folders.add(CameraPhotoPublisher.folder(folder, true));
+    byte[] original = olympusRaw("   :  ", runId + "-cross-format-normalized");
+    var orf = source("sd:old-orf", "DCIM/PATCHED.ORF", original, runId, 1);
+    var ori = source("mtp:new-ori", "DCIM/RENAMED.ORI", original, runId, 1);
+    try (var ledger = new CameraImportLedger(context, database)) {
+      var importer = new CameraPhotoImporter(context, ledger);
+      var saved = importPhoto(importer, orf, original, folder, false, true);
+      require(saved.imported, "Publish a real broken-offset ORF through its existing repair path");
+      var normalized = ledger.find(sha256(original), original.length);
+      require(
+          normalized != null
+              && !normalized.sourceSha.equals(normalized.storedSha)
+              && normalized.uri.equals(saved.uri.toString()),
+          "Original ORF source fingerprint belongs to a differently stored copy");
+      byte[] stored;
+      try (var input = context.getContentResolver().openInputStream(saved.uri)) {
+        require(input != null, "Read the normalized ORF fixture");
+        stored = input.readAllBytes();
+      }
+      require(
+          !Arrays.equals(original, stored) && sha256(stored).equals(normalized.storedSha),
+          "Stored ORF bytes really differ from the renamed ORI source");
+      long contentCount = ledger.contentCount();
+      long receiptCount = ledger.receiptCount();
+      var staged = ledger.stagedCounts();
+      try {
+        importPhoto(importer, ori, original, folder, false, true);
+        throw new AssertionError("A renamed ORI reused the normalized ORF as an exact match");
+      } catch (IOException refused) {
+        require(
+            "SavedPhotoConflict".equals(refused.getClass().getSimpleName())
+                && ledger.known(ori) == null
+                && ledger.contentCount() == contentCount
+                && ledger.receiptCount() == receiptCount
+                && ledger.stagedCounts().equals(staged)
+                && ledger.pending().isEmpty(),
+            "The prepared SHA collision fails closed without a receipt, pending row or outbox");
+      }
+      // Simulate a previous version recording an ORI receipt against the repaired version.
+      ledger.bind(ori, normalized);
+      long seededReceipts = ledger.receiptCount();
+      try {
+        importer.importPhoto(
+            ori,
+            out -> {
+              throw new AssertionError(
+                  "Known invalid content must fail before a stable-source read");
+            },
+            folder,
+            true,
+            false,
+            () -> false);
+        throw new AssertionError("The stable ORI lookup trusted a normalized saved copy");
+      } catch (IOException refused) {
+        require(
+            "SavedPhotoConflict".equals(refused.getClass().getSimpleName())
+                && ledger.contentCount() == contentCount
+                && ledger.receiptCount() == seededReceipts
+                && ledger.stagedCounts().equals(staged)
+                && ledger.pending().isEmpty(),
+            "The known-receipt shortcut also rejects normalized content");
+      }
+      try (var input = context.getContentResolver().openInputStream(saved.uri)) {
+        require(
+            input != null && Arrays.equals(stored, input.readAllBytes()),
+            "Rejection does not disturb the earlier normalized ORF");
+      }
+    }
+  }
+
+  private static void mtpOriReads(
+      Context context, String runId, String database, String historyName, Set<String> ownedFolders)
+      throws Exception {
+    String folder = "LoupeSynthetic-" + runId + "-mtp";
+    ownedFolders.add(CameraPhotoPublisher.folder(folder, true));
+    var camera =
+        new Camera("MTP synthetic", runId, folder, true, Set.of(MediaTypes.Kind.RAW), false);
+    byte[] first = Arrays.copyOf(olympusRaw("+09:00", runId), 65_549);
+    byte[] changed = first.clone();
+    changed[changed.length - 1] ^= 1;
+    ImportedKey key = new ImportedKey("MTP-COLLISION.oRi", first.length, 1794737473L);
+    require(
+        Boolean.TRUE.equals(
+                MtpImporter.historyDeletion(
+                    new ImportedKey("OTHER.ORF", 1, 1), Map.of("OTHER.ORF|1|1", true)))
+            && MtpImporter.historyDeletion(key, Map.of(key.asString(), true)) == null
+            && MtpImporter.historyDeletion(key, Map.of(key.asString(), false)) == null,
+        "MTP history still skips other RAWs but never proves an ORI's bytes");
+    try (var ledger = new CameraImportLedger(context, database);
+        var history = new HistoryDb(context, historyName)) {
+      var firstSave = exactMtpOri(context, ledger, key, camera, first);
+      long firstCapture = oriCapture(ledger, firstSave.getUri());
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, firstSave),
+          "A new MTP ORI is not a resurrection");
+      var same = exactMtpOri(context, ledger, key, camera, first);
+      require(
+          firstSave.getImported()
+              && !same.getImported()
+              && same.getUri().equals(firstSave.getUri()),
+          "Repeated MTP history keys still read bytes and only exact matches skip saves");
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, same)
+              && history.photoImportRecords(camera.getModel(), camera.getSerial()).size() == 1,
+          "Repeated exact MTP ORI matches do not append history rows");
+      var changedSave = exactMtpOri(context, ledger, key, camera, changed);
+      require(
+          changedSave.getImported() && !changedSave.getUri().equals(firstSave.getUri()),
+          "The same MTP history key with different bytes creates a new original");
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, changedSave),
+          "A new original with an old MTP key is not a resurrection");
+      history.markOriDeleted(
+          camera.getModel(), camera.getSerial(), key, changedSave.getUri().toString());
+      var records = history.photoImportRecords(camera.getModel(), camera.getSerial());
+      require(
+          records.size() == 2
+              && records.stream()
+                  .anyMatch(
+                      entry -> entry.uri.equals(firstSave.getUri().toString()) && !entry.deleted)
+              && records.stream()
+                  .anyMatch(
+                      entry -> entry.uri.equals(changedSave.getUri().toString()) && entry.deleted),
+          "Deletion marks only the verified MTP destination, even if its camera key is reused");
+      var oldBytes = exactMtpOri(context, ledger, key, camera, first);
+      var deletedBytes = exactMtpOri(context, ledger, key, camera, changed);
+      require(
+          !MtpImporter.recordSavedTransfer(history, camera, key, oldBytes)
+              && MtpImporter.recordSavedTransfer(history, camera, key, deletedBytes)
+              && history.photoImportRecords(camera.getModel(), camera.getSerial()).size() == 2,
+          "Only a verified match of the previously deleted copy reports resurrection");
+      assertOriPublication(context, firstSave.getUri(), first, firstCapture);
+      assertOriPublication(
+          context, changedSave.getUri(), changed, oriCapture(ledger, changedSave.getUri()));
+      require(
+          MediaSaver.INSTANCE.canReadSavedFile(
+              context, changedSave.getUri(), changedSave.getFingerprint(), () -> false),
+          "A successful MTP ORI carries a full readable saved-copy fingerprint");
+
+      long receipts = ledger.receiptCount();
+      long contents = ledger.contentCount();
+      int historyRows = history.photoImportRecords(camera.getModel(), camera.getSerial()).size();
+      Set<String> temporary = mtpTemporaryNames(context);
+      for (long invalid : new long[] {0, CameraImportFile.MAX_BYTES + 1}) {
+        try {
+          MtpImporter.saveOri(
+              context,
+              ledger,
+              new ImportedKey("LIMIT.ORI", invalid, key.getShotAt()),
+              camera,
+              PhotoStorage.PRIMARY,
+              true,
+              () -> false,
+              (offset, length, buffer) -> {
+                throw new AssertionError("Invalid MTP size must fail before asking for any bytes");
+              });
+          throw new AssertionError("MTP accepted invalid declared ORI size");
+        } catch (IllegalArgumentException expected) {
+          require(temporary.equals(mtpTemporaryNames(context)), "Invalid size leaves no cache");
+        }
+      }
+      AtomicBoolean cancelled = new AtomicBoolean();
+      List<MtpImporter.PartialObject> broken =
+          List.of(
+              (offset, length, data) -> length - 1,
+              (offset, length, data) -> length + 1,
+              (offset, length, data) -> offset == first.length ? 1 : length,
+              (offset, length, data) -> {
+                cancelled.set(true);
+                return length;
+              });
+      for (int index = 0; index < broken.size(); index++) {
+        try {
+          MtpImporter.saveOri(
+              context,
+              ledger,
+              new ImportedKey("BAD-" + index + ".ORI", first.length, key.getShotAt()),
+              camera,
+              PhotoStorage.PRIMARY,
+              true,
+              cancelled::get,
+              broken.get(index));
+          throw new AssertionError("Invalid MTP ORI returned a saved/deletion result");
+        } catch (IOException rejected) {
+          require(
+              !cancelled.get() || rejected instanceof InterruptedIOException,
+              "Cancellation is reported instead of accepting a partial result");
+          require(
+              ledger.receiptCount() == receipts
+                  && ledger.contentCount() == contents
+                  && history.photoImportRecords(camera.getModel(), camera.getSerial()).size()
+                      == historyRows
+                  && temporary.equals(mtpTemporaryNames(context)),
+              "Malformed or cancelled MTP ORI creates no receipt, content row or leaked cache");
+        }
+      }
+    }
+  }
+
+  private static MtpImporter.SavedTransfer exactMtpOri(
+      Context context, CameraImportLedger ledger, ImportedKey key, Camera camera, byte[] bytes)
+      throws IOException {
+    var offsetRead = new AtomicInteger();
+    var calls = new AtomicInteger();
+    var result =
+        MtpImporter.saveOri(
+            context,
+            ledger,
+            key,
+            camera,
+            PhotoStorage.PRIMARY,
+            true,
+            () -> false,
+            (offset, length, buffer) -> {
+              calls.incrementAndGet();
+              require(offset == offsetRead.get() && length <= 65_536, "Bound each MTP request");
+              if (offset == bytes.length) {
+                require(length == 1, "Request only one byte to verify the MTP end");
+                return 0;
+              }
+              int count = Math.toIntExact(length);
+              require(offset + count <= bytes.length, "No MTP chunk exceeds the declaration");
+              System.arraycopy(bytes, (int) offset, buffer, 0, count);
+              offsetRead.addAndGet(count);
+              return count;
+            });
+    require(calls.get() == 3 && offsetRead.get() == bytes.length, "Read the complete MTP original");
+    return result;
+  }
+
+  private static Set<String> mtpTemporaryNames(Context context) {
+    String[] files = context.getCacheDir().list((ignored, name) -> name.startsWith("camimport"));
+    require(files != null, "Observe test MTP cache cleanup");
+    return Set.of(files);
+  }
+
+  private static void oriOriginals(
+      Context context, String runId, String database, Set<String> ownedFolders) throws Exception {
+    String folder = "LoupeSynthetic-" + runId + "-ori";
+    ownedFolders.add(CameraPhotoPublisher.folder(folder, false));
+    ownedFolders.add(CameraPhotoPublisher.folder(folder, true));
+    byte[] ori = olympusRaw("   :  ", runId);
+    byte[] orf = olympusRaw("+09:00", runId);
+    byte[] jpeg = jpegWithComment(0x292L, "ORI-PAIR");
+    try (var ledger = new CameraImportLedger(context, database)) {
+      var importer = new CameraPhotoImporter(context, ledger);
+      long before = ledger.contentCount();
+      var saved = new ArrayList<Uri>();
+      var sources = new ArrayList<CameraImportFile>();
+      var fixtures = List.of(orf, jpeg, ori);
+      var names = List.of("SIBLING.ORF", "SIBLING.JPG", "SIBLING.oRi");
+      try (var copy =
+          CameraImportCopy.prepare(
+              context.getCacheDir(),
+              source("sd:synthetic-ori", "DCIM/SIBLING.oRi", ori, runId, 1),
+              out -> out.write(ori),
+              () -> false)) {
+        require(
+            ExifOffsetFix.INSTANCE.patchIfBroken(copy.file) == 1,
+            "Synthetic ORI contains a genuinely repairable offset");
+      }
+      for (int i = 0; i < names.size(); i++) {
+        byte[] bytes = fixtures.get(i);
+        var source = source("sd:synthetic-ori", "DCIM/100CAM/" + names.get(i), bytes, runId, 1);
+        CameraPhotoImporter.Result result;
+        try {
+          result = importPhoto(importer, source, bytes, folder, false, true);
+        } catch (IOException failure) {
+          if (source.name.endsWith(".oRi")) appendOriFailure(context, ledger, failure);
+          throw failure;
+        }
+        require(result.imported && result.contentChecked, "Each distinct sibling is saved once");
+        saved.add(result.uri);
+        sources.add(source);
+      }
+      require(
+          new HashSet<>(saved).size() == 3 && ledger.contentCount() == before + 3,
+          "JPEG, ORF and ORI siblings have three different originals");
+      Uri oriUri = saved.get(2);
+      String hash = sha256(ori);
+      var stored = ledger.find(hash, ori.length);
+      require(
+          stored != null && hash.equals(stored.storedSha) && stored.storedBytes == ori.length,
+          "ORI original and stored fingerprints are identical");
+      assertOriPublication(context, oriUri, ori, oriCapture(ledger, oriUri));
+      for (int i = 0; i < sources.size(); i++) {
+        var result = importPhoto(importer, sources.get(i), fixtures.get(i), folder, false, true);
+        require(!result.imported && saved.get(i).equals(result.uri), "Reread adds no duplicates");
+      }
+      var identical = source("wifi:synthetic-ori", "DCIM/100CAM/COPY.ORI", ori, runId, 1);
+      var match = importPhoto(importer, identical, ori, folder, false, true);
+      require(
+          !match.imported
+              && match.contentChecked
+              && oriUri.equals(match.uri)
+              && ledger.contentCount() == before + 3,
+          "An identical ORI at a new source uses the existing content match");
+      var exactCrossFormat =
+          source("mtp:synthetic-ori", "DCIM/100CAM/UNCHANGED.ORI", orf, runId, 1);
+      var crossFormatMatch = importPhoto(importer, exactCrossFormat, orf, folder, false, true);
+      require(
+          !crossFormatMatch.imported
+              && crossFormatMatch.contentChecked
+              && saved.get(0).equals(crossFormatMatch.uri)
+              && ledger.contentCount() == before + 3,
+          "Exact stored bytes still allow normal cross-format content deduplication");
+      try (var given =
+          CameraImportCopy.prepare(
+              context.getCacheDir(), identical, out -> out.write(ori), () -> false)) {
+        var legacy = CameraImportLegacy.existing(context, identical, given.file, () -> false);
+        require(
+            legacy != null
+                && oriUri.toString().equals(legacy.getUri())
+                && hash.equals(legacy.getSha256()),
+            "Legacy Files adoption requires an exact original match");
+      }
+      recoverOriBesideSentinel(context, ledger, importer, folder, runId, oriUri, ori);
+      oriDeletionWitness(context, importer, folder, runId, ownedFolders);
+    }
+  }
+
+  private static void emptyLegacyLookupDoesNotReadSource(Context context, String runId)
+      throws IOException {
+    File unopened = new File(context.getCacheDir(), "legacy-unopened-" + runId + ".part");
+    for (String ext : List.of(".JPG", ".ORF", ".ORI")) {
+      var source =
+          new CameraImportFile(
+              "sd:synthetic-legacy",
+              "DCIM/UNOPENED" + ext,
+              CameraImportFile.MAX_BYTES - 1977,
+              runId,
+              0);
+      require(
+          CameraImportLegacy.existing(
+                  context,
+                  source,
+                  unopened,
+                  () -> false,
+                  bytes -> {
+                    throw new AssertionError("No eligible stored candidate should be read");
+                  })
+              == null,
+          "Empty legacy lookup needs no extra full-source read");
+    }
+  }
+
+  private static void oriDeletionWitness(
+      Context context,
+      CameraPhotoImporter importer,
+      String folder,
+      String runId,
+      Set<String> ownedFolders)
+      throws Exception {
+    byte[] bytes = olympusRaw("+09:00", runId + "-deletion-witness");
+    CameraImportFile source = source("mtp:synthetic-ori", "DCIM/GUARD.ORI", bytes, runId, 1);
+    var result = importPhoto(importer, source, bytes, folder, false, true);
+    require(result.imported, "Publish isolated MTP deletion-proof fixture");
+    var witness = new MediaSaver.SavedFingerprint(bytes.length, sha256(bytes));
+    var saver = MediaSaver.INSTANCE;
+    require(
+        saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Unchanged owned ORI authorizes the separate camera deletion proof");
+    var resolver = context.getContentResolver();
+    var values = new ContentValues();
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "GUARD.bin");
+    require(resolver.update(result.uri, values, null, null) == 1, "Rename synthetic ORI to .bin");
+    require(
+        Arrays.equals(bytes, readMedia(context, result.uri))
+            && !saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Exact bytes under another extension do not authorize camera deletion");
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.name);
+    String nonCameraFolder = "Download/LoupeSynthetic-" + runId + "/";
+    ownedFolders.add(nonCameraFolder);
+    values.put(MediaStore.MediaColumns.RELATIVE_PATH, nonCameraFolder);
+    require(
+        resolver.update(result.uri, values, null, null) == 1,
+        "Relocate the synthetic ORI outside CameraSync");
+    require(
+        Arrays.equals(bytes, readMedia(context, result.uri))
+            && !saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Exact bytes outside CameraSync do not authorize camera deletion");
+  }
+
+  private static void recoverOriBesideSentinel(
+      Context context,
+      CameraImportLedger ledger,
+      CameraPhotoImporter importer,
+      String folder,
+      String runId,
+      Uri sentinel,
+      byte[] sentinelBytes)
+      throws Exception {
+    byte[] incoming = olympusRaw("+09:00", runId + "-replacement");
+    var source =
+        source("wifi:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
+    long before = ledger.contentCount();
+    var publisher =
+        new CameraPhotoPublisher(
+            context,
+            ledger,
+            boundary -> {
+              if (boundary == CameraPhotoPublisher.Boundary.PUBLISHED)
+                throw new SimulatedProcessLoss();
+            });
+    try (var copy =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(incoming), () -> false)) {
+      try {
+        publisher.publish(
+            source,
+            copy.file,
+            copy.sourceSha256,
+            "RAW",
+            CameraPhotoPublisher.folder(folder, true),
+            "ori-sentinel",
+            () -> false);
+        throw new AssertionError("Interrupt after ORI publication before receipt");
+      } catch (SimulatedProcessLoss expected) {
+        require(
+            ledger.pending().size() == 1 && ledger.known(source) == null,
+            "Visible ORI still has the READY journal before receipt recovery");
+      }
+    }
+    Uri sameRow = Uri.parse(ledger.pending().get(0).uri);
+    require(!sameRow.equals(sentinel), "Same-name sentinel kept a different Files identity");
+    importer.recover(() -> false);
+    importer.recover(() -> false);
+    require(
+        ledger.pending().isEmpty()
+            && ledger.contentCount() == before + 1
+            && sameRow.toString().equals(ledger.known(source).uri),
+        "Recovery commits the same published Files row once");
+    long expectedCapture = source.captureSeconds;
+    require(
+        oriCapture(ledger, sameRow) == expectedCapture,
+        "Recovery preserves the exact durable capture timestamp");
+    assertOriPublication(context, sameRow, incoming, expectedCapture);
+    assertOriPublication(context, sentinel, sentinelBytes, oriCapture(ledger, sentinel));
+  }
+
+  private static void appendOriFailure(
+      Context context, CameraImportLedger ledger, IOException failure) {
+    for (var pending : ledger.pending()) {
+      if (!"SIBLING.oRi".equals(pending.finalName) || pending.uri == null) continue;
+      String[] fields = {
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.MediaColumns.RELATIVE_PATH,
+        MediaStore.MediaColumns.DATE_TAKEN,
+        MediaStore.MediaColumns.IS_PENDING,
+        MediaStore.MediaColumns.GENERATION_ADDED,
+        MediaStore.MediaColumns.GENERATION_MODIFIED
+      };
+      try (var row =
+          context.getContentResolver().query(Uri.parse(pending.uri), fields, null, null, null)) {
+        boolean present = row != null && row.moveToFirst();
+        String detail =
+            present
+                ? " pickedFinal="
+                    + pending.finalName.equals(row.getString(0))
+                    + " oriExtension="
+                    + row.getString(0).toLowerCase(java.util.Locale.ROOT).endsWith(".ori")
+                    + " octetStream="
+                    + OriMediaStore.PUBLISHED_MIME.equals(row.getString(1))
+                    + " folderMatches="
+                    + pending.relativeFolder.equals(row.getString(2))
+                    + " requestedDate="
+                    + pending.source.captureSeconds * 1000
+                    + " providerDate="
+                    + (row.isNull(3) ? "null" : Long.toString(row.getLong(3)))
+                    + " pending="
+                    + row.getInt(4)
+                    + " birthConsistent="
+                    + (row.getLong(6) >= row.getLong(5))
+                : " rowMissing";
+        failure.addSuppressed(new FixtureDiagnostic("ORI publication" + detail, null));
+      } catch (RuntimeException unavailable) {
+        failure.addSuppressed(
+            new FixtureDiagnostic("ORI publication row not readable", unavailable));
+      }
+    }
+  }
+
+  static long oriCapture(CameraImportLedger ledger, Uri uri) {
+    var receipts = ledger.moveReceipts().get(uri.toString());
+    require(
+        receipts != null && !receipts.isEmpty(), "Managed ORI has durable camera capture metadata");
+    long capture = receipts.get(0).capture();
+    require(capture > 0, "The fixture's durable source capture time is nonzero");
+    return capture;
+  }
+
+  static void assertOriPublication(Context context, Uri uri, byte[] expected, long capture)
+      throws IOException {
+    require(OriMediaStore.filesUri(uri.toString()), "Canonical volume-specific ORI Files URI");
+    var resolver = context.getContentResolver();
+    var columns =
+        new String[] {
+          MediaStore.MediaColumns.DISPLAY_NAME,
+          MediaStore.MediaColumns.MIME_TYPE,
+          MediaStore.MediaColumns.DATA,
+          MediaStore.MediaColumns.DATE_TAKEN
+        };
+    try (var row = resolver.query(uri, columns, null, null, null)) {
+      require(row != null && row.moveToFirst(), "Published ORI row is readable");
+      String name = row.getString(0);
+      require(
+          name.toUpperCase(java.util.Locale.ROOT).endsWith(".ORI"),
+          "Published MediaStore name retains ORI extension: " + name);
+      require(
+          OriMediaStore.PUBLISHED_MIME.equals(row.getString(1)),
+          "Published ORI Files MIME: " + row.getString(1));
+      require(new File(row.getString(2)).getName().equals(name), "Physical name matches ORI row");
+      require(
+          row.isNull(3) || row.getLong(3) == capture * 1000,
+          "Generic provider capture may be null or must match the durable source capture");
+    }
+    try (var input = resolver.openInputStream(MediaStore.setRequireOriginal(uri))) {
+      require(
+          input != null && Arrays.equals(expected, input.readAllBytes()), "Read back exact ORI");
+    }
+  }
+
+  static void rescanOri(Context context, Uri uri) throws Exception {
+    String path;
+    try (var row =
+        context
+            .getContentResolver()
+            .query(uri, new String[] {MediaStore.MediaColumns.DATA}, null, null, null)) {
+      require(row != null && row.moveToFirst(), "Locate exact ORI for the scanner fixture");
+      path = row.getString(0);
+    }
+    CountDownLatch scanned = new CountDownLatch(1);
+    MediaScannerConnection.scanFile(
+        context, new String[] {path}, null, (ignoredPath, ignoredUri) -> scanned.countDown());
+    require(scanned.await(12, TimeUnit.SECONDS), "ORI rescan completed");
+  }
+
+  static byte[] olympusRaw(String offset, String marker) {
+    ByteBuffer raw = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN);
+    raw.putInt(0x4f524949).putInt(8);
+    raw.putShort((short) 1).putShort((short) 0x8769).putShort((short) 4).putInt(1).putInt(26);
+    raw.putInt(0).putShort((short) 2);
+    raw.putShort((short) 0x9003).putShort((short) 2).putInt(20).putInt(56);
+    raw.putShort((short) 0x9011).putShort((short) 2).putInt(7).putInt(76);
+    raw.putInt(0);
+    raw.position(56);
+    raw.put("2026:01:02 03:04:05\0".getBytes(StandardCharsets.US_ASCII));
+    raw.put((offset + "\0").getBytes(StandardCharsets.US_ASCII));
+    raw.putInt(marker.hashCode());
+    return raw.array();
+  }
+
   private static void recoverBoundary(
       Context context,
       String runId,
@@ -833,15 +1426,13 @@ final class CameraImportLedgerChecks {
     List<Uri> candidates = new ArrayList<>();
     try (Cursor cursor =
         resolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            new String[] {MediaStore.MediaColumns._ID},
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            new String[] {MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME},
             args,
             null)) {
       if (cursor == null) throw new IOException("Could not find owned synthetic media for cleanup");
       while (cursor.moveToNext()) {
-        candidates.add(
-            Uri.withAppendedPath(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Long.toString(cursor.getLong(0))));
+        candidates.add(MediaStore.Files.getContentUri(cursor.getString(1), cursor.getLong(0)));
       }
     }
     FixtureDiagnostic first = null;
@@ -859,7 +1450,8 @@ final class CameraImportLedgerChecks {
       throws IOException {
     if (!"content".equals(uri.getScheme())
         || !"media".equals(uri.getAuthority())
-        || !uri.getPath().matches("/(?:external|external_primary)/images/media/[0-9]+")) {
+        || !CameraImportHistoryPlan.validUri(uri.toString())
+            && !OriMediaStore.filesUri(uri.toString())) {
       throw new IOException("Refusing to delete unexpected synthetic media URI");
     }
     Bundle args = new Bundle();

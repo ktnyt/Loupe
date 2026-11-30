@@ -23,9 +23,12 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewGroup;
@@ -74,6 +77,8 @@ import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.ImportedKey;
 import jp.nano.rawgallery.camera.MediaSaver;
+import jp.nano.rawgallery.camera.OriMediaStore;
+import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 final class PhotoStorageChecks {
   private static final String TARGET_PACKAGE = "jp.nano.rawgallery.sd162";
@@ -121,6 +126,14 @@ final class PhotoStorageChecks {
     checkJournalUpgrades(base, secondary);
     try (Fixture fixture = new Fixture(base, secondary)) {
       moveImportedPhotos(fixture);
+    }
+    String oriFolder = UUID.randomUUID().toString();
+    try (Fixture fixture = new Fixture(base, secondary, oriFolder + "-RAW")) {
+      moveOriManually(fixture, oriFolder);
+    }
+    String mutationFolder = UUID.randomUUID().toString();
+    try (Fixture fixture = new Fixture(base, secondary, mutationFolder + "-RAW")) {
+      oriMoveRejectsUnindexedTargetWrite(fixture, mutationFolder);
     }
     for (PhotoMove.Boundary boundary : PhotoMove.Boundary.values()) {
       try (Fixture fixture = new Fixture(base, secondary)) {
@@ -195,13 +208,14 @@ final class PhotoStorageChecks {
     }
     return "PASS photo storage "
         + secondary
-        + ": selected import, bulk move and original bytes, ledger and legacy history,"
+        + ": selected import, bulk move and original bytes including ORI, ledger and legacy history,"
         + " tags, rank, sharing, same-name files, retries after "
         + Arrays.toString(PhotoMove.Boundary.values())
         + ", verified-copy space estimate, cancellation, unavailable target, stale and reset history, "
         + "changed or missing source, lost replacement, pre-update SD tag/rank/share compatibility, "
         + "USB mass-storage mtime/EXIF fast path, abandon with one or two verified copies, sequential SD identity snapshots, "
-        + "v1 journal migration and rollback; target corruption, fresh history-stage verification on resume, "
+        + "v1 journal migration and rollback; unindexed ORI target corruption before deletion, "
+        + "target corruption, fresh history-stage verification on resume, "
         + "and cancellation before history or deletion; observed version changes on "
         + changedTargetVersions
         + "/"
@@ -868,6 +882,162 @@ final class PhotoStorageChecks {
         database.rawQuery(
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?", new String[] {name})) {
       return tables.moveToFirst();
+    }
+  }
+
+  private static void moveOriManually(Fixture fixture, String folder) throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = OriGalleryCaptureChecks.withoutCapture();
+    var source = fixture.source("sd-usb:", "MANUAL.ORI", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var move = fixture.move(ledger, history, boundary -> {})) {
+      var importer = new CameraPhotoImporter(context, ledger, PRIMARY);
+      var saved =
+          importer.importPhoto(source, out -> out.write(bytes), folder, false, true, () -> false);
+      require(
+          saved.imported && ledger.stagedCounts().pending() == 0,
+          "Manual ORI fixture is published without a staged transfer");
+      long capture = CameraImportLedgerChecks.oriCapture(ledger, saved.uri);
+      var key = new ImportedKey(source.name, bytes.length, capture);
+      history.recordImport(MODEL, fixture.id, key, saved.uri.toString());
+
+      byte[] other = jpeg(0xff435779);
+      Uri jpegImage = fixture.insert(PRIMARY, "OTHER.JPG", other);
+      Uri filesAlias = OriMediaStore.uri(jpegImage);
+      String otherSha = StagedLedgerChecks.hash(other);
+      var untrusted = fixture.source("sd-usb:", "LOOKALIKE.ORI", other);
+      ledger.adopt(
+          untrusted,
+          otherSha,
+          otherSha,
+          other.length,
+          filesAlias.toString(),
+          "RAW",
+          "mislabelled-fixture");
+
+      require(
+          PhotoStorage.select(context, fixture.secondary)
+              && fixture.secondary.equals(PhotoStorage.selected(context)),
+          "Select the isolated fixture's SD destination");
+      var plan = move.plan(fixture.secondary);
+      require(
+          plan.items().size() == 1
+              && plan.items().get(0).source().equals(saved.uri.toString())
+              && plan.skipped() == 1,
+          "Manual planning admits the verified managed ORI, excludes an ordinary Files alias");
+      move.begin(plan);
+      require(
+          move.run(() -> false, ignored -> {}).done() == 1 && move.batch() == null,
+          "Manual ORI transfer completes and closes its journal");
+
+      Uri destination = Uri.parse(ledger.known(source).uri);
+      require(
+          fixture.secondary.equals(PhotoStorage.volumeOf(destination))
+              && !destination.equals(saved.uri)
+              && fixture.rows(PRIMARY).stream().map(Row::uri).toList().equals(List.of(jpegImage))
+              && Arrays.equals(other, fixture.read(jpegImage))
+              && filesAlias.toString().equals(ledger.known(untrusted).uri),
+          "Only the verified source moves; the unrelated file and record remain intact");
+      CameraImportLedgerChecks.assertOriPublication(context, destination, bytes, capture);
+      var photo = fixture.photo(destination);
+      require(
+          photo.movedIdentity != null
+              && photo.movedIdentity.sortTime() == capture * 1000
+              && photo.sortTime() == capture * 1000,
+          "Direct ORI move persists the receipt sort time without opening the gallery");
+      var captureReads = new java.util.concurrent.atomic.AtomicInteger();
+      require(
+          GalleryIndex.rebuild(context, true, () -> false, ledger, captureReads::incrementAndGet)
+              && OriGalleryCaptureChecks.indexedTaken(context, photo.uri) == capture * 1000,
+          "Restarted gallery verifies the same receipt capture after the direct move");
+      require(
+          GalleryIndex.rebuild(context, true, () -> false, ledger, captureReads::incrementAndGet)
+              && captureReads.get() == 1,
+          "Restarted gallery reuses its exact destination proof");
+      require(
+          source.name.equals(photo.name)
+              && fixture.path.equals(photo.folder)
+              && CameraImportLedgerChecks.oriCapture(ledger, destination) == capture
+              && history.photoImportRecords(MODEL, fixture.id).stream()
+                  .anyMatch(
+                      entry ->
+                          key.asString().equals(entry.key)
+                              && destination.toString().equals(entry.uri)),
+          "Manual move retains the ORI name, folder, capture and both histories");
+      try (var input = PhotoRepository.original(context, photo)) {
+        require(Arrays.equals(bytes, input.readAllBytes()), "Gallery opens the exact moved ORI");
+      }
+    }
+  }
+
+  private static void oriMoveRejectsUnindexedTargetWrite(Fixture fixture, String folder)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] raw = OriGalleryCaptureChecks.withoutCapture();
+    byte[] bytes = Arrays.copyOf(raw, raw.length + folder.length());
+    System.arraycopy(
+        folder.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+        0,
+        bytes,
+        raw.length,
+        folder.length());
+    byte[] edited = bytes.clone();
+    edited[edited.length - 1] ^= 1;
+    var source = fixture.source("sd-usb:", "MUTATION.ORI", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history()) {
+      var importer = new CameraPhotoImporter(context, ledger, PRIMARY);
+      var saved =
+          importer.importPhoto(source, out -> out.write(bytes), folder, false, true, () -> false);
+      require(saved.imported, "Publish a distinct manual ORI fixture");
+      require(PhotoStorage.select(context, fixture.secondary), "Select the isolated SD target");
+      ParcelFileDescriptor[] writer = new ParcelFileDescriptor[1];
+      Uri[] target = new Uri[1];
+      try (var move =
+          fixture.move(
+              ledger,
+              history,
+              boundary -> {
+                if (boundary != PhotoMove.Boundary.BEFORE_SOURCE_DELETE) return;
+                try {
+                  var row = onlyTarget(fixture);
+                  fixture.requireOwned(row);
+                  target[0] = row.uri;
+                  var revision = targetVersion(fixture, row.uri);
+                  writer[0] =
+                      fixture.resolver.openFileDescriptor(
+                          MediaStore.setRequireOriginal(row.uri), "rw");
+                  require(writer[0] != null, "Open held writable ORI descriptor");
+                  var fd = writer[0].getFileDescriptor();
+                  require(
+                      Os.pwrite(fd, edited, edited.length - 1, 1, edited.length - 1) == 1,
+                      "Write one changed byte without altering length");
+                  Os.fsync(fd);
+                  require(
+                      Arrays.equals(edited, fixture.read(row.uri))
+                          && revision.equals(targetVersion(fixture, row.uri)),
+                      "Destination bytes changed while its MediaStore row revision stayed fixed");
+                } catch (IOException | ErrnoException failure) {
+                  throw new AssertionError("Observe held unindexed ORI mutation", failure);
+                }
+              })) {
+        move.begin(move.plan(fixture.secondary));
+        try {
+          move.run(() -> false, ignored -> {});
+          throw new AssertionError("Manual ORI move deleted a source after target bytes changed");
+        } catch (PhotoMove.Failure rejected) {
+          require(
+              PhotoMove.FailureReason.SHA_MISMATCH.code().equals(rejected.reason)
+                  && move.batch().done() == 0
+                  && target[0] != null
+                  && Arrays.equals(edited, fixture.read(target[0]))
+                  && Arrays.equals(bytes, fixture.read(saved.uri)),
+              "Final ORI byte verification rejects the edited target and retains the source");
+        }
+      } finally {
+        if (writer[0] != null) writer[0].close();
+      }
     }
   }
 
@@ -4459,17 +4629,28 @@ final class PhotoStorageChecks {
     }
 
     List<Row> rows(String volume) throws IOException {
-      Uri root = MediaStore.Images.Media.getContentUri(volume);
+      Uri root = MediaStore.Files.getContentUri(volume);
       Bundle args = new Bundle();
       args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
       args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
-      args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, RELATIVE_PATH + "=?");
-      args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[] {path});
+      args.putString(
+          ContentResolver.QUERY_ARG_SQL_SELECTION,
+          RELATIVE_PATH
+              + "=? AND (media_type=1 OR ("
+              + DISPLAY_NAME
+              + " LIKE ? AND "
+              + MIME_TYPE
+              + "=?))");
+      args.putStringArray(
+          ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+          new String[] {path, "%.ori", "application/octet-stream"});
       List<Row> rows = new ArrayList<>();
       try (Cursor cursor =
           resolver.query(
               root,
-              new String[] {_ID, OWNER_PACKAGE_NAME, RELATIVE_PATH, IS_PENDING, IS_TRASHED},
+              new String[] {
+                _ID, OWNER_PACKAGE_NAME, RELATIVE_PATH, IS_PENDING, IS_TRASHED, MIME_TYPE
+              },
               args,
               null)) {
         if (cursor == null)
@@ -4477,7 +4658,11 @@ final class PhotoStorageChecks {
         while (cursor.moveToNext())
           rows.add(
               new Row(
-                  ContentUris.withAppendedId(root, cursor.getLong(0)),
+                  ContentUris.withAppendedId(
+                      "application/octet-stream".equals(cursor.getString(5))
+                          ? root
+                          : MediaStore.Images.Media.getContentUri(volume),
+                      cursor.getLong(0)),
                   cursor.getString(1),
                   cursor.getString(2),
                   cursor.getInt(3) != 0,

@@ -6,9 +6,11 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.IOException;
 import java.util.Arrays;
@@ -26,6 +28,7 @@ final class StagedSafChecks {
 
   static void run(Instrumentation test, String target) throws Exception {
     require(!Environment.isExternalStorageManager(), "SAF checks require ordinary photo access");
+    pendingWrapperScope();
     try (var fixture = new PhotoStorageChecks.Fixture(test.getTargetContext(), target);
         var ledger = fixture.ledger();
         var history = fixture.history();
@@ -222,6 +225,8 @@ final class StagedSafChecks {
         verifiesCollidedPublication(
             fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.PUBLISHED);
         damagedReadyDoesNotBlockSibling(fixture, ledger, history, primaryTree);
+        differentSafDocumentCannotBorrowOriCapture(
+            test, activity, fixture, ledger, primaryTree, targetTree);
       } finally {
         release(context.getContentResolver(), targetTree);
         release(context.getContentResolver(), primaryTree);
@@ -232,6 +237,371 @@ final class StagedSafChecks {
             });
       }
     }
+  }
+
+  private static void differentSafDocumentCannotBorrowOriCapture(
+      Instrumentation test,
+      Activity activity,
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      Uri primaryTree,
+      Uri targetTree)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] original = OriGalleryCaptureChecks.withoutCapture();
+    byte[] replacement = original.clone();
+    replacement[replacement.length - 8] ^= 1;
+    String name = "SAME-DOCUMENT.ORI";
+    var first = fixture.source("synthetic:primary:", name, original);
+    var second = fixture.source("synthetic:secondary:", name, replacement);
+    String folder = fixture.path;
+    Uri[] held = new Uri[1];
+    Uri canonical =
+        StagedLedgerChecks.publishOriFixture(
+            context,
+            ledger,
+            PhotoStorage.PRIMARY,
+            folder,
+            first,
+            original,
+            (uri, pendingName) -> {
+              held[0] = uri;
+              excludesHeldPendingDocument(
+                  test,
+                  activity,
+                  context,
+                  ledger,
+                  primaryTree,
+                  targetTree,
+                  folder,
+                  uri,
+                  pendingName);
+            });
+    var receipt = ledger.known(first);
+    String originalSha = StagedLedgerChecks.hash(original);
+    require(
+        canonical.equals(held[0])
+            && receipt != null
+            && canonical.toString().equals(receipt.uri)
+            && receipt.sourceBytes == original.length
+            && receipt.storedBytes == original.length
+            && originalSha.equals(receipt.sourceSha)
+            && originalSha.equals(receipt.storedSha),
+        "The same held MediaStore row publishes and binds the exact source receipt");
+    CameraImportLedgerChecks.assertOriPublication(
+        context, canonical, original, first.captureSeconds);
+    StagedLedgerChecks.publishOriFixture(
+        context, ledger, fixture.secondary, folder, second, replacement);
+    var repository = new PhotoRepository(context);
+    var primary = findExternalDocument(repository, primaryTree, name);
+    var other = findExternalDocument(repository, targetTree, name);
+    require(
+        primary.mediaRevision != null
+            && primary.mediaRevision.canonical().equals(canonical)
+            && primary.size == other.size
+            && primary.albumFolder().equals(other.albumFolder()),
+        "Two real SAF documents have matching visible name, album and size");
+    var staleBinding =
+        new PhotoRepository.Photo(
+            other.uri,
+            other.name,
+            other.folder,
+            other.size,
+            other.modified,
+            0,
+            other.added,
+            other.created,
+            null,
+            primary.mediaRevision);
+    var candidates = ledger.oriCaptures(java.util.List.of(canonical.toString()));
+    require(candidates.size() == 1, "Primary exact ORI has a capture candidate");
+    verifyDeferredSafCapture(context, primary, candidates);
+    var selection = new java.util.ArrayList<>(java.util.List.of(staleBinding));
+    OriGalleryCapture.apply(
+        context,
+        selection,
+        java.util.Map.of(ArchiveStore.key(staleBinding), new ArchiveStore.RawMetadata("ORI", 0)),
+        java.util.Set.of(),
+        candidates,
+        java.util.Map.of(),
+        OriGalleryCapture.Previous.parse(null),
+        () -> false,
+        () -> {
+          throw new AssertionError("Unlinked SAF document must fail before hashing");
+        });
+    require(
+        selection.get(0).taken == 0 && selection.get(0).sortTime() == other.modified * 1000,
+        "A same-name and same-size SAF document cannot borrow another file's receipt capture");
+  }
+
+  private static void pendingWrapperScope() {
+    String folder = "primary:Pictures/CameraSync/Test/";
+    String pending = ".pending-1796542375-__loupe_test.RW2";
+    require(
+        PhotoRepository.pendingCameraSyncDocument(AUTHORITY, folder + pending)
+            && PhotoRepository.pendingCameraSyncDocument(
+                AUTHORITY, "E777-1D15:Pictures/CameraSync/Test/.pending-1-EXAMPLE.ORI"),
+        "Pending CameraSync wrappers include older RAW formats and secondary storage");
+    for (String name :
+        java.util.List.of(
+            ".hidden.ori",
+            "__loupe_test.orf",
+            ".pending-EXAMPLE.ORI",
+            ".pending-1x-EXAMPLE.ORI",
+            ".Pending-1-EXAMPLE.ORI",
+            ".pending-1-",
+            ".trashed-1-EXAMPLE.ORI")) {
+      require(
+          !PhotoRepository.pendingCameraSyncDocument(AUTHORITY, folder + name),
+          "Ordinary hidden, unwrapped, trashed and near-miss names are outside the pending rule");
+    }
+    require(
+        !PhotoRepository.pendingCameraSyncDocument("synthetic.provider", folder + pending)
+            && !PhotoRepository.pendingCameraSyncDocument(
+                AUTHORITY, "primary:Pictures/Other/" + pending),
+        "The pending rule is limited to the local CameraSync folder");
+  }
+
+  private static void excludesHeldPendingDocument(
+      Instrumentation test,
+      Activity activity,
+      android.content.Context context,
+      CameraImportLedger ledger,
+      Uri primaryTree,
+      Uri targetTree,
+      String folder,
+      Uri canonical,
+      String pendingName)
+      throws Exception {
+    var active = new java.util.concurrent.atomic.AtomicBoolean();
+    test.runOnMainSync(() -> active.set(activity.hasWindowFocus()));
+    var resolver = context.getContentResolver();
+    require(
+        active.get() && granted(resolver, primaryTree) && granted(resolver, targetTree),
+        "MainActivity keeps both real SAF grants active during publication");
+
+    Bundle pending = new Bundle();
+    pending.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    var columns =
+        new String[] {
+          MediaStore.MediaColumns.DATA,
+          MediaStore.MediaColumns.IS_PENDING,
+          MediaStore.MediaColumns.SIZE,
+          MediaStore.MediaColumns.DATE_MODIFIED
+        };
+    String physical;
+    long size;
+    long modified;
+    try (var row = resolver.query(canonical, columns, pending, null)) {
+      require(row != null && row.moveToFirst() && row.getInt(1) == 1, "Inspect exact pending row");
+      physical = new java.io.File(row.getString(0)).getName();
+      size = row.getLong(2);
+      modified = row.getLong(3);
+    }
+    require(
+        physical.matches("\\.pending-[0-9]+-" + java.util.regex.Pattern.quote(pendingName)),
+        "MediaStore emitted the exact physical pending document wrapper");
+
+    String parent = DocumentsContract.getTreeDocumentId(primaryTree);
+    String child = parent + "/" + physical;
+    Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(primaryTree, parent);
+    int matchingChildren = 0;
+    try (var rows =
+        resolver.query(
+            children,
+            new String[] {
+              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+              DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            },
+            null,
+            null,
+            null)) {
+      require(rows != null, "Read raw SAF children without opening any file");
+      while (rows.moveToNext()) {
+        if (!child.equals(rows.getString(0))) continue;
+        require(RawFormats.accepts(rows.getString(1)), "Pending SAF display name has a RAW suffix");
+        matchingChildren++;
+      }
+    }
+    require(
+        matchingChildren == 1,
+        "Raw SAF children expose one exact pending file; matches=" + matchingChildren);
+
+    Uri pendingDocument = DocumentsContract.buildDocumentUriUsingTree(primaryTree, child);
+    require(
+        new PhotoRepository(context)
+            .scan("すべて").stream().noneMatch(photo -> pendingDocument.equals(photo.uri)),
+        "Normal gallery scan excludes the exact pending SAF file");
+    require(
+        GalleryIndex.rebuild(context, true, () -> false, ledger, () -> {}),
+        "Normal gallery index builds while the publication is held");
+    try (var index = new GalleryIndex(context)) {
+      require(
+          index.load(folder, "すべて").photos.stream()
+              .noneMatch(photo -> pendingDocument.equals(photo.uri)),
+          "Gallery metadata indexing excludes the pending document");
+
+      // Simulate upgrading while the old index is still fresh and has cached this real document.
+      var db = index.getWritableDatabase();
+      db.execSQL(
+          "INSERT INTO photos(bundle,camera,uri,name,folder,size,modified,taken,added,created,album_folder) "
+              + "VALUES(0,'',?,?,?,?,?,0,0,0,?)",
+          new Object[] {pendingDocument.toString(), physical, folder, size, modified, folder});
+      try (var oldSignature =
+          db.compileStatement(
+              "UPDATE state SET signature=replace(signature,'saf-pending-v1:','') "
+                  + "WHERE id=1 AND signature LIKE '%:saf-pending-v1:%'")) {
+        require(oldSignature.executeUpdateDelete() == 1, "Seed the previous gallery source rule");
+      }
+      var cached =
+          index.load(folder, "すべて").photos.stream()
+              .filter(photo -> pendingDocument.equals(photo.uri))
+              .findFirst()
+              .orElseThrow(
+                  () -> new AssertionError("Fresh old index contains the real pending URI"));
+      assertCachedPendingUnreadable(context, cached, canonical, pending);
+    }
+    require(
+        GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
+        "The first ordinary refresh rebuilds the previous source rule");
+    try (var index = new GalleryIndex(context)) {
+      require(
+          index.load(folder, "すべて").photos.stream()
+              .noneMatch(photo -> pendingDocument.equals(photo.uri)),
+          "Ordinary refresh removes the cached pending document while the row is still held");
+    }
+  }
+
+  @FunctionalInterface
+  private interface CachedRead {
+    void run() throws Exception;
+  }
+
+  private static void requireBlockedPendingRead(String kind, CachedRead read) throws Exception {
+    try {
+      read.run();
+      throw new AssertionError("Cached pending " + kind + " was readable");
+    } catch (PhotoRepository.PendingSafDocument expected) {
+      // The library's refusal occurs before the resolver can open the SAF document.
+    }
+  }
+
+  private static void assertCachedPendingUnreadable(
+      android.content.Context context,
+      PhotoRepository.Photo cached,
+      Uri canonical,
+      Bundle visibility)
+      throws Exception {
+    var before = heldRowRevision(context, canonical, visibility);
+    String shaBefore = heldRowSha(context, canonical);
+    try (var archive = new ArchiveStore(context)) {
+      requireBlockedPendingRead("metadata", () -> archive.inspectMetadata(cached));
+      requireBlockedPendingRead("burst", () -> archive.inspectBurstFrame(cached));
+    }
+    var repository = new PhotoRepository(context);
+    requireBlockedPendingRead("thumbnail", () -> repository.thumbnail(cached, 400, () -> false));
+    requireBlockedPendingRead(
+        "original",
+        () -> {
+          try (var input = PhotoRepository.original(context, cached)) {
+            throw new AssertionError("Unexpected input stream for the held pending document");
+          }
+        });
+    require(
+        before.equals(heldRowRevision(context, canonical, visibility))
+            && shaBefore.equals(heldRowSha(context, canonical)),
+        "Rejecting cached SAF reads preserves pending generation, capture and exact bytes");
+  }
+
+  private static java.util.List<String> heldRowRevision(
+      android.content.Context context, Uri canonical, Bundle visibility) {
+    String[] fields = {
+      MediaStore.MediaColumns.IS_PENDING,
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED,
+      MediaStore.MediaColumns.DATE_TAKEN
+    };
+    try (var row = context.getContentResolver().query(canonical, fields, visibility, null)) {
+      require(
+          row != null && row.moveToFirst() && row.getInt(0) == 1,
+          "Canonical row remains pending while observing cached read rejection");
+      return Arrays.asList(row.getString(1), row.getString(2), row.getString(3));
+    }
+  }
+
+  private static String heldRowSha(android.content.Context context, Uri canonical)
+      throws Exception {
+    try (var input =
+        context.getContentResolver().openInputStream(MediaStore.setRequireOriginal(canonical))) {
+      require(input != null, "Owned pending MediaStore original remains readable to publisher");
+      return StagedLedgerChecks.hash(input.readAllBytes());
+    }
+  }
+
+  private static void verifyDeferredSafCapture(
+      android.content.Context context,
+      PhotoRepository.Photo primary,
+      java.util.Map<String, CameraImportLedger.OriCapture> candidates)
+      throws Exception {
+    var metadata =
+        java.util.Map.of(ArchiveStore.key(primary), new ArchiveStore.RawMetadata("ORI", 0));
+    var initial = new java.util.ArrayList<>(java.util.List.of(primary));
+    var fullReads = new java.util.concurrent.atomic.AtomicInteger();
+    var first =
+        OriGalleryCapture.Previous.parse(
+            OriGalleryCapture.apply(
+                context,
+                initial,
+                metadata,
+                java.util.Set.of(),
+                candidates,
+                java.util.Map.of(),
+                OriGalleryCapture.Previous.parse(null),
+                () -> false,
+                fullReads::incrementAndGet));
+    long date = initial.get(0).taken;
+    require(
+        date > 0 && fullReads.get() == 1 && first.proofs().size() == 1,
+        "A linked SAF document initially proves its receipt date and bytes");
+    var busySelection = new java.util.ArrayList<>(java.util.List.of(primary));
+    OriGalleryCapture.Previous deferred;
+    try (var busy = jp.nano.rawgallery.camera.CameraImportGate.tryAdmit()) {
+      require(busy != null, "Foreground operation accepted before SAF proof revalidation");
+      deferred =
+          OriGalleryCapture.Previous.parse(
+              OriGalleryCapture.apply(
+                  context,
+                  busySelection,
+                  metadata,
+                  java.util.Set.of(),
+                  candidates,
+                  java.util.Map.of(primary.uri.toString(), initial.get(0)),
+                  first,
+                  () -> false,
+                  fullReads::incrementAndGet));
+    }
+    require(
+        deferred.deferred()
+            && deferred.deferredDocuments().equals(first.proofs())
+            && busySelection.get(0).taken == 0
+            && fullReads.get() == 1,
+        "Busy SAF refresh withholds display date but keeps the exact deferred body witness");
+    var restored = new java.util.ArrayList<>(java.util.List.of(primary));
+    var verified =
+        OriGalleryCapture.Previous.parse(
+            OriGalleryCapture.apply(
+                context,
+                restored,
+                metadata,
+                java.util.Set.of(),
+                candidates,
+                java.util.Map.of(primary.uri.toString(), busySelection.get(0)),
+                deferred,
+                () -> false,
+                fullReads::incrementAndGet));
+    require(
+        !verified.deferred() && restored.get(0).taken == date && fullReads.get() == 1,
+        "After the gate clears, an exact SAF descriptor restores the date without another hash");
   }
 
   private static void verifiesCollidedPublication(
@@ -257,7 +627,12 @@ final class StagedSafChecks {
     StagedLedgerChecks.publishInterrupted(
         context, ledger, fixture.secondary, fixture.path, source, incoming, interruptedAt);
     Uri stagedUri = Uri.parse(ledger.pending().get(0).uri);
-    assertUnrelatedDocument(repository, requestedDocument, existing);
+    if (visibleBeforeCommit) {
+      assertUnrelatedDocument(repository, requestedDocument, existing);
+    } else {
+      assertUnrelatedDuringReadyScan(
+          fixture, stagedUri, repository, requestedDocument, existing, incoming);
+    }
     if (visibleBeforeCommit) {
       String observed = observedName(fixture, stagedUri);
       require(!requestedName.equals(observed), "MediaStore disambiguates the colliding final name");
@@ -352,6 +727,64 @@ final class StagedSafChecks {
           cursor != null && cursor.moveToFirst() && cursor.getCount() == 1,
           "Read actual MediaStore published basename");
       return cursor.getString(0);
+    }
+  }
+
+  private record ReadyRevision(String epoch, long birth, long modified, boolean pending) {}
+
+  private static ReadyRevision readyRevision(PhotoStorageChecks.Fixture fixture, Uri staged)
+      throws IOException {
+    var args = new android.os.Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    String[] fields = {
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED,
+      MediaStore.MediaColumns.IS_PENDING
+    };
+    try (var row = fixture.resolver.query(staged, fields, args, null)) {
+      require(CameraPhotoPublisher.moveToOnlyMediaRow(row), "Synthetic READY row is present");
+      return new ReadyRevision(
+          MediaStore.getVersion(fixture.context, PhotoStorage.PRIMARY),
+          row.getLong(0),
+          row.getLong(1),
+          row.getInt(2) != 0);
+    }
+  }
+
+  private static void assertUnrelatedDuringReadyScan(
+      PhotoStorageChecks.Fixture fixture,
+      Uri staged,
+      PhotoRepository repository,
+      PhotoRepository.Photo unrelated,
+      byte[] bytes,
+      byte[] stagedBytes)
+      throws IOException {
+    var before = readyRevision(fixture, staged);
+    try {
+      assertUnrelatedDocument(repository, unrelated, bytes);
+    } catch (PhotoMove.Failure refused) {
+      var after = readyRevision(fixture, staged);
+      boolean advanced = before.modified() != after.modified();
+      boolean sameReady =
+          before.pending()
+              && after.pending()
+              && before.birth() == after.birth()
+              && before.epoch().equals(after.epoch());
+      boolean sameBytes = sameReady && advanced && Arrays.equals(stagedBytes, fixture.read(staged));
+      if (!PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(refused.reason) || !sameBytes) {
+        refused.addSuppressed(
+            new PhotoStorageChecks.CheckFailure(
+                "Synthetic READY recheck: samePendingBirth="
+                    + sameReady
+                    + " modifiedChanged="
+                    + advanced
+                    + " sameBytes="
+                    + sameBytes));
+        throw refused;
+      }
+      // The production read correctly failed closed across a real provider revision.
+      android.util.Log.i("LoupeStagedSafChecks", "syntheticReadyRevisionRetry=true");
+      assertUnrelatedDocument(repository, unrelated, bytes);
     }
   }
 

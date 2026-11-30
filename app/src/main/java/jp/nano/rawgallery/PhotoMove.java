@@ -44,6 +44,8 @@ import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.MediaSaver;
+import jp.nano.rawgallery.camera.MediaTypes;
+import jp.nano.rawgallery.camera.OriMediaStore;
 
 /**
  * Copies owned camera imports between volumes. The verified replacement always precedes deletion.
@@ -204,6 +206,7 @@ final class PhotoMove implements AutoCloseable {
       long modified,
       long added,
       long taken,
+      boolean takenKnown,
       long generationAdded,
       long generationModified,
       boolean generationsKnown,
@@ -405,8 +408,12 @@ final class PhotoMove implements AutoCloseable {
                 MediaStore.Images.Media.getContentUri(volume), ContentUris.parseId(photo))
             .toString();
     try (PhotoMoveStore journal = new PhotoMoveStore(context)) {
-      return CameraImportLedger.get(context).protectsStagedPhoto(exact)
-          || journal.stagedProtects(exact);
+      var ledger = CameraImportLedger.get(context);
+      String files = OriMediaStore.uri(volume, ContentUris.parseId(photo)).toString();
+      return ledger.protectsStagedPhoto(exact)
+          || journal.stagedProtects(exact)
+          || OriMediaStore.filesUri(files)
+              && (ledger.protectsStagedPhoto(files) || journal.stagedProtects(files));
     }
   }
 
@@ -558,6 +565,39 @@ final class PhotoMove implements AutoCloseable {
         if (aggregateEvidence && found.put(aggregate, media) != null) ambiguous.add(aggregate);
       }
     }
+    if (imported.stream().anyMatch(OriMediaStore::filesUri)) {
+      try (Cursor rows =
+          resolver.query(
+              MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+              COLUMNS,
+              queryArgs(
+                  DISPLAY_NAME
+                      + " LIKE ? AND "
+                      + RELATIVE_PATH
+                      + " LIKE ? AND "
+                      + MIME_TYPE
+                      + "=? AND "
+                      + OWNER_PACKAGE_NAME
+                      + "=?",
+                  new String[] {
+                    "%.ori",
+                    "Pictures/CameraSync/%",
+                    OriMediaStore.PUBLISHED_MIME,
+                    context.getPackageName()
+                  }),
+              null)) {
+        if (rows == null) throw new Failure("取り込み済み写真を確認できません。");
+        while (rows.moveToNext()) {
+          check(stopped);
+          String volume = rows.getString(4);
+          if (volume == null) continue;
+          String exact = OriMediaStore.uri(volume, rows.getLong(0)).toString();
+          if (imported.contains(exact)
+              && OriMediaStore.published(rows.getString(1), rows.getString(2), rows.getString(3)))
+            found.put(exact, media(rows, true));
+        }
+      }
+    }
     return new ImportEvidence(
         checksums, receipts, legacy, imported, found, ambiguous, writableSources);
   }
@@ -576,7 +616,8 @@ final class PhotoMove implements AutoCloseable {
       check(stopped);
       Media row = evidence.found().get(uri);
       if (row == null) {
-        if (CameraImportHistoryPlan.validUri(uri) || "existing".equals(uri)) skipped.add(uri);
+        if ((CameraImportHistoryPlan.validUri(uri) || OriMediaStore.filesUri(uri))
+            || "existing".equals(uri)) skipped.add(uri);
         continue;
       }
       if (volume.equals(row.volume())) continue;
@@ -714,7 +755,7 @@ final class PhotoMove implements AutoCloseable {
   private boolean historicalAliasMatches(Media row, FailureReason reason) throws IOException {
     try (Cursor rows =
         mediaQuery.query(Uri.parse(aggregate(row.uri())), COLUMNS, queryArgs(null, null))) {
-      return row.equals(singleMediaRow(rows, reason));
+      return row.equals(moveToOnlyMediaRow(rows, reason) ? media(rows) : null);
     }
   }
 
@@ -845,7 +886,8 @@ final class PhotoMove implements AutoCloseable {
     Map<Uri, PhotoStorageInventory.Photo> photos = new LinkedHashMap<>();
     Map<PhotoStorageInventory.History, Integer> unresolved = new LinkedHashMap<>();
     for (String reference : evidence.imported()) {
-      boolean photoReference = CameraImportHistoryPlan.validUri(reference);
+      boolean photoReference =
+          CameraImportHistoryPlan.validUri(reference) || OriMediaStore.filesUri(reference);
       var legacy = evidence.legacy().getOrDefault(reference, List.of());
       if (!photoReference
           && !"existing".equals(reference)
@@ -895,7 +937,7 @@ final class PhotoMove implements AutoCloseable {
     Reason reason =
         ambiguous
             ? Reason.AMBIGUOUS_REFERENCE
-            : CameraImportHistoryPlan.validUri(reference)
+            : (CameraImportHistoryPlan.validUri(reference) || OriMediaStore.filesUri(reference))
                 ? Reason.MISSING_REFERENCE
                 : Reason.NO_FILE_REFERENCE;
     boolean conflict = "".equals(evidence.checksums().get(reference));
@@ -1293,7 +1335,10 @@ final class PhotoMove implements AutoCloseable {
       Map<String, String> cameraEvidence,
       LegacyArchiveMoveProof.Records archive)
       throws IOException {
-    boolean pinned = staged != null || item.hasHistoricalProof();
+    boolean ori = OriMediaStore.filesUri(item.source());
+    boolean pinned = staged != null || item.hasHistoricalProof() || ori;
+    boolean manualOri = ori && staged == null && !item.hasHistoricalProof();
+    boolean retainFiles = staged != null || manualOri;
     if (staged != null) {
       if (!staged.sourceUri().equals(item.source())
           || !staged.storedSha().equals(item.expectedSha())
@@ -1409,8 +1454,11 @@ final class PhotoMove implements AutoCloseable {
         check(stopped);
         ContentValues values = new ContentValues();
         values.put(DISPLAY_NAME, source.name());
-        values.put(DATE_TAKEN, source.taken());
+        putCaptureDate(
+            values, source.taken(), source.takenKnown(), OriMediaStore.filesUri(item.source()));
         values.put(IS_PENDING, 0);
+        if (OriMediaStore.filesUri(item.source()))
+          values.put(MIME_TYPE, OriMediaStore.PUBLISHED_MIME);
         long started = SystemClock.elapsedRealtimeNanos();
         try {
           int changed;
@@ -1458,14 +1506,27 @@ final class PhotoMove implements AutoCloseable {
         requirePinnedMetadata(source, published, volume);
         pin = pin.verified(published.generationModified(), published.version());
       }
-      store.updatingHistory(item, logicalIdentity(source), pin);
+      var identity = logicalIdentity(source);
+      if (OriMediaStore.filesUri(item.source()) && !source.takenKnown()) {
+        var capture = ledger.oriCaptures(List.of(item.source())).get(item.source());
+        long sortTime = source.modified() * 1000;
+        if (capture != null
+            && capture.bytes() == item.bytes()
+            && capture.sha256().equals(item.sha())) {
+          requireSource(item);
+          sortTime = capture.seconds() * 1000;
+        }
+        identity =
+            new PhotoMoveStore.Identity(identity.archiveKey(), identity.tagSource(), sortTime);
+      }
+      store.updatingHistory(item, identity, pin);
       item = store.next();
     }
     if (item.stage() == PhotoMoveStore.UPDATING_HISTORY) {
       Media pinnedSource =
           item.hasHistoricalProof()
               ? requireHistoricalSource(item, cameraEvidence, archive, stopped)
-              : staged != null ? requireSource(item) : null;
+              : pinned ? requireSource(item) : null;
       // Prepare the journal first, then read back the published bytes before either history is
       // changed.
       faults.after(Boundary.BEFORE_HISTORY_VERIFY);
@@ -1512,12 +1573,16 @@ final class PhotoMove implements AutoCloseable {
     if (source != null) {
       Media exactSource = requireSource(item);
       if (pinned) requirePinnedMetadata(exactSource, verified, volume);
+      String sourceEpoch =
+          manualOri ? LegacyArchiveMoveProof.epoch(context, exactSource.volume()) : null;
+      if (manualOri && (sourceEpoch == null || !exactSource.hasGenerationIdentity()))
+        throw new Failure("移動元の写真を確認できません。", FailureReason.SOURCE_IDENTITY);
       long started = SystemClock.elapsedRealtimeNanos();
       VerifiedStagedFile stagedSource = null;
       try {
-        if (staged == null)
+        if (retainFiles) stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
+        else
           verify(sourceUri, item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
-        else stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
       } finally {
         metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
       }
@@ -1535,11 +1600,11 @@ final class PhotoMove implements AutoCloseable {
         faults.after(Boundary.BEFORE_SOURCE_DELETE);
         if (item.hasHistoricalProof())
           source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
-        else if (staged != null) source = requireSource(item);
-        // For a staged original, hash the target again after remapping and immediately before
-        // deletion. A raw file write can precede a MediaStore revision notification.
+        else if (retainFiles) source = requireSource(item);
+        // A raw write can precede a MediaStore revision notification. Hash the
+        // target again after remapping, with its descriptor held until deletion.
         try (VerifiedStagedFile retainedTarget =
-            staged == null ? null : verifyStagedTargetForDeletion(target, item, stopped, metrics)) {
+            retainFiles ? verifyStagedTargetForDeletion(target, item, stopped, metrics) : null) {
           Media current = requireOwned(target);
           if (pinned) {
             requireTargetRevision(item, current, volume);
@@ -1553,7 +1618,7 @@ final class PhotoMove implements AutoCloseable {
               || !verified.version().equals(current.version())
               || item.hasHistoricalProof() && !matchesCompleted(item.pendingCompletion(), current))
             throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
-          if (staged != null) source = requireSource(item);
+          if (retainFiles) source = requireSource(item);
           String exactVersion =
               GENERATION_MODIFIED
                   + "=? AND "
@@ -1566,7 +1631,7 @@ final class PhotoMove implements AutoCloseable {
           var args =
               new ArrayList<>(
                   List.of(Long.toString(source.generationModified()), context.getPackageName()));
-          if (staged != null) {
+          if (retainFiles) {
             exactVersion += " AND " + GENERATION_ADDED + "=?";
             args.add(Long.toString(source.generationAdded()));
           }
@@ -1577,6 +1642,9 @@ final class PhotoMove implements AutoCloseable {
               requireSource(item);
               retainedTarget.requireLinked(resolver);
               retained.requireLinked(resolver);
+              if (manualOri
+                  && !sourceEpoch.equals(LegacyArchiveMoveProof.epoch(context, source.volume())))
+                throw new Failure("移動元の保存先が変更されました。", FailureReason.SOURCE_IDENTITY);
               check(stopped);
               retainedTarget.requireUnchanged();
               retained.requireUnchanged();
@@ -1775,11 +1843,15 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private void discardIncomplete(PhotoMoveStore.Item item, String volume) throws IOException {
-    if (item.hasHistoricalProof()
+    boolean ori = OriMediaStore.filesUri(item.source());
+    if ((item.hasHistoricalProof() || ori)
         && (item.target() == null
             || item.targetPin() == null
             || item.targetPin().generationAdded() == null)) return;
-    Uri collection = MediaStore.Images.Media.getContentUri(volume);
+    Uri collection =
+        ori
+            ? MediaStore.Files.getContentUri(volume)
+            : MediaStore.Images.Media.getContentUri(volume);
     if (!MediaStore.getExternalVolumeNames(context).contains(volume)) return;
     Media pending =
         queryOne(
@@ -1796,7 +1868,7 @@ final class PhotoMove implements AutoCloseable {
     String selection =
         DISPLAY_NAME + "=? AND " + IS_PENDING + "=1 AND " + OWNER_PACKAGE_NAME + "=?";
     String[] args = {item.token(), context.getPackageName()};
-    if (item.hasHistoricalProof()) {
+    if (item.hasHistoricalProof() || ori) {
       try {
         requireTargetBirth(item, pending, volume);
       } catch (Failure unproven) {
@@ -1884,14 +1956,17 @@ final class PhotoMove implements AutoCloseable {
   private static String moveToken(Media original) {
     return "__loupe_move_"
         + UUID.randomUUID()
-        + original.name().substring(original.name().lastIndexOf('.'));
+        + (OriMediaStore.filesUri(original.uri().toString())
+            ? ".orf"
+            : original.name().substring(original.name().lastIndexOf('.')));
   }
 
   private Uri pendingTarget(
       PhotoMoveStore.Item item, Media source, String volume, BooleanSupplier stopped)
       throws IOException {
     var pin = item.targetPin();
-    boolean pinned = staged != null || item.hasHistoricalProof();
+    boolean pinned =
+        staged != null || item.hasHistoricalProof() || OriMediaStore.filesUri(item.source());
     if (pinned) requireTargetAllocation(item, volume);
     if (item.target() != null) {
       Uri target = Uri.parse(item.target());
@@ -1910,7 +1985,9 @@ final class PhotoMove implements AutoCloseable {
     }
     if (pin != null && pin.generationAdded() != null) throw targetChanged();
     PhotoStorage.requireSpace(context, volume, source.bytes());
-    Uri collection = MediaStore.Images.Media.getContentUri(volume);
+    boolean ori = OriMediaStore.filesUri(item.source());
+    Uri images = MediaStore.Images.Media.getContentUri(volume);
+    Uri collection = ori ? MediaStore.Files.getContentUri(volume) : images;
     String selection =
         DISPLAY_NAME + "=? AND " + RELATIVE_PATH + "=? AND " + OWNER_PACKAGE_NAME + "=?";
     if (pinned) selection += " AND " + IS_PENDING + "=1 AND " + IS_TRASHED + "=0";
@@ -1925,12 +2002,14 @@ final class PhotoMove implements AutoCloseable {
       ContentValues values = new ContentValues();
       values.put(DISPLAY_NAME, item.token());
       values.put(RELATIVE_PATH, source.path());
-      values.put(MIME_TYPE, source.mime());
-      values.put(DATE_TAKEN, source.taken());
+      values.put(MIME_TYPE, ori ? OriMediaStore.PENDING_MIME : source.mime());
+      putCaptureDate(
+          values, source.taken(), source.takenKnown(), OriMediaStore.filesUri(item.source()));
       values.put(IS_PENDING, 1);
       if (pinned) requireTargetAllocation(item, volume);
-      target = resolver.insert(collection, values);
+      target = resolver.insert(images, values);
       if (target == null) throw new Failure("移動先に写真を作れません。");
+      if (ori) target = OriMediaStore.uri(target);
       faults.after(Boundary.INSERTED);
       previous = requireOwned(target);
     } else {
@@ -1945,6 +2024,10 @@ final class PhotoMove implements AutoCloseable {
     store.attach(item, target.toString(), pin);
     faults.after(Boundary.ATTACHED);
     return target;
+  }
+
+  static void putCaptureDate(ContentValues values, long taken, boolean known, boolean ori) {
+    if (!ori || known) values.put(DATE_TAKEN, taken);
   }
 
   private void requirePending(Media target, PhotoMoveStore.Item item, Media source, String volume)
@@ -2117,28 +2200,17 @@ final class PhotoMove implements AutoCloseable {
       throws IOException {
     long taken = source.taken();
     boolean capturePreserved =
-        taken > 0
-            ? taken == target.taken()
-            : (taken == 0 || taken == -1) && (target.taken() == 0 || target.taken() == -1);
+        OriMediaStore.filesUri(target.uri().toString())
+            ? !target.takenKnown() || source.takenKnown() && source.taken() == target.taken()
+            : taken > 0
+                ? taken == target.taken()
+                : (taken == 0 || taken == -1) && (target.taken() == 0 || target.taken() == -1);
     if (!volume.equals(target.volume())
         || !source.path().equals(target.path())
         || !capturePreserved
         || !source.mime().equals(target.mime())
-        || !publishedNameMatches(source.name(), target.name()))
+        || !OriMediaStore.publishedNameMatches(source.name(), target.name()))
       throw new Failure("移動先の保存場所または撮影日時が一致しません。元の写真を保持しました。", FailureReason.TARGET_METADATA);
-  }
-
-  private static boolean publishedNameMatches(String source, String target) {
-    if (source.equals(target)) return true;
-    if (target == null) return false;
-    int dot = source.lastIndexOf('.');
-    return dot > 0
-        && Pattern.compile(
-                Pattern.quote(source.substring(0, dot))
-                    + " \\([1-9][0-9]*\\)"
-                    + Pattern.quote(source.substring(dot)))
-            .matcher(target)
-            .matches();
   }
 
   private PhotoMoveStore.CompletedProof historicalDestination(
@@ -2240,8 +2312,11 @@ final class PhotoMove implements AutoCloseable {
           || !photo.folder.startsWith("Pictures/CameraSync/")) return null;
       volume = PhotoStorage.volumeOf(photo.uri);
       canonical =
-          ContentUris.withAppendedId(
-                  MediaStore.Images.Media.getContentUri(volume), ContentUris.parseId(photo.uri))
+          (MediaTypes.INSTANCE.isOri(photo.name)
+                  ? OriMediaStore.uri(volume, ContentUris.parseId(photo.uri))
+                  : ContentUris.withAppendedId(
+                      MediaStore.Images.Media.getContentUri(volume),
+                      ContentUris.parseId(photo.uri)))
               .toString();
     }
     if ("primary".equals(volume) || PhotoStorage.PRIMARY.equals(volume)) {
@@ -2496,12 +2571,20 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private Media find(Uri uri, FailureReason reason) throws IOException {
-    if (!CameraImportHistoryPlan.validUri(uri.toString()))
+    boolean ori = OriMediaStore.filesUri(uri.toString());
+    if (!CameraImportHistoryPlan.validUri(uri.toString()) && !ori)
       throw new Failure("写真の保存先を確認できません。", reason);
     PhotoStorage.requireMounted(context, uri);
     Media result = queryOne(uri, queryArgs(null, null), reason);
     PhotoStorage.requireMounted(context, uri);
     if (result != null && !uri.equals(result.uri())) throw new Failure("別のボリュームの写真です。", reason);
+    if (ori
+        && result != null
+        && (!owned(result)
+            || !(result.pending()
+                ? OriMediaStore.pending(result.name(), result.path(), result.mime())
+                : OriMediaStore.published(result.name(), result.path(), result.mime()))))
+      throw new Failure("ORI の保存先を確認できません。", reason);
     return result;
   }
 
@@ -2510,12 +2593,10 @@ final class PhotoMove implements AutoCloseable {
         staged == null
             ? resolver.query(uri, COLUMNS, args, null)
             : mediaQuery.query(uri, COLUMNS, args)) {
-      return singleMediaRow(rows, reason);
+      boolean files =
+          uri.getPathSegments().size() >= 2 && "file".equals(uri.getPathSegments().get(1));
+      return moveToOnlyMediaRow(rows, reason) ? media(rows, files) : null;
     }
-  }
-
-  private static Media singleMediaRow(Cursor rows, FailureReason reason) throws Failure {
-    return moveToOnlyMediaRow(rows, reason) ? media(rows) : null;
   }
 
   static boolean moveToOnlyMediaRow(Cursor rows, FailureReason reason) throws Failure {
@@ -2530,9 +2611,16 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private static Media media(Cursor c) {
+    return media(c, false);
+  }
+
+  private static Media media(Cursor c, boolean files) {
     String volume = Objects.requireNonNull(c.getString(4));
     return new Media(
-        ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
+        files
+            ? OriMediaStore.uri(volume, c.getLong(0))
+            : ContentUris.withAppendedId(
+                MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
         c.getString(1),
         c.getString(2),
         c.getString(3),
@@ -2542,6 +2630,7 @@ final class PhotoMove implements AutoCloseable {
         c.getLong(7),
         c.getLong(8),
         c.getLong(9),
+        !c.isNull(9),
         c.getLong(10),
         c.getLong(11),
         !c.isNull(10) && !c.isNull(11),
@@ -2574,7 +2663,8 @@ final class PhotoMove implements AutoCloseable {
       throws IOException {
     long started = SystemClock.elapsedRealtimeNanos();
     try (InputStream in = original(source.uri())) {
-      boolean pinned = staged != null || item.hasHistoricalProof();
+      boolean pinned =
+          staged != null || item.hasHistoricalProof() || OriMediaStore.filesUri(item.source());
       if (pinned) requirePinnedPending(item, requireOwned(target), source, volume);
       ParcelFileDescriptor fd =
           pinned ? targetOpen.open(target, "rw") : resolver.openFileDescriptor(target, "rwt");

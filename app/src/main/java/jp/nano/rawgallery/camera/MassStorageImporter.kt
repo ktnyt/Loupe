@@ -116,8 +116,7 @@ object MassStorageImporter {
                             node.length,
                             node.modifiedEpochSec,
                             verifyAll,
-                            receipt?.uri,
-                            receipt?.storedBytes ?: -1,
+                            receipt,
                         )
                     ) {
                         skipped++

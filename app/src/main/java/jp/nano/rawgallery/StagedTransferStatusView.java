@@ -125,7 +125,10 @@ final class StagedTransferStatusView extends LinearLayout {
     if (!TextUtils.equals(message.getText(), current)) message.setText(current);
     if (compact) {
       if (!TextUtils.equals(openDetails.getText(), current)) openDetails.setText(current);
-      openDetails.setContentDescription(current + "。転送状況を開く");
+      String separator = current.isEmpty() || current.endsWith("。") ? "" : "。";
+      String description = current + separator + "転送状況を開く";
+      if (!TextUtils.equals(openDetails.getContentDescription(), description))
+        openDetails.setContentDescription(description);
       return;
     }
     String count = "転送済み " + state.moved() + "枚 · 待ち " + state.pending() + "枚";

@@ -139,6 +139,19 @@ final class StagedTransferUiChecks {
             StagedTransferStatusView banner =
                 library.getWindow().getDecorView().findViewWithTag("staged-transfer-banner");
             require(banner != null, "Library transfer link");
+            Button open = banner.findViewWithTag("staged-transfer-open");
+            for (var phase : StagedPhotoTransfer.Phase.values()) {
+              boolean idle = phase == StagedPhotoTransfer.Phase.IDLE;
+              var fixture = state(idle ? 0 : 3, 0, phase);
+              assertCompactDescription(banner, open, fixture, fixture.message(), operations);
+            }
+            String unpunctuated = "外部ストレージへの転送を待っています";
+            assertCompactDescription(
+                banner,
+                open,
+                new StagedPhotoTransfer.State(3, 0, StagedPhotoTransfer.Phase.QUEUED, unpunctuated),
+                unpunctuated + "。",
+                operations);
             banner.render(state(3, 0, StagedPhotoTransfer.Phase.WAITING_DESTINATION));
           });
       ConsistencyLayoutChecks.frame(test, library.getWindow().getDecorView());
@@ -147,8 +160,10 @@ final class StagedTransferUiChecks {
             View banner =
                 library.getWindow().getDecorView().findViewWithTag("staged-transfer-banner");
             require(banner != null && banner.getGlobalVisibleRect(link), "Visible library link");
-            require(link.height() >= GalleryUi.dp(library, 48), "Library link touch height");
             View details = banner.findViewWithTag("staged-transfer-open");
+            require(
+                details.getHeight() >= GalleryUi.dp(library, 48), "Library action touch height");
+            require(details.isFocusable(), "Library action stays focusable");
             require(
                 details != null
                     && details.isShown()
@@ -202,7 +217,7 @@ final class StagedTransferUiChecks {
           + width
           + "dp/"
           + font
-          + ": transfer states, 48dp actions and pointer navigation from library to storage; "
+          + ": transfer states, accessible descriptions, 48dp actions and pointer navigation; "
           + directory;
     } finally {
       Activity closingStorage = storage;
@@ -215,6 +230,27 @@ final class StagedTransferUiChecks {
       app.getResources()
           .updateConfiguration(previousConfiguration, app.getResources().getDisplayMetrics());
     }
+  }
+
+  private static void assertCompactDescription(
+      StagedTransferStatusView banner,
+      Button open,
+      StagedPhotoTransfer.State state,
+      String statusWithSeparator,
+      StringBuilder operations) {
+    String expected = statusWithSeparator + "転送状況を開く";
+    for (int render = 0; render < 2; render++) {
+      banner.render(state);
+      require(state.message().contentEquals(open.getText()), "Visible transfer label");
+      CharSequence actual = open.createAccessibilityNodeInfo().getContentDescription();
+      require(expected.contentEquals(actual), "Compact description for " + state.phase());
+    }
+    operations
+        .append("accessibility=")
+        .append(state.phase())
+        .append(' ')
+        .append(expected)
+        .append('\n');
   }
 
   private static StagedPhotoTransfer.State state(
