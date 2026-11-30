@@ -74,6 +74,32 @@ Interrupted publication and transfer must reconcile the same durable row without
 creating duplicate originals or deleting an unverified source. No ledger schema
 change follows merely from storing a canonical Files URI.
 
+## READY metadata revision recovery
+
+An owned pending ORI with a durable READY pin may acquire a newer provider
+modification generation without changing its original bytes. A new generation
+alone does not authorize publication. Revalidate the exact concrete Files URI,
+volume epoch, row birth, owner, pending name/folder/MIME/status and original
+source/stored hash and length. The capture timestamp must remain compatible
+with the enrolled source capture, including an allowed null value; a different
+nonnull timestamp never authorizes a new capture value.
+
+If one completed hash pass observes only a strictly advancing modification
+generation with the same enrolled identity and shape, discard the unstable
+result and allow at most one fresh full verification. Every accepted pass must
+have stable before/after row state and volume epoch. Byte/length failures,
+identity or epoch changes, cancellation and I/O errors never authorize retry.
+A stable first pass already at a newer generation needs no extra full read.
+
+Refresh only the READY revision, using a ledger compare-and-set that includes
+READY state, token, exact URI and old encoded revision plus the enrolled content
+witness. A lost comparison retains the pending row and stops publication. Keep
+replacement/content checks, the exact fresh pending-row publish comparison,
+published-byte verification and atomic receipt/outbox commit. Repeated churn
+retains READY without receipt, deletion or reallocation. Recovery after a crash
+must reconcile the same row and current verified pin. Other formats retain their
+existing publication behavior.
+
 ## Preview and original export
 
 When completed original metadata inspection finds no capture EXIF, use a positive
