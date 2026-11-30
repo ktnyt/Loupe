@@ -204,10 +204,11 @@ public final class CameraPhotoImporter {
       if (size != content.storedBytes || !sha.toString().equals(content.storedSha))
         throw savedPhotoChanged(content, clearSdOnMismatch);
       try (ParcelFileDescriptor current = resolver.openFileDescriptor(original, "r")) {
-        if (current == null
-            || !sameFile(opened, Os.fstat(current.getFileDescriptor()))
-            || !sameFile(opened, Os.fstat(file.getFileDescriptor())))
-          throw savedPhotoChanged(content, clearSdOnMismatch);
+        if (current == null) throw savedPhotoChanged(content, clearSdOnMismatch);
+        requireSameSavedFile(
+            opened, Os.fstat(current.getFileDescriptor()), content, clearSdOnMismatch);
+        requireSameSavedFile(
+            opened, Os.fstat(file.getFileDescriptor()), content, clearSdOnMismatch);
       }
       if (!before.equals(CameraPhotoPublisher.savedRevision(context, uri, cancelled)))
         throw savedPhotoChanged(content, clearSdOnMismatch);
@@ -289,13 +290,18 @@ public final class CameraPhotoImporter {
     };
   }
 
-  private static boolean sameFile(StructStat before, StructStat after) {
-    return OsConstants.S_ISREG(after.st_mode)
-        && before.st_dev == after.st_dev
-        && before.st_ino == after.st_ino
-        && before.st_size == after.st_size
-        && before.st_mtime == after.st_mtime
-        && before.st_ctime == after.st_ctime;
+  private void requireSameSavedFile(
+      StructStat before,
+      StructStat after,
+      CameraImportLedger.Content content,
+      boolean clearSdOnMismatch)
+      throws IOException {
+    if (!OsConstants.S_ISREG(after.st_mode)) throw savedPhotoChanged(content, clearSdOnMismatch);
+    if (before.st_dev != after.st_dev) throw savedPhotoChanged(content, clearSdOnMismatch);
+    if (before.st_ino != after.st_ino) throw savedPhotoChanged(content, clearSdOnMismatch);
+    if (before.st_size != after.st_size) throw savedPhotoChanged(content, clearSdOnMismatch);
+    if (before.st_mtime != after.st_mtime) throw savedPhotoChanged(content, clearSdOnMismatch);
+    if (before.st_ctime != after.st_ctime) throw savedPhotoChanged(content, clearSdOnMismatch);
   }
 
   public Result importPhoto(
