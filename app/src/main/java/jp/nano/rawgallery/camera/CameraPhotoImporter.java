@@ -420,6 +420,7 @@ public final class CameraPhotoImporter {
                   context,
                   source,
                   prepared.file,
+                  prepared.sourceSha256,
                   cancelled,
                   n -> {
                     if (metrics != null) metrics.legacyBytes += n;

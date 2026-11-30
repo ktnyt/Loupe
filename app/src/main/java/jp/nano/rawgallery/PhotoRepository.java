@@ -93,6 +93,11 @@ public final class PhotoRepository {
               + mediaRevision.canonical();
     }
 
+    Photo withTaken(long capture) {
+      return new Photo(
+          uri, name, folder, size, modified, capture, added, created, movedIdentity, mediaRevision);
+    }
+
     Photo withIdentity(PhotoMoveStore.Identity identity) {
       return new Photo(
           uri, name, folder, size, modified, taken, added, created, identity, mediaRevision);
@@ -286,7 +291,8 @@ public final class PhotoRepository {
           if (folder == null || name == null || volume == null) continue;
           String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
           MediaRevision revision = null;
-          if (!PhotoStorage.PRIMARY.equals(volume)
+          boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
+          if ((ori || !PhotoStorage.PRIMARY.equals(volume))
               && folder.startsWith("Pictures/CameraSync/")
               && RawFormats.accepts(name)
               && !c.isNull(8)
@@ -297,7 +303,7 @@ public final class PhotoRepository {
             if (!epoch.isEmpty())
               revision =
                   new MediaRevision(
-                      jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name)
+                      ori
                           ? jp.nano.rawgallery.camera.OriMediaStore.uri(volume, c.getLong(0))
                           : ContentUris.withAppendedId(
                               MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
@@ -413,7 +419,11 @@ public final class PhotoRepository {
                 originalFolder,
                 c.getLong(3),
                 c.getLong(4) / 1000,
-                previous != null ? previous.taken : 0,
+                previous != null
+                        && (!jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name)
+                            || previous.size == c.getLong(3))
+                    ? previous.taken
+                    : 0,
                 0,
                 0,
                 null,

@@ -976,6 +976,48 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     return sizes;
   }
 
+  /** A unique original fingerprint and capture shared by every receipt for this exact location. */
+  public record OriCapture(String sha256, long bytes, long seconds) {}
+
+  public synchronized Map<String, OriCapture> oriCaptures(Collection<String> uris) {
+    List<String> exact =
+        uris.stream()
+            .filter(OriMediaStore::filesUri)
+            .distinct()
+            .collect(java.util.stream.Collectors.toList());
+    Map<String, OriCapture> captures = new HashMap<>();
+    SQLiteDatabase db = getReadableDatabase();
+    for (int offset = 0; offset < exact.size(); offset += 400) {
+      List<String> batch = exact.subList(offset, Math.min(offset + 400, exact.size()));
+      String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+      try (Cursor rows =
+          db.rawQuery(
+              "SELECT c.dest_uri,MIN(c.stored_sha),MIN(c.stored_bytes),MIN(r.capture_seconds)"
+                  + " FROM contents c LEFT JOIN receipts r ON c.source_sha=r.source_sha"
+                  + " WHERE c.dest_uri IN ("
+                  + placeholders
+                  + ") GROUP BY c.dest_uri"
+                  + " HAVING COUNT(DISTINCT c.source_sha)=1 AND MIN(c.kind)='RAW'"
+                  + " AND MIN(c.source_sha)=MIN(c.stored_sha) AND MIN(c.source_bytes)=MIN(c.stored_bytes)"
+                  + " AND MIN(r.source_bytes)=MIN(c.stored_bytes) AND MAX(r.source_bytes)=MIN(c.stored_bytes)"
+                  + " AND MIN(r.capture_seconds)>0 AND MIN(r.capture_seconds)=MAX(r.capture_seconds)",
+              batch.toArray(new String[0]))) {
+        while (rows.moveToNext()) {
+          String hash = rows.getString(1);
+          long bytes = rows.getLong(2);
+          long seconds = rows.getLong(3);
+          if (hash != null
+              && hash.matches("[0-9a-f]{64}")
+              && bytes > 0
+              && bytes <= CameraImportFile.MAX_BYTES
+              && seconds <= Long.MAX_VALUE / 1000)
+            captures.put(rows.getString(0), new OriCapture(hash, bytes, seconds));
+        }
+      }
+    }
+    return captures;
+  }
+
   /** Move only the locations; the contents and per-transport receipts keep their keys. */
   public record MoveReceipt(String name, long bytes, long capture, long sourceModified) {}
 

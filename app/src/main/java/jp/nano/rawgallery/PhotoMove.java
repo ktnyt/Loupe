@@ -1452,7 +1452,8 @@ final class PhotoMove implements AutoCloseable {
         check(stopped);
         ContentValues values = new ContentValues();
         values.put(DISPLAY_NAME, source.name());
-        values.put(DATE_TAKEN, source.taken());
+        putCaptureDate(
+            values, source.taken(), source.takenKnown(), OriMediaStore.filesUri(item.source()));
         values.put(IS_PENDING, 0);
         if (OriMediaStore.filesUri(item.source()))
           values.put(MIME_TYPE, OriMediaStore.PUBLISHED_MIME);
@@ -1503,7 +1504,20 @@ final class PhotoMove implements AutoCloseable {
         requirePinnedMetadata(source, published, volume);
         pin = pin.verified(published.generationModified(), published.version());
       }
-      store.updatingHistory(item, logicalIdentity(source), pin);
+      var identity = logicalIdentity(source);
+      if (OriMediaStore.filesUri(item.source()) && !source.takenKnown()) {
+        var capture = ledger.oriCaptures(List.of(item.source())).get(item.source());
+        long sortTime = source.modified() * 1000;
+        if (capture != null
+            && capture.bytes() == item.bytes()
+            && capture.sha256().equals(item.sha())) {
+          requireSource(item);
+          sortTime = capture.seconds() * 1000;
+        }
+        identity =
+            new PhotoMoveStore.Identity(identity.archiveKey(), identity.tagSource(), sortTime);
+      }
+      store.updatingHistory(item, identity, pin);
       item = store.next();
     }
     if (item.stage() == PhotoMoveStore.UPDATING_HISTORY) {
@@ -1980,7 +1994,8 @@ final class PhotoMove implements AutoCloseable {
       values.put(DISPLAY_NAME, item.token());
       values.put(RELATIVE_PATH, source.path());
       values.put(MIME_TYPE, ori ? OriMediaStore.PENDING_MIME : source.mime());
-      values.put(DATE_TAKEN, source.taken());
+      putCaptureDate(
+          values, source.taken(), source.takenKnown(), OriMediaStore.filesUri(item.source()));
       values.put(IS_PENDING, 1);
       if (pinned) requireTargetAllocation(item, volume);
       target = resolver.insert(images, values);
@@ -2000,6 +2015,10 @@ final class PhotoMove implements AutoCloseable {
     store.attach(item, target.toString(), pin);
     faults.after(Boundary.ATTACHED);
     return target;
+  }
+
+  static void putCaptureDate(ContentValues values, long taken, boolean known, boolean ori) {
+    if (!ori || known) values.put(DATE_TAKEN, taken);
   }
 
   private void requirePending(Media target, PhotoMoveStore.Item item, Media source, String volume)

@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.IOException;
 import java.util.Arrays;
@@ -222,6 +223,7 @@ final class StagedSafChecks {
         verifiesCollidedPublication(
             fixture, ledger, history, primaryTree, CameraPhotoPublisher.Boundary.PUBLISHED);
         damagedReadyDoesNotBlockSibling(fixture, ledger, history, primaryTree);
+        differentSafDocumentCannotBorrowOriCapture(fixture, ledger, primaryTree, targetTree);
       } finally {
         release(context.getContentResolver(), targetTree);
         release(context.getContentResolver(), primaryTree);
@@ -232,6 +234,65 @@ final class StagedSafChecks {
             });
       }
     }
+  }
+
+  private static void differentSafDocumentCannotBorrowOriCapture(
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      Uri primaryTree,
+      Uri targetTree)
+      throws Exception {
+    var context = fixture.isolatedContext();
+    byte[] original = OriGalleryCaptureChecks.withoutCapture();
+    byte[] replacement = original.clone();
+    replacement[replacement.length - 8] ^= 1;
+    String name = "SAME-DOCUMENT.ORI";
+    var first = fixture.source("synthetic:primary:", name, original);
+    var second = fixture.source("synthetic:secondary:", name, replacement);
+    String folder = fixture.path;
+    Uri canonical =
+        StagedLedgerChecks.publishOriFixture(
+            context, ledger, PhotoStorage.PRIMARY, folder, first, original);
+    StagedLedgerChecks.publishOriFixture(
+        context, ledger, fixture.secondary, folder, second, replacement);
+    var repository = new PhotoRepository(context);
+    var primary = findExternalDocument(repository, primaryTree, name);
+    var other = findExternalDocument(repository, targetTree, name);
+    require(
+        primary.mediaRevision != null
+            && primary.mediaRevision.canonical().equals(canonical)
+            && primary.size == other.size
+            && primary.albumFolder().equals(other.albumFolder()),
+        "Two real SAF documents have matching visible name, album and size");
+    var staleBinding =
+        new PhotoRepository.Photo(
+            other.uri,
+            other.name,
+            other.folder,
+            other.size,
+            other.modified,
+            0,
+            other.added,
+            other.created,
+            null,
+            primary.mediaRevision);
+    var candidates = ledger.oriCaptures(java.util.List.of(canonical.toString()));
+    require(candidates.size() == 1, "Primary exact ORI has a capture candidate");
+    var selection = new java.util.ArrayList<>(java.util.List.of(staleBinding));
+    OriGalleryCapture.apply(
+        context,
+        selection,
+        java.util.Map.of(ArchiveStore.key(staleBinding), new ArchiveStore.RawMetadata("ORI", 0)),
+        candidates,
+        java.util.Map.of(),
+        java.util.Set.of(),
+        () -> false,
+        () -> {
+          throw new AssertionError("Unlinked SAF document must fail before hashing");
+        });
+    require(
+        selection.get(0).taken == 0 && selection.get(0).sortTime() == other.modified * 1000,
+        "A same-name and same-size SAF document cannot borrow another file's receipt capture");
   }
 
   private static void verifiesCollidedPublication(
@@ -257,7 +318,12 @@ final class StagedSafChecks {
     StagedLedgerChecks.publishInterrupted(
         context, ledger, fixture.secondary, fixture.path, source, incoming, interruptedAt);
     Uri stagedUri = Uri.parse(ledger.pending().get(0).uri);
-    assertUnrelatedDocument(repository, requestedDocument, existing);
+    if (visibleBeforeCommit) {
+      assertUnrelatedDocument(repository, requestedDocument, existing);
+    } else {
+      assertUnrelatedDuringReadyScan(
+          fixture, stagedUri, repository, requestedDocument, existing, incoming);
+    }
     if (visibleBeforeCommit) {
       String observed = observedName(fixture, stagedUri);
       require(!requestedName.equals(observed), "MediaStore disambiguates the colliding final name");
@@ -352,6 +418,64 @@ final class StagedSafChecks {
           cursor != null && cursor.moveToFirst() && cursor.getCount() == 1,
           "Read actual MediaStore published basename");
       return cursor.getString(0);
+    }
+  }
+
+  private record ReadyRevision(String epoch, long birth, long modified, boolean pending) {}
+
+  private static ReadyRevision readyRevision(PhotoStorageChecks.Fixture fixture, Uri staged)
+      throws IOException {
+    var args = new android.os.Bundle();
+    args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    String[] fields = {
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED,
+      MediaStore.MediaColumns.IS_PENDING
+    };
+    try (var row = fixture.resolver.query(staged, fields, args, null)) {
+      require(CameraPhotoPublisher.moveToOnlyMediaRow(row), "Synthetic READY row is present");
+      return new ReadyRevision(
+          MediaStore.getVersion(fixture.context, PhotoStorage.PRIMARY),
+          row.getLong(0),
+          row.getLong(1),
+          row.getInt(2) != 0);
+    }
+  }
+
+  private static void assertUnrelatedDuringReadyScan(
+      PhotoStorageChecks.Fixture fixture,
+      Uri staged,
+      PhotoRepository repository,
+      PhotoRepository.Photo unrelated,
+      byte[] bytes,
+      byte[] stagedBytes)
+      throws IOException {
+    var before = readyRevision(fixture, staged);
+    try {
+      assertUnrelatedDocument(repository, unrelated, bytes);
+    } catch (PhotoMove.Failure refused) {
+      var after = readyRevision(fixture, staged);
+      boolean advanced = before.modified() != after.modified();
+      boolean sameReady =
+          before.pending()
+              && after.pending()
+              && before.birth() == after.birth()
+              && before.epoch().equals(after.epoch());
+      boolean sameBytes = sameReady && advanced && Arrays.equals(stagedBytes, fixture.read(staged));
+      if (!PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(refused.reason) || !sameBytes) {
+        refused.addSuppressed(
+            new PhotoStorageChecks.CheckFailure(
+                "Synthetic READY recheck: samePendingBirth="
+                    + sameReady
+                    + " modifiedChanged="
+                    + advanced
+                    + " sameBytes="
+                    + sameBytes));
+        throw refused;
+      }
+      // The production read correctly failed closed across a real provider revision.
+      android.util.Log.i("LoupeStagedSafChecks", "syntheticReadyRevisionRetry=true");
+      assertUnrelatedDocument(repository, unrelated, bytes);
     }
   }
 

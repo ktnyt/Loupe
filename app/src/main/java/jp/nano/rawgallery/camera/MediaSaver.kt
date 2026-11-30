@@ -104,24 +104,39 @@ object MediaSaver {
         try {
             PhotoStorage.requireMounted(context, uri)
             val resolver = context.contentResolver
+            val ori = OriMediaStore.filesUri(uri.toString())
+            val fields =
+                arrayOf(
+                    MediaStore.MediaColumns.IS_PENDING,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED,
+                )
+            val projection =
+                if (ori) {
+                    fields +
+                        arrayOf(
+                            MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            MediaStore.MediaColumns.MIME_TYPE,
+                        )
+                } else {
+                    fields
+                }
 
             fun revision(): Long? =
                 resolver
                     .query(
                         uri,
-                        arrayOf(
-                            MediaStore.MediaColumns.IS_PENDING,
-                            MediaStore.MediaColumns.IS_TRASHED,
-                            MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
-                            MediaStore.MediaColumns.SIZE,
-                            MediaStore.MediaColumns.GENERATION_MODIFIED,
-                        ),
+                        projection,
                         null,
                         null,
                         null,
                     )?.use { row ->
                         if (row.moveToFirst() && row.getInt(0) == 0 && row.getInt(1) == 0 &&
-                            row.getString(2) == context.packageName && row.getLong(3) == expected.bytes && !row.isNull(4)
+                            row.getString(2) == context.packageName && row.getLong(3) == expected.bytes && !row.isNull(4) &&
+                            (!ori || OriMediaStore.published(row.getString(5), row.getString(6), row.getString(7)))
                         ) {
                             row.getLong(4)
                         } else {

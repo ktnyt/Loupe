@@ -35,9 +35,11 @@ final class StagedTransferChecks {
             && context.getSystemService(UsbManager.class).getDeviceList().isEmpty(),
         "Staged transfer checks require a debug emulator with no physical USB devices");
     validatesAbsenceCursor();
+    verifiesNullableCaptureWrites();
     String target = PhotoStorageChecks.secondaryVolume(context);
     PhotoStorageChecks.checkJournalUpgrades(context, target);
     checkOriOriginal(context, target, null);
+    OriGalleryCaptureChecks.run(context, target);
     if (publicOriPath != null) checkOriOriginal(context, target, publicOriPath);
     for (var boundary :
         List.of(
@@ -141,6 +143,12 @@ final class StagedTransferChecks {
         var history = fixture.history()) {
       Context isolated = fixture.isolatedContext();
       var source = fixture.source("sd-usb:", "STAGED.ORI", bytes);
+      if (!publicFixture) {
+        StagedLedgerChecks.rejectAlteredOri(isolated, ledger, target, fixture.path, source, bytes);
+        require(
+            fixture.rows(PhotoStorage.PRIMARY).isEmpty() && fixture.rows(target).isEmpty(),
+            "Reject altered ORI before allocating any provider row");
+      }
       Uri original =
           StagedLedgerChecks.importOri(isolated, ledger, fixture.secondary, folder, source, bytes);
       long capture = CameraImportLedgerChecks.oriCapture(ledger, original);
@@ -183,7 +191,19 @@ final class StagedTransferChecks {
         try (var archive = new ArchiveStore(isolated)) {
           var metadata = archive.inspectMetadata(photo);
           var ordered = new java.util.ArrayList<>(List.of(photo));
-          GalleryIndex.orderByCapture(ordered, java.util.Map.of(ArchiveStore.key(photo), metadata));
+          var inspected = java.util.Map.of(ArchiveStore.key(photo), metadata);
+          OriGalleryCapture.apply(
+              isolated,
+              ordered,
+              inspected,
+              OriGalleryCapture.candidates(ledger, ordered),
+              java.util.Map.of(),
+              java.util.Set.of(),
+              () -> false,
+              () -> {
+                throw new AssertionError("ORI with a parsed EXIF date must not hash the original");
+              });
+          GalleryIndex.orderByCapture(ordered, inspected);
           require(
               metadata.taken > 0 && ordered.get(0).taken == metadata.taken,
               "Gallery ordering reads the public ORI's captured time from unchanged metadata");
@@ -211,6 +231,24 @@ final class StagedTransferChecks {
         require(export.delete(), "Remove isolated ORI export");
       }
     }
+  }
+
+  private static void verifiesNullableCaptureWrites() {
+    var values = new ContentValues();
+    PhotoMove.putCaptureDate(values, 0, false, true);
+    require(
+        !values.containsKey(MediaStore.MediaColumns.DATE_TAKEN),
+        "Unknown ORI date stays nullable on providers retaining supplied values");
+    long capture = 1_767_326_645_000L;
+    PhotoMove.putCaptureDate(values, capture, true, true);
+    require(
+        values.getAsLong(MediaStore.MediaColumns.DATE_TAKEN) == capture,
+        "Known ORI capture can be retained by the provider");
+    values.clear();
+    PhotoMove.putCaptureDate(values, 0, false, false);
+    require(
+        values.getAsLong(MediaStore.MediaColumns.DATE_TAKEN) == 0,
+        "Existing image move retains its capture write behavior");
   }
 
   private static void validatesAbsenceCursor() throws Exception {

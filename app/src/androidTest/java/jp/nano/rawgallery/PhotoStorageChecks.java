@@ -879,7 +879,7 @@ final class PhotoStorageChecks {
 
   private static void moveOriManually(Fixture fixture, String folder) throws Exception {
     Context context = fixture.isolatedContext();
-    byte[] bytes = CameraImportLedgerChecks.olympusRaw("   :  ", fixture.id);
+    byte[] bytes = OriGalleryCaptureChecks.withoutCapture();
     var source = fixture.source("sd-usb:", "MANUAL.ORI", bytes);
     try (var ledger = fixture.ledger();
         var history = fixture.history();
@@ -933,6 +933,20 @@ final class PhotoStorageChecks {
           "Only the verified source moves; the unrelated file and record remain intact");
       CameraImportLedgerChecks.assertOriPublication(context, destination, bytes, capture);
       var photo = fixture.photo(destination);
+      require(
+          photo.movedIdentity != null
+              && photo.movedIdentity.sortTime() == capture * 1000
+              && photo.sortTime() == capture * 1000,
+          "Direct ORI move persists the receipt sort time without opening the gallery");
+      var captureReads = new java.util.concurrent.atomic.AtomicInteger();
+      require(
+          GalleryIndex.rebuild(context, true, () -> false, ledger, captureReads::incrementAndGet)
+              && OriGalleryCaptureChecks.indexedTaken(context, photo.uri) == capture * 1000,
+          "Restarted gallery verifies the same receipt capture after the direct move");
+      require(
+          GalleryIndex.rebuild(context, true, () -> false, ledger, captureReads::incrementAndGet)
+              && captureReads.get() == 1,
+          "Restarted gallery reuses its exact destination proof");
       require(
           source.name.equals(photo.name)
               && fixture.path.equals(photo.folder)

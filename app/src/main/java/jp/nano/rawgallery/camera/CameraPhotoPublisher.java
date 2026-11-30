@@ -168,12 +168,16 @@ public final class CameraPhotoPublisher {
     check(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
     String savedSha = CameraImportCopy.sha256(staged, cancelled);
+    long stagedBytes = staged.length();
+    if (MediaTypes.INSTANCE.isOri(source.name)
+        && (stagedBytes != source.bytes || !savedSha.equals(originalSha)))
+      throw new IOException("Staged ORI differs from the camera original");
     CameraImportLedger.Pending p =
         ledger.allocate(
             source,
             originalSha,
             savedSha,
-            staged.length(),
+            stagedBytes,
             source.name,
             folder,
             kind,
@@ -431,6 +435,29 @@ public final class CameraPhotoPublisher {
             return revision;
           }
         });
+  }
+
+  public static boolean matchesOriRevision(
+      Context context,
+      Uri uri,
+      String name,
+      String folder,
+      long size,
+      String epoch,
+      long added,
+      long modified,
+      BooleanSupplier stopped)
+      throws IOException {
+    if (!OriMediaStore.filesUri(uri.toString())) return false;
+    SavedRevision row = savedRevision(context, uri, stopped);
+    return row != null
+        && context.getPackageName().equals(row.owner())
+        && name.equals(row.name())
+        && folder.equals(row.folder())
+        && size == row.size()
+        && epoch.equals(row.epoch())
+        && added == row.generationAdded()
+        && modified == row.generationModified();
   }
 
   private static Bundle includeAllPhotos() {

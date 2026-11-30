@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.provider.MediaStore;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.camera.CameraImportLedger;
 
 /** Rebuildable browsing index; never participates in backup or deletion decisions. */
 final class GalleryIndex extends SQLiteOpenHelper {
@@ -253,6 +254,16 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   static boolean rebuild(Context context, boolean force, BooleanSupplier cancelled)
       throws Exception {
+    return rebuild(context, force, cancelled, CameraImportLedger.get(context), () -> {});
+  }
+
+  static boolean rebuild(
+      Context context,
+      boolean force,
+      BooleanSupplier cancelled,
+      CameraImportLedger ledger,
+      Runnable oriFullRead)
+      throws Exception {
     Context c = context.getApplicationContext();
     DiagnosticLog.init(c);
     long request = DiagnosticLog.id();
@@ -260,14 +271,41 @@ final class GalleryIndex extends SQLiteOpenHelper {
     try (GalleryIndex index = new GalleryIndex(c)) {
       int burstGapMillis = BurstGapSettings.readMillis(SettingsRepository.open(c));
       String before = signature(c, burstGapMillis);
+      var previous = OriGalleryCapture.Previous.parse(null);
+      long previousUpdate = 0;
       try (Cursor state =
           index
               .getReadableDatabase()
               .rawQuery("SELECT signature,updated FROM state WHERE id=1", null)) {
-        if (!force
-            && state.moveToFirst()
-            && before.equals(state.getString(0))
-            && System.currentTimeMillis() - state.getLong(1) < 15 * 60 * 1000) return false;
+        if (state.moveToFirst()) {
+          previous = OriGalleryCapture.Previous.parse(state.getString(0));
+          previousUpdate = state.getLong(1);
+        }
+      }
+      Map<String, PhotoRepository.Photo> previousOri = new HashMap<>();
+      if (previous.base() != null) {
+        try (Cursor rows =
+            index
+                .getReadableDatabase()
+                .rawQuery(
+                    "SELECT "
+                        + COLS
+                        + " FROM photos WHERE media_uri GLOB 'content://media/*/file/*'",
+                    null)) {
+          while (rows.moveToNext()) {
+            if (cancelled.getAsBoolean()) return false;
+            PhotoRepository.Photo saved = photo(rows, 0);
+            previousOri.put(saved.uri.toString(), saved);
+          }
+        }
+      }
+      if (!force
+          && before.equals(previous.base())
+          && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
+        var priorCandidates =
+            OriGalleryCapture.candidates(ledger, List.copyOf(previousOri.values()));
+        if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates()))
+          return false;
       }
       DiagnosticLog.event("index.scan_start", request);
       List<PhotoRepository.Photo> photos = new PhotoRepository(c).scan("すべて");
@@ -358,6 +396,20 @@ final class GalleryIndex extends SQLiteOpenHelper {
           failures,
           "elapsedMillis",
           probeMillis);
+      var captures = OriGalleryCapture.candidates(ledger, photos);
+      String captureSignature =
+          OriGalleryCapture.apply(
+              c,
+              photos,
+              metadata,
+              captures,
+              previousOri,
+              previous.proofs(),
+              cancelled,
+              oriFullRead);
+      if (cancelled.getAsBoolean()
+          || !captures.isEmpty() && !captures.equals(OriGalleryCapture.candidates(ledger, photos)))
+        return false;
       orderByCapture(photos, metadata);
       List<BurstGroups.Entry> entries = new ArrayList<>();
       for (int i = 0; i < photos.size(); i++) {
@@ -441,7 +493,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         }
         ContentValues state = new ContentValues();
         state.put("id", 1);
-        state.put("signature", before);
+        state.put("signature", before + captureSignature);
         state.put("updated", System.currentTimeMillis());
         db.insertWithOnConflict("state", null, state, SQLiteDatabase.CONFLICT_REPLACE);
         db.setTransactionSuccessful();

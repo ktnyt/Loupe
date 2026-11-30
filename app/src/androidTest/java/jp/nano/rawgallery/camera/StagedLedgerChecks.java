@@ -82,6 +82,62 @@ public final class StagedLedgerChecks {
     }
   }
 
+  public static Uri publishOriFixture(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile source,
+      byte[] bytes)
+      throws Exception {
+    try (var copy =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
+      return new CameraPhotoPublisher(context, ledger, volume, ignored -> {})
+          .publish(source, copy.file, copy.sourceSha256, "RAW", folder, "fixture", () -> false);
+    }
+  }
+
+  public static void rejectAlteredOri(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile file,
+      byte[] bytes)
+      throws Exception {
+    byte[] mutated = bytes.clone();
+    mutated[mutated.length - 1] ^= 1;
+    byte[] truncated = java.util.Arrays.copyOf(bytes, bytes.length - 1);
+    File copy = File.createTempFile("fixture-staged-camera", ".part", context.getCacheDir());
+    try {
+      var target = new CameraImportLedger.StagingTarget(volume, "feed-face");
+      var publisher =
+          new CameraPhotoPublisher(
+              context,
+              ledger,
+              target,
+              boundary -> {
+                throw new AssertionError("Altered ORI reached " + boundary);
+              });
+      for (byte[] wrong : java.util.List.of(mutated, truncated)) {
+        Files.write(copy.toPath(), wrong);
+        try {
+          publisher.publish(file, copy, hash(bytes), "RAW", folder, "fixture", () -> false);
+          throw new AssertionError("Altered ORI must not publish");
+        } catch (IOException expected) {
+          require(
+              ledger.pending().isEmpty()
+                  && ledger.receiptCount() == 0
+                  && ledger.stagedCounts().pending() == 0,
+              "Altered ORI leaves no journal, receipt or outbox");
+        }
+      }
+    } finally {
+      Files.deleteIfExists(copy.toPath());
+    }
+  }
+
   public static Uri importOri(
       Context context,
       CameraImportLedger ledger,

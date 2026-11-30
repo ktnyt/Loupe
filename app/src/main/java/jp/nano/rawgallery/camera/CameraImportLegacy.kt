@@ -56,10 +56,19 @@ object CameraImportLegacy {
         raw: File,
         cancelled: BooleanSupplier,
         readCounter: java.util.function.LongConsumer,
+    ): Evidence? = existing(context, source, raw, null, cancelled, readCounter)
+
+    @JvmStatic fun existing(
+        context: Context,
+        source: CameraImportFile,
+        raw: File,
+        verifiedSha: String?,
+        cancelled: BooleanSupplier,
+        readCounter: java.util.function.LongConsumer,
     ): Evidence? {
         val resolver = context.contentResolver
         var unreadable = false
-        val rawSha = CameraImportCopy.sha256(raw, cancelled)
+        val rawSha by lazy { verifiedSha ?: CameraImportCopy.sha256(raw, cancelled) }
         for (oriRows in listOf(false, true)) {
             val images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val baseSelection =

@@ -2,6 +2,7 @@ package jp.nano.rawgallery;
 
 import android.app.Instrumentation;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.database.Cursor;
@@ -39,6 +40,7 @@ import jp.nano.rawgallery.camera.CameraImportLegacy;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.ExifOffsetFix;
+import jp.nano.rawgallery.camera.MediaSaver;
 import jp.nano.rawgallery.camera.OriMediaStore;
 
 /** Synthetic-only checks for cross-route identity and publication recovery. */
@@ -59,6 +61,7 @@ final class CameraImportLedgerChecks {
         () -> {
           crossRouteAndAssociation(context, fixture.runId, fixture.crossRoute, fixture.folders);
           oriOriginals(context, fixture.runId, fixture.crossRoute, fixture.folders);
+          emptyLegacyLookupDoesNotReadSource(context, fixture.runId);
           fixture.phase = Phase.SAVED_DESTINATION;
           savedDestinationRegressions(
               context, fixture.runId, fixture.savedDestination, fixture.folders);
@@ -727,7 +730,70 @@ final class CameraImportLedgerChecks {
             "Legacy Files adoption requires an exact original match");
       }
       recoverOriBesideSentinel(context, ledger, importer, folder, runId, oriUri, ori);
+      oriDeletionWitness(context, importer, folder, runId, ownedFolders);
     }
+  }
+
+  private static void emptyLegacyLookupDoesNotReadSource(Context context, String runId)
+      throws IOException {
+    File unopened = new File(context.getCacheDir(), "legacy-unopened-" + runId + ".part");
+    for (String ext : List.of(".JPG", ".ORF", ".ORI")) {
+      var source =
+          new CameraImportFile(
+              "sd:synthetic-legacy",
+              "DCIM/UNOPENED" + ext,
+              CameraImportFile.MAX_BYTES - 1977,
+              runId,
+              0);
+      require(
+          CameraImportLegacy.existing(
+                  context,
+                  source,
+                  unopened,
+                  () -> false,
+                  bytes -> {
+                    throw new AssertionError("No eligible stored candidate should be read");
+                  })
+              == null,
+          "Empty legacy lookup needs no extra full-source read");
+    }
+  }
+
+  private static void oriDeletionWitness(
+      Context context,
+      CameraPhotoImporter importer,
+      String folder,
+      String runId,
+      Set<String> ownedFolders)
+      throws Exception {
+    byte[] bytes = olympusRaw("+09:00", runId + "-deletion-witness");
+    CameraImportFile source = source("mtp:synthetic-ori", "DCIM/GUARD.ORI", bytes, runId, 1);
+    var result = importPhoto(importer, source, bytes, folder, false, true);
+    require(result.imported, "Publish isolated MTP deletion-proof fixture");
+    var witness = new MediaSaver.SavedFingerprint(bytes.length, sha256(bytes));
+    var saver = MediaSaver.INSTANCE;
+    require(
+        saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Unchanged owned ORI authorizes the separate camera deletion proof");
+    var resolver = context.getContentResolver();
+    var values = new ContentValues();
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "GUARD.bin");
+    require(resolver.update(result.uri, values, null, null) == 1, "Rename synthetic ORI to .bin");
+    require(
+        Arrays.equals(bytes, readMedia(context, result.uri))
+            && !saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Exact bytes under another extension do not authorize camera deletion");
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.name);
+    String nonCameraFolder = "Download/LoupeSynthetic-" + runId + "/";
+    ownedFolders.add(nonCameraFolder);
+    values.put(MediaStore.MediaColumns.RELATIVE_PATH, nonCameraFolder);
+    require(
+        resolver.update(result.uri, values, null, null) == 1,
+        "Relocate the synthetic ORI outside CameraSync");
+    require(
+        Arrays.equals(bytes, readMedia(context, result.uri))
+            && !saver.canReadSavedFile(context, result.uri, witness, () -> false),
+        "Exact bytes outside CameraSync do not authorize camera deletion");
   }
 
   private static void recoverOriBesideSentinel(
