@@ -1305,20 +1305,30 @@ public final class CameraDocumentSourceChecks {
         new CameraDocumentSource.Entry(
             DOCUMENT,
             new CameraImportFile("synthetic-kind", "DCIM/TEST.ORF", ORIGINAL.length, "stamp", 1));
+    CameraDocumentSource.Entry ori =
+        new CameraDocumentSource.Entry(
+            DOCUMENT,
+            new CameraImportFile("synthetic-kind", "DCIM/TEST.oRi", ORIGINAL.length, "stamp", 1));
+    for (String name : List.of("TEST.ORI", "TEST.ori", ori.file.name)) {
+      require(
+          MediaTypes.INSTANCE.isTarget(name)
+              && MediaTypes.INSTANCE.isRaw(name)
+              && MediaTypes.INSTANCE.kindOf(name) == MediaTypes.Kind.RAW
+              && "image/x-olympus-orf".equals(MediaTypes.INSTANCE.mimeOf(name)),
+          "ORI uses Olympus RAW classification regardless of case");
+    }
+    var entries = List.of(jpeg, raw, ori);
     require(
-        CameraDifferentialService.selectedPhotos(
-                List.of(jpeg, raw), CameraDifferentialService.sdKinds("JPEG"))
+        CameraDifferentialService.selectedPhotos(entries, CameraDifferentialService.sdKinds("JPEG"))
             .equals(List.of(jpeg)),
         "JPEG-only request excludes RAW");
     require(
-        CameraDifferentialService.selectedPhotos(
-                List.of(jpeg, raw), CameraDifferentialService.sdKinds("RAW"))
-            .equals(List.of(raw)),
+        CameraDifferentialService.selectedPhotos(entries, CameraDifferentialService.sdKinds("RAW"))
+            .equals(List.of(raw, ori)),
         "RAW-only request excludes JPEG");
     require(
-        CameraDifferentialService.selectedPhotos(
-                List.of(jpeg, raw), CameraDifferentialService.sdKinds(null))
-            .equals(List.of(jpeg, raw)),
+        CameraDifferentialService.selectedPhotos(entries, CameraDifferentialService.sdKinds(null))
+            .equals(entries),
         "Normal SAF defaults to both image kinds");
     try {
       CameraDifferentialService.sdKinds("JPEG,VIDEO");

@@ -82,6 +82,22 @@ public final class StagedLedgerChecks {
     }
   }
 
+  public static Uri importOri(
+      Context context,
+      CameraImportLedger ledger,
+      String volume,
+      String folder,
+      CameraImportFile file,
+      byte[] bytes)
+      throws IOException {
+    var target = new CameraImportLedger.StagingTarget(volume, "feed-face");
+    var result =
+        new CameraPhotoImporter(context, ledger, target)
+            .importPhoto(file, out -> out.write(bytes), folder, false, true, () -> false);
+    require(result.imported && result.contentChecked, "Verified ORI staged intake");
+    return result.uri;
+  }
+
   public static void defersOffline(
       Context context,
       CameraImportLedger ledger,

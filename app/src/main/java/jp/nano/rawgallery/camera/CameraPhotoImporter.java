@@ -420,8 +420,9 @@ public final class CameraPhotoImporter {
                     if (metrics != null) metrics.legacyBytes += n;
                   })
               : null;
-      // Preserve the original digest; only this owned temporary copy may be repaired.
-      ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
+      // ORI originals retain every source byte, including any broken offset tags.
+      if (!MediaTypes.INSTANCE.isOri(source.name))
+        ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
       CameraImportLegacy.Metadata metadata =
           CameraImportLegacy.metadata(prepared.file, source.captureSeconds);
       CameraImportFile eventSource =

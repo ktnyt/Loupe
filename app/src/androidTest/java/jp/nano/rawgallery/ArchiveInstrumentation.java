@@ -964,7 +964,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         else if (CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode))
           result = CameraSdUsbReprobeChecks.run(this, tagWidth, tagFont);
         else if (StagedTransferChecks.MODE.equals(cameraPilotMode))
-          result = StagedTransferChecks.run(this);
+          result =
+              StagedTransferChecks.run(this, cameraPilotArguments.getString("public_ori_path"));
         else if (StagedTransferBackgroundChecks.MODE.equals(cameraPilotMode))
           result = StagedTransferBackgroundChecks.run(this);
         else if (StagedTransferUiChecks.MODE.equals(cameraPilotMode))
@@ -1030,7 +1031,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (cameraLedgerTest) {
-        results.putString("stream", CameraImportLedgerChecks.run(this));
+        results.putString(
+            "stream",
+            "yes".equals(cameraPilotArguments.getString("ori_provider_probe"))
+                ? CameraImportLedgerChecks.probeOriProvider(
+                    this, cameraPilotArguments.getString("public_ori_path"))
+                : CameraImportLedgerChecks.run(this));
         finish(-1, results);
         return;
       }

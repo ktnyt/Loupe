@@ -502,7 +502,7 @@ object MtpImporter {
             }
             // E-P7 の壊れた OffsetTime を保存前に無害化する。放置すると MediaStore の
             // スキャナが撮影日時の解析に失敗し、datetaken が -1 (1970 扱い) になる
-            if (!MediaTypes.isVideo(key.fileName)) {
+            if (!MediaTypes.isVideo(key.fileName) && !MediaTypes.isOri(key.fileName)) {
                 val patched = ExifOffsetFix.patchIfBroken(tmp)
                 if (patched > 0) ImportLog.i(TAG, "patched $patched broken offset tag(s)")
             }

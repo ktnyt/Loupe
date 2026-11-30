@@ -108,6 +108,7 @@ object CameraImportLegacy {
                         }
                         val stored = CameraImportCopy.sha256(candidate, cancelled)
                         if (CameraImportCopy.sha256(raw, cancelled) == stored) return Evidence(uri.toString(), stored, wanted)
+                        if (MediaTypes.isOri(source.name)) continue
                         raw.inputStream().use { input ->
                             comparison.outputStream().use { out ->
                                 val buf = ByteArray(65536)

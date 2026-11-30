@@ -42,7 +42,7 @@ public final class Ep7WifiClient {
     }
 
     public boolean photo() {
-      return path.toUpperCase(Locale.ROOT).matches(".*\\.(JPG|JPEG|ORF)$");
+      return path.toUpperCase(Locale.ROOT).matches(".*\\.(JPG|JPEG|ORF|ORI)$");
     }
   }
 
