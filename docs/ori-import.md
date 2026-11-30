@@ -111,7 +111,10 @@ exclude the provider-emitted physical `.pending-<digits>-<name>` wrapper before
 RAW discovery, gallery indexing or metadata/preview descriptor opens. Version the
 existing source-rule freshness signature once so the first ordinary refresh also
 removes private entries cached before this rule, without clearing metadata or
-changing the database schema. This also
+changing the database schema. A pre-update cached photo may bind before that
+asynchronous refresh: reject the same managed pending SAF identity at the
+library descriptor-read boundary before provider I/O as well. Retain ordinary
+MediaStore publisher verification of its owned pending row. This also
 covers existing RAW formats such as RW2. The persisted tree grant does not make
 an unpublished original a gallery photo. A SAF read can trigger the provider's
 media scanner before the open is refused; do not rely on that refusal to avoid
