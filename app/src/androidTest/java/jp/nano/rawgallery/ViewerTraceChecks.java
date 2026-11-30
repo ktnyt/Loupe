@@ -10,6 +10,8 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -27,6 +29,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 
@@ -220,6 +223,7 @@ final class ViewerTraceChecks {
       List<JSONObject> rows =
           events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
       gridOriginal(rows, grid);
+      checkViewerCancellation(test, context);
       success(rows, complete, "preview", preview);
       success(rows, complete, "original", original);
       ended(rows, early, "preview", ViewerTrace.SUPERSEDED, false);
@@ -272,23 +276,7 @@ final class ViewerTraceChecks {
   private static void checkSerialAdmission(Context context) throws Exception {
     File root =
         Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-admission-").toFile();
-    Context isolated =
-        new ContextWrapper(context) {
-          @Override
-          public Context getApplicationContext() {
-            return this;
-          }
-
-          @Override
-          public File getCacheDir() {
-            return root;
-          }
-
-          @Override
-          public File getFilesDir() {
-            return root;
-          }
-        };
+    Context isolated = admissionContext(context, root);
     try {
       var repository = new PhotoRepository(isolated);
       Object lock = field(repository, "processingLock");
@@ -372,6 +360,167 @@ final class ViewerTraceChecks {
     }
   }
 
+  private static Context admissionContext(Context context, File root) {
+    return new ContextWrapper(context) {
+      @Override
+      public Context getApplicationContext() {
+        return this;
+      }
+
+      @Override
+      public File getCacheDir() {
+        return root;
+      }
+
+      @Override
+      public File getFilesDir() {
+        return root;
+      }
+    };
+  }
+
+  private static void checkViewerCancellation(Instrumentation test, Context context)
+      throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-cancel-").toFile();
+    Context isolated = admissionContext(context, root);
+    var repository = new PhotoRepository(isolated);
+    var lock = field(repository, "processingLock");
+    var main = new Handler(Looper.getMainLooper());
+    try {
+      require(DiagnosticLog.startRecording(context), "start viewer cancellation diagnostics");
+      var jpeg = admissionPhoto(root, "payload.jpg");
+      for (int variant = 0; variant < 3; variant++) {
+        boolean original = variant != 0;
+        boolean detached = variant == 2;
+        File input = new File(root, "cancelled-" + variant + ".tiff");
+        Files.write(
+            input.toPath(),
+            ExifParityData.embedded(1, Files.readAllBytes(new File(jpeg.uri.getPath()).toPath())));
+        var photo =
+            new PhotoRepository.Photo(
+                Uri.fromFile(input), input.getName(), root.getPath(), input.length(), 0, 0);
+        if (original)
+          require(repository.preview(photo).file.isFile(), "prepare cancellation fixture");
+        var trace = ViewerTrace.open(ViewerTrace.OTHER);
+        require(trace != null, "viewer cancellation trace");
+        var current = new AtomicBoolean(true);
+        var delivered = new AtomicInteger();
+        var failures = new AtomicInteger();
+        var display = countingDisplay(delivered, failures);
+        long owner = ((1L << 62) | SystemClock.elapsedRealtimeNanos()) & ~7L;
+        var result =
+            new FutureTask<Void>(
+                () -> {
+                  long previous = DiagnosticLog.use(owner);
+                  try {
+                    ViewerPhotoLoad.read(
+                        isolated, repository, photo, main, current::get, display, trace);
+                  } finally {
+                    DiagnosticLog.use(previous);
+                  }
+                  return null;
+                });
+        Thread worker = new Thread(result, "viewer-load-cancellation-fixture");
+        int stage = original ? ViewerTrace.ORIGINAL : ViewerTrace.PREVIEW;
+        int before;
+        try {
+          synchronized (lock) {
+            worker.start();
+            awaitAdmission(context, owner, worker, result);
+            test.waitForIdleSync();
+            before = delivered.get();
+            require(before == (original ? 1 : 0), "only the prepared preview can be delivered");
+            if (detached) trace.endAll(ViewerTrace.DETACHED);
+            if (original) worker.interrupt();
+            else current.set(false);
+            require(!result.isDone(), "serial monitor still holds the obsolete stage");
+          }
+          result.get(5, TimeUnit.SECONDS);
+        } finally {
+          worker.interrupt();
+          worker.join(5000);
+          require(!worker.isAlive(), "cancelled viewer worker stopped");
+        }
+        if (!detached) trace.endAll(ViewerTrace.DETACHED);
+        test.waitForIdleSync();
+        require(
+            delivered.get() == before && failures.get() == 0,
+            "cancelled stage delivered neither an obsolete bitmap nor a failure");
+        // Flushing keeps the cancellation assertion independent of scheduler/queue timing.
+        stop(context);
+        List<JSONObject> rows =
+            events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+        ended(
+            rows,
+            trace,
+            stage == ViewerTrace.PREVIEW ? "preview" : "original",
+            detached ? ViewerTrace.DETACHED : ViewerTrace.STALE,
+            false);
+        require(DiagnosticLog.startRecording(context), "restart viewer cancellation diagnostics");
+      }
+
+      var failedTrace = ViewerTrace.open(ViewerTrace.OTHER);
+      var delivered = new AtomicInteger();
+      var failures = new AtomicInteger();
+      File absent = new File(root, "absent.jpg");
+      var missing =
+          new PhotoRepository.Photo(
+              Uri.fromFile(absent), absent.getName(), root.getPath(), 100, 0, 0);
+      ViewerPhotoLoad.read(
+          isolated,
+          repository,
+          missing,
+          main,
+          () -> true,
+          countingDisplay(delivered, failures),
+          failedTrace);
+      test.waitForIdleSync();
+      require(delivered.get() == 0 && failures.get() == 2, "real read failure still reported");
+      stop(context);
+      List<JSONObject> rows =
+          events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+      ended(rows, failedTrace, "preview", ViewerTrace.FAILED, false);
+      ended(rows, failedTrace, "original", ViewerTrace.FAILED, false);
+    } finally {
+      try {
+        stop(context);
+      } finally {
+        try (var paths = Files.walk(root.toPath())) {
+          for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+            Files.delete(path);
+        }
+      }
+    }
+  }
+
+  private static ViewerPhotoLoad.Display countingDisplay(
+      AtomicInteger delivered, AtomicInteger failures) {
+    return new ViewerPhotoLoad.Display() {
+      @Override
+      public void preview(PhotoRepository.Preview source, Bitmap bitmap) {
+        delivered.incrementAndGet();
+        bitmap.recycle();
+      }
+
+      @Override
+      public void original(PhotoRepository.Preview source, Bitmap bitmap) {
+        delivered.incrementAndGet();
+        bitmap.recycle();
+      }
+
+      @Override
+      public void previewUnavailable() {
+        failures.incrementAndGet();
+      }
+
+      @Override
+      public void originalUnavailable(boolean legacy) {
+        failures.incrementAndGet();
+      }
+    };
+  }
+
   private static PhotoRepository.Photo admissionPhoto(File root, String name) throws Exception {
     File file = new File(root, name);
     Bitmap pixels = bitmap(16);
@@ -409,18 +558,7 @@ final class ViewerTraceChecks {
     try {
       synchronized (lock) {
         worker.start();
-        long deadline = SystemClock.uptimeMillis() + 5000;
-        boolean waiting = false;
-        while (!result.isDone() && SystemClock.uptimeMillis() < deadline) {
-          if (worker.getState() == Thread.State.BLOCKED) {
-            var rows = events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
-            waiting =
-                names(admissions(rows, request)).equals(List.of("repository.admission_start"));
-            if (waiting) break;
-          }
-          Thread.sleep(16);
-        }
-        require(waiting && !result.isDone(), "viewer waits for the existing serial monitor");
+        awaitAdmission(context, request, worker, result);
         if (restart) {
           stop(context);
           require(DiagnosticLog.startRecording(context), "restart recorder during serial wait");
@@ -443,13 +581,29 @@ final class ViewerTraceChecks {
     }
   }
 
+  private static void awaitAdmission(
+      Context context, long request, Thread worker, FutureTask<?> result) throws Exception {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    while (!result.isDone() && SystemClock.uptimeMillis() < deadline) {
+      if (worker.getState() == Thread.State.BLOCKED) {
+        var rows = events(DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)));
+        var attempts = admissions(rows, request);
+        if (attempts.stream()
+            .anyMatch(row -> "repository.admission_start".equals(row.optString("event")))) return;
+      }
+      Thread.sleep(16);
+    }
+    throw new AssertionError("viewer waits for the existing serial monitor");
+  }
+
   private static List<JSONObject> admissions(List<JSONObject> rows, long owner) {
     List<Long> scopes =
         rows.stream()
             .filter(
                 row ->
                     row.optLong("parent") == owner
-                        && "repository.preview.start".equals(row.optString("event")))
+                        && ("repository.preview.start".equals(row.optString("event"))
+                            || "repository.sourcePreview.start".equals(row.optString("event"))))
             .map(row -> row.optLong("request"))
             .toList();
     return rows.stream()
@@ -584,21 +738,92 @@ final class ViewerTraceChecks {
                     "viewer.frame_commit")),
         "same grid request follows the real original pipeline: " + names(original));
     long action = original.get(0).optLong("parent");
+    int session = open.optInt("session");
+    List<JSONObject> run = rows.stream().filter(row -> row.optInt("session") == session).toList();
+    JSONObject taskStart = one(run, "task.start", action);
+    JSONObject taskEnd = one(run, "task.end", action);
+    var preview = stage(rows, trace, "preview");
+    JSONObject previewStart = mark(preview, "viewer.start");
+    JSONObject previewDecoded = mark(preview, "viewer.decoded");
     require(
         action > 0
-            && rows.stream()
-                .anyMatch(
+            && "MainActivity.actions".equals(taskStart.optString("pool"))
+            && "MainActivity.actions".equals(taskEnd.optString("pool"))
+            && previewStart.optLong("parent") == action
+            && ordered(
+                taskStart, previewStart, previewDecoded, original.get(0), original.get(1), taskEnd),
+        "both grid stages belong to one real actions task in the same session");
+    var previewScopes =
+        run.stream()
+            .filter(
+                row ->
+                    "repository.preview.start".equals(row.optString("event"))
+                        && row.optLong("parent") == action
+                        && ordered(previewStart, row, previewDecoded))
+            .toList();
+    require(previewScopes.size() == 1, "grid preview has one repository scope");
+    JSONObject scopeStart = previewScopes.get(0);
+    long scope = scopeStart.optLong("request");
+    JSONObject scopeEnd = one(run, "repository.preview.end", scope);
+    require(
+        ordered(previewStart, scopeStart, scopeEnd, previewDecoded),
+        "grid preview repository scope ends before decode completes");
+    List<JSONObject> previewAdmission =
+        run.stream()
+            .filter(
+                row ->
+                    row.optLong("parent") == scope
+                        && row.optString("event").startsWith("repository.admission_")
+                        && ordered(scopeStart, row, scopeEnd))
+            .toList();
+    require(
+        (previewAdmission.size() == 1
+                && "repository.admission_bypass".equals(previewAdmission.get(0).optString("event"))
+                && "prepared_hit".equals(previewAdmission.get(0).optString("reason")))
+            || (previewAdmission.size() == 2
+                && names(previewAdmission)
+                    .equals(List.of("repository.admission_start", "repository.admission_end"))
+                && previewAdmission.get(0).optLong("request")
+                    == previewAdmission.get(1).optLong("request")
+                && "acquired".equals(previewAdmission.get(1).optString("outcome"))),
+        "grid preview uses the viewer admission or prepared-hit path");
+    require(
+        run.stream()
+                .filter(
                     row ->
-                        action == row.optLong("request")
-                            && "task.start".equals(row.optString("event"))
-                            && "MainActivity.actions".equals(row.optString("pool"))),
-        "export links the original stage to its real actions task");
+                        row.optLong("parent") == action
+                            && "repository.admission_bypass".equals(row.optString("event"))
+                            && "jpeg_full".equals(row.optString("reason"))
+                            && ordered(original.get(0), row, original.get(1)))
+                .count()
+            == 1,
+        "grid original uses the viewer JPEG-full bypass");
     require(
         original.get(0).optLong("ns") >= open.optLong("ns")
             && original.get(1).optInt("width") == 76
             && original.get(1).optInt("height") == 76
             && original.get(3).optBoolean("hardware"),
         "grid original metrics and hardware draw");
+  }
+
+  private static JSONObject one(List<JSONObject> rows, String event, long request) {
+    return mark(rows.stream().filter(row -> row.optLong("request") == request).toList(), event);
+  }
+
+  private static JSONObject mark(List<JSONObject> rows, String event) {
+    var matches = rows.stream().filter(row -> event.equals(row.optString("event"))).toList();
+    require(matches.size() == 1, "one " + event + " record");
+    return matches.get(0);
+  }
+
+  private static boolean ordered(JSONObject... rows) {
+    for (int i = 1; i < rows.length; i++) {
+      long before = rows[i - 1].optLong("ns"), after = rows[i].optLong("ns");
+      if (before > after
+          || (before == after && rows[i - 1].optLong("seq") >= rows[i].optLong("seq")))
+        return false;
+    }
+    return true;
   }
 
   private static void checkExport() throws Exception {
@@ -639,6 +864,7 @@ final class ViewerTraceChecks {
                 .put("parent", 42)
                 .put("lane", "serial")
                 .put("outcome", "interrupted")
+                .put("dropped", 3)
                 .put("wait_ns", 100)
                 .toString(),
             synthetic("repository.admission_end", 16)
@@ -678,6 +904,7 @@ final class ViewerTraceChecks {
             && !rows.get(6).has("parent")
             && !rows.get(7).has("position")
             && rows.get(8).getLong("wait_ns") == 100
+            && rows.get(8).getLong("dropped") == 3
             && "jpeg_full".equals(rows.get(9).getString("reason"))
             && "MainActivity.actions".equals(rows.get(10).getString("pool"))
             && !rows.get(11).has("pool"),

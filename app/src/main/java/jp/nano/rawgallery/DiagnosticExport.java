@@ -495,6 +495,8 @@ final class DiagnosticExport {
         || data.getLong("seq") <= 0
         || data.getLong("ns") < 0) return false;
     output.put("parent", parent);
+    Number dropped = number(data.opt("dropped"));
+    if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
     if (event.equals("repository.admission_bypass")) {
       Object reason = data.opt("reason");
       if (!"prepared_hit".equals(reason) && !"jpeg_full".equals(reason)) return false;

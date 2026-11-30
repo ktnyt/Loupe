@@ -179,13 +179,13 @@ class TimelineTest(unittest.TestCase):
         return [
             self.viewer_row(1, 'open', ns=1, origin='grid'),
             e(2, 2, 'task.start', 20, pool='MainActivity.actions'),
-            self.viewer_row(3, 'start', ns=3, parent=20, stage='preview'),
+            self.viewer_row(3, 'start', ns=3, parent=20, stage='preview', dropped=0),
             e(4, 4, 'repository.preview.start', 21, parent=20),
             e(5, 5, 'repository.admission_start', 22, parent=21, lane='serial'),
             e(6, 7, 'raw.extract.start', 23, parent=21),
             e(7, 8, 'raw.extract.end', 23, parent=23),
             e(8, 9, 'repository.admission_end', 22, parent=21, lane='serial',
-              outcome='acquired', wait_ns=1000000),
+              outcome='acquired', wait_ns=1000000, dropped=0),
             e(9, 10, 'repository.preview.end', 21, parent=21),
             self.viewer_row(10, 'decoded', ns=11, stage='preview',
                             width=40, height=20, allocation_bytes=3200),
@@ -277,5 +277,69 @@ class TimelineTest(unittest.TestCase):
             self.assertEqual(viewer['preview']['admission'],
                              dict(status=outcome, lane='serial', wait_ms=1))
             self.assertIsNone(viewer['preview']['open_to_frame_commit_ms'])
+
+    def test_complete_legacy_lock_waits_outside_top_thirty(self):
+        rows = self.admission_fixture()
+        rows += [self.event(30, 5, 'repository.lock_wait', 21, parent=21),
+                 self.event(31, 7, 'repository.lock_acquired', 21, parent=21),
+                 self.event(32, 32, 'repository.lock_wait', 40),
+                 self.event(33, 31, 'repository.lock_acquired', 40),
+                 self.event(34, 33, 'repository.lock_wait', 41),
+                 self.event(35, 34, 'repository.lock_wait', 42),
+                 self.event(36, 35, 'repository.lock_wait', 42),
+                 self.event(37, 36, 'repository.lock_acquired', 42)]
+        for i in range(35):
+            seq = 100+i*2
+            rows += [self.event(seq, 50+i, 'raw.extract.start', 50+i),
+                     self.event(seq+1, 150+i, 'raw.extract.end', 50+i)]
+        result = self.run_timeline(rows)
+        waits = [span for span in result['spans'] if span['stage'] == 'lock']
+        self.assertEqual([(w['request'], w['parent'], w['ms']) for w in waits], [(21, 20, 2)])
+        self.assertFalse(any(span['stage'] == 'lock' for span in result['longest_spans']))
+
+    def test_preview_never_claims_following_stage_or_work_outside_its_ancestor(self):
+        rows = [e for e in self.admission_fixture() if e['event'] != 'viewer.decoded'
+                or e['stage'] != 'preview']
+        rows += [self.viewer_row(30, 'end', ns=25.5, stage='preview', reason='superseded'),
+                 self.event(31, 10.5, 'raw.inspect.start', 40, parent=21),
+                 self.event(32, 11, 'raw.inspect.end', 40),
+                 self.event(33, 10.6, 'repository.admission_bypass', 42, parent=21,
+                            reason='prepared_hit')]
+        viewer, = self.run_viewers(rows)
+        self.assertCountEqual([span['request'] for span in viewer['preview']['repository_spans']],
+                              [21, 23])
+        self.assertEqual([span['request'] for span in viewer['original']['repository_spans']], [24])
+        self.assertEqual(viewer['preview']['admission']['wait_ms'], 1)
+        rows = [e for e in rows if e['request'] != 22]
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+
+    def test_late_abort_drops_or_missing_counter_make_wait_unknown(self):
+        rows = self.admission_fixture()[:9] + [self.event(17, 26, 'task.end', 20,
+                                                         pool='MainActivity.actions', dropped=1)]
+        rows += [self.viewer_row(30, 'end', ns=6, stage='preview', reason='detached', dropped=0)]
+        rows[7]['outcome'] = 'cancelled'
+        rows[8]['dropped'] = 1
+        rows[7]['dropped'] = 1
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+        rows[7].pop('dropped')
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+        rows[7]['dropped'] = 0
+        viewer, = self.run_viewers(rows)
+        self.assertEqual(viewer['preview']['admission']['wait_ms'], 1)
+
+    def test_collided_span_id_leaves_independent_work_intact(self):
+        rows = self.admission_fixture()
+        rows += [self.event(30, 6, 'raw.inspect.start', 23, parent=21),
+                 self.event(31, 9, 'raw.inspect.end', 23),
+                 self.event(32, 40, 'raw.inspect.start', 40),
+                 self.event(33, 43, 'raw.inspect.end', 40)]
+        result = self.run_timeline(rows)
+        viewer, = result['viewers']
+        self.assertEqual([span['request'] for span in viewer['preview']['repository_spans']], [21])
+        self.assertEqual(viewer['original']['admission']['wait_ms'], 3)
+        self.assertTrue(any(span['request'] == 40 for span in result['spans']))
 
 if __name__ == '__main__': unittest.main()

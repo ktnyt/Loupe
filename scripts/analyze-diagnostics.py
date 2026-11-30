@@ -74,6 +74,7 @@ def complete_spans(groups, conflicted):
             continue
         names = {e['event'] for e in rows if e['event'].endswith('.start')
                  and not e['event'].startswith('viewer.')}
+        first_span = len(result)
         for name in sorted(names):
             started = event_once(rows, name)
             ended = event_once(rows, name[:-6] + '.end')
@@ -94,6 +95,16 @@ def complete_spans(groups, conflicted):
                     if queued and pool is not None and pool == queued.get('pool')
                     and viewer_key(queued) < viewer_key(started) else None)
             result.append(span)
+        waiting = event_once(rows, 'repository.lock_wait')
+        acquired = event_once(rows, 'repository.lock_acquired')
+        if waiting and acquired and viewer_key(waiting) < viewer_key(acquired):
+            owners = [span for span in result[first_span:]
+                      if span['stage'] in ('repository.preview', 'repository.sourcePreview')
+                      and span['start'] < viewer_key(waiting) < viewer_key(acquired) < span['end']]
+            result.append(dict(session=session, request=request, stage='lock',
+                               parent=owners[0]['parent'] if len(owners) == 1 else None,
+                               start=viewer_key(waiting), end=viewer_key(acquired),
+                               ms=viewer_elapsed(waiting, acquired)))
     return result
 
 
@@ -109,28 +120,33 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
     task = spans.get(task_id)
     if not task or task['stage'] != 'task' or task['pool'] != 'MainActivity.actions':
         return unknown
-    lower, upper = viewer_key(start), viewer_key(terminal)
-    if not task['start'] < lower < upper < task['end']:
+    lower, terminal_key = viewer_key(start), viewer_key(terminal)
+    next_start = min((viewer_key(e) for e in all_starts if viewer_key(e) > lower),
+                     default=task['end'])
+    upper = min(terminal_key, next_start)
+    if not task['start'] < lower < upper < task['end'] or terminal_key >= task['end']:
         return unknown
     if (any(task['start'] < boundary < task['end'] for boundary in boundaries)
             or ('dropped' in start and 'dropped' in terminal
                 and start['dropped'] != terminal['dropped'])):
         return unknown
 
-    def ancestors(parent):
+    def ancestors(parent, child_start, child_end):
         seen = set()
         while parent is not None and parent not in seen:
             if parent == task_id:
-                return True
+                return task['start'] < child_start <= child_end < task['end']
             seen.add(parent)
             owner = spans.get(parent)
-            if not owner or not lower < owner['start'] < upper or owner['end'] >= task['end']:
+            if not owner or not lower < owner['start'] < child_start <= child_end < owner['end']:
                 return False
+            child_start, child_end = owner['start'], owner['end']
             parent = owner['parent']
         return False
 
-    repository = [span for span in spans.values() if span['stage'] in REPOSITORY_SPANS
-                  and lower < span['start'] < span['end'] < upper and ancestors(span['parent'])]
+    repository = [span for span in spans.values() if span and span['stage'] in REPOSITORY_SPANS
+                  and lower < span['start'] < span['end'] < upper
+                  and ancestors(span['parent'], span['start'], span['end'])]
     result = dict(repository_spans=repository or None, admission=None)
     expected = 'repository.preview' if start.get('stage') == 'preview' else 'repository.sourcePreview'
     if sum(span['stage'] == expected and span['parent'] == task_id for span in repository) > 1:
@@ -138,7 +154,8 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
     candidates = []
     for group in attempts:
         first = next((e for e in group if e['event'] != 'repository.admission_end'), group[0])
-        if lower < viewer_key(first) < upper and ancestors(first.get('parent')):
+        key = viewer_key(first)
+        if lower < key < upper and ancestors(first.get('parent'), key, key):
             candidates.append(group)
     if len(candidates) != 1:
         return result
@@ -150,7 +167,7 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
         reason = bypass.get('reason')
         owner = spans.get(bypass.get('parent'))
         if ((reason == 'prepared_hit' and start.get('stage') == 'preview'
-             and owner and owner['stage'] == 'repository.preview')
+             and owner and owner['stage'] == 'repository.preview' and owner['parent'] == task_id)
                 or (reason == 'jpeg_full' and start.get('stage') == 'original'
                     and bypass.get('parent') == task_id)):
             result['admission'] = dict(status='bypassed', reason=reason, wait_ms=None)
@@ -164,7 +181,8 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
     owner = spans.get(parent)
     if (not owner or owner['stage'] != expected or owner['parent'] != task_id
             or observed.get('parent') != parent
-            or not owner['start'] < viewer_key(waiting) < viewer_key(observed) < owner['end']):
+            or not viewer_key(waiting) < viewer_key(observed)
+            or not ancestors(parent, viewer_key(waiting), viewer_key(observed))):
         return result
     outcome, ns = observed.get('outcome'), observed.get('wait_ns')
     if (outcome not in ('acquired', 'cancelled', 'interrupted')
@@ -173,10 +191,10 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
         return result
     if viewer_key(observed) >= upper:
         # The main thread can end the viewer stage before the serial monitor is released.
-        next_start = min((viewer_key(e) for e in all_starts if viewer_key(e) > lower),
-                         default=task['end'])
         if (outcome == 'acquired' or terminal['event'] != 'viewer.end'
-                or not viewer_key(observed) < min(task['end'], next_start)):
+                or not terminal_key < viewer_key(observed) < next_start
+                or type(start.get('dropped')) is not int
+                or observed.get('dropped') != start['dropped']):
             return result
     result['admission'] = dict(status=outcome, lane='serial', wait_ms=round(ns / 1e6, 3))
     return result
@@ -282,20 +300,19 @@ def analyze(paths):
                          if committed and opened and source['ns'] == first else None,
                          failed=any(e['event'] == 'image.fail' for e in es),
                          discarded=any(e['event'] == 'image.discard' for e in es)))
-    spans = []
+    complete = complete_spans(groups, conflicted)
+    spans = [{key: span[key] for key in ('session', 'request', 'stage', 'ms')}
+             for span in complete if span['stage'] == 'lock']
     for (session, request), es in groups.items():
-        for start, end, name in [('task.enqueue', 'task.start', 'queue'),
-                                  ('repository.lock_wait', 'repository.lock_acquired', 'lock')]:
-            ms = elapsed(es, start, end)
-            if ms is not None:
-                spans.append(dict(session=session, request=request, stage=name, ms=ms))
+        queue_ms = elapsed(es, 'task.enqueue', 'task.start')
+        if queue_ms is not None:
+            spans.append(dict(session=session, request=request, stage='queue', ms=queue_ms))
         for e in es:
             if (e['event'].endswith('.start') and e['event'] != 'task.start'
                     and not e['event'].startswith('viewer.')):
                 ms = elapsed(es, e['event'], e['event'][:-6] + '.end')
                 if ms is not None:
                     spans.append(dict(session=session, request=request, stage=e['event'][:-6], ms=ms))
-    complete = complete_spans(groups, conflicted)
     return dict(events=len(ordered), malformed_lines=malformed,
                 dropped=max((e.get('dropped', 0) for e in ordered), default=0),
                 images=rows, viewers=viewers(groups, conflicted, complete), spans=complete,
