@@ -1138,6 +1138,15 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("foreground-preview-lanes".equals(mode)) {
+        String expectedSerial = cameraPilotArguments.getString("expectedSerial", "true");
+        if (!"true".equals(expectedSerial) && !"false".equals(expectedSerial))
+          throw new IllegalArgumentException("Invalid expectedSerial");
+        results.putString(
+            "stream", ForegroundPreviewChecks.run(this, Boolean.parseBoolean(expectedSerial)));
+        finish(-1, results);
+        return;
+      }
       if ("thumbnail-cancellation".equals(mode)) {
         results.putString("stream", ThumbnailCancellationChecks.run(this));
         finish(-1, results);

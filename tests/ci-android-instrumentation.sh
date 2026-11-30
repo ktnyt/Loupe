@@ -121,6 +121,7 @@ run_instrumentation() {
     confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
+    foreground-preview-lanes|foreground-preview-lanes\ \(expectedSerial=*\)) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
   if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" '
