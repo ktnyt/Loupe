@@ -9,8 +9,10 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportGate;
@@ -37,7 +39,7 @@ final class OriGalleryCaptureChecks {
     try (var fixture = new PhotoStorageChecks.Fixture(context, secondary, folder + "-RAW");
         var ledger = fixture.ledger()) {
       Context isolated = fixture.isolatedContext();
-      byte[] bytes = withoutCapture();
+      byte[] bytes = java.util.Arrays.copyOf(withoutCapture(), 192 * 1024);
       var source = fixture.source("synthetic:", "UNDATED.ORI", bytes);
       var importer = new CameraPhotoImporter(isolated, ledger, PhotoStorage.PRIMARY);
       var result =
@@ -150,19 +152,51 @@ final class OriGalleryCaptureChecks {
             "Recycled or changed provider revision");
       }
 
+      yieldsAfterFirstChunk(isolated, photo, metadata, candidates);
       AtomicInteger fullReads = new AtomicInteger();
       require(
-          GalleryIndex.rebuild(isolated, true, () -> false, ledger, fullReads::incrementAndGet),
-          "Publish a verified receipt capture in the gallery index");
+          GalleryIndex.rebuild(
+                  isolated,
+                  true,
+                  () -> false,
+                  ledger,
+                  () -> {
+                    fullReads.incrementAndGet();
+                    throw new SecurityException("temporary synthetic permission loss");
+                  })
+              && indexedTaken(isolated, photo.uri) <= 0
+              && deferredIndex(isolated),
+          "Temporary first-read denial remains retryable without a date");
       require(
-          indexedTaken(isolated, photo.uri) == capture && fullReads.get() == 1,
-          "First receipt capture requires one full-original verification");
+          GalleryIndex.rebuild(isolated, false, () -> false, ledger, fullReads::incrementAndGet),
+          "Ordinary refresh retries the previously denied read");
+      require(
+          indexedTaken(isolated, photo.uri) == capture
+              && fullReads.get() == 2
+              && !deferredIndex(isolated),
+          "Permission restored: one complete verification supplies the capture");
       require(
           GalleryIndex.rebuild(isolated, true, () -> false, ledger, fullReads::incrementAndGet),
           "Force-refresh the same proved revision");
       require(
-          indexedTaken(isolated, photo.uri) == capture && fullReads.get() == 1,
+          indexedTaken(isolated, photo.uri) == capture && fullReads.get() == 2,
           "Forced refresh reuses the exact proved revision without another full read");
+
+      try (var busy = CameraImportGate.tryAdmit()) {
+        require(busy != null, "Foreground operation admitted before forced refresh");
+        require(
+            GalleryIndex.rebuild(isolated, true, () -> false, ledger, fullReads::incrementAndGet)
+                && indexedTaken(isolated, photo.uri) == capture
+                && deferredIndex(isolated)
+                && fullReads.get() == 2,
+            "Busy forced refresh retains the exact positive MediaStore date and a retry");
+      }
+      require(
+          GalleryIndex.rebuild(isolated, false, () -> false, ledger, fullReads::incrementAndGet)
+              && indexedTaken(isolated, photo.uri) == capture
+              && !deferredIndex(isolated)
+              && fullReads.get() == 2,
+          "Ordinary refresh after the busy interval reuses the prior proof with no full read");
 
       ledger.bind(
           new CameraImportFile(
@@ -174,8 +208,78 @@ final class OriGalleryCaptureChecks {
       require(
           GalleryIndex.rebuild(isolated, false, () -> false, ledger, fullReads::incrementAndGet)
               && indexedTaken(isolated, photo.uri) <= 0
-              && fullReads.get() == 1,
+              && fullReads.get() == 2,
           "Receipt changes invalidate a cached fallback before rereading bytes");
+    }
+  }
+
+  private static void yieldsAfterFirstChunk(
+      Context context,
+      PhotoRepository.Photo photo,
+      ArchiveStore.RawMetadata metadata,
+      Map<String, CameraImportLedger.OriCapture> candidates)
+      throws Exception {
+    var image = new ArrayList<>(List.of(photo));
+    var foregroundReady = new CountDownLatch(1);
+    var foregroundOwnsIo = new AtomicBoolean();
+    var admitted = new CameraImportGate.Admission[1];
+    var firstRead = new AtomicBoolean();
+    AtomicInteger chunkChecks = new AtomicInteger();
+    Thread intake =
+        new Thread(
+            () -> {
+              long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+              if (CameraImportGate.tryLockAfterBackground(() -> System.nanoTime() >= deadline)) {
+                try {
+                  foregroundOwnsIo.set(true);
+                } finally {
+                  CameraImportGate.lock.unlock();
+                }
+              }
+              foregroundReady.countDown();
+            },
+            "ori-proof-intake");
+    try {
+      String signature =
+          OriGalleryCapture.apply(
+              context,
+              image,
+              Map.of(ArchiveStore.key(photo), metadata),
+              candidates,
+              Map.of(),
+              OriGalleryCapture.Previous.parse(null),
+              () -> {
+                // PhotoMove's bounded hash calls this after each successful stream read.
+                if (firstRead.get() && chunkChecks.incrementAndGet() == 1) {
+                  admitted[0] = CameraImportGate.tryAdmit();
+                  require(admitted[0] != null, "Accept intake after optional original read begins");
+                  intake.start();
+                }
+                return false;
+              },
+              () -> firstRead.set(true));
+      require(
+          firstRead.get()
+              && chunkChecks.get() == 1
+              && image.get(0).taken <= 0
+              && OriGalleryCapture.Previous.parse(signature).deferred(),
+          "Uncancelled gallery proof yields immediately after its first 64KiB chunk");
+      require(
+          foregroundReady.await(4, TimeUnit.SECONDS) && foregroundOwnsIo.get(),
+          "Admitted foreground intake acquires I/O once the proof lease closes");
+    } finally {
+      if (admitted[0] != null) admitted[0].close();
+      if (intake.isAlive()) intake.interrupt();
+      intake.join(1000);
+    }
+  }
+
+  private static boolean deferredIndex(Context context) {
+    try (var index = new GalleryIndex(context);
+        var row =
+            index.getReadableDatabase().rawQuery("SELECT signature FROM state WHERE id=1", null)) {
+      require(row.moveToFirst(), "Gallery writes its refresh state");
+      return OriGalleryCapture.Previous.parse(row.getString(0)).deferred();
     }
   }
 
@@ -194,7 +298,14 @@ final class OriGalleryCaptureChecks {
             ? Map.<String, ArchiveStore.RawMetadata>of()
             : Map.of(ArchiveStore.key(photo), metadata);
     OriGalleryCapture.apply(
-        context, selection, inspected, candidates, Map.of(), Set.of(), () -> cancelled, reading);
+        context,
+        selection,
+        inspected,
+        candidates,
+        Map.of(),
+        OriGalleryCapture.Previous.parse(null),
+        () -> cancelled,
+        reading);
     var visible = selection.get(0);
     require(visible.taken <= 0, label + " cannot supply a capture hint");
     if (!cancelled && photo.movedIdentity != null) {

@@ -214,7 +214,7 @@ final class StagedTransferChecks {
               inspected,
               OriGalleryCapture.candidates(ledger, ordered),
               java.util.Map.of(),
-              java.util.Set.of(),
+              OriGalleryCapture.Previous.parse(null),
               () -> false,
               () -> {
                 throw new AssertionError("ORI with a parsed EXIF date must not hash the original");

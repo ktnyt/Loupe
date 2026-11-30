@@ -596,15 +596,23 @@ public final class PhotoRepository {
   }
 
   static boolean matchesStagedDocument(Context context, Uri canonical, Photo document) {
-    ContentResolver resolver = context.getContentResolver();
-    try (var media = resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
-        var view = resolver.openFileDescriptor(document.uri, "r")) {
-      var witness = StagedFileWitness.read(media, document.size);
-      witness.requireSame(view);
-      witness.requireSame(media);
+    try {
+      verifyStagedDocument(context, canonical, document);
       return true;
     } catch (IOException | RuntimeException unavailable) {
       return false;
+    }
+  }
+
+  static void verifyStagedDocument(Context context, Uri canonical, Photo document)
+      throws IOException {
+    ContentResolver resolver = context.getContentResolver();
+    try (var media = resolver.openFileDescriptor(MediaStore.setRequireOriginal(canonical), "r");
+        var view = resolver.openFileDescriptor(document.uri, "r")) {
+      if (media == null || view == null) throw new IOException("Original document unavailable");
+      var witness = StagedFileWitness.read(media, document.size);
+      witness.requireSame(view);
+      witness.requireSame(media);
     }
   }
 

@@ -300,6 +300,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         }
       }
       if (!force
+          && !previous.deferred()
           && before.equals(previous.base())
           && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
         var priorCandidates =
@@ -399,14 +400,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       var captures = OriGalleryCapture.candidates(ledger, photos);
       String captureSignature =
           OriGalleryCapture.apply(
-              c,
-              photos,
-              metadata,
-              captures,
-              previousOri,
-              previous.proofs(),
-              cancelled,
-              oriFullRead);
+              c, photos, metadata, captures, previousOri, previous, cancelled, oriFullRead);
       if (cancelled.getAsBoolean()
           || !captures.isEmpty() && !captures.equals(OriGalleryCapture.candidates(ledger, photos)))
         return false;

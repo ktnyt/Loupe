@@ -432,8 +432,10 @@ public final class CameraPhotoPublisher {
                 || volume == null
                 || !MediaStore.getExternalVolumeNames(context).contains(volume)
                 || !MediaStore.VOLUME_EXTERNAL.equals(collection) && !collection.equals(volume)
-                || ori && !publishedOri(context, row))
+                || ori && !publishedOri(context, row)) {
+              if (ori) throw new OriSavedRowChanged();
               throw new IOException("Saved photo identity or status changed");
+            }
             String epoch = MediaStore.getVersion(context, volume);
             long added = nonnegative(row, fields[8]);
             long modified = nonnegative(row, fields[9]);
@@ -455,6 +457,12 @@ public final class CameraPhotoPublisher {
         });
   }
 
+  private static final class OriSavedRowChanged extends IOException {
+    OriSavedRowChanged() {
+      super("Saved photo identity or status changed");
+    }
+  }
+
   public static boolean matchesOriRevision(
       Context context,
       Uri uri,
@@ -467,7 +475,12 @@ public final class CameraPhotoPublisher {
       BooleanSupplier stopped)
       throws IOException {
     if (!OriMediaStore.filesUri(uri.toString())) return false;
-    SavedRevision row = savedRevision(context, uri, stopped);
+    SavedRevision row;
+    try {
+      row = savedRevision(context, uri, stopped);
+    } catch (OriSavedRowChanged mismatch) {
+      return false;
+    }
     return row != null
         && context.getPackageName().equals(row.owner())
         && name.equals(row.name())

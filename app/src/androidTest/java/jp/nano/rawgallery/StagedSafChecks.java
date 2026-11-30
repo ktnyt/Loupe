@@ -278,6 +278,7 @@ final class StagedSafChecks {
             primary.mediaRevision);
     var candidates = ledger.oriCaptures(java.util.List.of(canonical.toString()));
     require(candidates.size() == 1, "Primary exact ORI has a capture candidate");
+    verifyDeferredSafCapture(context, primary, candidates);
     var selection = new java.util.ArrayList<>(java.util.List.of(staleBinding));
     OriGalleryCapture.apply(
         context,
@@ -285,7 +286,7 @@ final class StagedSafChecks {
         java.util.Map.of(ArchiveStore.key(staleBinding), new ArchiveStore.RawMetadata("ORI", 0)),
         candidates,
         java.util.Map.of(),
-        java.util.Set.of(),
+        OriGalleryCapture.Previous.parse(null),
         () -> false,
         () -> {
           throw new AssertionError("Unlinked SAF document must fail before hashing");
@@ -293,6 +294,69 @@ final class StagedSafChecks {
     require(
         selection.get(0).taken == 0 && selection.get(0).sortTime() == other.modified * 1000,
         "A same-name and same-size SAF document cannot borrow another file's receipt capture");
+  }
+
+  private static void verifyDeferredSafCapture(
+      android.content.Context context,
+      PhotoRepository.Photo primary,
+      java.util.Map<String, CameraImportLedger.OriCapture> candidates)
+      throws Exception {
+    var metadata =
+        java.util.Map.of(ArchiveStore.key(primary), new ArchiveStore.RawMetadata("ORI", 0));
+    var initial = new java.util.ArrayList<>(java.util.List.of(primary));
+    var fullReads = new java.util.concurrent.atomic.AtomicInteger();
+    var first =
+        OriGalleryCapture.Previous.parse(
+            OriGalleryCapture.apply(
+                context,
+                initial,
+                metadata,
+                candidates,
+                java.util.Map.of(),
+                OriGalleryCapture.Previous.parse(null),
+                () -> false,
+                fullReads::incrementAndGet));
+    long date = initial.get(0).taken;
+    require(
+        date > 0 && fullReads.get() == 1 && first.proofs().size() == 1,
+        "A linked SAF document initially proves its receipt date and bytes");
+    var busySelection = new java.util.ArrayList<>(java.util.List.of(primary));
+    OriGalleryCapture.Previous deferred;
+    try (var busy = jp.nano.rawgallery.camera.CameraImportGate.tryAdmit()) {
+      require(busy != null, "Foreground operation accepted before SAF proof revalidation");
+      deferred =
+          OriGalleryCapture.Previous.parse(
+              OriGalleryCapture.apply(
+                  context,
+                  busySelection,
+                  metadata,
+                  candidates,
+                  java.util.Map.of(primary.uri.toString(), initial.get(0)),
+                  first,
+                  () -> false,
+                  fullReads::incrementAndGet));
+    }
+    require(
+        deferred.deferred()
+            && deferred.deferredDocuments().equals(first.proofs())
+            && busySelection.get(0).taken == 0
+            && fullReads.get() == 1,
+        "Busy SAF refresh withholds display date but keeps the exact deferred body witness");
+    var restored = new java.util.ArrayList<>(java.util.List.of(primary));
+    var verified =
+        OriGalleryCapture.Previous.parse(
+            OriGalleryCapture.apply(
+                context,
+                restored,
+                metadata,
+                candidates,
+                java.util.Map.of(primary.uri.toString(), busySelection.get(0)),
+                deferred,
+                () -> false,
+                fullReads::incrementAndGet));
+    require(
+        !verified.deferred() && restored.get(0).taken == date && fullReads.get() == 1,
+        "After the gate clears, an exact SAF descriptor restores the date without another hash");
   }
 
   private static void verifiesCollidedPublication(
