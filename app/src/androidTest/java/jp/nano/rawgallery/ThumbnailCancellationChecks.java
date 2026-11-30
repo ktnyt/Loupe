@@ -115,6 +115,92 @@ final class ThumbnailCancellationChecks {
     }
   }
 
+  private static final class FixtureRecording implements AutoCloseable {
+    private final Context context;
+    private final File work;
+    private final SharedPreferences settings;
+    private final boolean hadRecordSetting, previousRecordSetting;
+    private boolean startAttempted;
+    private DiagnosticLog.Recorder ownedRecorder;
+
+    FixtureRecording(Context context, File work) {
+      this.context = context;
+      this.work = work;
+      settings = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+      hadRecordSetting = settings.contains("record");
+      previousRecordSetting = settings.getBoolean("record", false);
+    }
+
+    boolean start() {
+      startAttempted = true;
+      if (!DiagnosticLog.startRecording(context)) return false;
+      ownedRecorder = DiagnosticLog.currentRecorder();
+      return ownedRecorder != null;
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        if (startAttempted) {
+          try {
+            if (ownedRecorder != null)
+              require(
+                  DiagnosticLog.stopRecording(context, ownedRecorder),
+                  "stop isolated thumbnail diagnostics");
+          } finally {
+            SharedPreferences.Editor restore = settings.edit();
+            if (hadRecordSetting) restore.putBoolean("record", previousRecordSetting);
+            else restore.remove("record");
+            require(restore.commit(), "restore thumbnail diagnostic setting");
+          }
+        }
+      } finally {
+        try (var files = Files.walk(work.toPath())) {
+          for (var path : files.sorted(java.util.Comparator.reverseOrder()).toList())
+            Files.deleteIfExists(path);
+        }
+      }
+    }
+  }
+
+  private static void checkFailedDiagnosticStart(Context context) throws IOException {
+    File work =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "thumbnail-writer-failure-")
+            .toFile();
+    String prefName = work.getName();
+    SharedPreferences settings = context.getSharedPreferences(prefName, Context.MODE_PRIVATE);
+    Context isolated =
+        new ContextWrapper(context) {
+          @Override
+          public File getFilesDir() {
+            return work;
+          }
+
+          @Override
+          public SharedPreferences getSharedPreferences(String name, int mode) {
+            return settings;
+          }
+        };
+    try {
+      require(
+          settings.edit().putBoolean("record", true).commit(), "seed isolated recording setting");
+      try (FixtureRecording diagnostic = new FixtureRecording(isolated, work)) {
+        require(new File(work, "diagnostics").createNewFile(), "block diagnostic writer directory");
+        require(!diagnostic.start(), "blocked diagnostic writer did not start");
+        require(!settings.getBoolean("record", true), "failed start changed isolated setting");
+      }
+      require(settings.getBoolean("record", false), "failed start restored isolated setting");
+      require(!work.exists(), "failed start removed its scratch directory");
+      require(DiagnosticLog.currentRecorder() == null, "failed start did not change the recorder");
+    } finally {
+      try {
+        context.deleteSharedPreferences(prefName);
+      } finally {
+        Files.deleteIfExists(work.toPath());
+      }
+    }
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     MainActivity activity =
@@ -211,19 +297,17 @@ final class ThumbnailCancellationChecks {
     ThreadPoolExecutor images = (ThreadPoolExecutor) get(activity, "images");
     FrameLayout[] host = {null};
     View[] cells = new View[10];
-    SharedPreferences settings = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
-    boolean hadRecordSetting = settings.contains("record");
-    boolean previousRecordSetting = settings.getBoolean("record", false);
-    DiagnosticLog.Recorder ownedRecorder = null;
+    FixtureRecording diagnostic = new FixtureRecording(isolated, work);
     try {
       GalleryScreenChecks.finishInitialIndex(test, activity);
       until(
           "image workers idle before fixture",
           () -> images.getActiveCount() == 0 && images.getQueue().isEmpty());
       File diagnosticsRoot = context.getFilesDir();
-      if (DiagnosticLog.currentRecorder() == null) {
-        require(DiagnosticLog.startRecording(isolated), "start isolated thumbnail diagnostics");
-        ownedRecorder = DiagnosticLog.currentRecorder();
+      boolean checkedStartFailure = DiagnosticLog.currentRecorder() == null;
+      if (checkedStartFailure) {
+        checkFailedDiagnosticStart(context);
+        require(diagnostic.start(), "start isolated thumbnail diagnostics");
         diagnosticsRoot = work;
       }
       PhotoRepository repository = new PhotoRepository(isolated);
@@ -360,7 +444,10 @@ final class ThumbnailCancellationChecks {
         require(!placeholders.has(photos.get(index)), "cancelled result did not save a ThumbHash");
       return "PASS gallery and album thumbnail cancellation: pending queue removal, FIFO, distinct active signals, "
           + "discard, failure fallback, actual image draw and frame commit, cache epoch, generation and destruction; "
-          + "isolated synthetic provider.\n";
+          + "isolated synthetic provider.\n"
+          + (checkedStartFailure
+              ? "PASS failed diagnostic start restored its setting and removed scratch.\n"
+              : "");
     } finally {
       try {
         for (Read read : resolver.reads.values()) read.release.countDown();
@@ -377,17 +464,7 @@ final class ThumbnailCancellationChecks {
               .getWritableDatabase()
               .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
       } finally {
-        if (ownedRecorder != null) {
-          boolean stopped = DiagnosticLog.stopRecording(isolated, ownedRecorder);
-          SharedPreferences.Editor restore = settings.edit();
-          if (hadRecordSetting) restore.putBoolean("record", previousRecordSetting);
-          else restore.remove("record");
-          require(restore.commit() && stopped, "restore thumbnail diagnostic setting");
-        }
-        try (var files = Files.walk(work.toPath())) {
-          for (var path : files.sorted(java.util.Comparator.reverseOrder()).toList())
-            Files.deleteIfExists(path);
-        }
+        diagnostic.close();
       }
     }
   }
