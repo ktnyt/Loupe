@@ -89,9 +89,10 @@ flowchart TD
 ### P1.2 写真の内容を確認する
 
 - 不変条件: 閲覧でオリジナルを変更しない。RAWは全体探索で構造を検証したJPEG候補のうち最大画素数を選ぶ（詳細・既知の先頭補正は[RAW抽出契約](raw-extraction.md)）。向きを一度だけ適用する。抽出失敗を別の現像結果で隠さない。
+- RAW抽出キャッシュの読取: `withSourcePreview` / `withFullPreview` のcallbackが終了するまで、そのsource JPEGとsidecarを容量整理・圧縮後の削除から保護する。成功・失敗・取消のいずれでもcallback終了時に保護を解除する。JPEGオリジナルはこの管理の対象外。
 - 事前条件: オリジナルまたは保存済みプレビューへアクセスできること。クラウドオリジナルの取得はP5に依存する。
 - 事後条件: 先に小サイズプレビューを表示し、オリジナル取得成功後に高画質表示へ移る。取得失敗ではプレビューと失敗表示を残す。
-- 実装: [RawPreview.java](../app/src/main/java/jp/nano/rawgallery/RawPreview.java) `inspect/bytes/candidate`（77・115・261行）、[PhotoRepository.java](../app/src/main/java/jp/nano/rawgallery/PhotoRepository.java) `scan/sourcePreview/fullPreview/bitmap`、[MainActivity.java](../app/src/main/java/jp/nano/rawgallery/MainActivity.java) `showPhoto`（823行）、`ZoomImageView`。
+- 実装: [RawPreview.java](../app/src/main/java/jp/nano/rawgallery/RawPreview.java) `inspect/bytes/candidate`（77・115・261行）、[PhotoRepository.java](../app/src/main/java/jp/nano/rawgallery/PhotoRepository.java) `scan/withSourcePreview/withFullPreview/bitmapBounded`、[ViewerPhotoLoad.java](../app/src/main/java/jp/nano/rawgallery/ViewerPhotoLoad.java) `read`、[MainActivity.java](../app/src/main/java/jp/nano/rawgallery/MainActivity.java) `showPhoto`、`ZoomImageView`。
 - 検証: 抽出方式とエラー経路を読解。実写真の抽出一致、回転、拡大操作は今回未検査。[当時のRAW検証](history/initial-implementation.md#検証したraw)にある8枚の一致は過去の検証結果であり全RAW形式の保証ではない。
 
 ## P2: 連写から好みの写真を決める

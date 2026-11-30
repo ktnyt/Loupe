@@ -36,6 +36,8 @@ public final class MainActivity extends DiagnosticActivity {
           return b.getAllocationByteCount();
         }
       };
+  // Access under the thumbs monitor so eviction and in-flight cache admission are atomic.
+  private long thumbCacheEpoch;
   private final ExecutorService historyReads = new DiagnosticExecutor("MainActivity.history", 1);
   private Map<String, List<ShareHistoryUi.Item>> shareHistory = Collections.emptyMap();
   private boolean historyLoaded,
@@ -779,6 +781,10 @@ public final class MainActivity extends DiagnosticActivity {
                 DiagnosticLog.event("image.placeholder", request);
               });
     }
+    long cacheEpoch;
+    synchronized (thumbs) {
+      cacheEpoch = thumbCacheEpoch;
+    }
     long previous = DiagnosticLog.use(request);
     images.execute(
         () -> {
@@ -789,14 +795,16 @@ public final class MainActivity extends DiagnosticActivity {
           try {
             Bitmap bitmap =
                 size <= 600 || photo.isVideo()
-                    ? repository.thumbnail(photo, size, cancelled)
-                    : PhotoRepository.bitmap(repository.preview(photo, cancelled), size);
+                    ? repository.thumbnailForDisplay(photo, size, cancelled)
+                    : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
               DiagnosticLog.event("image.discard", request);
               return;
             }
-            thumbs.put(key, bitmap);
+            synchronized (thumbs) {
+              if (cacheEpoch == thumbCacheEpoch) thumbs.put(key, bitmap);
+            }
             DiagnosticLog.event("image.post", request);
             main.post(
                 () -> {
@@ -2966,7 +2974,7 @@ public final class MainActivity extends DiagnosticActivity {
                         viewer.refreshStatus();
                         image.setStateDescription("元のファイルを表示しています");
                         activePreview = full;
-                        image.setViewerBitmap(high, false, trace, ViewerTrace.ORIGINAL, current);
+                        image.setViewerBitmap(high, true, trace, ViewerTrace.ORIGINAL, current);
                         model.setText(
                             full.model
                                 .replace("RICOH IMAGING COMPANY, LTD.", "RICOH")
@@ -3895,6 +3903,17 @@ public final class MainActivity extends DiagnosticActivity {
     getSharedPreferences(ShareHistoryReceiver.PREFS, 0)
         .unregisterOnSharedPreferenceChangeListener(historyChanges);
     super.onPause();
+  }
+
+  @Override
+  public void onTrimMemory(int level) {
+    super.onTrimMemory(level);
+    if (DiagnosticApplication.shouldTrimBitmaps(level)) {
+      synchronized (thumbs) {
+        thumbCacheEpoch++;
+        thumbs.evictAll();
+      }
+    }
   }
 
   protected void onDestroy() {

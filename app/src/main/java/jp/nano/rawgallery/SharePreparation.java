@@ -111,15 +111,18 @@ final class SharePreparation {
     if (photo.isJpeg()) return photo.size;
     if (!OriginalCache.supportsSize(photo.size)) throw new IOException("オリジナルの一時保存上限は512 MiBです");
     if (photo.isArchived()) throw new IOException("共有の準備時に容量を確認します");
-    PhotoRepository.Preview preview = repository.sourcePreview(photo);
-    File scratch = File.createTempFile("share-measure-", ".jpg", context.getCacheDir());
-    try {
-      writePreview(preview, scratch);
-      if (scratch.length() <= 0) throw new IOException("JPEGのサイズを確認できませんでした");
-      return scratch.length();
-    } finally {
-      scratch.delete();
-    }
+    return repository.withSourcePreview(
+        photo,
+        preview -> {
+          File scratch = File.createTempFile("share-measure-", ".jpg", context.getCacheDir());
+          try {
+            writePreview(preview, scratch);
+            if (scratch.length() <= 0) throw new IOException("JPEGのサイズを確認できませんでした");
+            return scratch.length();
+          } finally {
+            scratch.delete();
+          }
+        });
   }
 
   private static void writeCopy(
@@ -136,8 +139,12 @@ final class SharePreparation {
         copy(in, out);
       }
     } else {
-      PhotoRepository.Preview preview = repository.fullPreview(original);
-      writePreview(preview, destination);
+      repository.withFullPreview(
+          original,
+          preview -> {
+            writePreview(preview, destination);
+            return null;
+          });
     }
   }
 

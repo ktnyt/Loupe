@@ -787,7 +787,9 @@ public final class ArchiveInstrumentation extends Instrumentation {
       }
       if (sortDimensionsSpecified) validateSortDimensions(context);
       if ("viewer-load".equals(cameraPilotArguments.getString("mode"))) {
-        results.putString("stream", ViewerPhotoLoadChecks.run(this));
+        results.putString(
+            "stream",
+            ViewerPhotoLoadChecks.run(this, cameraPilotArguments.getString("largeFixture")));
         finish(-1, results);
         return;
       }

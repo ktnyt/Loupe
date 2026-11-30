@@ -41,7 +41,7 @@ final class ViewerPhotoLoad {
     if (trace != null) trace.started(ViewerTrace.PREVIEW);
     try {
       PhotoRepository.Preview preview = repository.preview(photo);
-      Bitmap bitmap = PhotoRepository.bitmap(preview, 1600);
+      Bitmap bitmap = PhotoRepository.bitmapBounded(preview, 1600);
       if (trace != null) trace.decoded(ViewerTrace.PREVIEW, bitmap);
       postImage(
           main,
@@ -61,11 +61,15 @@ final class ViewerPhotoLoad {
     if (trace != null) trace.started(ViewerTrace.ORIGINAL);
     try {
       PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
-      PhotoRepository.Preview full = repository.fullPreview(original);
-      Bitmap high = PhotoRepository.bitmap(full, 4000);
-      if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);
-      postImage(
-          main, current, high, image -> display.original(full, image), trace, ViewerTrace.ORIGINAL);
+      repository.withFullPreview(
+          original,
+          full -> {
+            Bitmap high = PhotoRepository.bitmapBounded(full, 4000);
+            if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);
+            postImage(
+                main, current, high, image -> display.original(full, image), trace, ViewerTrace.ORIGINAL);
+            return null;
+          });
     } catch (Exception unavailable) {
       if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.FAILED);
       boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
