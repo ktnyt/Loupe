@@ -2,12 +2,23 @@ package jp.nano.rawgallery;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.ComponentCallbacks2;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.util.LruCache;
+import android.util.Size;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -23,7 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class ViewerPhotoLoadChecks {
-  static String run(Instrumentation test) throws Exception {
+  static String run(Instrumentation test, String largeFixture) throws Exception {
     var context = test.getTargetContext();
     File folder =
         Files.createTempDirectory(context.getCacheDir().toPath(), "viewer-load-fixture-").toFile();
@@ -36,6 +47,10 @@ final class ViewerPhotoLoadChecks {
       GalleryScreenChecks.finishInitialIndex(test, original);
       PhotoRepository.Photo first = jpg(folder, "first.jpg", 96, Color.RED);
       PhotoRepository.Photo second = jpg(folder, "second.jpg", 120, Color.GREEN);
+      PhotoRepository.Photo odd = jpg(folder, "odd-size.jpg", 801, 601, Color.CYAN);
+      checkThumbnailLimit(original, odd);
+      String providerResult = checkProviderThumbnailLimit(test, original, odd, folder.getName());
+      String largeResult = checkLargeDecode(largeFixture);
       PhotoRepository.Photo missing =
           new PhotoRepository.Photo(
               Uri.fromFile(new File(folder, "missing.jpg")),
@@ -57,6 +72,7 @@ final class ViewerPhotoLoadChecks {
             RankingResultChecks.call(original, "gallery");
           });
       GalleryScreenChecks.settle(test, original);
+      checkTrimAndReload(test, original, first);
 
       PhotoViewerUi[] superseded = new PhotoViewerUi[3];
       TagDetailChecks.ui(
@@ -117,9 +133,13 @@ final class ViewerPhotoLoadChecks {
                   bitmap(superseded[2]) == null
                       && !(boolean) RankingResultChecks.get(original, "detail"),
                   "leaving the viewer discards its pending image"));
+      checkZoomReplacement(test, original, jpg(folder, "zoom.jpg", 1800, 1200, Color.BLUE), second);
       checkRecreation(test, original, recreated);
       return "PASS viewer stages and gallery click, rapid next/previous, stale/current failure, Back, "
-          + "recreation, image transfer and rejected delivery";
+          + "recreation, rejected delivery, odd-edge thumbnail, cache trim and reload, zoom/pan across "
+          + "original replacement and reset on paging"
+          + providerResult
+          + largeResult;
     } finally {
       TagDetailChecks.ui(
           test,
@@ -131,6 +151,255 @@ final class ViewerPhotoLoadChecks {
       File[] created = folder.listFiles();
       if (created != null) for (File file : created) Files.deleteIfExists(file.toPath());
       Files.deleteIfExists(folder.toPath());
+    }
+  }
+
+  private static void checkThumbnailLimit(MainActivity activity, PhotoRepository.Photo photo)
+      throws Exception {
+    var repository = new PhotoRepository(activity);
+    Bitmap thumbnail = repository.thumbnailForDisplay(photo, 400, () -> false);
+    try {
+      require(
+          thumbnail.getWidth() > 190 && thumbnail.getWidth() <= 201 && thumbnail.getHeight() <= 151,
+          "an 801×601 prepared thumbnail decodes with sample 4 at a 400px upper bound");
+    } finally {
+      thumbnail.recycle();
+    }
+  }
+
+  private static String checkProviderThumbnailLimit(
+      Instrumentation test, MainActivity activity, PhotoRepository.Photo source, String name)
+      throws Exception {
+    var resolver = activity.getContentResolver();
+    String path = "Pictures/LoupeSyntheticChecks/" + name + "/";
+    var values = new ContentValues();
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, name + ".jpg");
+    values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+    values.put(MediaStore.MediaColumns.RELATIVE_PATH, path);
+    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+    Uri row = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+    require(row != null, "stage a disposable MediaStore image");
+    try {
+      try (var output = resolver.openOutputStream(row)) {
+        require(output != null, "write the MediaStore image");
+        Files.copy(new File(source.uri.getPath()).toPath(), output);
+      }
+      values.clear();
+      values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+      require(resolver.update(row, values, null, null) == 1, "publish the MediaStore fixture");
+      var photo = new PhotoRepository.Photo(row, name + ".jpg", path, source.size, 0, 0);
+      Bitmap provider = resolver.loadThumbnail(row, new Size(400, 400), null);
+      int providerWidth = provider.getWidth(), providerHeight = provider.getHeight();
+      provider.recycle();
+
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            RankingResultChecks.set(activity, "photos", List.of(photo));
+            RankingResultChecks.set(activity, "bundles", List.of(List.of(0)));
+            RankingResultChecks.set(activity, "albumFolder", path);
+            RankingResultChecks.call(activity, "gallery");
+          });
+      GalleryScreenChecks.settle(test, activity);
+      int[] displayed = {0};
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            ThumbnailCell tile =
+                GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
+            require(tile != null, "MediaStore gallery tile");
+            require(tile.image.getDrawable() instanceof BitmapDrawable, "bound MediaStore image");
+            Bitmap bitmap = ((BitmapDrawable) tile.image.getDrawable()).getBitmap();
+            require(
+                "表示済み".contentEquals(tile.image.getStateDescription()),
+                "final MediaStore image is displayed");
+            displayed[0] = Math.max(bitmap.getWidth(), bitmap.getHeight());
+            require(
+                displayed[0] == Math.min(400, Math.max(providerWidth, providerHeight)),
+                "visible gallery bounds the provider thumbnail");
+            require(
+                Math.abs(
+                        bitmap.getHeight()
+                            - (double) bitmap.getWidth() * providerHeight / providerWidth)
+                    <= 1,
+                "visible MediaStore thumbnail preserves aspect ratio");
+          });
+      return "; MediaStore "
+          + providerWidth
+          + "×"
+          + providerHeight
+          + " → long edge "
+          + displayed[0];
+    } finally {
+      resolver.delete(row, null, null);
+    }
+  }
+
+  private static String checkLargeDecode(String filename) throws Exception {
+    if (filename == null) return " (8000px fixture omitted)";
+    File file = new File(filename);
+    require(file.isFile(), "large JPEG fixture exists");
+    // Deliberately stale metadata: the display limit needs to use the actual compressed file.
+    Bitmap image =
+        PhotoRepository.bitmapBounded(
+            new PhotoRepository.Preview(file, "fixture", 20, 10, 6), 4000);
+    try {
+      require(
+          image.getWidth() == 3000 && image.getHeight() == 4000,
+          "8000×6000 JPEG sampled before orientation");
+      require(
+          image.getAllocationByteCount() <= 4000L * 3000 * 4,
+          "decoded 4000×3000 bitmap allocation");
+      return "; 8000×6000 JPEG rotated display bitmap allocation=" + image.getAllocationByteCount();
+    } finally {
+      image.recycle();
+    }
+  }
+
+  private static void checkTrimAndReload(
+      Instrumentation test, MainActivity activity, PhotoRepository.Photo photo) throws Exception {
+    var thumbnails = (LruCache<?, ?>) RankingResultChecks.get(activity, "thumbs");
+    var placeholders = PreviewPlaceholders.get(activity);
+    Field field = PreviewPlaceholders.class.getDeclaredField("decoded");
+    field.setAccessible(true);
+    var decoded = (LruCache<?, ?>) field.get(placeholders);
+    String key = PreviewPlaceholders.key(photo);
+    Bitmap before = (Bitmap) thumbnails.snapshot().get(key + ":400");
+    require(before != null, "visible gallery thumbnail is cached");
+    placeholders.store(photo, before);
+    Bitmap placeholder = loadPlaceholder(placeholders, photo);
+    require(decoded.snapshot().get(key) == placeholder, "placeholder cache is populated");
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          activity.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+          activity.getApplication().onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+          require(thumbnails.size() == 0 && decoded.size() == 0, "trim evicts both bitmap caches");
+          require(
+              !before.isRecycled() && !placeholder.isRecycled(), "display references stay valid");
+          RankingResultChecks.call(activity, "gallery");
+        });
+    GalleryScreenChecks.settle(test, activity);
+    Bitmap after = (Bitmap) thumbnails.snapshot().get(key + ":400");
+    require(after != null && after != before && !after.isRecycled(), "gallery reloads after trim");
+    Bitmap again = loadPlaceholder(placeholders, photo);
+    require(
+        again != placeholder && placeholders.has(photo), "durable placeholder reloads after trim");
+  }
+
+  private static Bitmap loadPlaceholder(
+      PreviewPlaceholders placeholders, PhotoRepository.Photo photo) throws Exception {
+    CountDownLatch loaded = new CountDownLatch(1);
+    Bitmap[] result = {null};
+    placeholders.load(
+        photo,
+        () -> true,
+        bitmap -> {
+          result[0] = bitmap;
+          loaded.countDown();
+        });
+    require(loaded.await(5, TimeUnit.SECONDS), "fixture placeholder was delivered");
+    return result[0];
+  }
+
+  private static void checkZoomReplacement(
+      Instrumentation test,
+      MainActivity activity,
+      PhotoRepository.Photo photo,
+      PhotoRepository.Photo next)
+      throws Exception {
+    RectF[] before = {null};
+    File captures = new File(activity.getCacheDir(), "consistency-checks");
+    require(captures.isDirectory() || captures.mkdirs(), "viewer capture directory");
+    // ViewerPhotoLoad publishes its preview before acquiring this existing original-cache monitor.
+    synchronized (OriginalCache.class) {
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            RankingResultChecks.set(activity, "photos", List.of(photo, next));
+            try {
+              var method = MainActivity.class.getDeclaredMethod("showPhoto", int.class);
+              method.setAccessible(true);
+              method.invoke(activity, 0);
+            } catch (ReflectiveOperationException e) {
+              throw new AssertionError(e);
+            }
+          });
+      long deadline = SystemClock.uptimeMillis() + 10000;
+      boolean[] preview = {false};
+      do {
+        TagDetailChecks.ui(
+            test,
+            () ->
+                preview[0] =
+                    "プレビューを表示しています。元のファイルを読み込んでいます"
+                        .equals(viewer(activity).image.getStateDescription()));
+        if (preview[0]) break;
+        Thread.sleep(20);
+      } while (SystemClock.uptimeMillis() < deadline);
+      require(preview[0], "preview appears while original delivery is delayed");
+      ConsistencyLayoutChecks.frame(test, viewer(activity).image);
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            PhotoViewerUi current = viewer(activity);
+            float center = current.image.getWidth() / 2f;
+            click(activity, "拡大");
+            long start = SystemClock.uptimeMillis();
+            touch(current.image, start, start, MotionEvent.ACTION_DOWN, center);
+            touch(current.image, start, start + 30, MotionEvent.ACTION_MOVE, center + 40);
+            touch(current.image, start, start + 60, MotionEvent.ACTION_UP, center + 40);
+            require(
+                current.image.isZoomed() && current.image.photoBounds().centerX() > center + 10,
+                "user zoomed and panned the preview");
+            before[0] = current.image.photoBounds();
+          });
+      ConsistencyLayoutChecks.frame(test, viewer(activity).image);
+      captureDisplay(test, captures, "viewer-memory-preview-zoom");
+    }
+    waitForFrame(test, activity, 1800);
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          PhotoViewerUi current = viewer(activity);
+          RectF after = current.image.photoBounds();
+          require(
+              current.image.isZoomed()
+                  && Math.abs(after.width() - before[0].width()) < 2
+                  && Math.abs(after.centerX() - before[0].centerX()) < 2
+                  && Math.abs(after.centerY() - before[0].centerY()) < 2,
+              "original callback preserves both zoom and pan");
+          require(
+              "拡大中".contentEquals(current.actionButton("拡大").getStateDescription()),
+              "zoom accessibility state survives replacement");
+        });
+    captureDisplay(test, captures, "viewer-memory-original-zoom");
+    TagDetailChecks.ui(test, () -> click(activity, "次の写真"));
+    waitForFrame(test, activity, 120);
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          require(!viewer(activity).image.isZoomed(), "a different photo starts fitted");
+          activity.onBackPressed();
+        });
+  }
+
+  private static void touch(View view, long down, long time, int action, float x) {
+    MotionEvent event = MotionEvent.obtain(down, time, action, x, view.getHeight() / 2f, 0);
+    try {
+      view.dispatchTouchEvent(event);
+    } finally {
+      event.recycle();
+    }
+  }
+
+  private static void captureDisplay(Instrumentation test, File dir, String name) throws Exception {
+    Bitmap screen = test.getUiAutomation().takeScreenshot();
+    require(screen != null, "composed viewer display available");
+    try (FileOutputStream out = new FileOutputStream(new File(dir, name + ".png"))) {
+      require(screen.compress(Bitmap.CompressFormat.PNG, 100, out), "save composed viewer display");
+    } finally {
+      screen.recycle();
     }
   }
 
@@ -233,10 +502,23 @@ final class ViewerPhotoLoadChecks {
 
   private static PhotoRepository.Photo jpg(File folder, String filename, int width, int color)
       throws Exception {
+    return jpg(folder, filename, width, 80, color);
+  }
+
+  private static PhotoRepository.Photo jpg(
+      File folder, String filename, int width, int height, int color) throws Exception {
     File file = new File(folder, filename);
-    Bitmap image = Bitmap.createBitmap(width, 80, Bitmap.Config.ARGB_8888);
+    Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
     try (FileOutputStream out = new FileOutputStream(file)) {
       image.eraseColor(color);
+      if (height > 80) {
+        Canvas canvas = new Canvas(image);
+        Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mark.setColor(Color.WHITE);
+        canvas.drawCircle(width * 0.36f, height * 0.45f, height * 0.065f, mark);
+        mark.setColor(Color.YELLOW);
+        canvas.drawRect(width * 0.54f, height * 0.43f, width * 0.62f, height * 0.57f, mark);
+      }
       require(image.compress(Bitmap.CompressFormat.JPEG, 85, out), "synthetic JPEG");
     } finally {
       image.recycle();

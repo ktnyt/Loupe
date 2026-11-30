@@ -788,9 +788,20 @@ public final class PhotoRepository {
 
   Bitmap thumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
       throws IOException {
+    return thumbnail(p, edge, cancelled, false);
+  }
+
+  Bitmap thumbnailForDisplay(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
+      throws IOException {
+    return thumbnail(p, edge, cancelled, true);
+  }
+
+  private Bitmap thumbnail(
+      Photo p, int edge, java.util.function.BooleanSupplier cancelled, boolean bounded)
+      throws IOException {
     checkPreparation(cancelled);
     var staged = readProof(p);
-    if (staged != null) return bitmap(preview(p, cancelled, staged), edge);
+    if (staged != null) return thumbnailBitmap(preview(p, cancelled, staged), edge, bounded);
     Uri actual = p.uri;
     if ("media".equals(actual.getAuthority())) {
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("thumbnail.provider")) {
@@ -799,15 +810,29 @@ public final class PhotoRepository {
                 .getContentResolver()
                 .loadThumbnail(actual, new android.util.Size(edge, edge), null);
         if (bitmap == null) throw new IOException("No provider thumbnail");
-        boolean verified = false;
+        boolean transferred = false;
         try {
           checkPreparation(cancelled);
           if (!actual.equals(currentMediaUri(context, p)))
             throw new IOException("サムネイルの参照が変わりました。");
-          verified = true;
+          // Size is a hint to the provider. This bounds the retained image after Android decodes
+          // it.
+          int longest = Math.max(bitmap.getWidth(), bitmap.getHeight());
+          if (bounded && longest > edge) {
+            double scale = (double) edge / longest;
+            Bitmap scaled =
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    Math.max(1, (int) Math.round(bitmap.getWidth() * scale)),
+                    Math.max(1, (int) Math.round(bitmap.getHeight() * scale)),
+                    true);
+            transferred = scaled == bitmap;
+            return scaled;
+          }
+          transferred = true;
           return bitmap;
         } finally {
-          if (!verified) bitmap.recycle();
+          if (!transferred) bitmap.recycle();
         }
       } catch (IOException | RuntimeException e) {
         checkPreparation(cancelled);
@@ -815,7 +840,12 @@ public final class PhotoRepository {
       }
     }
     if (p.isVideo()) return videoThumbnail(p, edge, cancelled);
-    return bitmap(preview(p, cancelled), edge);
+    return thumbnailBitmap(preview(p, cancelled), edge, bounded);
+  }
+
+  private static Bitmap thumbnailBitmap(Preview preview, int edge, boolean bounded)
+      throws IOException {
+    return bounded ? bitmapBounded(preview, edge) : bitmap(preview, edge);
   }
 
   private Bitmap videoThumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
@@ -1398,12 +1428,48 @@ public final class PhotoRepository {
     o.inSampleSize = 1;
     while (Math.max(p.width, p.height) / o.inSampleSize > maxEdge * 2) o.inSampleSize *= 2;
     Bitmap b = BitmapFactory.decodeFile(p.file.getPath(), o);
-    if (b == null) {
-      if (p.invalidate != null) p.invalidate.run();
-      throw new IOException("JPEGを表示できません");
+    if (b == null) throw unreadableBitmap(p);
+    return orientBitmap(b, p.orientation);
+  }
+
+  /** Bounds display allocations before EXIF may allocate a second bitmap of the same area. */
+  static Bitmap bitmapBounded(Preview p, int maxEdge) throws IOException {
+    if (maxEdge <= 0) throw new IllegalArgumentException("maxEdge must be positive");
+    try (DiagnosticLog.Scope ignored = DiagnosticLog.span("bitmap.decode");
+        FileInputStream in = new FileInputStream(p.file)) {
+      BitmapFactory.Options options = new BitmapFactory.Options();
+      options.inJustDecodeBounds = true;
+      BitmapFactory.decodeFileDescriptor(in.getFD(), null, options);
+      if (options.outWidth <= 0 || options.outHeight <= 0) throw unreadableBitmap(p);
+      int edge = Math.max(options.outWidth, options.outHeight);
+      int sample = 1;
+      // The decoder rounds sample sizes down to a power of two. Round the sampled edge up.
+      while (((long) edge + sample - 1) / sample > maxEdge) {
+        if (sample > Integer.MAX_VALUE / 2) throw new IOException("JPEGの画素数を読み取れません");
+        sample *= 2;
+      }
+      options.inSampleSize = sample;
+      options.inJustDecodeBounds = false;
+      Bitmap decoded = BitmapFactory.decodeFileDescriptor(in.getFD(), null, options);
+      if (decoded == null) throw unreadableBitmap(p);
+      if (Math.max(decoded.getWidth(), decoded.getHeight()) > maxEdge) {
+        decoded.recycle();
+        throw new IOException("JPEGの表示サイズが上限を超えています");
+      }
+      return orientBitmap(decoded, p.orientation);
+    } catch (FileNotFoundException missing) {
+      throw unreadableBitmap(p);
     }
+  }
+
+  private static IOException unreadableBitmap(Preview preview) {
+    if (preview.invalidate != null) preview.invalidate.run();
+    return new IOException("JPEGを表示できません");
+  }
+
+  private static Bitmap orientBitmap(Bitmap b, int orientation) {
     Matrix m = new Matrix();
-    switch (p.orientation) {
+    switch (orientation) {
       case 2:
         m.setScale(-1, 1);
         break;

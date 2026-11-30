@@ -405,6 +405,7 @@ final class ExifParityChecks {
       PhotoRepository.Preview preview, File original, int orientation, String name)
       throws IOException {
     Bitmap actual = PhotoRepository.bitmap(preview, WIDTH);
+    Bitmap bounded = PhotoRepository.bitmapBounded(preview, Math.max(WIDTH, HEIGHT));
     Bitmap expected = BitmapFactory.decodeFile(original.getPath());
     try {
       require(
@@ -412,6 +413,7 @@ final class ExifParityChecks {
               && actual.getWidth() == (orientation >= 5 ? HEIGHT : WIDTH)
               && actual.getHeight() == (orientation >= 5 ? WIDTH : HEIGHT),
           name + " oriented geometry");
+      require(bounded.sameAs(actual), name + " bounded decode preserves EXIF parity");
       for (int x : new int[] {12, WIDTH - 13})
         for (int y : new int[] {12, HEIGHT - 13}) {
           int[] mapped =
@@ -431,6 +433,7 @@ final class ExifParityChecks {
         }
     } finally {
       actual.recycle();
+      bounded.recycle();
       if (expected != null) expected.recycle();
     }
   }
