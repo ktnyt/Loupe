@@ -86,6 +86,7 @@ final class StagedTransferBackgroundChecks {
     Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
     Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
     Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+    Throwable primaryFailure = null;
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
@@ -106,12 +107,19 @@ final class StagedTransferBackgroundChecks {
       Activity handoffActivity = activity;
       verifyExecutionHandoff(test, handoffActivity, handoff);
 
+      long offlineStarted = SystemClock.elapsedRealtime();
+      long fixtureReadyMs;
+      long handoffRequestedMs;
       try (var capture = CameraImportGate.tryReservePreparation()) {
         require(capture != null, "Admit isolated offline fixture publication");
         waiting.stage();
+        fixtureReadyMs = SystemClock.elapsedRealtime() - offlineStarted;
         require(persistedJob(app), "Offline fixture has a persisted recovery Job");
+        StagedPhotoTransfer.intakeFinished(app);
+        handoffRequestedMs = SystemClock.elapsedRealtime() - offlineStarted;
       }
-      awaitOfflineJob(app, ledger);
+      long reservationReleasedMs = SystemClock.elapsedRealtime() - offlineStarted;
+      awaitOfflineJob(app, ledger, fixtureReadyMs, handoffRequestedMs, reservationReleasedMs);
       require(
           !focused(test, handoffActivity) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
@@ -124,49 +132,57 @@ final class StagedTransferBackgroundChecks {
       return "PASS staged background: foreground retry, activity left before I/O, actual service"
           + " relocation and exact receipt/album/identity/readback, synthetic execution handoff"
           + " held beyond 10s, natural background Job absent-pin retention";
+    } catch (Exception | Error failed) {
+      primaryFailure = failed;
+      throw failed;
     } finally {
-      Activity visible = activity;
       try {
-        if (visible != null) test.runOnMainSync(visible::finish);
-        StagedPhotoTransfer.pause(app);
-        cancelJobs(app);
-        try (var cleanup = CameraImportGate.tryReservePreparation()) {
-          require(cleanup != null, "Cleanup requires exclusive staged fixture admission");
-          long deadline = SystemClock.elapsedRealtime() + 8000;
-          require(
-              CameraImportGate.tryLockAfterBackground(
-                  () -> SystemClock.elapsedRealtime() >= deadline),
-              "Fixture workers must close their I/O before cleanup");
-          try {
+        Activity visible = activity;
+        try {
+          if (visible != null) test.runOnMainSync(visible::finish);
+          StagedPhotoTransfer.pause(app);
+          cancelJobs(app);
+          try (var cleanup = CameraImportGate.tryReservePreparation()) {
+            require(cleanup != null, "Cleanup requires exclusive staged fixture admission");
+            long deadline = SystemClock.elapsedRealtime() + 8000;
+            require(
+                CameraImportGate.tryLockAfterBackground(
+                    () -> SystemClock.elapsedRealtime() >= deadline),
+                "Fixture workers must close their I/O before cleanup");
             try {
-              waiting.clean();
-            } finally {
               try {
-                handoff.clean();
+                waiting.clean();
               } finally {
-                moved.clean();
+                try {
+                  handoff.clean();
+                } finally {
+                  moved.clean();
+                }
               }
+              require(
+                  ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
+                  "No fixture work remains");
+              ContentValues count = new ContentValues();
+              count.put("moved", baseline.moved());
+              require(
+                  ledger.getWritableDatabase().update("staged_transfer_summary", count, null, null)
+                      == 1,
+                  "Restore previous transfer summary");
+              StagedPhotoTransfer.clearNotice(app);
+            } finally {
+              CameraImportGate.lock.unlock();
             }
-            require(
-                ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
-                "No fixture work remains");
-            ContentValues count = new ContentValues();
-            count.put("moved", baseline.moved());
-            require(
-                ledger.getWritableDatabase().update("staged_transfer_summary", count, null, null)
-                    == 1,
-                "Restore previous transfer summary");
-            StagedPhotoTransfer.clearNotice(app);
-          } finally {
-            CameraImportGate.lock.unlock();
           }
+        } finally {
+          var restore = preferences.edit();
+          if (hadPause) restore.putBoolean("paused", wasPaused);
+          else restore.remove("paused");
+          require(restore.commit(), "Restore exact paused preference");
+          StagedPhotoTransfer.kick(app);
         }
-      } finally {
-        var restore = preferences.edit();
-        if (hadPause) restore.putBoolean("paused", wasPaused);
-        else restore.remove("paused");
-        require(restore.commit(), "Restore exact paused preference");
-        StagedPhotoTransfer.kick(app);
+      } catch (Exception | Error cleanupFailed) {
+        if (primaryFailure == null) throw cleanupFailed;
+        primaryFailure.addSuppressed(cleanupFailed);
       }
     }
   }
@@ -345,20 +361,36 @@ final class StagedTransferBackgroundChecks {
         .toList();
   }
 
-  private static void awaitOfflineJob(Context app, CameraImportLedger ledger) {
+  private static void awaitOfflineJob(
+      Context app,
+      CameraImportLedger ledger,
+      long fixtureReadyMs,
+      long handoffRequestedMs,
+      long reservationReleasedMs) {
     long start = SystemClock.elapsedRealtime();
+    long firstExecutingMs = -1;
     String last = null;
     while (true) {
       var state = StagedPhotoTransfer.state(app);
       if (state.phase() == StagedPhotoTransfer.Phase.WAITING_DESTINATION) return;
       var scheduled = jobs(app);
       String reason = "none";
+      long minLatencyMs = -1;
+      long initialBackoffMs = -1;
       if (!scheduled.isEmpty()) {
+        JobInfo job = scheduled.get(0);
+        minLatencyMs = job.getMinLatencyMillis();
+        initialBackoffMs = job.getInitialBackoffMillis();
         reason = "unreported";
         if (Build.VERSION.SDK_INT >= 35) {
           try {
             var scheduler = app.getSystemService(JobScheduler.class);
-            reason = String.valueOf(scheduler.getPendingJobReason(scheduled.get(0).getId()));
+            int pendingReason = scheduler.getPendingJobReason(job.getId());
+            reason = String.valueOf(pendingReason);
+            if (pendingReason == JobScheduler.PENDING_JOB_REASON_EXECUTING
+                && firstExecutingMs < 0) {
+              firstExecutingMs = SystemClock.elapsedRealtime() - start;
+            }
           } catch (RuntimeException unavailable) {
             reason = "unavailable";
           }
@@ -390,8 +422,23 @@ final class StagedTransferBackgroundChecks {
         last = current;
       }
       if (elapsed >= 50_000) {
-        Log.e("LoupeStagedBgCheck", "Offline Job timeout " + current);
-        throw new OfflineJobTimeout(elapsed, current);
+        String detail =
+            current
+                + " fixtureReadyMs="
+                + fixtureReadyMs
+                + " handoffRequestedMs="
+                + handoffRequestedMs
+                + " reservationReleasedMs="
+                + reservationReleasedMs
+                + " jobFirstObservedExecutingAfterWaitMs="
+                + firstExecutingMs
+                + " jobConfiguredMinLatencyMs="
+                + minLatencyMs
+                + " jobConfiguredInitialBackoffMs="
+                + initialBackoffMs;
+        var timeout = new OfflineJobTimeout(elapsed, detail);
+        Log.e("LoupeStagedBgCheck", "Offline Job timeout " + timeout.detail);
+        throw timeout;
       }
       SystemClock.sleep(100);
     }
@@ -515,6 +562,7 @@ final class StagedTransferBackgroundChecks {
           rows(PhotoStorage.PRIMARY).isEmpty() && rows(mounted).isEmpty(),
           "Generated album is unused");
       StagedPhotoTransfer.prepareIntake(app);
+      require(persistedJob(app), "Persisted recovery Job is present before fixture publication");
       CameraImportGate.lock.lock();
       try {
         original = StagedLedgerChecks.stage(app, ledger, pinned, folder, source, bytes);
