@@ -11,6 +11,8 @@ import android.system.Os;
 import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.color.MaterialColors;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -335,7 +337,7 @@ final class RawEditFullUiChecks {
             });
         copy.awaitFrame(frame);
         Bitmap bitmap = copy.destination(size[0], size[1]);
-        int[] points = new int[10];
+        int[] points = new int[10], expectedWbColor = new int[1];
         Rect[] geometry = new Rect[4];
         String[] badgeLabel = {""}, saveLabel = {""};
         float[][] values = {null};
@@ -345,12 +347,19 @@ final class RawEditFullUiChecks {
               View decor = activity.getWindow().getDecorView();
               RawEditImageView image = find(decor, RawEditImageView.class);
               RawEditPad pad = find(decor, RawEditPad.class);
-              Rect selected = bounds(button(decor, "WB")),
-                  photo = bounds(image),
-                  plane = bounds(pad.getChildAt(0));
+              Button wbTab = button(decor, "WB");
+              require(wbTab instanceof MaterialButton, "full state uses a Material WB tab");
+              MaterialButton wb = (MaterialButton) wbTab;
+              require(
+                  wb.isShown() && wb.isEnabled() && wb.isSelected() && wb.isChecked(),
+                  "full state WB tab is visible, enabled and selected");
+              Rect selected = bounds(wb), photo = bounds(image), plane = bounds(pad.getChildAt(0));
               float density = activity.getResources().getDisplayMetrics().density;
               points[0] = selected.centerX();
-              points[1] = selected.top + Math.max(1, Math.round(density));
+              // Sample inside the filled background, above the centered glyph.
+              points[1] = selected.top + wb.getInsetTop() + Math.max(1, Math.round(density));
+              expectedWbColor[0] =
+                  MaterialColors.getColor(wb, androidx.appcompat.R.attr.colorPrimary);
               points[2] = photo.centerX();
               points[3] = photo.centerY();
               points[4] = plane.centerX() + Math.round(13 * density);
@@ -383,7 +392,7 @@ final class RawEditFullUiChecks {
             result == PixelCopy.SUCCESS, "full state PixelCopy Android status " + copy.evidence());
         int[] colors = new int[5];
         for (int i = 0; i < 5; i++) colors[i] = bitmap.getPixel(points[i * 2], points[i * 2 + 1]);
-        boolean tab = (colors[0] & 0xffffff) == 0xededea;
+        boolean tab = (colors[0] & 0xffffff) == (expectedWbColor[0] & 0xffffff);
         boolean photo =
             Color.red(colors[1]) > 32 && Color.green(colors[1]) > 32 && Color.blue(colors[1]) > 32;
         boolean cursor =
@@ -398,6 +407,7 @@ final class RawEditFullUiChecks {
         attempt.put("pixelCopy", result);
         attempt.put("pixelCopyPhases", copy.evidence());
         attempt.put("tab", tab);
+        attempt.put("expectedWbArgb", expectedWbColor[0]);
         attempt.put("photo", photo);
         attempt.put("cursor", cursor);
         attempt.put("probeArgb", new JSONArray(colors));
@@ -409,6 +419,8 @@ final class RawEditFullUiChecks {
                 + size[1]
                 + " probeXY="
                 + Arrays.toString(points)
+                + " expectedWbArgb="
+                + expectedWbColor[0]
                 + " tab="
                 + tab
                 + " photo="
