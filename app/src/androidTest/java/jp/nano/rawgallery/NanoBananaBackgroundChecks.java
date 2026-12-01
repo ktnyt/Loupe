@@ -245,6 +245,7 @@ final class NanoBananaBackgroundChecks {
             fixture, "nano-background-second.jpg", "synthetic", jpeg.length, 2, 2);
     final PhotoRepository.Photo input = photo, next = second;
     NanoBananaService.dependencies = factory;
+    Throwable primaryFailure = null;
     try {
       verifyMtpDeletionProof();
       verifyDiscardWithDetachedResult(context, store, new Fake(store, jpeg, saved));
@@ -737,24 +738,32 @@ final class NanoBananaBackgroundChecks {
           + "\n"
           + startupTrace
           + "\n";
+    } catch (Exception | Error failure) {
+      primaryFailure = failure;
+      throw failure;
     } finally {
-      if (factory.fake != null) factory.fake.release.countDown();
-      context.stopService(new Intent(context, NanoBananaService.class));
-      // Never restore production dependencies while a fixture worker could still run.
-      idle(test);
-      context.stopService(new Intent(context, NanoBananaService.class));
-      test.waitForIdleSync();
-      if (activity != null) {
-        MainActivity screen = activity;
-        TagDetailChecks.ui(test, screen::finish);
+      try {
+        if (factory.fake != null) factory.fake.release.countDown();
+        context.stopService(new Intent(context, NanoBananaService.class));
+        // Never restore production dependencies while a fixture worker could still run.
+        idle(test);
+        context.stopService(new Intent(context, NanoBananaService.class));
+        test.waitForIdleSync();
+        if (activity != null) {
+          MainActivity screen = activity;
+          TagDetailChecks.ui(test, screen::finish);
+        }
+        JSONObject remaining = store.job();
+        if (remaining != null && remaining.has("saved")) saved.add(remaining.getString("saved"));
+        for (String uri : saved) context.getContentResolver().delete(Uri.parse(uri), null, null);
+        store.job(null);
+        context.getSharedPreferences(namespace, 0).edit().clear().commit();
+        context.getContentResolver().delete(fixture, null, null);
+        NanoBananaService.dependencies = NanoBananaService.PRODUCTION;
+      } catch (Exception | Error cleanupFailure) {
+        if (primaryFailure == null) throw cleanupFailure;
+        if (primaryFailure != cleanupFailure) primaryFailure.addSuppressed(cleanupFailure);
       }
-      JSONObject remaining = store.job();
-      if (remaining != null && remaining.has("saved")) saved.add(remaining.getString("saved"));
-      for (String uri : saved) context.getContentResolver().delete(Uri.parse(uri), null, null);
-      store.job(null);
-      context.getSharedPreferences(namespace, 0).edit().clear().commit();
-      context.getContentResolver().delete(fixture, null, null);
-      NanoBananaService.dependencies = NanoBananaService.PRODUCTION;
     }
   }
 
