@@ -29,6 +29,7 @@ final class RawFullStatePixelCopy implements AutoCloseable {
     REQUEST_STARTED,
     REQUEST_RETURNED,
     REQUEST_REJECTED,
+    FRAMEWORK_ENQUEUE_ENTRY,
     FRAMEWORK_ENQUEUED,
     ENQUEUE_REJECTED,
     CALLBACK,
@@ -40,36 +41,39 @@ final class RawFullStatePixelCopy implements AutoCloseable {
     void submit(PixelCopy.OnPixelCopyFinishedListener listener, Handler handler);
   }
 
+  private record EnqueueResult(long returnedAt, boolean accepted) {}
+
+  private record CallbackResult(long enteredAt, int status) {}
+
   private final String state;
   private final int attempt;
   private final long deadline;
   private final long started = SystemClock.uptimeMillis();
   private final EnumMap<Phase, Long> phases = new EnumMap<>(Phase.class);
+  private final CountDownLatch enqueueObserved = new CountDownLatch(1);
   private final CountDownLatch delivered = new CountDownLatch(1);
+  private final Runnable afterCallbackIngress;
+  private volatile long enqueueEntry = Long.MAX_VALUE;
+  private volatile EnqueueResult enqueueResult;
+  private volatile CallbackResult callbackResult;
   private Bitmap bitmap;
-  private Integer status;
   private boolean closed;
 
   RawFullStatePixelCopy(String state, int attempt, long deadline) {
+    this(state, attempt, deadline, null);
+  }
+
+  private RawFullStatePixelCopy(
+      String state, int attempt, long deadline, Runnable afterCallbackIngress) {
     this.state = state;
     this.attempt = attempt;
     this.deadline = deadline;
-    mark(Phase.START);
+    this.afterCallbackIngress = afterCallbackIngress;
+    phases.put(Phase.START, started);
   }
 
   private void mark(Phase phase) {
-    long time = SystemClock.uptimeMillis();
-    if (phases.putIfAbsent(phase, time) == null) {
-      Log.i(
-          TAG,
-          identity()
-              + " phase="
-              + phase
-              + " +"
-              + (time - started)
-              + "ms"
-              + (phase == Phase.CALLBACK ? " androidStatus=" + status : ""));
-    }
+    phases.putIfAbsent(phase, SystemClock.uptimeMillis());
   }
 
   private String identity() {
@@ -77,14 +81,31 @@ final class RawFullStatePixelCopy implements AutoCloseable {
   }
 
   synchronized String evidence() {
+    EnumMap<Phase, Long> snapshot = new EnumMap<>(phases);
+    // Acceptance brackets the actual MessageQueue insertion with entry and return.
+    CallbackResult callback = callbackResult;
+    EnqueueResult enqueue = enqueueResult;
+    long entry = enqueueEntry;
+    if (entry != Long.MAX_VALUE) snapshot.put(Phase.FRAMEWORK_ENQUEUE_ENTRY, entry);
+    if (enqueue != null) {
+      snapshot.put(
+          enqueue.accepted() ? Phase.FRAMEWORK_ENQUEUED : Phase.ENQUEUE_REJECTED,
+          enqueue.returnedAt());
+    }
+    if (callback != null) snapshot.put(Phase.CALLBACK, callback.enteredAt());
     StringBuilder evidence = new StringBuilder(identity());
-    phases.forEach(
+    snapshot.forEach(
         (phase, time) ->
             evidence.append(' ').append(phase).append('=').append(time - started).append("ms"));
     return evidence
         .append(" androidStatus=")
-        .append(status == null ? "undelivered" : status)
+        .append(callback == null ? "undelivered" : callback.status())
         .toString();
+  }
+
+  private void logEvidence() {
+    String snapshot = evidence();
+    Log.i(TAG, snapshot);
   }
 
   void recordPixels(String probes) {
@@ -109,9 +130,28 @@ final class RawFullStatePixelCopy implements AutoCloseable {
     }
   }
 
-  static void onMainUntil(Runnable action, long deadline) throws Exception {
-    FutureTask<Void> task = new FutureTask<>(action, null);
-    if (SystemClock.uptimeMillis() >= deadline) throw new TimeoutException("main Handler deadline");
+  static void finishOnMain(Runnable action) throws Exception {
+    onMainUntil(action, SystemClock.uptimeMillis() + 5000, false);
+  }
+
+  private static void onMainUntil(Runnable action, long deadline) throws Exception {
+    onMainUntil(action, deadline, true);
+  }
+
+  private static void onMainUntil(Runnable action, long deadline, boolean cancelIfLate)
+      throws Exception {
+    FutureTask<Void> task =
+        new FutureTask<>(
+            () -> {
+              if (cancelIfLate && SystemClock.uptimeMillis() >= deadline) {
+                throw new TimeoutException("main Handler deadline before action");
+              }
+              action.run();
+              return null;
+            });
+    if (cancelIfLate && SystemClock.uptimeMillis() >= deadline) {
+      throw new TimeoutException("main Handler deadline");
+    }
     if (!MAIN.post(task)) throw new AssertionError("full state main Handler rejected");
     try {
       task.get(Math.max(0, deadline - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
@@ -120,17 +160,16 @@ final class RawFullStatePixelCopy implements AutoCloseable {
       if (cause instanceof Error) throw (Error) cause;
       throw (Exception) cause;
     } finally {
-      task.cancel(false);
+      if (cancelIfLate) task.cancel(false);
     }
   }
 
   void awaitFrame(CountDownLatch frame) throws InterruptedException {
     frame.await(Math.max(0, deadline - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
     synchronized (this) {
-      if (phases.getOrDefault(Phase.FRAME_COMMITTED, Long.MAX_VALUE) > deadline) {
-        throw deadlineFailure();
-      }
+      if (phaseTime(Phase.FRAME_COMMITTED) <= deadline) return;
     }
+    throw deadlineFailure();
   }
 
   synchronized Bitmap destination(int width, int height) {
@@ -139,29 +178,35 @@ final class RawFullStatePixelCopy implements AutoCloseable {
   }
 
   void submit(Request request, long callbackDelayMs) {
-    synchronized (this) {
-      if (closed || SystemClock.uptimeMillis() >= deadline) throw deadlineFailure();
-      mark(Phase.REQUEST_STARTED);
-    }
     // Legacy PixelCopy posts its framework completion to this Handler. Keep the main looper and
     // its normal queue semantics. Only the explicit controls change the message delivery time.
     Handler handler =
         new Handler(Looper.getMainLooper()) {
           @Override
           public boolean sendMessageAtTime(Message message, long when) {
+            enqueueEntry = SystemClock.uptimeMillis();
+            boolean enqueued = super.sendMessageAtTime(message, when + callbackDelayMs);
+            enqueueResult = new EnqueueResult(SystemClock.uptimeMillis(), enqueued);
+            enqueueObserved.countDown();
+            boolean log;
             synchronized (RawFullStatePixelCopy.this) {
-              boolean enqueued = super.sendMessageAtTime(message, when + callbackDelayMs);
-              mark(enqueued ? Phase.FRAMEWORK_ENQUEUED : Phase.ENQUEUE_REJECTED);
-              if (!enqueued) {
-                if (closed) recycle();
-                delivered.countDown();
-              }
-              return enqueued;
+              log = closed;
+              if (!enqueued && closed) recycle();
             }
+            if (!enqueued) delivered.countDown();
+            if (log) logEvidence();
+            return enqueued;
           }
         };
+    PixelCopy.OnPixelCopyFinishedListener listener = this::callback;
+    boolean ready;
+    synchronized (this) {
+      ready = !closed && SystemClock.uptimeMillis() < deadline;
+      if (ready) mark(Phase.REQUEST_STARTED);
+    }
+    if (!ready) throw deadlineFailure();
     try {
-      request.submit(this::callback, handler);
+      request.submit(listener, handler);
     } catch (IllegalArgumentException rejected) {
       // The legacy API throws this while validating inputs, before handing off the bitmap.
       synchronized (this) {
@@ -170,55 +215,76 @@ final class RawFullStatePixelCopy implements AutoCloseable {
       }
       throw rejected;
     }
+    long returned = SystemClock.uptimeMillis();
     synchronized (this) {
-      mark(Phase.REQUEST_RETURNED);
+      phases.putIfAbsent(Phase.REQUEST_RETURNED, returned);
     }
   }
 
-  private synchronized void callback(int result) {
-    status = result;
-    mark(Phase.CALLBACK);
-    if (closed) recycle();
+  private void callback(int result) {
+    callbackResult = new CallbackResult(SystemClock.uptimeMillis(), result);
+    if (afterCallbackIngress != null) afterCallbackIngress.run();
+    boolean log;
+    synchronized (this) {
+      log = closed;
+      if (closed) recycle();
+    }
     delivered.countDown();
+    if (log) logEvidence();
   }
 
   int awaitStatus() throws InterruptedException {
     delivered.await(Math.max(0, deadline - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
-    synchronized (this) {
-      if (phases.getOrDefault(Phase.CALLBACK, Long.MAX_VALUE) <= deadline) return status;
-      if (phases.containsKey(Phase.ENQUEUE_REJECTED)) {
-        throw new AssertionError("full state PixelCopy callback queue rejected " + evidence());
-      }
-      throw deadlineFailure();
+    CallbackResult callback = callbackResult;
+    if (callback != null && callback.enteredAt() <= deadline) return callback.status();
+    EnqueueResult enqueue = enqueueResult;
+    if (enqueue != null && !enqueue.accepted()) {
+      throw new AssertionError("full state PixelCopy callback queue rejected " + evidence());
     }
+    throw deadlineFailure();
   }
 
-  private synchronized AssertionError deadlineFailure() {
-    mark(Phase.ABANDONED);
-    String stage;
-    if (!byDeadline(Phase.REQUEST_STARTED)) {
-      stage = "prelude exhausted";
-    } else if (!byDeadline(Phase.FRAMEWORK_ENQUEUED)) {
-      stage = "framework result not enqueued by deadline";
-    } else {
-      stage = "callback queue deadline";
+  private AssertionError deadlineFailure() {
+    AssertionError failure;
+    synchronized (this) {
+      mark(Phase.ABANDONED);
+      String stage;
+      EnqueueResult enqueue = enqueueResult;
+      if (phaseTime(Phase.REQUEST_STARTED) > deadline) {
+        stage = "prelude exhausted";
+      } else if (enqueueEntry > deadline) {
+        stage = "framework result did not reach callback Handler by deadline";
+      } else if (enqueue == null || enqueue.returnedAt() > deadline) {
+        stage = "framework enqueue outcome crossed deadline";
+      } else {
+        stage = "callback queue deadline";
+      }
+      failure = new AssertionError("full state PixelCopy " + stage + " " + evidence());
+      closeLocked();
     }
-    AssertionError failure = new AssertionError("full state PixelCopy " + stage + " " + evidence());
-    close();
+    logEvidence();
     return failure;
   }
 
-  private boolean byDeadline(Phase phase) {
-    return phases.getOrDefault(phase, Long.MAX_VALUE) <= deadline;
+  private long phaseTime(Phase phase) {
+    return phases.getOrDefault(phase, Long.MAX_VALUE);
   }
 
   @Override
-  public synchronized void close() {
-    if (closed) return;
+  public void close() {
+    synchronized (this) {
+      if (closed) return;
+      closeLocked();
+    }
+    logEvidence();
+  }
+
+  private void closeLocked() {
     closed = true;
+    EnqueueResult enqueue = enqueueResult;
     if (phases.containsKey(Phase.REQUEST_STARTED)
-        && !phases.containsKey(Phase.CALLBACK)
-        && !phases.containsKey(Phase.ENQUEUE_REJECTED)
+        && callbackResult == null
+        && (enqueue == null || enqueue.accepted())
         && !phases.containsKey(Phase.REQUEST_REJECTED)) {
       mark(Phase.ABANDONED);
     } else {
@@ -245,7 +311,7 @@ final class RawFullStatePixelCopy implements AutoCloseable {
       check(
           destination.isRecycled()
               && !copy.phases.containsKey(Phase.REQUEST_STARTED)
-              && !copy.phases.containsKey(Phase.CALLBACK),
+              && copy.callbackResult == null,
           copy);
     }
     try (RawFullStatePixelCopy copy =
@@ -282,8 +348,10 @@ final class RawFullStatePixelCopy implements AutoCloseable {
                     0));
         check(
             copy.awaitStatus() == PixelCopy.ERROR_SOURCE_NO_DATA
-                && copy.byDeadline(Phase.FRAMEWORK_ENQUEUED)
-                && copy.byDeadline(Phase.CALLBACK),
+                && copy.enqueueObserved.await(2, TimeUnit.SECONDS)
+                && copy.enqueueResult.accepted()
+                && copy.enqueueResult.returnedAt() <= copy.deadline
+                && copy.callbackResult.enteredAt() <= copy.deadline,
             copy);
       }
       Canvas canvas = surface.lockCanvas(null);
@@ -303,20 +371,41 @@ final class RawFullStatePixelCopy implements AutoCloseable {
         check(
             copy.awaitStatus() == PixelCopy.SUCCESS
                 && bitmap.getPixel(8, 8) == Color.MAGENTA
-                && copy.phases.get(Phase.CALLBACK) - copy.phases.get(Phase.FRAMEWORK_ENQUEUED)
-                    >= 140,
+                && copy.callbackResult.enteredAt() - copy.enqueueEntry >= 140,
             copy);
       }
-      try (RawFullStatePixelCopy copy =
-          new RawFullStatePixelCopy(
-              "late-abandoned-callback", 1, SystemClock.uptimeMillis() + 800)) {
-        Bitmap bitmap = copy.destination(16, 16);
+      checkLateCallback(surface);
+      checkDelayedCallbackPublication(surface);
+      checkMainQueueDeadline();
+    } finally {
+      surface.release();
+      texture.release();
+    }
+  }
+
+  private static void hold(CountDownLatch entered, CountDownLatch release) {
+    entered.countDown();
+    try {
+      release.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static void checkLateCallback(Surface surface) throws Exception {
+    CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
+    try (RawFullStatePixelCopy copy =
+        new RawFullStatePixelCopy("late-abandoned-callback", 1, SystemClock.uptimeMillis() + 800)) {
+      Bitmap bitmap = copy.destination(16, 16);
+      AssertionError failure = null;
+      try {
         copy.onMain(
-            () ->
-                copy.submit(
-                    (listener, handler) -> PixelCopy.request(surface, bitmap, listener, handler),
-                    1200));
-        AssertionError failure = null;
+            () -> {
+              check(MAIN.post(() -> hold(held, release)), copy);
+              copy.submit(
+                  (listener, handler) -> PixelCopy.request(surface, bitmap, listener, handler), 0);
+            });
+        check(held.await(2, TimeUnit.SECONDS), copy);
         try {
           copy.awaitStatus();
         } catch (AssertionError expected) {
@@ -325,21 +414,80 @@ final class RawFullStatePixelCopy implements AutoCloseable {
         check(
             failure != null
                 && failure.getMessage().contains("callback queue deadline")
+                && copy.callbackResult == null
                 && !bitmap.isRecycled(),
             copy);
-        check(
-            copy.delivered.await(2, TimeUnit.SECONDS)
-                && bitmap.isRecycled()
-                && copy.status == PixelCopy.SUCCESS
-                && copy.byDeadline(Phase.FRAMEWORK_ENQUEUED)
-                && !copy.byDeadline(Phase.CALLBACK)
-                && copy.phases.get(Phase.ABANDONED) < copy.phases.get(Phase.CALLBACK)
-                && copy.phases.get(Phase.CALLBACK) <= copy.phases.get(Phase.RECYCLED),
-            copy);
+      } finally {
+        release.countDown();
       }
-    } finally {
-      surface.release();
-      texture.release();
+      check(
+          copy.delivered.await(2, TimeUnit.SECONDS)
+              && bitmap.isRecycled()
+              && copy.callbackResult.status() == PixelCopy.SUCCESS
+              && copy.enqueueResult.returnedAt() <= copy.deadline
+              && copy.callbackResult.enteredAt() > copy.deadline
+              && copy.phaseTime(Phase.ABANDONED) <= copy.callbackResult.enteredAt()
+              && copy.callbackResult.enteredAt() <= copy.phaseTime(Phase.RECYCLED),
+          copy);
+    }
+  }
+
+  private static void checkDelayedCallbackPublication(Surface surface) throws Exception {
+    CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
+    try (RawFullStatePixelCopy copy =
+        new RawFullStatePixelCopy(
+            "delayed-callback-publication",
+            1,
+            SystemClock.uptimeMillis() + 800,
+            () -> hold(held, release))) {
+      Bitmap bitmap = copy.destination(16, 16);
+      try {
+        copy.onMain(
+            () ->
+                copy.submit(
+                    (listener, handler) -> PixelCopy.request(surface, bitmap, listener, handler),
+                    0));
+        check(held.await(2, TimeUnit.SECONDS), copy);
+        // The callback has entered but publication remains stalled until after the deadline.
+        check(
+            copy.awaitStatus() == PixelCopy.SUCCESS
+                && copy.callbackResult.enteredAt() <= copy.deadline
+                && SystemClock.uptimeMillis() >= copy.deadline
+                && copy.delivered.getCount() == 1
+                && bitmap.getPixel(8, 8) == Color.MAGENTA,
+            copy);
+        copy.close();
+        check(bitmap.isRecycled(), copy);
+      } finally {
+        release.countDown();
+      }
+      check(copy.delivered.await(2, TimeUnit.SECONDS), copy);
+    }
+  }
+
+  private static void checkMainQueueDeadline() throws Exception {
+    CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
+    CountDownLatch captureRan = new CountDownLatch(1), cleanupRan = new CountDownLatch(1);
+    try (RawFullStatePixelCopy copy =
+        new RawFullStatePixelCopy("main-queue-deadline", 1, SystemClock.uptimeMillis() + 5000)) {
+      try {
+        check(MAIN.post(() -> hold(held, release)) && held.await(2, TimeUnit.SECONDS), copy);
+        try {
+          onMainUntil(captureRan::countDown, SystemClock.uptimeMillis() + 100);
+          check(false, copy);
+        } catch (TimeoutException expected) {
+          // A capture action can expire while queued.
+        }
+        try {
+          onMainUntil(cleanupRan::countDown, SystemClock.uptimeMillis() + 100, false);
+          check(false, copy);
+        } catch (TimeoutException expected) {
+          // The waiter can give up while the required Activity close remains queued.
+        }
+      } finally {
+        release.countDown();
+      }
+      check(cleanupRan.await(2, TimeUnit.SECONDS) && captureRan.getCount() == 1, copy);
     }
   }
 }

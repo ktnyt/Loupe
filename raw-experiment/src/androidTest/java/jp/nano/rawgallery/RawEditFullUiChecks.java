@@ -624,6 +624,30 @@ final class RawEditFullUiChecks {
     }
   }
 
+  @FunctionalInterface
+  private interface StateCleanup {
+    void run() throws Exception;
+  }
+
+  private static void runStateCleanup(Throwable primary, StateCleanup... actions) throws Exception {
+    Throwable failure = primary;
+    for (StateCleanup action : actions) {
+      try {
+        action.run();
+      } catch (Exception | Error cleanupFailure) {
+        if (failure == null) {
+          failure = cleanupFailure;
+        } else {
+          failure.addSuppressed(cleanupFailure);
+        }
+        android.util.Log.w("RawFullStatePixelCopy", "fullstates cleanup failed", cleanupFailure);
+      }
+    }
+    if (primary != null) return;
+    if (failure instanceof Error) throw (Error) failure;
+    if (failure != null) throw (Exception) failure;
+  }
+
   /** State screenshots and a real write-denial/retry in the isolated experiment app only. */
   static void runStates(Instrumentation t, Gate gate) throws Exception {
     restoredPoseChecks(t);
@@ -792,34 +816,37 @@ final class RawEditFullUiChecks {
       primaryFailure = failure;
       throw failure;
     } finally {
-      try {
-        if (changedMode) Os.chmod(cache.getPath(), originalMode);
-        gate.close();
-        if (activity != null) {
-          RawEditActivity closing = activity;
-          RawFullStatePixelCopy.onMainUntil(closing::finish, SystemClock.uptimeMillis() + 5000);
-        }
-        if (gate.task != null) gate.task.get(10, TimeUnit.SECONDS);
-        RawEditFullSession.initial(() -> {}).get(30, TimeUnit.SECONDS);
-        if (folder != null) {
-          JSONObject manifest = new JSONObject();
-          manifest.put("input", "debug synthetic 6000x4000 only");
-          manifest.put("originalCacheMode", originalMode);
-          manifest.put("restoredCacheMode", Os.stat(cache.getPath()).st_mode & 07777);
-          manifest.put("elapsedMs", SystemClock.uptimeMillis() - started);
-          manifest.put("states", captures);
-          try (Writer out =
-              new OutputStreamWriter(
-                  new FileOutputStream(new File(folder, "manifest.json")),
-                  java.nio.charset.StandardCharsets.UTF_8)) {
-            out.write(manifest.toString(2));
-          }
-        }
-      } catch (Exception | Error cleanupFailure) {
-        if (primaryFailure == null) throw cleanupFailure;
-        primaryFailure.addSuppressed(cleanupFailure);
-        android.util.Log.w("RawFullStatePixelCopy", "fullstates cleanup failed", cleanupFailure);
-      }
+      boolean restoreMode = changedMode;
+      RawEditActivity closing = activity;
+      File captureFolder = folder;
+      runStateCleanup(
+          primaryFailure,
+          () -> {
+            if (restoreMode) Os.chmod(cache.getPath(), originalMode);
+          },
+          gate::close,
+          () -> {
+            if (closing != null) RawFullStatePixelCopy.finishOnMain(closing::finish);
+          },
+          () -> {
+            if (gate.task != null) gate.task.get(10, TimeUnit.SECONDS);
+          },
+          () -> RawEditFullSession.initial(() -> {}).get(30, TimeUnit.SECONDS),
+          () -> {
+            if (captureFolder == null) return;
+            JSONObject manifest = new JSONObject();
+            manifest.put("input", "debug synthetic 6000x4000 only");
+            manifest.put("originalCacheMode", originalMode);
+            manifest.put("restoredCacheMode", Os.stat(cache.getPath()).st_mode & 07777);
+            manifest.put("elapsedMs", SystemClock.uptimeMillis() - started);
+            manifest.put("states", captures);
+            try (Writer out =
+                new OutputStreamWriter(
+                    new FileOutputStream(new File(captureFolder, "manifest.json")),
+                    java.nio.charset.StandardCharsets.UTF_8)) {
+              out.write(manifest.toString(2));
+            }
+          });
     }
     await(
         () -> fullCaches(context).equals(cachesBefore),
