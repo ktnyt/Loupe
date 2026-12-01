@@ -49,13 +49,16 @@ final class DiagnosticExport {
           "repository.admission_start", "repository.admission_end", "repository.admission_bypass");
   private static final Set<String> SCROLL_EVENTS =
       Set.of(
+          "scroll.motion",
           "scroll.stop",
           "scroll.cell",
           "scroll.end",
           "scroll.frame_commit",
+          "scroll.release",
           "scroll.cancel",
           "scroll.discard",
-          "thumbnail.call");
+          "thumbnail.call",
+          "thumbnail.discard");
   private static final Set<String> PREPARATION_EVENTS =
       Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
   private static final String[] PREPARATION_METRICS = {
@@ -468,6 +471,8 @@ final class DiagnosticExport {
               scrollNumber(data, output, "parent", 1, Long.MAX_VALUE);
           }
           if ("image.request".equals(event)) scrollNumber(data, output, "scrolling", 1, 1);
+          if ("session".equals(event))
+            scrollNumber(data, output, "started_ns", 1, data.getLong("ns"));
           if ("operation.exception".equals(event)) {
             Class<?> exception = exceptionClass(data.optString("exception"));
             if (exception != null) output.put("exception", exception.getName());
@@ -493,15 +498,20 @@ final class DiagnosticExport {
         || data.getLong("seq") <= 0
         || !scrollNumber(data, output, "dropped", 0, Long.MAX_VALUE)) return false;
     return switch (event) {
+      case "scroll.motion" -> scrollNumber(data, output, "motion_ns", 1, ns);
       case "scroll.stop" ->
           scrollNumber(data, output, "stop_ns", 1, ns)
+              && scrollNumber(data, output, "grid", 1, Long.MAX_VALUE)
               && scrollNumber(data, output, "surface", 1, 2)
               && scrollNumber(data, output, "generation", 0, Integer.MAX_VALUE)
               && scrollNumber(data, output, "count", 0, Integer.MAX_VALUE);
       case "scroll.cell" ->
           scrollNumber(data, output, "position", 0, Integer.MAX_VALUE)
               && scrollNumber(data, output, "image_request", 0, Long.MAX_VALUE);
-      case "scroll.end" -> scrollNumber(data, output, "reason_code", 1, 2);
+      case "scroll.end" ->
+          scrollNumber(data, output, "end_ns", 1, ns)
+              && scrollNumber(data, output, "reason_code", 1, 2);
+      case "scroll.release" -> scrollNumber(data, output, "reason_code", 1, 2);
       case "scroll.frame_commit" -> scrollNumber(data, output, "commit_ns", 1, ns);
       case "scroll.cancel" ->
           scrollNumber(data, output, "signal_ns", 1, ns)
@@ -512,6 +522,7 @@ final class DiagnosticExport {
               && scrollNumber(data, output, "started_ns", 1, ns)
               && scrollNumber(data, output, "ended_ns", output.getLong("started_ns"), ns)
               && scrollNumber(data, output, "outcome", 1, 4);
+      case "thumbnail.discard" -> scrollNumber(data, output, "task", 1, Long.MAX_VALUE);
       default -> false;
     };
   }

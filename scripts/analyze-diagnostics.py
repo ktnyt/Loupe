@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Summarize request timelines without treating bind as display completion."""
 import argparse
+import bisect
 import collections
 import json
 import pathlib
@@ -262,126 +263,213 @@ def viewers(groups, conflicted, spans):
 
 
 def scroll_measurements(ordered, groups, conflicted, window_ms):
-    """Measure only ordered samples with an explicit live hardware commit."""
-    session_tail, dropped = {}, {}
+    """Match only trace records from one recorder and one live view request."""
+    session_starts = collections.defaultdict(list)
+    for row in ordered:
+        if row['event'] == 'session':
+            boundary = row.get('started_ns')
+            session_starts[row['session']].append(
+                boundary if type(boundary) is int and 0 < boundary <= row['ns'] else row['ns'])
+    for starts in session_starts.values():
+        starts.sort()
+
+    def epoch(row):
+        return row['session'], bisect.bisect_right(session_starts[row['session']], row['ns'])
+
+    tails = {}
+    drop_changes = collections.defaultdict(list)
+    requests = collections.defaultdict(list)
     tasks_by_image = collections.defaultdict(set)
-    calls_by_task = collections.defaultdict(list)
-    requests, stops = collections.defaultdict(list), []
+    provider_by_task = collections.defaultdict(list)
+    grid_boundaries = collections.defaultdict(list)
     for row in ordered:
         session, request, ns, kind = row['session'], row['request'], row['ns'], row['event']
-        session_tail[session] = ns
-        if type(row.get('dropped')) is int:
-            dropped[session] = max(dropped.get(session, 0), row['dropped'])
+        recording = epoch(row)
+        tails[recording] = ns
+        count = row.get('dropped')
+        changes = drop_changes[recording]
+        if type(count) is int and (not changes or count > changes[-1][1]):
+            changes.append((ns, count))
         if kind == 'image.request' and row.get('scrolling') == 1:
             requests[session, request].append(row)
         elif (kind == 'task.enqueue' and row.get('pool') == 'MainActivity.images'
               and type(row.get('parent')) is int):
             tasks_by_image[session, row['parent']].add(request)
-        elif kind == 'thumbnail.call' and type(row.get('task')) is int:
-            calls_by_task[session, row['task']].append(row)
+        elif kind in ('thumbnail.call', 'thumbnail.discard') and type(row.get('task')) is int:
+            provider_by_task[session, row['task']].append(row)
+        elif kind == 'scroll.motion' and scalar_time(row, 'motion_ns') is not None:
+            grid_boundaries[recording, request].append(row['motion_ns'])
+        elif kind == 'scroll.stop' and type(row.get('grid')) is int:
+            stopped = scalar_time(row, 'stop_ns')
+            if stopped is not None:
+                grid_boundaries[recording, row['grid']].append(stopped)
 
+    for boundaries in grid_boundaries.values():
+        boundaries.sort()
+
+    def undropped(first, last):
+        return (type(first.get('dropped')) is int and first['dropped'] == last.get('dropped')
+                and epoch(first) == epoch(last) and first['ns'] <= last['ns'])
+
+    stops = []
     for key, rows in groups.items():
         session, stop = key
-        start = [row for row in rows if row['event'] == 'scroll.stop']
-        if not start:
+        starts = [row for row in rows if row['event'] == 'scroll.stop']
+        if not starts:
             continue
-        source = start[0]
-        stopped = source.get('stop_ns')
-        count = source.get('count')
+        source = starts[0]
+        stopped = scalar_time(source, 'stop_ns')
+        recording = epoch(source)
+        count, grid = source.get('count'), source.get('grid')
         members = [row for row in rows if row['event'] == 'scroll.cell']
         ends = [row for row in rows if row['event'] == 'scroll.end']
         positions = [row.get('position') for row in members]
         unique_requests = [row.get('image_request') for row in members if row.get('image_request')]
-        valid = (key not in conflicted and len(start) == 1 and len(ends) <= 1
-                 and type(stopped) is int and 0 < stopped <= source['ns']
+        valid = (key not in conflicted and len(starts) == 1 and len(ends) <= 1
+                 and stopped is not None and type(grid) is int and grid > 0
                  and type(source.get('surface')) is int and source['surface'] in (1, 2)
                  and type(count) is int and count == len(members)
                  and all(type(row.get('image_request')) is int and row['image_request'] >= 0
                          and type(row.get('position')) is int and row['position'] >= 0
-                         and row['ns'] >= source['ns'] for row in members)
+                         and row['ns'] >= source['ns'] and epoch(row) == recording for row in members)
                  and len(positions) == len(set(positions))
-                 and len(unique_requests) == len(set(unique_requests))
-                 and (not ends or ends[0]['ns'] >= max((row['ns'] for row in members),
-                                                        default=source['ns'])))
-        cutoff = min(stopped + window_ms * 1_000_000,
-                     ends[0]['ns'] if ends else session_tail[session]) if valid else None
-        cells = []
+                 and len(unique_requests) == len(set(unique_requests)))
+        cutoff, truncated, gap, cells = None, False, None, []
         if valid:
+            tail = tails[recording]
+            latest = stopped + window_ms * 1_000_000
+            boundary = latest
+            if ends and epoch(ends[0]) == recording:
+                end = scalar_time(ends[0], 'end_ns')
+                if end is not None and end > stopped:
+                    boundary = min(boundary, end)
+            boundaries = grid_boundaries[recording, grid]
+            following = bisect.bisect_right(boundaries, stopped)
+            if following < len(boundaries):
+                boundary = min(boundary, boundaries[following])
+            cutoff = min(boundary, tail)
+            truncated = tail < boundary
+            dropped = source.get('dropped')
+            if type(dropped) is int:
+                for ns, total in drop_changes[recording]:
+                    if total > dropped and ns <= cutoff:
+                        gap = ns
+                        break
             for member in sorted(members, key=lambda row: row['position']):
                 request = member['image_request']
                 image_key = session, request
                 image = requests.get(image_key, [])
-                timing = None
-                state = 'unobserved_request'
-                if len(image) == 1 and image_key not in conflicted and image[0]['ns'] <= stopped:
-                    events = groups[image_key]
-                    draws = [row['ns'] for row in events
+                state, timing = 'unobserved_request', None
+                if (len(image) == 1 and image_key not in conflicted
+                        and epoch(image[0]) == recording and image[0]['ns'] <= stopped):
+                    trace = [row for row in groups[image_key] if epoch(row) == recording]
+                    releases = [row for row in trace if row['event'] == 'scroll.release'
+                                and row['ns'] <= cutoff
+                                and (row['ns'] < source['ns'] or undropped(source, row))]
+                    release = releases[0] if len(releases) == 1 else None
+                    live_through = min(cutoff, release['ns']) if release else cutoff
+                    draws = [row['ns'] for row in trace
                              if row['event'] == 'image.draw' and row.get('hardware') is True]
-                    generic = [row['ns'] for row in events if row['event'] == 'image.frame_commit']
-                    commits = [row['commit_ns'] for row in events
-                               if row['event'] == 'scroll.frame_commit'
-                               and type(row.get('commit_ns')) is int
-                               and image[0]['ns'] <= row['commit_ns'] <= min(row['ns'], cutoff)
-                               and any(image[0]['ns'] <= draw <= row['commit_ns'] for draw in draws)
-                               and any(row['commit_ns'] <= commit <= row['ns'] for commit in generic)]
-                    if commits:
-                        first = min(commits)
+                    generic = [row['ns'] for row in trace if row['event'] == 'image.frame_commit']
+                    commits = []
+                    for row in trace:
+                        if row['event'] != 'scroll.frame_commit':
+                            continue
+                        committed = scalar_time(row, 'commit_ns')
+                        if (committed is None or not image[0]['ns'] <= committed < live_through
+                                or (committed >= stopped and not undropped(source, row))
+                                or not any(image[0]['ns'] <= draw <= committed for draw in draws)
+                                or not any(committed <= commit <= row['ns'] for commit in generic)):
+                            continue
+                        commits.append(committed)
+                    if releases and (release is None or release['ns'] < stopped):
+                        state = 'unobserved_request'
+                    elif len(commits) == 1:
+                        first = commits[0]
                         state = 'already_committed' if first < stopped else 'committed_after_stop'
                         if first >= stopped:
                             timing = round((first - stopped) / 1e6, 3)
+                    elif release and release.get('reason_code') in (1, 2):
+                        state = 'replaced' if release['reason_code'] == 1 else 'detached'
                     else:
                         state = 'no_matching_commit'
                 cells.append(dict(position=member['position'], request=request,
                                   state=state, stop_to_frame_commit_ms=timing))
         stops.append(dict(session=session, stop=stop, surface=source.get('surface'),
                           generation=source.get('generation'), stop_ns=stopped,
-                          cutoff_ns=cutoff, snapshot_complete=valid,
-                          observation_truncated=valid and not ends
-                          and session_tail[session] < stopped + window_ms * 1_000_000,
-                          dropped=dropped.get(session), cells=cells))
+                          cutoff_ns=cutoff, snapshot_complete=valid, observation_gap=gap is not None,
+                          observation_truncated=truncated, dropped=source.get('dropped'), cells=cells))
 
     measurements = []
     for key, source in requests.items():
         session, request = key
         if key in conflicted or len(source) != 1:
             continue
-        rows = groups[key]
+        image = source[0]
+        recording = epoch(image)
+        rows = [row for row in groups[key] if epoch(row) == recording and row['ns'] >= image['ns']]
         tasks = tasks_by_image[key]
         task = next(iter(tasks)) if len(tasks) == 1 else None
-        task_rows = groups.get((session, task), []) if (session, task) not in conflicted else []
+        task_key = session, task
+        task_rows = [row for row in groups.get(task_key, []) if epoch(row) == recording
+                     and row.get('pool') == 'MainActivity.images'] if task_key not in conflicted else []
         queue = [row for row in task_rows if row['event'] == 'task.enqueue']
-        starts = [row['ns'] for row in task_rows if row['event'] == 'task.start']
-        ends = [row['ns'] for row in task_rows if row['event'] == 'task.end']
-        linked = (len(queue) == 1 and queue[0].get('parent') == request
-                  and queue[0].get('pool') == 'MainActivity.images'
-                  and source[0]['ns'] <= queue[0]['ns'] and len(starts) <= 1 and len(ends) <= 1)
-        queued = queue[0]['ns'] if linked else None
-        started = starts[0] if linked and starts and queued <= starts[0] else None
-        ended = ends[0] if started is not None and ends and started <= ends[0] else None
+        starts = [row for row in task_rows if row['event'] == 'task.start']
+        ends = [row for row in task_rows if row['event'] == 'task.end']
+        queued = queue[0] if len(queue) == 1 and queue[0].get('parent') == request else None
+        linked = (queued is not None and image['ns'] <= queued['ns']
+                  and len(starts) <= 1 and len(ends) <= 1)
+        started = starts[0] if linked and starts and queued['ns'] <= starts[0]['ns'] else None
+        ended = ends[0] if started and ends and started['ns'] <= ends[0]['ns'] else None
         cancel = [row for row in rows if row['event'] == 'scroll.cancel']
         cancellation = cancel[0] if len(cancel) == 1 else None
-        signalled = cancellation.get('signal_ns') if cancellation else None
+        signalled = scalar_time(cancellation, 'signal_ns') if cancellation else None
+        queue_removed = cancellation.get('queue_removed') if cancellation else None
         calls = []
-        for row in calls_by_task[session, task] if task_rows else []:
-            call_start, call_end = row.get('started_ns'), row.get('ended_ns')
-            if ((session, row['request']) not in conflicted
-                    and type(call_start) is int and type(call_end) is int
-                    and started is not None and started <= call_start <= call_end <= row['ns']
-                    and (ended is None or call_end <= ended) and row.get('outcome') in (1, 2, 3, 4)):
+        late = [row['reason_code'] for row in rows if row['event'] == 'scroll.discard'
+                and row.get('reason_code') in (1, 2, 3)]
+        provider = [row for row in provider_by_task[task_key] if epoch(row) == recording
+                    and (session, row['request']) not in conflicted and started
+                    and started['ns'] <= row['ns'] and (not ended or row['ns'] <= ended['ns'])]
+        provider_calls = collections.Counter(row['request'] for row in provider
+                                              if row['event'] == 'thumbnail.call')
+        for row in provider:
+            if row['event'] == 'thumbnail.discard':
+                late.append(4)
+                continue
+            call_start, call_end = scalar_time(row, 'started_ns'), scalar_time(row, 'ended_ns')
+            if (provider_calls[row['request']] == 1 and call_start is not None and call_end is not None
+                    and started['ns'] <= call_start <= call_end and row.get('outcome') in (1, 2, 3, 4)):
+                overlap = None
+                if type(signalled) is int:
+                    overlap = call_start <= signalled < call_end
+                elif ended is not None and undropped(image, ended):
+                    overlap = False
                 calls.append(dict(started_ns=call_start, ended_ns=call_end,
                                   duration_ms=round((call_end - call_start) / 1e6, 3),
-                                  outcome=row['outcome'],
-                                  cancellation_requested_during_call=
-                                  call_start <= signalled < call_end if type(signalled) is int else None))
+                                  outcome=row['outcome'], cancellation_requested_during_call=overlap))
+        exact_call_count = None
+        if (not tasks and any(row['event'] == 'image.memory' and row.get('hit') is True
+                              and undropped(image, row) for row in rows)):
+            exact_call_count = 0
+        elif (linked and queue_removed == 1 and started is None and signalled is not None
+              and queued['ns'] <= signalled and undropped(image, cancellation)):
+            exact_call_count = 0
+        elif (calls and ended is not None and undropped(image, ended)
+              and sum(provider_calls.values()) == len(calls)):
+            exact_call_count = len(calls)
         measurements.append(dict(
-            session=session, request=request, task=task if linked else None, request_ns=source[0]['ns'],
-            queue_ms=round((started - queued) / 1e6, 3)
-            if started is not None and queued is not None and queued <= started else None,
-            task_ended=ended is not None, queue_removed=cancellation.get('queue_removed') if cancellation else None,
-            signal_ns=signalled, load_thumbnail_calls=calls,
-            late_discards=[row['reason_code'] for row in rows if row['event'] == 'scroll.discard'
-                           and row.get('reason_code') in (1, 2, 3)]))
+            session=session, request=request, task=task if linked else None, request_ns=image['ns'],
+            queue_ms=round((started['ns'] - queued['ns']) / 1e6, 3) if started else None,
+            task_ended=ended is not None, queue_removed=queue_removed, signal_ns=signalled,
+            load_thumbnail_call_count=exact_call_count, load_thumbnail_calls=calls,
+            observed_late_discards=late))
     return stops, measurements
+
+
+def scalar_time(row, name):
+    value = row.get(name)
+    return value if type(value) is int and 0 < value <= row['ns'] else None
 
 
 def analyze(paths, scroll_window_ms=2000):

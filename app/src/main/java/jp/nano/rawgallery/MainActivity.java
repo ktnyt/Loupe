@@ -728,7 +728,7 @@ public final class MainActivity extends DiagnosticActivity {
     private final ScrollingGrid grid;
     private final int surface;
     private int state = SCROLL_STATE_IDLE;
-    private long stop;
+    private long stop, gridId;
     private DiagnosticLog.Recorder recorder;
 
     ScrollStops(ScrollingGrid grid, int surface) {
@@ -740,14 +740,19 @@ public final class MainActivity extends DiagnosticActivity {
     public void onScrollStateChanged(AbsListView view, int next) {
       int previous = state;
       state = next;
+      var active = DiagnosticLog.currentRecorder();
+      long changedNs = active == null ? 0 : SystemClock.elapsedRealtimeNanos();
       if (next != SCROLL_STATE_IDLE) {
-        end(1);
+        if (previous == SCROLL_STATE_IDLE && active != null) {
+          if (gridId == 0) gridId = DiagnosticLog.id();
+          DiagnosticLog.event(active, "scroll.motion", gridId, "motion_ns", changedNs);
+        }
+        end(1, changedNs);
         return;
       }
       if (previous != SCROLL_STATE_TOUCH_SCROLL && previous != SCROLL_STATE_FLING) return;
-      var active = DiagnosticLog.currentRecorder();
       if (active == null || !grid.isAttachedToWindow()) return;
-      long stoppedNs = SystemClock.elapsedRealtimeNanos();
+      if (gridId == 0) gridId = DiagnosticLog.id();
       var cells = new ArrayList<VisibleRequest>();
       int headers = grid.getHeaderViewsCount();
       int first = grid.getFirstVisiblePosition();
@@ -779,7 +784,9 @@ public final class MainActivity extends DiagnosticActivity {
           "scroll.stop",
           stop,
           "stop_ns",
-          stoppedNs,
+          changedNs,
+          "grid",
+          gridId,
           "surface",
           surface,
           "generation",
@@ -806,12 +813,12 @@ public final class MainActivity extends DiagnosticActivity {
     @Override
     public void onViewDetachedFromWindow(View view) {
       state = SCROLL_STATE_IDLE;
-      end(2);
+      end(2, SystemClock.elapsedRealtimeNanos());
     }
 
-    private void end(int reason) {
+    private void end(int reason, long ns) {
       if (stop == 0) return;
-      DiagnosticLog.event(recorder, "scroll.end", stop, "reason_code", reason);
+      DiagnosticLog.event(recorder, "scroll.end", stop, "reason_code", reason, "end_ns", ns);
       stop = 0;
       recorder = null;
     }
@@ -912,7 +919,8 @@ public final class MainActivity extends DiagnosticActivity {
     if (image.getTag() instanceof ImageLoad old) cancelImageLoad(old);
     ImageLoad load = new ImageLoad(request);
     image.setTag(load);
-    if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).loading();
+    if (image instanceof DiagnosticImageView)
+      ((DiagnosticImageView) image).loading(request, scrollingThumbnail);
     image.setImageDrawable(null);
     int token = generation;
     java.util.function.BooleanSupplier cancelled = () -> load.cancelled || token != generation;
@@ -921,8 +929,7 @@ public final class MainActivity extends DiagnosticActivity {
       DiagnosticLog.event("image.memory", request, "hit", cached != null);
     if (cached != null) {
       load.complete = true;
-      if (image instanceof DiagnosticImageView)
-        ((DiagnosticImageView) image).bound(request, scrollingThumbnail);
+      if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).bound(request);
       image.setImageBitmap(cached);
       if (DiagnosticLog.currentRecorder() != null) DiagnosticLog.event("image.bind", request);
       complete.accept(true);
@@ -986,7 +993,7 @@ public final class MainActivity extends DiagnosticActivity {
                           PreviewPlaceholders.get(this).remember(photo, bitmap);
                         }
                         if (image instanceof DiagnosticImageView)
-                          ((DiagnosticImageView) image).bound(request, scrollingThumbnail);
+                          ((DiagnosticImageView) image).bound(request);
                         image.setImageBitmap(bitmap);
                         image.setStateDescription("表示済み");
                         if (DiagnosticLog.currentRecorder() != null)

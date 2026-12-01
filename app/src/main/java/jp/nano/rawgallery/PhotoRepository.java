@@ -850,8 +850,16 @@ public final class PhotoRepository {
         if (bitmap == null) throw new IOException("No provider thumbnail");
         boolean transferred = false;
         try {
-          checkPreparation(cancelled);
-          if (signal != null) signal.throwIfCanceled();
+          try {
+            checkPreparation(cancelled);
+            if (signal != null) signal.throwIfCanceled();
+          } catch (InterruptedIOException | OperationCanceledException cancelledAfterReturn) {
+            var recorder = DiagnosticLog.currentRecorder();
+            if (recorder != null && task != 0)
+              DiagnosticLog.event(
+                  recorder, "thumbnail.discard", DiagnosticLog.parent(), "task", task);
+            throw cancelledAfterReturn;
+          }
           if (!actual.equals(currentMediaUri(context, p)))
             throw new IOException("サムネイルの参照が変わりました。");
           // Size is a hint to the provider. This bounds the retained image after Android decodes

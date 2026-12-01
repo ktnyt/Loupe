@@ -6,56 +6,47 @@ import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.ViewTreeObserver;
 
-/** Registers before traversal: registering inside onDraw can miss that frame. */
+/** Correlates a view's hardware draw with the commit callback for that traversal. */
 final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImageView {
-  private long request, drawn, visibleDrawn;
+  private long request;
   private boolean pending, scrolling;
+  private DiagnosticLog.Recorder recorder;
+  private ViewTreeObserver observer;
   private ViewTreeObserver.OnPreDrawListener listener;
+  private FrameAttempt frame;
 
-  DiagnosticImageView(Context c) {
-    super(c);
+  DiagnosticImageView(Context context) {
+    super(context);
   }
 
-  void loading() {
-    removeListener();
-    pending = false;
-    drawn = 0;
-    visibleDrawn = 0;
-  }
-
-  void bound(long request, boolean scrolling) {
-    if (pending) DiagnosticLog.event("image.draw_superseded", this.request);
-    removeListener();
-    this.request = request;
+  void loading(long nextRequest, boolean scrolling) {
+    release(1);
+    request = nextRequest;
     this.scrolling = scrolling;
-    drawn = 0;
-    visibleDrawn = 0;
+    recorder = DiagnosticLog.currentRecorder();
+  }
+
+  void bound(long request) {
+    if (this.request != request || recorder == null || recorder != DiagnosticLog.currentRecorder())
+      return;
     pending = true;
-    final long id = request;
+    observer = getViewTreeObserver();
     listener =
         () -> {
-          removeListener();
-          if (isHardwareAccelerated()) {
-            getViewTreeObserver()
-                .registerFrameCommitCallback(
-                    () -> {
-                      // A different bind may have replaced this request before a frame was drawn.
-                      if (drawn != id) {
-                        DiagnosticLog.event("image.frame_unavailable", id);
-                        return;
-                      }
-                      var recorder = DiagnosticLog.currentRecorder();
-                      if (recorder == null) return;
-                      long committed = scrolling ? SystemClock.elapsedRealtimeNanos() : 0;
-                      DiagnosticLog.event(recorder, "image.frame_commit", id);
-                      if (scrolling && visibleDrawn == id && isVisible())
-                        DiagnosticLog.event(
-                            recorder, "scroll.frame_commit", id, "commit_ns", committed);
-                    });
-          } else DiagnosticLog.event("image.frame_unavailable", id);
+          if (!pending || recorder != DiagnosticLog.currentRecorder()) {
+            clearPending();
+          } else if (!isHardwareAccelerated()) {
+            DiagnosticLog.event(recorder, "image.frame_unavailable", request);
+            clearPending();
+          } else {
+            if (frame != null) frame.unregister();
+            observer = getViewTreeObserver();
+            frame = new FrameAttempt(request, observer, recorder);
+            observer.registerFrameCommitCallback(frame);
+          }
           return true;
         };
-    getViewTreeObserver().addOnPreDrawListener(listener);
+    observer.addOnPreDrawListener(listener);
   }
 
   private boolean isVisible() {
@@ -64,30 +55,73 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
     return getGlobalVisibleRect(bounds) && !bounds.isEmpty();
   }
 
-  private void removeListener() {
-    if (listener != null && getViewTreeObserver().isAlive())
-      getViewTreeObserver().removeOnPreDrawListener(listener);
+  private void removePreDraw() {
+    if (listener == null) return;
+    if (observer.isAlive()) observer.removeOnPreDrawListener(listener);
+    ViewTreeObserver current = getViewTreeObserver();
+    if (current != observer && current.isAlive()) current.removeOnPreDrawListener(listener);
     listener = null;
+    observer = null;
+  }
+
+  private void clearPending() {
+    removePreDraw();
+    if (frame != null) frame.unregister();
+    frame = null;
+    pending = false;
+  }
+
+  private void release(int reason) {
+    if (scrolling && request != 0 && recorder == DiagnosticLog.currentRecorder())
+      DiagnosticLog.event(recorder, "scroll.release", request, "reason_code", reason);
+    clearPending();
+    recorder = null;
+    request = 0;
   }
 
   @Override
   protected void onDetachedFromWindow() {
-    removeListener();
-    if (pending) DiagnosticLog.event("image.draw_detached", request);
-    pending = false;
-    visibleDrawn = 0;
+    if (pending) DiagnosticLog.event(recorder, "image.draw_detached", request);
+    release(2);
     super.onDetachedFromWindow();
   }
 
   @Override
   protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
-    if (!pending || getDrawable() == null) return;
+    if (!pending || frame == null || getDrawable() == null || !canvas.isHardwareAccelerated())
+      return;
+    if (scrolling && !isVisible()) return;
     pending = false;
-    drawn = request;
-    boolean hardware = isHardwareAccelerated();
-    if (scrolling && hardware && DiagnosticLog.currentRecorder() != null && isVisible())
-      visibleDrawn = request;
-    DiagnosticLog.event("image.draw", request, "hardware", hardware);
+    frame.drawn = true;
+    removePreDraw();
+    DiagnosticLog.event(recorder, "image.draw", request, "hardware", true);
+  }
+
+  private final class FrameAttempt implements Runnable {
+    private final long request;
+    private final ViewTreeObserver observer;
+    private final DiagnosticLog.Recorder recorder;
+    private boolean drawn;
+
+    FrameAttempt(long request, ViewTreeObserver observer, DiagnosticLog.Recorder recorder) {
+      this.request = request;
+      this.observer = observer;
+      this.recorder = recorder;
+    }
+
+    void unregister() {
+      if (observer.isAlive()) observer.unregisterFrameCommitCallback(this);
+    }
+
+    @Override
+    public void run() {
+      if (frame != this || !drawn || recorder != DiagnosticLog.currentRecorder()) return;
+      frame = null;
+      long committedNs = SystemClock.elapsedRealtimeNanos();
+      DiagnosticLog.event(recorder, "image.frame_commit", request);
+      if (scrolling && isVisible())
+        DiagnosticLog.event(recorder, "scroll.frame_commit", request, "commit_ns", committedNs);
+    }
   }
 }
