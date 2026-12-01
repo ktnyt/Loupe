@@ -127,7 +127,7 @@ final class LegacyArchiveMoveChecks {
     for (var migration : VersionThreeHistorical.values())
       checkVersionThreeHistorical(base, secondary, migration);
     return "PASS legacy archive move: strict metadata and bounded epoch/generation proof, read-only preflight, "
-        + "selected history, v2/v3-to-v4 migration, pinned targets, proof interruption, rollback and reverse move. "
+        + "selected history, v2/v3 journal migration, pinned targets, proof interruption, rollback and reverse move. "
         + "Capture-time coverage is at the metadata predicate level using observed known and unknown MediaStore rows.";
   }
 
@@ -1817,10 +1817,7 @@ final class LegacyArchiveMoveChecks {
       Object published = readMedia(f, read, projection, dated);
       Method check =
           PhotoMove.class.getDeclaredMethod(
-              "requireHistoricalMetadata",
-              read.getReturnType(),
-              read.getReturnType(),
-              String.class);
+              "requirePinnedMetadata", read.getReturnType(), read.getReturnType(), String.class);
       check.setAccessible(true);
       checkHistoricalMetadata(check, original, original, PRIMARY);
       checkHistoricalMetadata(check, published, published, secondary);
@@ -2364,13 +2361,13 @@ final class LegacyArchiveMoveChecks {
       try (PhotoMoveStore reopened = new PhotoMoveStore(f.isolatedContext())) {
         var item = reopened.next();
         require(
-            reopened.getReadableDatabase().getVersion() == 4
+            reopened.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
                 && item != null
                 && proof.equals(item.archiveProof())
                 && item.expectedSha() == null
                 && item.legacyIds().equals(Long.toString(seed.history().getId()))
                 && reopened.completed(seed.history().getId()) == null,
-            "The reopened v4 journal retains the initial proof without prematurely promoting completed evidence");
+            "The reopened journal retains the initial proof without prematurely promoting completed evidence");
         if (boundary == PhotoMove.Boundary.PUBLISHED) {
           var target = f.rows(secondary).get(0);
           require(
@@ -3234,15 +3231,15 @@ final class LegacyArchiveMoveChecks {
       try (PhotoMoveStore store = new PhotoMoveStore(context);
           PhotoMove mover = f.move(ledger, history, ignored -> {})) {
         require(
-            store.getReadableDatabase().getVersion() == 4
+            store.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
                 && store.revision() == 12
                 && store.next().archiveProof() == null,
-            "Existing v2 journal upgrades to v4 without inventing proof or changing the revision");
+            "Existing v2 journal upgrades to the current schema without inventing proof or changing the revision");
         require(
             mover.run(() -> false, ignored -> {}).done() == 1
                 && mover.batch() == null
                 && f.rows(PRIMARY).isEmpty(),
-            "The ordinary queued v2 move resumes on v4 without an E2 record");
+            "The ordinary queued v2 move resumes on the current schema without an E2 record");
         Uri replacement = f.rows(secondary).get(0).uri();
         require(
             Arrays.equals(bytes, f.read(replacement))
@@ -3280,7 +3277,7 @@ final class LegacyArchiveMoveChecks {
           PhotoMove reopened = f.move(ledger, history, ignored -> {})) {
         var item = upgraded.next();
         require(
-            upgraded.getReadableDatabase().getVersion() == 4
+            upgraded.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
                 && item.stage() == PhotoMoveStore.COPYING
                 && item.targetPin() == null
                 && item.target().equals(target.toString())
@@ -3348,7 +3345,7 @@ final class LegacyArchiveMoveChecks {
           PhotoMove reopened = f.move(ledger, history, ignored -> {})) {
         var item = upgraded.next();
         require(
-            upgraded.getReadableDatabase().getVersion() == 4
+            upgraded.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
                 && item.hasHistoricalProof()
                 && item.targetPin() == null
                 && java.util.Objects.equals(previous, upgraded.completed(seed.history().getId())),
@@ -3406,15 +3403,20 @@ final class LegacyArchiveMoveChecks {
   }
 
   private static void copyFixtureSchemaToVersionThree(Fixture f) {
-    // v4 only adds the nullable target_pin column. Remove it from this disposable fixture to model
-    // real on-disk v3 rows.
+    // Remove the columns and tables introduced after v3 from this disposable fixture.
     try (SQLiteDatabase legacy =
         f.isolatedContext().openOrCreateDatabase("photo-moves.db", 0, null)) {
       require(
-          legacy.getVersion() == 4, "Start the v3 compatibility fixture with a known v4 layout");
+          legacy.getVersion() == PhotoMoveStore.VERSION,
+          "Start the v3 compatibility fixture with the known current layout");
       legacy.beginTransaction();
       try {
         legacy.execSQL("ALTER TABLE items DROP COLUMN target_pin");
+        legacy.execSQL("ALTER TABLE items DROP COLUMN dual_proof");
+        legacy.execSQL("ALTER TABLE items DROP COLUMN source_epoch");
+        legacy.execSQL("DROP TABLE staged_batch");
+        legacy.execSQL("DROP TABLE staged_items");
+        legacy.execSQL("DROP TABLE staged_aliases");
         legacy.setVersion(3);
         legacy.setTransactionSuccessful();
       } finally {

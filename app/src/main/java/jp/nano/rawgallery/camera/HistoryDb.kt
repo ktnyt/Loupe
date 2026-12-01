@@ -333,11 +333,13 @@ class HistoryDb
         private fun moveEvidenceWhere(
             where: String,
             args: Array<String>?,
+            db: SQLiteDatabase = readableDatabase,
+            limitToCollision: Boolean = false,
         ): List<MoveEvidence> =
-            readableDatabase
+            db
                 .rawQuery(
                     "SELECT id,dest_uri,file_name,file_size,shot_at,imported_at,camera_model,camera_serial " +
-                        "FROM imported" + where + " ORDER BY id",
+                        "FROM imported" + where + " ORDER BY id" + if (limitToCollision) " LIMIT 2" else "",
                     args,
                 ).use { rows ->
                     buildList {
@@ -357,6 +359,40 @@ class HistoryDb
                         }
                     }
                 }
+
+        fun moveEvidenceByIds(ids: String): List<MoveEvidence> {
+            if (!ids.matches(Regex("[0-9]+(,[0-9]+)*"))) return emptyList()
+            return moveEvidenceWhere(" WHERE id IN ($ids)", null)
+        }
+
+        fun moveEvidenceForSelected(
+            id: Long,
+            references: Array<String>,
+        ): List<MoveEvidence> = selectedEvidence(readableDatabase, id, references)
+
+        private fun selectedEvidence(
+            db: SQLiteDatabase,
+            id: Long,
+            references: Array<String>,
+        ): List<MoveEvidence> =
+            moveEvidenceWhere(" WHERE id=? OR dest_uri IN (?,?,?,?)", arrayOf(id.toString(), *references), db, limitToCollision = true)
+
+        fun relocateSelected(
+            expected: MoveEvidence,
+            destination: String,
+            references: Array<String>,
+        ): Boolean {
+            require(references.size == 4 && expected.uri in references && destination in references)
+            return writableDatabase.transaction {
+                if (selectedEvidence(this, expected.id, references) != listOf(expected)) return@transaction false
+                val values = ContentValues().apply { put("dest_uri", destination) }
+                check(
+                    update("imported", values, "id=? AND dest_uri=?", arrayOf(expected.id.toString(), expected.uri)) == 1 &&
+                        selectedEvidence(this, expected.id, references) == listOf(expected.copy(uri = destination)),
+                ) { "The selected move history changed during update" }
+                true
+            }
+        }
 
         fun containsMoveEvidence(id: Long): Boolean =
             readableDatabase.rawQuery("SELECT 1 FROM imported WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() }

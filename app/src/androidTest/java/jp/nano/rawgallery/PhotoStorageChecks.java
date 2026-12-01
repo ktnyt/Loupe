@@ -93,6 +93,20 @@ final class PhotoStorageChecks {
 
   private PhotoStorageChecks() {}
 
+  static final List<PhotoMove.Boundary> BASE_MOVE_BOUNDARIES =
+      List.of(
+          PhotoMove.Boundary.ALLOCATED,
+          PhotoMove.Boundary.INSERTED,
+          PhotoMove.Boundary.ATTACHED,
+          PhotoMove.Boundary.COPIED,
+          PhotoMove.Boundary.VERIFIED,
+          PhotoMove.Boundary.PUBLISHED,
+          PhotoMove.Boundary.BEFORE_HISTORY_VERIFY,
+          PhotoMove.Boundary.HISTORY_UPDATED,
+          PhotoMove.Boundary.REMAPPED,
+          PhotoMove.Boundary.BEFORE_SOURCE_DELETE,
+          PhotoMove.Boundary.DELETED);
+
   static String run(Instrumentation test, String mode, String secondaryArg) throws Exception {
     Context base = test.getTargetContext();
     require(
@@ -135,7 +149,7 @@ final class PhotoStorageChecks {
     try (Fixture fixture = new Fixture(base, secondary, mutationFolder + "-RAW")) {
       oriMoveRejectsUnindexedTargetWrite(fixture, mutationFolder);
     }
-    for (PhotoMove.Boundary boundary : PhotoMove.Boundary.values()) {
+    for (PhotoMove.Boundary boundary : BASE_MOVE_BOUNDARIES) {
       try (Fixture fixture = new Fixture(base, secondary)) {
         recover(fixture, boundary);
       }
@@ -210,7 +224,7 @@ final class PhotoStorageChecks {
         + secondary
         + ": selected import, bulk move and original bytes including ORI, ledger and legacy history,"
         + " tags, rank, sharing, same-name files, retries after "
-        + Arrays.toString(PhotoMove.Boundary.values())
+        + BASE_MOVE_BOUNDARIES
         + ", verified-copy space estimate, cancellation, unavailable target, stale and reset history, "
         + "changed or missing source, lost replacement, pre-update SD tag/rank/share compatibility, "
         + "USB mass-storage mtime/EXIF fast path, abandon with one or two verified copies, sequential SD identity snapshots, "
@@ -631,7 +645,7 @@ final class PhotoStorageChecks {
 
     String report(int count, long finished) {
       StringBuilder result = new StringBuilder();
-      for (PhotoMove.Boundary boundary : PhotoMove.Boundary.values()) {
+      for (PhotoMove.Boundary boundary : BASE_MOVE_BOUNDARIES) {
         int events = samples.getOrDefault(boundary, 0);
         require(events == count, "The fresh batch reaches each boundary once");
         result.append(
@@ -776,7 +790,7 @@ final class PhotoStorageChecks {
       try (PhotoMoveStore store = new PhotoMoveStore(fixture)) {
         SQLiteDatabase updated = store.getWritableDatabase();
         require(
-            updated.getVersion() == 6
+            updated.getVersion() == PhotoMoveStore.VERSION
                 && journalTable(updated, "staged_batch")
                 && journalTable(updated, "staged_items")
                 && journalTable(updated, "staged_aliases")
@@ -1634,7 +1648,7 @@ final class PhotoStorageChecks {
     GENERATION_MODIFIED
   };
 
-  private static List<String> targetVersion(Fixture f, Uri target) {
+  static List<String> targetVersion(Fixture f, Uri target) {
     Bundle visibility = new Bundle();
     visibility.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
     try (Cursor row = f.resolver.query(target, TARGET_VERSION_COLUMNS, visibility, null)) {

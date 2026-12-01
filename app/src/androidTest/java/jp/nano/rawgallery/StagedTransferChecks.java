@@ -66,7 +66,7 @@ final class StagedTransferChecks {
         recoverPublication(fixture, boundary);
       }
     }
-    for (var boundary : PhotoMove.Boundary.values()) {
+    for (var boundary : PhotoStorageChecks.BASE_MOVE_BOUNDARIES) {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
         recoverMove(fixture, boundary);
       }
