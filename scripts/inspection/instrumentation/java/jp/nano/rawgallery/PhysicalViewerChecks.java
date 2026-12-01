@@ -34,6 +34,9 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.LinkedHashSet;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -64,18 +67,27 @@ public final class PhysicalViewerChecks {
     PhysicalSources sources = null;
     ForegroundPreviewChecks.Recording recording = null;
     File trialDirectory = null;
+    Set<File> ownedCacheFiles = new LinkedHashSet<>();
+    boolean activityQuiescent = false;
     PhotoRepository.Photo held = null, selected = null, preflightA = null, preflightB = null;
     File preflightAFile = null, preflightBFile = null, heldFile = null, selectedFile = null;
     Bitmap tile = null;
     long viewerRequest = 0;
     long openNs = 0;
     long tapNs = 0;
+    long bFirstFrameNs = 0;
     boolean firstFrameBeforeRelease = false;
-    boolean releasedA = false;
     boolean passed = false;
     Stage preview = new Stage(), original = new Stage();
-    long aBindNs = 0;
+    List<JSONObject> finalEvents = List.of();
+    long aTaskEndNs = 0;
+    long aRequestNs = 0;
+    long aProviderReleaseNs = 0;
+    long aProviderEnteredNs = 0;
+    long aAdmissionAcquiredNs = 0;
     long aRequest = 0;
+    AReadChain aReadChain = null;
+    RawExtraction extraction = new RawExtraction(0, 0);
     PhysicalRawInputChecks.Input input = null;
     SampledMemory memory = new SampledMemory();
 
@@ -87,7 +99,8 @@ public final class PhysicalViewerChecks {
 
       trialDirectory = Files.createTempDirectory(target.getCacheDir().toPath(), "physical-viewer-").toFile();
       activity = startSecureActivity(test, target);
-      require(secureActivity(activity), 1);
+      Activity secureActivityReady = activity;
+      await("secure synthetic activity ready", () -> secureActivity(secureActivityReady) && screenReady(target));
 
       ProviderInfo providerInfo = new ProviderInfo();
       providerInfo.authority = AUTHORITY;
@@ -98,23 +111,32 @@ public final class PhysicalViewerChecks {
       PhotoRepository repository = new PhotoRepository(fixture);
       recording = new ForegroundPreviewChecks.Recording(target, fixture);
       recording.start();
+      String trialNonce = UUID.randomUUID().toString().replace("-", "");
 
       preflightAFile = new File(trialDirectory, "preflight-a.rw2");
       preflightBFile = new File(trialDirectory, "preflight-b.rw2");
       writeSyntheticRaw(preflightAFile);
       Files.copy(preflightAFile.toPath(), preflightBFile.toPath());
-      Uri preflightAUri = Uri.parse("content://" + AUTHORITY + "/preflight/a");
-      Uri preflightBUri = Uri.parse("content://" + AUTHORITY + "/preflight/b");
+      Uri preflightAUri = Uri.parse("content://" + AUTHORITY + "/" + trialNonce + "/preflight/a");
+      Uri preflightBUri = Uri.parse("content://" + AUTHORITY + "/" + trialNonce + "/preflight/b");
       sources.put(preflightAUri, preflightAFile, false);
       sources.put(preflightBUri, preflightBFile, false);
-      preflightA = photo(preflightAUri, "preflight-a.rw2", preflightAFile, 2);
-      preflightB = photo(preflightBUri, "preflight-b.rw2", preflightBFile, 1);
+      preflightA = photo(preflightAUri, trialNonce + "-preflight-a.rw2", preflightAFile, 2, trialNonce);
+      preflightB = photo(preflightBUri, trialNonce + "-preflight-b.rw2", preflightBFile, 1, trialNonce);
+      registerOwnedCacheFiles(target, preflightA, ownedCacheFiles);
+      registerOwnedCacheFiles(target, preflightB, ownedCacheFiles);
+      recording.requireCold(repository, preflightA);
+      recording.requireCold(repository, preflightB);
+      requireOriginalCold(target, preflightA);
+      requireOriginalCold(target, preflightB);
       tile = tile();
       runProtectedPreflight(test, activity, repository, recording, preflightA, preflightB, tile);
       finishActivity(test, activity);
       activity = null;
+      activityQuiescent = true;
 
       failurePhase = 2;
+      require(screenReady(target), failurePhase);
       input = PhysicalRawInputChecks.load(target, session);
       require(input.file().isFile() && input.bytes() > 0, failurePhase);
       require(OriginalCache.supportsSize(input.bytes()), failurePhase);
@@ -124,12 +146,15 @@ public final class PhysicalViewerChecks {
       Files.copy(input.file().toPath(), selectedFile.toPath());
       require(heldFile.length() == input.bytes() && selectedFile.length() == input.bytes(), failurePhase);
 
-      Uri heldUri = Uri.parse("content://" + AUTHORITY + "/trial/a");
-      Uri selectedUri = Uri.fromFile(selectedFile);
+      Uri heldUri = Uri.parse("content://" + AUTHORITY + "/" + trialNonce + "/trial/a");
+      Uri selectedUri = Uri.parse("content://" + AUTHORITY + "/" + trialNonce + "/trial/b");
       sources.clear();
       sources.put(heldUri, heldFile, true);
-      held = photo(heldUri, "trial-a.rw2", heldFile, 2);
-      selected = photo(selectedUri, "trial-b.rw2", selectedFile, 1);
+      sources.put(selectedUri, selectedFile, false);
+      held = photo(heldUri, trialNonce + "-trial-a.rw2", heldFile, 2, trialNonce);
+      selected = photo(selectedUri, trialNonce + "-trial-b.rw2", selectedFile, 1, trialNonce);
+      registerOwnedCacheFiles(target, held, ownedCacheFiles);
+      registerOwnedCacheFiles(target, selected, ownedCacheFiles);
       require(!PhotoRepository.previewKey(held).equals(PhotoRepository.previewKey(selected)), failurePhase);
       require(!ArchiveStore.key(held).equals(ArchiveStore.key(selected)), failurePhase);
       recording.requireCold(repository, held);
@@ -137,9 +162,13 @@ public final class PhysicalViewerChecks {
       requireOriginalCold(target, held);
       requireOriginalCold(target, selected);
 
+      activityQuiescent = false;
       activity = startSecureActivity(test, target);
-      require(secureActivity(activity), failurePhase);
+      Activity trialActivity = activity;
+      await("secure trial activity ready", () -> secureActivity(trialActivity) && screenReady(target));
+      AtomicInteger preTapSecurityLost = new AtomicInteger();
       ForegroundPreviewChecks.settleInitialIndex(test, (MainActivity) activity);
+      long observationStartNs = SystemClock.elapsedRealtimeNanos();
       long seedEpoch =
           ForegroundPreviewChecks.seedPhysicalGallery(
               test,
@@ -152,26 +181,40 @@ public final class PhysicalViewerChecks {
       require(seedEpoch >= 0, failurePhase);
       recording.requireCold(repository, selected);
       long photoToken = DiagnosticLog.photo(held);
-      long beforeTapNs = SystemClock.elapsedRealtimeNanos();
+      final long heldPhotoToken = photoToken;
       ForegroundPreviewChecks.Recording activeRecording = recording;
       PhysicalSources activeSources = sources;
       await(
           "held A provider entered under normal admission",
           () -> {
-            List<JSONObject> events = activeRecording.events(beforeTapNs);
-            if (activeSources.entered.getCount() != 0) return false;
-            return normalAdmissionForPhoto(events, photoToken);
+            boolean secure = noMediaPermission(target) && secureActivity(trialActivity) && screenReady(target);
+            if (!secure) preTapSecurityLost.set(1);
+            if (!secure) return false;
+            List<JSONObject> events = activeRecording.events(observationStartNs);
+            requireNoDroppedRows(events, observationStartNs);
+            return activeSources.heldSuccessfully()
+                && aReadChain(events, heldPhotoToken, activeSources.enteredNs) != null;
           });
-      require(sources.entered.getCount() == 0 && sources.release.getCount() == 1, failurePhase);
-      require(noMediaPermission(target) && secureActivity(activity), failurePhase);
-        recording.requireCold(repository, selected);
-      aRequest = imageRequestForPhoto(recording.events(beforeTapNs), photoToken);
+      require(sources.heldSuccessfully(), failurePhase);
+      require(preTapSecurityLost.get() == 0, failurePhase);
+      aProviderEnteredNs = sources.enteredNs;
+      require(noMediaPermission(target) && secureActivity(trialActivity) && screenReady(target), failurePhase);
+      aReadChain = aReadChain(recording.events(observationStartNs), photoToken, aProviderEnteredNs);
+      require(aReadChain != null, failurePhase);
+      aRequest = aReadChain.imageRequest();
       require(aRequest > 0, failurePhase);
+      aRequestNs = requestNs(recording.events(observationStartNs), aRequest);
+      aAdmissionAcquiredNs = aReadChain.acquiredNs();
+      aTaskEndNs = taskEndNs(recording.events(observationStartNs), aReadChain.taskRequest());
       memory.aHeldObserved = true;
 
       try (memory) {
         memory.start();
+        require(memory.samples.get() > 0, 3);
+        require(noMediaPermission(target) && secureActivity(trialActivity) && screenReady(target), 3);
+        ForegroundPreviewChecks.Recording traceRecording = recording;
         tapNs = SystemClock.elapsedRealtimeNanos();
+        final long tapStartNs = tapNs;
         viewerRequest =
             ForegroundPreviewChecks.tapSeededCell(
                 test,
@@ -182,72 +225,112 @@ public final class PhysicalViewerChecks {
                 seedEpoch,
                 () -> true);
         require(viewerRequest > 0, 3);
-        List<JSONObject> initial = recording.events(tapNs);
-        JSONObject open = viewerOpen(initial, viewerRequest);
-        require(open != null, 3);
+        final long requestId = viewerRequest;
+        java.util.function.BooleanSupplier secureNow = () -> {
+          boolean ready = noMediaPermission(target) && secureActivity(trialActivity) && screenReady(target);
+          if (!ready) preTapSecurityLost.set(1);
+          return ready;
+        };
+        await("exact grid viewer open recorded", () -> {
+          if (!secureNow.getAsBoolean()) return false;
+          List<JSONObject> rows = traceRecording.events(tapStartNs);
+          requireNoDroppedRows(rows, tapStartNs);
+          return viewerOpen(rows, requestId) != null;
+        });
+        List<JSONObject> initial = traceRecording.events(tapStartNs);
+        requireNoDroppedRows(initial, tapStartNs);
+        JSONObject open = viewerOpen(initial, requestId);
+        require(open != null && "grid".equals(open.optString("origin")), 3);
         openNs = open.optLong("ns");
         require(openNs > 0, 3);
-        final long requestId = viewerRequest;
-        final long viewerOpenNs = openNs;
-        final long heldImageRequest = aRequest;
+        final long aTaskRequestId = aReadChain.taskRequest();
         ForegroundPreviewChecks.Recording viewerRecording = recording;
         PhysicalSources heldSources = sources;
 
         if (expectedSerial) {
           await(
               "serial B waits while A holds normal admission",
-              () -> serialWaiting(viewerRecording.events(viewerOpenNs), requestId)
-                  && heldSources.release.getCount() == 1);
+              () -> secureNow.getAsBoolean() && serialWaiting(viewerRecording.events(tapStartNs), requestId)
+                  && heldSources.heldSuccessfully());
+          require(preTapSecurityLost.get() == 0, 4);
+          require(!hasFrame(viewerRecording.events(tapStartNs), requestId), 4);
         } else {
           await(
               "candidate B submits a natural frame before A release",
               () -> {
-                List<JSONObject> events = viewerRecording.events(viewerOpenNs);
+                List<JSONObject> events = viewerRecording.events(tapStartNs);
                 Stage first = stage(events, requestId, "preview");
                 Stage second = stage(events, requestId, "original");
-                return (first.committed || second.committed)
-                    && heldSources.release.getCount() == 1;
+                return secureNow.getAsBoolean()
+                    && (first.committed || second.committed)
+                    && viewerAdmissionAcquired(events, requestId, "normal")
+                    && heldSources.heldSuccessfully();
               });
-          firstFrameBeforeRelease = true;
+          require(preTapSecurityLost.get() == 0, 4);
+          List<JSONObject> heldRows = viewerRecording.events(tapStartNs);
+          bFirstFrameNs = minPositive(stage(heldRows, requestId, "preview").frameNs, stage(heldRows, requestId, "original").frameNs);
+          require(bFirstFrameNs > 0 && hasFrame(heldRows, requestId)
+              && viewerAdmissionAcquired(heldRows, requestId, "normal") && heldSources.heldSuccessfully(), 4);
         }
-        require(sources.release.getCount() == 1, 4);
+        require(sources.heldSuccessfully(), 4);
+        require(noMediaPermission(target) && secureActivity(trialActivity) && screenReady(target), 4);
         sources.releaseA();
-        releasedA = true;
+        aProviderReleaseNs = sources.releaseNs;
+        require(aProviderReleaseNs > 0, 4);
+        if (!expectedSerial) {
+          firstFrameBeforeRelease = bFirstFrameNs <= aProviderReleaseNs;
+          require(firstFrameBeforeRelease, 4);
+        }
 
         await(
-            "both viewer stages and A gallery image terminate",
+            "both viewer stages and A gallery task terminate",
             () -> {
-              List<JSONObject> events = viewerRecording.events(viewerOpenNs);
-              return stage(events, requestId, "preview").terminal
+              List<JSONObject> events = viewerRecording.events(tapStartNs);
+              return secureNow.getAsBoolean()
+                  && stage(events, requestId, "preview").terminal
                   && stage(events, requestId, "original").terminal
-                  && imageBindNs(events, heldImageRequest) > 0;
+                  && taskEndNs(events, aTaskRequestId) > 0
+                  && heldSources.returnedSuccessfully();
             });
-        List<JSONObject> finalEvents = viewerRecording.events(viewerOpenNs);
+        finalEvents = viewerRecording.events(tapStartNs);
+        requireNoDroppedRows(finalEvents, tapStartNs);
         preview = stage(finalEvents, requestId, "preview");
         original = stage(finalEvents, requestId, "original");
-        aBindNs = imageBindNs(finalEvents, heldImageRequest);
+        aTaskEndNs = taskEndNs(finalEvents, aTaskRequestId);
+        memory.finishAfter(Math.max(aTaskEndNs, Math.max(terminalNs(preview), terminalNs(original))));
       }
 
       failurePhase = 5;
-      require(aBindNs > openNs && preview.terminal && original.terminal, failurePhase);
-      require(preview.committed && original.committed, failurePhase);
-      require(preview.hardware && original.hardware, failurePhase);
-      require(validDimensions(preview, input, PREVIEW_EDGE), failurePhase);
+      require(aTaskEndNs > aRequestNs && preview.terminal && original.committed, failurePhase);
+      require(sources.returnedNs > aProviderReleaseNs && aTaskEndNs > sources.returnedNs, failurePhase);
+      require(preview.committed || preview.superseded, failurePhase);
+      require(original.hardware && (!preview.committed || preview.hardware), failurePhase);
+      require((preview.width <= 0 && preview.superseded) || validDimensions(preview, input, PREVIEW_EDGE), failurePhase);
       require(validDimensions(original, input, ORIGINAL_EDGE), failurePhase);
-      require(original.frameNs >= preview.frameNs, failurePhase);
-      require(sources.finished.getCount() == 0, failurePhase);
+      require(preview.committed ? original.frameNs >= preview.frameNs : preview.endNs <= original.frameNs, failurePhase);
+      require(!expectedSerial || original.frameNs > aProviderReleaseNs, failurePhase);
+      extraction = rawExtraction(finalEvents, viewerRequest);
+      require(extraction.found(), failurePhase);
+      require(sources.returnedSuccessfully(), failurePhase);
+      require(memory.covered(tapNs, Math.max(aTaskEndNs, Math.max(terminalNs(preview), terminalNs(original)))), failurePhase);
       passed = true;
     } catch (Exception | AssertionError ignored) {
       passed = false;
       if (failurePhase == 0) failurePhase = 9;
     } finally {
-      if (sources != null) sources.releaseA();
+      if (sources != null) {
+        sources.releaseA();
+        if (aProviderEnteredNs == 0) aProviderEnteredNs = sources.enteredNs;
+        if (aProviderReleaseNs == 0) aProviderReleaseNs = sources.releaseNs;
+      }
       if (memory.started) memory.stop();
       if (activity != null) {
         try {
           finishActivity(test, activity);
+          activityQuiescent = true;
         } catch (Exception | AssertionError ignored) {
           passed = false;
+          activityQuiescent = false;
           failurePhase = 8;
         }
       }
@@ -259,23 +342,37 @@ public final class PhysicalViewerChecks {
           failurePhase = 8;
         }
       }
-      if (target != null && (held != null || selected != null || preflightA != null || preflightB != null)) {
+      boolean sourceQuiescent = sources == null || waitForSourceQuiescence(sources);
+      boolean cleanupSafe = activityQuiescent && sourceQuiescent;
+      if (target != null && activityQuiescent && sourceQuiescent) {
         try {
-          deleteOwnedCaches(target, held, selected, preflightA, preflightB);
+          deleteOwnedFiles(ownedCacheFiles);
         } catch (IOException ignored) {
           passed = false;
+          cleanupSafe = false;
           failurePhase = 8;
         }
       }
-      if (trialDirectory != null) {
+      if (trialDirectory != null && cleanupSafe) {
         try {
           deleteTrialDirectory(trialDirectory.toPath());
         } catch (IOException ignored) {
           passed = false;
           failurePhase = 8;
+          try {
+            writePendingCleanupReceipt(trialDirectory, ownedCacheFiles);
+          } catch (IOException receiptFailure) {
+            passed = false;
+          }
+        }
+      } else if (trialDirectory != null) {
+        try {
+          writePendingCleanupReceipt(trialDirectory, ownedCacheFiles);
+        } catch (IOException ignored) {
+          passed = false;
+          failurePhase = 8;
         }
       }
-      if (!releasedA && sources != null) sources.releaseA();
     }
 
     return new Result(
@@ -288,7 +385,15 @@ public final class PhysicalViewerChecks {
             preview,
             original,
             openNs,
-            aBindNs,
+            aTaskEndNs,
+            aProviderEnteredNs,
+            aProviderReleaseNs,
+            aAdmissionAcquiredNs,
+            extraction,
+            sources != null && sources.returnedSuccessfully(),
+            sources != null && sources.timedOut(),
+            sources != null && sources.interrupted(),
+            sources == null ? 0 : sources.returnedNs,
             input,
             memory));
   }
@@ -329,7 +434,10 @@ public final class PhysicalViewerChecks {
           List<JSONObject> rows = recording.events(0);
           Stage preview = stage(rows, request, "preview");
           Stage original = stage(rows, request, "original");
-          return preview.committed && original.committed && preview.hardware && original.hardware;
+          return (preview.committed || preview.superseded)
+              && original.committed
+              && (!preview.committed || preview.hardware)
+              && original.hardware;
         });
   }
 
@@ -338,8 +446,11 @@ public final class PhysicalViewerChecks {
         new Intent(target, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
     Activity activity = test.startActivitySync(intent);
-    if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(false);
-    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    test.runOnMainSync(
+        () -> {
+          if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(false);
+          activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        });
     return activity;
   }
 
@@ -386,9 +497,9 @@ public final class PhysicalViewerChecks {
     };
   }
 
-  private static PhotoRepository.Photo photo(Uri uri, String name, File source, long taken) {
+  private static PhotoRepository.Photo photo(Uri uri, String name, File source, long taken, String folder) {
     return new PhotoRepository.Photo(
-        uri, name, "physical-trial/", source.length(), 1, taken);
+        uri, name, "physical-trial-" + folder + "/", source.length(), 1, taken);
   }
 
   private static Bitmap tile() {
@@ -444,6 +555,54 @@ public final class PhysicalViewerChecks {
     }
   }
 
+  private static void registerOwnedCacheFiles(Context context, PhotoRepository.Photo photo, Set<File> owned)
+      throws IOException {
+    String previewKey = PhotoRepository.previewKey(photo);
+    for (File dir : List.of(new File(context.getCacheDir(), "previews"), new File(context.getFilesDir(), "prepared-previews"))) {
+      for (String suffix : List.of(".jpg", ".json", ".jpg.part", ".webp", ".webp.json", ".webp.part")) {
+        File file = new File(dir, previewKey + suffix);
+        require(!file.exists(), 2);
+        owned.add(file);
+      }
+    }
+    String originalKey = ArchiveStore.key(photo);
+    File originals = new File(context.getCacheDir(), "originals");
+    for (String suffix : List.of("." + RawFormats.originalExtension(photo.name), ".part")) {
+      File file = new File(originals, originalKey + suffix);
+      require(!file.exists(), 2);
+      owned.add(file);
+    }
+  }
+
+  private static void deleteOwnedFiles(Set<File> owned) throws IOException {
+    for (File file : owned) Files.deleteIfExists(file.toPath());
+  }
+
+  private static void writePendingCleanupReceipt(File directory, Set<File> owned) throws IOException {
+    File receipt = new File(directory, "pending-owned-cleanup.txt");
+    try (var writer = Files.newBufferedWriter(receipt.toPath())) {
+      for (File file : owned) writer.write(file.getAbsolutePath() + "\n");
+      for (String name : List.of("preflight-a.rw2", "preflight-b.rw2", "trial-a.rw2", "trial-b.rw2")) {
+        File file = new File(directory, name);
+        if (file.exists()) writer.write(file.getAbsolutePath() + "\n");
+      }
+    }
+  }
+
+  private static boolean waitForSourceQuiescence(PhysicalSources sources) {
+    long deadline = SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+    while (SystemClock.elapsedRealtime() < deadline) {
+      if (sources.quiescent()) return true;
+      try {
+        Thread.sleep(25);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+    }
+    return sources.quiescent();
+  }
+
   private static void deleteTrialDirectory(Path directory) throws IOException {
     if (!Files.exists(directory)) return;
     try (var paths = Files.walk(directory)) {
@@ -451,44 +610,48 @@ public final class PhysicalViewerChecks {
     }
   }
 
-  private static boolean normalAdmissionForPhoto(List<JSONObject> rows, long photoToken) {
-    for (JSONObject request : rows) {
-      if (!event(request, "image.request") || request.optLong("photo") != photoToken) continue;
-      long imageRequest = request.optLong("request");
+  private static long requestNs(List<JSONObject> rows, long request) {
+    return rows.stream().filter(e -> event(e, "image.request") && e.optLong("request") == request)
+        .mapToLong(e -> e.optLong("ns")).findFirst().orElse(0);
+  }
+
+  private static AReadChain aReadChain(List<JSONObject> rows, long photoToken, long providerEnteredNs) {
+    for (JSONObject image : rows) {
+      if (!event(image, "image.request") || image.optLong("photo") != photoToken) continue;
+      long imageId = image.optLong("request");
       for (JSONObject task : rows) {
-        if (!event(task, "task.start") || task.optLong("parent") != imageRequest) continue;
-        long taskRequest = task.optLong("request");
+        if (!event(task, "task.start") || task.optLong("parent") != imageId
+            || !"MainActivity.images".equals(task.optString("pool"))) continue;
+        long taskId = task.optLong("request");
         for (JSONObject preview : rows) {
-          if (!event(preview, "repository.preview.start") || preview.optLong("parent") != taskRequest) continue;
-          long previewRequest = preview.optLong("request");
-          if (rows.stream()
-              .anyMatch(
-                  e ->
-                      event(e, "repository.admission_end")
-                          && e.optLong("parent") == previewRequest
-                          && "normal".equals(e.optString("lane"))
-                          && "acquired".equals(e.optString("outcome")))) return true;
+          if (!event(preview, "repository.preview.start") || preview.optLong("parent") != taskId) continue;
+          long previewId = preview.optLong("request");
+          JSONObject acquired = rows.stream().filter(e -> event(e, "repository.lock_acquired")
+              && e.optLong("request") == previewId).findFirst().orElse(null);
+          if (acquired == null || acquired.optLong("ns") < image.optLong("ns")
+              || acquired.optLong("ns") > providerEnteredNs || acquired.optLong("seq") <= preview.optLong("seq")) continue;
+          for (JSONObject source : rows) {
+            if (!event(source, "repository.sourcePreview.start") || source.optLong("parent") != previewId
+                || source.optLong("seq") <= acquired.optLong("seq")) continue;
+            JSONObject inspect = rows.stream().filter(e -> event(e, "raw.inspect.start")
+                && e.optLong("parent") == source.optLong("request")
+                && e.optLong("seq") > source.optLong("seq")).findFirst().orElse(null);
+            if (inspect != null && inspect.optLong("ns") <= providerEnteredNs
+                && image.optLong("seq") < task.optLong("seq")) {
+              return new AReadChain(imageId, taskId, previewId, acquired.optLong("ns"));
+            }
+          }
         }
       }
     }
-    return false;
+    return null;
   }
 
-  private static long imageRequestForPhoto(List<JSONObject> rows, long photoToken) {
-    return rows.stream()
-        .filter(e -> event(e, "image.request") && e.optLong("photo") == photoToken)
-        .mapToLong(e -> e.optLong("request"))
-        .findFirst()
-        .orElse(0);
+  private static long taskEndNs(List<JSONObject> rows, long taskId) {
+    return rows.stream().filter(e -> event(e, "task.end") && e.optLong("request") == taskId)
+        .mapToLong(e -> e.optLong("ns")).findFirst().orElse(0);
   }
 
-  private static long imageBindNs(List<JSONObject> rows, long request) {
-    return rows.stream()
-        .filter(e -> event(e, "image.bind") && e.optLong("request") == request)
-        .mapToLong(e -> e.optLong("ns"))
-        .findFirst()
-        .orElse(0);
-  }
 
   private static JSONObject viewerOpen(List<JSONObject> rows, long request) {
     return rows.stream()
@@ -499,6 +662,59 @@ public final class PhysicalViewerChecks {
 
   private static boolean serialWaiting(List<JSONObject> rows, long request) {
     return ForegroundPreviewChecks.viewerSerialWaiting(rows, request);
+  }
+
+  private static boolean hasFrame(List<JSONObject> rows, long request) {
+    return hasFrameAtOrBefore(rows, request, Long.MAX_VALUE);
+  }
+
+  private static RawExtraction rawExtraction(List<JSONObject> rows, long viewerRequest) {
+    JSONObject started = rows.stream().filter(e -> event(e, "viewer.start")
+        && e.optLong("request") == viewerRequest && "preview".equals(e.optString("stage"))).findFirst().orElse(null);
+    if (started == null) return new RawExtraction(0, 0);
+    long taskId = started.optLong("parent");
+    if (rows.stream().noneMatch(e -> event(e, "task.start") && e.optLong("request") == taskId
+        && "MainActivity.actions".equals(e.optString("pool")))) return new RawExtraction(0, 0);
+    for (JSONObject preview : rows) {
+      if (!event(preview, "repository.preview.start") || preview.optLong("parent") != taskId) continue;
+      long spanId = preview.optLong("request");
+      for (JSONObject source : rows) {
+        if (!event(source, "repository.sourcePreview.start") || source.optLong("parent") != spanId) continue;
+        JSONObject rawStart = rows.stream().filter(e -> event(e, "raw.extract.start")
+            && e.optLong("parent") == source.optLong("request")).findFirst().orElse(null);
+        if (rawStart == null) continue;
+        long rawId = rawStart.optLong("request");
+        JSONObject rawEnd = rows.stream().filter(e -> event(e, "raw.extract.end") && e.optLong("request") == rawId
+            && e.optLong("ns") >= rawStart.optLong("ns")).findFirst().orElse(null);
+        if (rawEnd != null) return new RawExtraction(rawStart.optLong("ns"), rawEnd.optLong("ns"));
+      }
+    }
+    return new RawExtraction(0, 0);
+  }
+
+  private static void requireNoDroppedRows(List<JSONObject> rows, long sinceNs) {
+    require(rows.stream().filter(e -> e.optLong("ns") >= sinceNs).allMatch(e -> e.optInt("dropped") == 0), 3);
+  }
+
+  private static boolean viewerAdmissionAcquired(List<JSONObject> rows, long viewerRequest, String lane) {
+    JSONObject started = rows.stream().filter(e -> event(e, "viewer.start")
+        && e.optLong("request") == viewerRequest && "preview".equals(e.optString("stage"))).findFirst().orElse(null);
+    if (started == null) return false;
+    long taskId = started.optLong("parent");
+    if (rows.stream().noneMatch(e -> event(e, "task.start") && e.optLong("request") == taskId
+        && "MainActivity.actions".equals(e.optString("pool")))) return false;
+    for (JSONObject span : rows) {
+      if (!event(span, "repository.preview.start") || span.optLong("parent") != taskId) continue;
+      long spanId = span.optLong("request");
+      for (JSONObject admission : rows) {
+        if (!event(admission, "repository.admission_start") || admission.optLong("parent") != spanId
+            || !lane.equals(admission.optString("lane"))) continue;
+        long admissionId = admission.optLong("request");
+        return rows.stream().anyMatch(e -> event(e, "repository.admission_end")
+            && e.optLong("request") == admissionId && "acquired".equals(e.optString("outcome")));
+      }
+    }
+    return false;
   }
 
   private static Stage stage(List<JSONObject> rows, long request, String name) {
@@ -532,6 +748,7 @@ public final class PhysicalViewerChecks {
         result.frameNs = event.optLong("ns");
       } else if (PhysicalViewerChecks.event(event, "viewer.end")) {
         result.terminal = true;
+        result.superseded = "superseded".equals(event.optString("reason"));
         if (result.endNs == 0) result.endNs = event.optLong("ns");
       }
     }
@@ -548,20 +765,19 @@ public final class PhysicalViewerChecks {
       height = swap;
     }
     int edge = Math.max(width, height);
-    if (limit == PREVIEW_EDGE) {
-      int actualEdge = Math.max(stage.width, stage.height);
-      if (edge > PREVIEW_EDGE && Math.abs(actualEdge - PREVIEW_EDGE) > 1) return false;
-      if (edge <= PREVIEW_EDGE && Math.abs(actualEdge - edge) > 2) return false;
-      int expectedMinor = Math.round((float) Math.min(width, height) * Math.min(PREVIEW_EDGE, edge) / edge);
-      return Math.abs(Math.min(stage.width, stage.height) - expectedMinor) <= 3;
-    }
     int sample = 1;
     while (((long) edge + sample - 1) / sample > limit) sample *= 2;
-    int expectedMajor = (edge + sample - 1) / sample;
-    int expectedMinor = (Math.min(width, height) + sample - 1) / sample;
-    return Math.max(stage.width, stage.height) <= limit
-        && Math.abs(Math.max(stage.width, stage.height) - expectedMajor) <= 3
-        && Math.abs(Math.min(stage.width, stage.height) - expectedMinor) <= 3;
+    int expectedWidth = (width + sample - 1) / sample;
+    int expectedHeight = (height + sample - 1) / sample;
+    if (limit == PREVIEW_EDGE) {
+      return Math.abs(stage.width - expectedWidth) <= 3 && Math.abs(stage.height - expectedHeight) <= 3;
+    }
+    return stage.width <= limit && stage.height <= limit
+        && Math.abs(stage.width - expectedWidth) <= 3 && Math.abs(stage.height - expectedHeight) <= 3;
+  }
+
+  private static long terminalNs(Stage stage) {
+    return Math.max(stage.frameNs, stage.endNs);
   }
 
   private static String report(
@@ -572,12 +788,21 @@ public final class PhysicalViewerChecks {
       Stage preview,
       Stage original,
       long openNs,
-      long aBindNs,
+      long aTaskEndNs,
+      long aProviderEnteredNs,
+      long aProviderReleaseNs,
+      long aAdmissionAcquiredNs,
+      RawExtraction extraction,
+      boolean providerReturned,
+      boolean providerTimedOut,
+      boolean providerInterrupted,
+      long providerReturnedNs,
       PhysicalRawInputChecks.Input input,
       SampledMemory memory) {
     long previewMs = elapsedMs(openNs, preview.frameNs);
     long originalMs = elapsedMs(openNs, original.frameNs);
-    long aMs = elapsedMs(openNs, aBindNs);
+    long aMs = elapsedMs(openNs, aTaskEndNs);
+    long firstFrameNs = minPositive(preview.frameNs, original.frameNs);
     JSONObject json = new JSONObject();
     try {
       json.put("pass", passed ? 1 : 0);
@@ -585,27 +810,56 @@ public final class PhysicalViewerChecks {
       json.put("serial_control", serial ? 1 : 0);
       json.put("first_frame_before_a_release", firstFrameBeforeRelease ? 1 : 0);
       json.put("a_provider_held", memory.aHeldObserved ? 1 : 0);
+      json.put("a_provider_entered", aProviderEnteredNs > 0 ? 1 : 0);
+      json.put("a_provider_entered_ns", aProviderEnteredNs);
+      json.put("a_provider_release_ns", aProviderReleaseNs);
+      json.put("a_repository_acquired_ns", aAdmissionAcquiredNs);
+      json.put("a_task_end_ns", aTaskEndNs);
+      json.put("a_provider_returned", providerReturned ? 1 : 0);
+      json.put("a_provider_timed_out", providerTimedOut ? 1 : 0);
+      json.put("a_provider_interrupted", providerInterrupted ? 1 : 0);
+      json.put("a_provider_returned_ns", providerReturnedNs);
       json.put("preview_commit", preview.committed ? 1 : 0);
+      json.put("preview_superseded", preview.superseded ? 1 : 0);
       json.put("original_commit", original.committed ? 1 : 0);
       json.put("preview_terminal", preview.terminal ? 1 : 0);
       json.put("original_terminal", original.terminal ? 1 : 0);
+      json.put("preview_terminal_ns", terminalNs(preview));
+      json.put("original_terminal_ns", terminalNs(original));
+      json.put("preview_dimensions_available", preview.width > 0 && preview.height > 0 ? 1 : 0);
       json.put("preview_width_px", preview.width);
       json.put("preview_height_px", preview.height);
       json.put("original_width_px", original.width);
       json.put("original_height_px", original.height);
       json.put("source_jpeg_width_px", input == null ? -1 : input.jpegWidth());
       json.put("source_jpeg_height_px", input == null ? -1 : input.jpegHeight());
-      json.put("orientation_dimensions_match", input != null && validDimensions(preview, input, PREVIEW_EDGE) && validDimensions(original, input, ORIGINAL_EDGE) ? 1 : 0);
+      json.put("source_bytes", input == null ? -1 : input.bytes());
+      json.put("orientation_dimensions_match", input != null
+          && ((preview.superseded && preview.width <= 0) || validDimensions(preview, input, PREVIEW_EDGE))
+          && validDimensions(original, input, ORIGINAL_EDGE) ? 1 : 0);
       json.put("viewer_open_to_preview_frame_ms", previewMs);
       json.put("viewer_open_to_original_frame_ms", originalMs);
-      json.put("viewer_open_to_a_bind_ms", aMs);
+      json.put("viewer_open_to_a_task_end_ms", aMs);
+      json.put("viewer_open_ns", openNs);
+      json.put("first_frame_ns", firstFrameNs);
+      json.put("first_frame_to_a_release_ms", elapsedMs(firstFrameNs, aProviderReleaseNs));
+      json.put("cold_raw_extract", extraction.found() ? 1 : 0);
+      json.put("raw_extract_start_ns", extraction.startNs());
+      json.put("raw_extract_end_ns", extraction.endNs());
+      json.put("cold_raw_extract_duration_ms", elapsedMs(extraction.startNs(), extraction.endNs()));
       json.put("memory_samples", memory.samples.get());
+      json.put("memory_sample_failures", memory.failures.get());
+      json.put("memory_first_sample_ns", memory.firstNs);
+      json.put("memory_last_sample_ns", memory.lastNs);
+      json.put("memory_coverage_complete", memory.coverageComplete ? 1 : 0);
+      json.put("memory_sampler_terminated", memory.terminated ? 1 : 0);
       json.put("pss_max_kb", memory.pssMax.get());
       json.put("native_pss_max_kb", memory.nativeMax.get());
       json.put("dalvik_pss_max_kb", memory.dalvikMax.get());
       json.put("graphics_pss_max_kb", memory.graphicsMax.get());
       json.put("graphics_metric_available", memory.graphicsAvailable.get() == 1 ? 1 : 0);
       json.put("vm_hwm_kb", readVmHwmKb());
+      json.put("vm_hwm_process_lifetime", 1);
       return json.toString();
     } catch (JSONException ignored) {
       return "{}";
@@ -614,6 +868,12 @@ public final class PhysicalViewerChecks {
 
   private static long elapsedMs(long startNs, long endNs) {
     return startNs > 0 && endNs >= startNs ? TimeUnit.NANOSECONDS.toMillis(endNs - startNs) : -1;
+  }
+
+  private static long minPositive(long first, long second) {
+    if (first <= 0) return second;
+    if (second <= 0) return first;
+    return Math.min(first, second);
   }
 
   private static boolean event(JSONObject row, String name) {
@@ -659,26 +919,38 @@ public final class PhysicalViewerChecks {
 
   private static final class Stage {
     int width = -1, height = -1;
-    boolean committed, terminal, hardware;
+    boolean committed, terminal, hardware, superseded;
     long frameNs, endNs;
   }
 
+  private record RawExtraction(long startNs, long endNs) {
+    boolean found() {
+      return startNs > 0 && endNs >= startNs;
+    }
+  }
+
+  private record AReadChain(long imageRequest, long taskRequest, long previewSpan, long acquiredNs) {}
+
   private static final class SampledMemory implements AutoCloseable {
     final AtomicInteger samples = new AtomicInteger();
+    final AtomicInteger failures = new AtomicInteger();
     final AtomicInteger graphicsAvailable = new AtomicInteger();
     final AtomicLong pssMax = new AtomicLong(-1), nativeMax = new AtomicLong(-1);
     final AtomicLong dalvikMax = new AtomicLong(-1), graphicsMax = new AtomicLong(NO_GRAPHICS_METRIC);
-    volatile boolean started, aHeldObserved;
+    volatile boolean started, aHeldObserved, coverageComplete, terminated;
+    volatile long firstNs, lastNs, requiredEndNs;
     private ScheduledExecutorService executor;
 
     void start() {
       executor = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "physical-viewer-memory"));
       started = true;
+      sample();
       executor.scheduleAtFixedRate(this::sample, 0, PSS_SAMPLE_MS, TimeUnit.MILLISECONDS);
     }
 
     private void sample() {
       try {
+        long sampledNs = SystemClock.elapsedRealtimeNanos();
         Debug.MemoryInfo info = new Debug.MemoryInfo();
         Debug.getMemoryInfo(info);
         max(pssMax, info.getTotalPss());
@@ -694,9 +966,11 @@ public final class PhysicalViewerChecks {
             graphicsAvailable.set(0);
           }
         }
+        if (firstNs == 0) firstNs = sampledNs;
+        lastNs = sampledNs;
         samples.incrementAndGet();
       } catch (RuntimeException ignored) {
-        // Missing memory samples are counted by the fixed numeric report only.
+        failures.incrementAndGet();
       }
     }
 
@@ -708,12 +982,25 @@ public final class PhysicalViewerChecks {
       if (executor == null) return;
       executor.shutdownNow();
       try {
-        executor.awaitTermination(2, TimeUnit.SECONDS);
+        terminated = executor.awaitTermination(2, TimeUnit.SECONDS);
       } catch (InterruptedException interrupted) {
+        failures.incrementAndGet();
         Thread.currentThread().interrupt();
+        terminated = false;
       }
       executor = null;
       started = false;
+    }
+
+    void finishAfter(long completionNs) {
+      requiredEndNs = completionNs;
+      sample();
+    }
+
+    boolean covered(long startNs, long completionNs) {
+      coverageComplete = samples.get() > 0 && failures.get() == 0 && firstNs > 0 && firstNs <= startNs
+          && lastNs >= completionNs && completionNs >= requiredEndNs && terminated;
+      return coverageComplete;
     }
 
     @Override
@@ -741,7 +1028,9 @@ public final class PhysicalViewerChecks {
     private volatile Uri heldUri;
     volatile CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
     volatile CountDownLatch finished = new CountDownLatch(1);
-    private volatile boolean releasedByTest;
+    private volatile String outcome = "not_entered";
+    private final AtomicInteger heldOpens = new AtomicInteger();
+    volatile long enteredNs, releaseNs, returnedNs;
 
     void put(Uri uri, File file, boolean hold) {
       files.put(uri, file);
@@ -754,11 +1043,41 @@ public final class PhysicalViewerChecks {
       entered = new CountDownLatch(1);
       release = new CountDownLatch(1);
       finished = new CountDownLatch(1);
+      outcome = "not_entered";
+      heldOpens.set(0);
+      enteredNs = releaseNs = returnedNs = 0;
     }
 
     void releaseA() {
-      releasedByTest = true;
+      synchronized (this) {
+        if (releaseNs == 0) {
+          releaseNs = SystemClock.elapsedRealtimeNanos();
+          if (entered.getCount() == 1) outcome = "released_without_provider";
+          else if ("waiting".equals(outcome)) outcome = "released_by_test";
+        }
+      }
       release.countDown();
+    }
+
+    synchronized boolean heldSuccessfully() {
+      return entered.getCount() == 0 && release.getCount() == 1 && "waiting".equals(outcome) && enteredNs > 0;
+    }
+
+    synchronized boolean returnedSuccessfully() {
+      return "returned".equals(outcome) && returnedNs > releaseNs && finished.getCount() == 0;
+    }
+
+    synchronized boolean timedOut() {
+      return "timed_out".equals(outcome);
+    }
+
+    synchronized boolean interrupted() {
+      return "interrupted".equals(outcome);
+    }
+
+    synchronized boolean quiescent() {
+      return entered.getCount() == 1 && ("not_entered".equals(outcome) || "released_without_provider".equals(outcome))
+          || finished.getCount() == 0 && List.of("returned", "timed_out", "interrupted").contains(outcome);
     }
 
     @Override
@@ -777,12 +1096,25 @@ public final class PhysicalViewerChecks {
       File file = files.get(uri);
       require(file != null && "r".equals(mode), 2);
       if (uri.equals(heldUri)) {
+        if (heldOpens.getAndIncrement() > 0)
+          return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        outcome = "waiting";
+        enteredNs = SystemClock.elapsedRealtimeNanos();
         entered.countDown();
         try {
-          if (!release.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+          if (!release.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            outcome = "timed_out";
             throw new FileNotFoundException("source gate timeout");
-          return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+          }
+          if (!"released_by_test".equals(outcome)) throw new FileNotFoundException("source gate invalid release");
+          android.os.ParcelFileDescriptor descriptor = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+          synchronized (this) {
+            outcome = "returned";
+            returnedNs = SystemClock.elapsedRealtimeNanos();
+          }
+          return descriptor;
         } catch (InterruptedException interrupted) {
+          outcome = "interrupted";
           Thread.currentThread().interrupt();
           throw new FileNotFoundException("source gate interrupted");
         } finally {

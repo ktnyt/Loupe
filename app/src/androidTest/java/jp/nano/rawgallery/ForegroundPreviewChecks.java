@@ -272,8 +272,7 @@ public final class ForegroundPreviewChecks {
     }
   }
 
-  static void settleInitialIndex(Instrumentation test, MainActivity activity)
-      throws Exception {
+  static void settleInitialIndex(Instrumentation test, MainActivity activity) throws Exception {
     ui(
         test,
         () -> {
@@ -609,8 +608,11 @@ public final class ForegroundPreviewChecks {
         if (!line.contains("\"viewer.")
             && !line.contains("\"repository.")
             && !line.contains("\"image.request\"")
+            && !line.contains("\"image.bind\"")
+            && !line.contains("\"raw.inspect.")
             && !line.contains("\"raw.extract.")
-            && !line.contains("\"task.start\"")) continue;
+            && !line.contains("\"task.start\"")
+            && !line.contains("\"task.end\"")) continue;
         JSONObject event = new JSONObject(line);
         if (session.equals(event.optString("session")) && event.optLong("ns") >= since)
           result.add(event);
