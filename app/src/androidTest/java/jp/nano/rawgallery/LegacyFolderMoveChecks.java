@@ -24,6 +24,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -166,6 +167,10 @@ final class LegacyFolderMoveChecks {
             Kind.LEGACY,
             run -> checkLateMatchingHistoryAfterRelocation(run, boundary));
       scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkLateSourceAlias);
+      scenario(
+          context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkEndWithLateSourceAlias);
+      scenario(
+          context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkEndWithUnreadablePending);
       for (var boundary :
           List.of(PhotoMove.Boundary.COPIED_BEFORE_CHECKPOINT, PhotoMove.Boundary.COPIED))
         scenario(
@@ -406,6 +411,7 @@ final class LegacyFolderMoveChecks {
     boolean incompleteLoading;
     boolean incompleteEmpty;
     boolean unreadableFirst;
+    Uri staleEmptyPending;
 
     Run(
         Fixture f,
@@ -586,6 +592,12 @@ final class LegacyFolderMoveChecks {
         public boolean moveToFirst() {
           return !(unreadableFirst && uri.equals(incompleteUri) && getCount() == 1)
               && super.moveToFirst();
+        }
+
+        @Override
+        public long getLong(int column) {
+          if (uri.equals(staleEmptyPending) && SIZE.equals(getColumnName(column))) return 0;
+          return super.getLong(column);
         }
 
         @Override
@@ -1225,10 +1237,18 @@ final class LegacyFolderMoveChecks {
                     before.target());
               }
             })) {
-      expectRefused(() -> mover.run(() -> false, ignored -> {}));
+      var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
+      require(
+          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          "Detect the second history reference before either relocation");
     }
+    var current = run.journal.next();
     require(
-        before.equals(run.journal.next())
+        current.stage() == PhotoMoveStore.UPDATING_HISTORY
+            && before.source().equals(current.source())
+            && before.target().equals(current.target())
+            && before.sha().equals(current.sha())
+            && current.targetPin() != null
             && run.historyUri().equals(run.alias.toString())
             && run.selectedContent().uri().equals(run.alias.toString())
             && run.sourceExists(),
@@ -2024,6 +2044,77 @@ final class LegacyFolderMoveChecks {
             && run.historyUri().equals(run.alias.toString())
             && run.journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
         "An ambiguous alias does not grant a history update");
+  }
+
+  private static void checkEndWithLateSourceAlias(Run run) throws Exception {
+    pause(run, PhotoMove.Boundary.REMAPPED);
+    var before = run.journal.next();
+    run.aliasCollision = true;
+    try (var mover = run.mover(ignored -> {})) {
+      var rejected = expectRefused(mover::abandon);
+      require(
+          PhotoMove.FailureReason.SOURCE_ALIAS.code().equals(rejected.reason),
+          "End must not adopt a newly ambiguous source reference");
+    }
+    require(
+        before.equals(run.journal.next())
+            && run.sourceExists()
+            && run.historyUri().equals(before.target())
+            && Arrays.equals(run.bytes, run.f.read(Uri.parse(before.target()))),
+        "Keep both files and the exact binding if the source alias becomes ambiguous");
+  }
+
+  private static void checkEndWithUnreadablePending(Run run) throws Exception {
+    pause(run, PhotoMove.Boundary.COPIED_BEFORE_CHECKPOINT);
+    var before = run.journal.next();
+    Uri target = Uri.parse(before.target());
+    Uri targetOpen = MediaStore.setRequireOriginal(target);
+    run.staleEmptyPending = target;
+    byte[] changed = run.bytes.clone();
+    changed[changed.length - 1] ^= 1;
+    var unindexedSourceRevision = targetVersion(run.f, run.original);
+    try (ParcelFileDescriptor writer =
+            run.f.resolver.openFileDescriptor(MediaStore.setRequireOriginal(run.original), "rw");
+        var mover =
+            run.mover(
+                ignored -> {},
+                run.f.resolver::openInputStream,
+                (uri, mode) -> {
+                  if ("r".equals(mode) && targetOpen.equals(uri)) {
+                    throw new FileNotFoundException("Injected pending open failure");
+                  }
+                  return run.f.resolver.openFileDescriptor(uri, mode);
+                })) {
+      require(
+          writer != null
+              && Os.pwrite(
+                      writer.getFileDescriptor(),
+                      changed,
+                      changed.length - 1,
+                      1,
+                      changed.length - 1)
+                  == 1,
+          "Edit only the original fixture");
+      Os.fsync(writer.getFileDescriptor());
+      require(
+          unindexedSourceRevision.equals(targetVersion(run.f, run.original)),
+          "The changed original remains the same indexed revision");
+      try {
+        mover.abandon();
+        throw new CheckFailure("End removed a pending copy after a failed read");
+      } catch (FileNotFoundException unavailable) {
+        require(
+            "Injected pending open failure".equals(unavailable.getMessage()),
+            "The pending-open failure is the reason End retains it");
+      }
+    }
+    require(
+        before.equals(run.journal.next())
+            && before.sha() == null
+            && Arrays.equals(changed, run.f.read(run.original))
+            && run.f.row(target).pending()
+            && Arrays.equals(run.bytes, run.f.read(target)),
+        "A stale zero-size row and a failed read do not prove there is no pending copy");
   }
 
   private static void checkSourceDuringPendingEnd(Run run, PhotoMove.Boundary boundary)

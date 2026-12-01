@@ -1559,7 +1559,8 @@ final class PhotoMove implements AutoCloseable {
       if (scoped && sha != null) {
         verify(original.uri(), item.bytes(), sha, true, stopped, FailureReason.SOURCE_IDENTITY);
       } else {
-        var pending = scoped ? inspectPendingCopy(item, original, target, volume, stopped) : null;
+        var pending =
+            scoped ? inspectPendingCopy(item, original, target, volume, stopped, true) : null;
         sha = pending == null ? null : pending.sha();
         if (sha == null) {
           sha =
@@ -2312,7 +2313,7 @@ final class PhotoMove implements AutoCloseable {
     try (var retained = openVerifiedMoveFile(source.uri(), item.bytes(), sourceSha, () -> false)) {
       requirePinnedPending(item, pending, source, volume);
       if (item.sha() == null) {
-        inspectPendingCopy(item, source, uri, volume, () -> false);
+        inspectPendingCopy(item, source, uri, volume, () -> false, false);
       } else {
         pending =
             verify(uri, item.bytes(), item.sha(), false, () -> false, FailureReason.TARGET_PIN);
@@ -3440,15 +3441,21 @@ final class PhotoMove implements AutoCloseable {
 
   /** A synced copy can survive an interruption just before the SQLite digest write. */
   private PendingCopy inspectPendingCopy(
-      PhotoMoveStore.Item item, Media source, Uri target, String volume, BooleanSupplier stopped)
+      PhotoMoveStore.Item item,
+      Media source,
+      Uri target,
+      String volume,
+      BooleanSupplier stopped,
+      boolean prepareWrite)
       throws IOException {
     Media pending = requireOwned(target);
     requirePinnedPending(item, pending, source, volume);
     long size;
-    try (var descriptor = resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "r")) {
+    try (var descriptor = targetOpen.open(MediaStore.setRequireOriginal(target), "r")) {
       if (descriptor == null) throw targetChanged();
       size = descriptor.getStatSize();
     } catch (FileNotFoundException unmaterialized) {
+      if (!prepareWrite) throw unmaterialized;
       // A new pending MediaStore row may have no backing file until the first write.
       Media current = requireOwned(target);
       requirePinnedPending(item, current, source, volume);
