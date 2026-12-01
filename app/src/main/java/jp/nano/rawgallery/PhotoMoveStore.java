@@ -41,29 +41,96 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       ArchiveProof archiveProof,
       CompletedProof sourceProof,
       CompletedProof pendingCompletion,
-      TargetPin targetPin) {
+      TargetPin targetPin,
+      DualProof dualProof) {
     Item {
+      boolean historical = archiveProof != null || sourceProof != null || dualProof != null;
       if (archiveProof != null && sourceProof != null
-          || pendingCompletion != null && archiveProof == null && sourceProof == null)
+          || pendingCompletion != null && !historical
+          || dualProof == null
+              && (historical && expectedSha != null
+                  || sourceProof != null && sourceProof.contents() != null
+                  || pendingCompletion != null && pendingCompletion.contents() != null))
         throw new IllegalArgumentException("Conflicting historical move proof");
+      if (dualProof != null) {
+        long id = Long.parseLong(legacyIds);
+        if (id <= 0
+            || !Long.toString(id).equals(legacyIds)
+            || !fingerprint(expectedSha)
+            || bytes <= 0
+            || archiveProof != null
+                && (archiveProof.historyId() != id
+                    || !expectedSha.equals(archiveProof.sha())
+                    || !dualProof.historyFingerprint().equals(archiveProof.historyFingerprint())
+                    || !dualProof.epoch().equals(archiveProof.epoch()))
+            || sourceProof != null
+                && (!source.equals(sourceProof.source())
+                    || !version.equals(sourceProof.version())
+                    || !dualProof.epoch().equals(sourceProof.epoch())
+                    || sourceProof.bytes() != bytes
+                    || !dualProof.agreesWith(sourceProof, id, expectedSha))
+            || pendingCompletion != null
+                && (!pendingCompletion.source().equals(target)
+                    || pendingCompletion.bytes() != bytes
+                    || !dualProof.agreesWith(pendingCompletion, id, expectedSha)))
+          throw new IllegalArgumentException("Conflicting dual history move proof");
+      }
     }
 
     boolean hasHistoricalProof() {
-      return archiveProof != null || sourceProof != null;
+      return archiveProof != null || sourceProof != null || dualProof != null;
     }
 
     long historyId() {
+      if (dualProof != null) return Long.parseLong(legacyIds);
       return archiveProof != null ? archiveProof.historyId() : sourceProof.historyId();
     }
 
     String proofSha() {
+      if (dualProof != null) return expectedSha;
       return archiveProof != null ? archiveProof.sha() : sourceProof.sha();
     }
 
     String historyFingerprint() {
+      if (dualProof != null) return dualProof.historyFingerprint();
       return archiveProof != null
           ? archiveProof.historyFingerprint()
           : sourceProof.historyFingerprint();
+    }
+
+    Item(
+        String source,
+        String sourceAlias,
+        String version,
+        String expectedSha,
+        String legacyIds,
+        long bytes,
+        String token,
+        String target,
+        String sha,
+        int stage,
+        Identity identity,
+        ArchiveProof archiveProof,
+        CompletedProof sourceProof,
+        CompletedProof pendingCompletion,
+        TargetPin targetPin) {
+      this(
+          source,
+          sourceAlias,
+          version,
+          expectedSha,
+          legacyIds,
+          bytes,
+          token,
+          target,
+          sha,
+          stage,
+          identity,
+          archiveProof,
+          sourceProof,
+          pendingCompletion,
+          targetPin,
+          null);
     }
 
     Item(
@@ -157,6 +224,31 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
+  private static boolean fingerprint(String value) {
+    return value != null && value.matches("[0-9a-f]{64}");
+  }
+
+  record PairedContents(String sourceSha, String fingerprint) {
+    PairedContents {
+      if (!PhotoMoveStore.fingerprint(sourceSha) || !PhotoMoveStore.fingerprint(fingerprint))
+        throw new IllegalArgumentException("Invalid paired contents witness");
+    }
+  }
+
+  record DualProof(PairedContents contents, String historyFingerprint, String epoch) {
+    DualProof {
+      if (contents == null || !fingerprint(historyFingerprint) || epoch == null || epoch.isEmpty())
+        throw new IllegalArgumentException("Invalid dual history move proof");
+    }
+
+    boolean agreesWith(CompletedProof completed, long id, String sha) {
+      return completed.historyId() == id
+          && sha.equals(completed.sha())
+          && contents.equals(completed.contents())
+          && historyFingerprint.equals(completed.historyFingerprint());
+    }
+  }
+
   record ArchiveProof(
       String key,
       String sha,
@@ -189,7 +281,33 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       String version,
       long bytes,
       String sha,
-      String historyFingerprint) {
+      String historyFingerprint,
+      PairedContents contents) {
+    CompletedProof(
+        long historyId,
+        String source,
+        String volume,
+        String epoch,
+        long generationAdded,
+        long generationModified,
+        String version,
+        long bytes,
+        String sha,
+        String historyFingerprint) {
+      this(
+          historyId,
+          source,
+          volume,
+          epoch,
+          generationAdded,
+          generationModified,
+          version,
+          bytes,
+          sha,
+          historyFingerprint,
+          null);
+    }
+
     CompletedProof {
       if (historyId <= 0
           || source == null
@@ -265,6 +383,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
   }
 
+  static final int VERSION = 7;
+
   private static final String[] ARCHIVE_COLUMNS = {
     "proof_key TEXT",
     "proof_sha TEXT",
@@ -292,7 +412,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   PhotoMoveStore(Context context, boolean staged) {
-    super(context.getApplicationContext(), "photo-moves.db", null, 6);
+    super(context.getApplicationContext(), "photo-moves.db", null, VERSION);
     batches = staged ? "staged_batch" : "batch";
     items = staged ? "staged_items" : "items";
     setWriteAheadLoggingEnabled(true);
@@ -339,13 +459,13 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
             + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
             + String.join(",", ARCHIVE_COLUMNS)
-            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT)");
+            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT, dual_proof TEXT)");
     db.execSQL("CREATE INDEX " + name + "_stage ON " + name + "(stage)");
   }
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
-    if (from < 1 || from > 5 || to != 6)
+    if (from < 1 || from >= VERSION || to != VERSION)
       throw new IllegalStateException("Unsupported move journal upgrade");
     if (from == 1) upgradeIdentities(db);
     if (from < 3) {
@@ -356,12 +476,14 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     }
     if (from < 4) db.execSQL("ALTER TABLE items ADD COLUMN target_pin TEXT");
     if (from < 5) createStagedJournal(db);
-    else {
+    else if (from == 5) {
       db.execSQL("ALTER TABLE staged_aliases ADD COLUMN bytes INTEGER");
       db.execSQL("ALTER TABLE staged_aliases ADD COLUMN sha TEXT");
       db.execSQL("ALTER TABLE staged_aliases ADD COLUMN target_path TEXT");
       addStagedReadIndexes(db);
     }
+    db.execSQL("ALTER TABLE items ADD COLUMN dual_proof TEXT");
+    if (from >= 5) db.execSQL("ALTER TABLE staged_items ADD COLUMN dual_proof TEXT");
   }
 
   private static void createCompleted(SQLiteDatabase db) {
@@ -503,13 +625,15 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       else
         db.execSQL("INSERT INTO staged_batch VALUES(1,?,1,0,?)", new Object[] {volume, intakeId});
       for (Item item : planned) {
+        if (intakeId != null && item.dualProof() != null)
+          throw new IllegalArgumentException("Staged moves do not use a paired history proof");
         ArchiveProof proof = item.archiveProof();
         db.execSQL(
             "INSERT INTO "
                 + items
                 + "(source,source_alias,version,expected_sha,legacy_ids,bytes,"
                 + ARCHIVE_FIELDS
-                + ",proof_previous) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                + ",proof_previous,dual_proof) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             new Object[] {
               item.source(),
               item.sourceAlias(),
@@ -523,7 +647,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               proof == null ? null : proof.historyId(),
               proof == null ? null : proof.epoch(),
               proof == null ? null : proof.historyFingerprint(),
-              encode(item.sourceProof())
+              encode(item.sourceProof()),
+              encodeDual(item.dualProof())
             });
       }
       db.setTransactionSuccessful();
@@ -538,33 +663,36 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             .rawQuery(
                 "SELECT source,source_alias,version,expected_sha,legacy_ids,bytes,token,target,sha,stage,archive_key,tag_source,sort_time,"
                     + ARCHIVE_FIELDS
-                    + ",proof_previous,proof_completion,target_pin FROM "
+                    + ",proof_previous,proof_completion,target_pin,dual_proof FROM "
                     + items
                     + " "
                     + "WHERE stage<"
                     + DONE
                     + " ORDER BY stage DESC,rowid LIMIT 1",
                 null)) {
-      return row.moveToFirst()
-          ? new Item(
-              row.getString(0),
-              row.getString(1),
-              row.getString(2),
-              row.getString(3),
-              row.getString(4),
-              row.getLong(5),
-              row.getString(6),
-              row.getString(7),
-              row.getString(8),
-              row.getInt(9),
-              row.isNull(10)
-                  ? null
-                  : new Identity(row.getString(10), row.getString(11), row.getLong(12)),
-              archiveProof(row),
-              decode(row.getString(19)),
-              decode(row.getString(20)),
-              decodeTargetPin(row.getString(21)))
-          : null;
+      if (!row.moveToFirst()) return null;
+      DualProof dualProof = decodeDual(row.getString(22));
+      if ("staged_items".equals(items) && dualProof != null)
+        throw new IllegalStateException("Unexpected paired proof in staged move");
+      return new Item(
+          row.getString(0),
+          row.getString(1),
+          row.getString(2),
+          row.getString(3),
+          row.getString(4),
+          row.getLong(5),
+          row.getString(6),
+          row.getString(7),
+          row.getString(8),
+          row.getInt(9),
+          row.isNull(10)
+              ? null
+              : new Identity(row.getString(10), row.getString(11), row.getLong(12)),
+          archiveProof(row),
+          decode(row.getString(19)),
+          decode(row.getString(20)),
+          decodeTargetPin(row.getString(21)),
+          dualProof);
     }
   }
 
@@ -746,26 +874,32 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         || next.historyId() != item.historyId()
         || next.bytes() != item.bytes()
         || !next.sha().equals(item.proofSha())
-        || !next.historyFingerprint().equals(item.historyFingerprint()))
+        || !next.historyFingerprint().equals(item.historyFingerprint())
+        || !Objects.equals(
+            next.contents(), item.dualProof() == null ? null : item.dualProof().contents()))
       throw new IOException("The checked move destination cannot be finalized");
   }
 
   private static String encode(CompletedProof proof) {
     if (proof == null) return null;
     try {
-      return new JSONObject()
-          .put("kind", "completed-legacy-move-v1")
-          .put("id", proof.historyId())
-          .put("source", proof.source())
-          .put("volume", proof.volume())
-          .put("epoch", proof.epoch())
-          .put("added", proof.generationAdded())
-          .put("modified", proof.generationModified())
-          .put("version", proof.version())
-          .put("bytes", proof.bytes())
-          .put("sha", proof.sha())
-          .put("history", proof.historyFingerprint())
-          .toString();
+      var encoded =
+          new JSONObject()
+              .put(
+                  "kind",
+                  proof.contents() == null ? "completed-legacy-move-v1" : "completed-dual-move-v1")
+              .put("id", proof.historyId())
+              .put("source", proof.source())
+              .put("volume", proof.volume())
+              .put("epoch", proof.epoch())
+              .put("added", proof.generationAdded())
+              .put("modified", proof.generationModified())
+              .put("version", proof.version())
+              .put("bytes", proof.bytes())
+              .put("sha", proof.sha())
+              .put("history", proof.historyFingerprint());
+      if (proof.contents() != null) putContents(encoded, proof.contents());
+      return encoded.toString();
     } catch (JSONException invalid) {
       throw new IllegalArgumentException("Invalid completed move proof", invalid);
     }
@@ -775,27 +909,95 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     if (payload == null) return null;
     try {
       JSONObject proof = new JSONObject(payload);
-      if (!"completed-legacy-move-v1".equals(proof.getString("kind")))
-        throw new IllegalArgumentException("Unknown completed move proof kind");
-      return new CompletedProof(
-          proof.getLong("id"),
-          proof.getString("source"),
-          proof.getString("volume"),
-          proof.getString("epoch"),
-          proof.getLong("added"),
-          proof.getLong("modified"),
-          proof.getString("version"),
-          proof.getLong("bytes"),
-          proof.getString("sha"),
-          proof.getString("history"));
+      String kind = stringField(proof, "kind");
+      if ("completed-legacy-move-v1".equals(kind)
+          && !proof.has("sourceSha")
+          && !proof.has("contents")) {
+        return new CompletedProof(
+            proof.getLong("id"),
+            proof.getString("source"),
+            proof.getString("volume"),
+            proof.getString("epoch"),
+            proof.getLong("added"),
+            proof.getLong("modified"),
+            proof.getString("version"),
+            proof.getLong("bytes"),
+            proof.getString("sha"),
+            proof.getString("history"));
+      }
+      if ("completed-dual-move-v1".equals(kind)) {
+        return new CompletedProof(
+            numberField(proof, "id"),
+            stringField(proof, "source"),
+            stringField(proof, "volume"),
+            stringField(proof, "epoch"),
+            numberField(proof, "added"),
+            numberField(proof, "modified"),
+            stringField(proof, "version"),
+            numberField(proof, "bytes"),
+            stringField(proof, "sha"),
+            stringField(proof, "history"),
+            contents(proof));
+      }
+      throw new IllegalArgumentException("Unknown completed move proof kind");
     } catch (JSONException invalid) {
       throw new IllegalStateException("Malformed completed move proof", invalid);
     }
   }
 
+  private static String encodeDual(DualProof proof) {
+    if (proof == null) return null;
+    try {
+      return putContents(
+              new JSONObject()
+                  .put("kind", "dual-history-v1")
+                  .put("history", proof.historyFingerprint())
+                  .put("epoch", proof.epoch()),
+              proof.contents())
+          .toString();
+    } catch (JSONException invalid) {
+      throw new IllegalArgumentException("Invalid dual history move proof", invalid);
+    }
+  }
+
+  private static DualProof decodeDual(String payload) {
+    if (payload == null) return null;
+    try {
+      var proof = new JSONObject(payload);
+      if (!"dual-history-v1".equals(stringField(proof, "kind")))
+        throw new IllegalArgumentException("Unknown dual history move proof kind");
+      return new DualProof(
+          contents(proof), stringField(proof, "history"), stringField(proof, "epoch"));
+    } catch (JSONException invalid) {
+      throw new IllegalStateException("Malformed dual history move proof", invalid);
+    }
+  }
+
+  private static JSONObject putContents(JSONObject json, PairedContents contents)
+      throws JSONException {
+    return json.put("sourceSha", contents.sourceSha()).put("contents", contents.fingerprint());
+  }
+
+  private static PairedContents contents(JSONObject proof) throws JSONException {
+    return new PairedContents(stringField(proof, "sourceSha"), stringField(proof, "contents"));
+  }
+
+  private static String stringField(JSONObject json, String field) throws JSONException {
+    if (json.get(field) instanceof String value) return value;
+    throw new JSONException("Invalid move proof string");
+  }
+
+  private static long numberField(JSONObject json, String field) throws JSONException {
+    Object value = json.get(field);
+    if (value instanceof Integer || value instanceof Long) return ((Number) value).longValue();
+    throw new JSONException("Invalid move proof number");
+  }
+
   boolean historyUpdatePending() {
     Item item = next();
-    return item != null && item.stage() == UPDATING_HISTORY;
+    return item != null
+        && (item.stage() == UPDATING_HISTORY
+            || item.stage() == REMAPPED && item.dualProof() != null);
   }
 
   long remainingBytes() {

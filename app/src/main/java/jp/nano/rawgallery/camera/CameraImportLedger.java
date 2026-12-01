@@ -1092,6 +1092,105 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     return out;
   }
 
+  /** All immutable columns of a selected content row and its current destination. */
+  public record MoveContent(
+      String sourceSha,
+      long sourceBytes,
+      String storedSha,
+      long storedBytes,
+      String uri,
+      String kind,
+      String captureGroup,
+      long createdAt) {
+    MoveContent at(String destination) {
+      return new MoveContent(
+          sourceSha,
+          sourceBytes,
+          storedSha,
+          storedBytes,
+          destination,
+          kind,
+          captureGroup,
+          createdAt);
+    }
+
+    public String fingerprint() throws java.io.IOException {
+      return jp.nano.rawgallery.PhotoRepository.digest(
+          field(sourceSha)
+              + field(storedSha)
+              + field(kind)
+              + field(captureGroup)
+              + sourceBytes
+              + "\n"
+              + storedBytes
+              + "\n"
+              + createdAt);
+    }
+
+    private static String field(String value) {
+      return value.length() + ":" + value;
+    }
+  }
+
+  public synchronized List<MoveContent> moveContents(String selectedSha, String[] references) {
+    return moveContents(getReadableDatabase(), selectedSha, references);
+  }
+
+  private static List<MoveContent> moveContents(
+      SQLiteDatabase db, String selectedSha, String[] references) {
+    List<MoveContent> matches = new ArrayList<>();
+    String where =
+        selectedSha == null ? "dest_uri IN (?,?,?,?)" : "source_sha=? OR dest_uri IN (?,?,?,?)";
+    String[] args =
+        selectedSha == null
+            ? references
+            : new String[] {
+              selectedSha, references[0], references[1], references[2], references[3]
+            };
+    try (Cursor rows =
+        db.rawQuery(
+            "SELECT " + CONTENT_FIELDS + " FROM contents WHERE " + where + " LIMIT 2", args)) {
+      while (rows.moveToNext())
+        matches.add(
+            new MoveContent(
+                rows.getString(0),
+                rows.getLong(1),
+                rows.getString(2),
+                rows.getLong(3),
+                rows.getString(4),
+                rows.getString(5),
+                rows.getString(6),
+                rows.getLong(7)));
+    }
+    return matches;
+  }
+
+  public synchronized boolean relocateSelected(
+      MoveContent expected, String destination, String[] references) {
+    if (references.length != 4 || !List.of(references).contains(destination))
+      throw new IllegalArgumentException("Move destination must be one of the checked references");
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      if (!moveContents(db, expected.sourceSha(), references).equals(List.of(expected)))
+        return false;
+      var values = new ContentValues();
+      values.put("dest_uri", destination);
+      if (db.update(
+                  "contents",
+                  values,
+                  "source_sha=? AND dest_uri=?",
+                  new String[] {expected.sourceSha(), expected.uri()})
+              != 1
+          || !moveContents(db, expected.sourceSha(), references)
+              .equals(List.of(expected.at(destination)))) return false;
+      db.setTransactionSuccessful();
+      return true;
+    } finally {
+      db.endTransaction();
+    }
+  }
+
   public synchronized boolean hasMoveEvidence(String source, String oldAlias, String sha) {
     if (sha == null) return false;
     try (Cursor rows =
