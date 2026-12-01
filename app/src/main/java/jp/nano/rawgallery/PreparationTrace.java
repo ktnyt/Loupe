@@ -23,9 +23,11 @@ final class PreparationTrace {
   private static final long SAMPLE_INTERVAL_NS = TimeUnit.SECONDS.toNanos(30);
   private final DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
   final long request = recorder == null ? 0 : DiagnosticLog.id();
+  private final long queuedNs = recorder == null ? 0 : SystemClock.elapsedRealtimeNanos();
   final AtomicBoolean cancel = new AtomicBoolean();
   // The JobService callback can read the last entered stage without waiting for the worker.
   volatile Stage stage = Stage.QUEUED;
+  private long workerStartedNs;
   int indexRows, inventoryChecked, preparationVisited, previewsReturned, placeholdersReturned;
   int total, ready, failed;
   private int pruneChecked;
@@ -42,8 +44,11 @@ final class PreparationTrace {
     long now = SystemClock.elapsedRealtimeNanos();
     addStageTime(now);
     stageStartedNs = now;
+    if (next == Stage.WORKER_SETUP) {
+      workerStartedNs = now;
+      lastSampleNs = now;
+    }
     stage = next;
-    if (next == Stage.WORKER_SETUP) lastSampleNs = now;
     if (next == Stage.PREVIEW && !previewEntered) {
       previewEntered = true;
       snapshot("preparation.phase");
@@ -70,7 +75,17 @@ final class PreparationTrace {
   void stop(Stage observed, int reason) {
     if (recorder == null) return;
     DiagnosticLog.event(
-        recorder, "preparation.stop", request, "stage", observed.name(), "stop_reason", reason);
+        recorder,
+        "preparation.stop",
+        request,
+        "stage",
+        observed.name(),
+        "stop_reason",
+        reason,
+        "queued_ns",
+        queuedNs,
+        "worker_started_ns",
+        observed == Stage.QUEUED ? 0 : workerStartedNs);
   }
 
   void exit() {
@@ -91,6 +106,10 @@ final class PreparationTrace {
         request,
         "stage",
         stage.name(),
+        "queued_ns",
+        queuedNs,
+        "worker_started_ns",
+        workerStartedNs,
         "index_rows",
         indexRows,
         "inventory_checked",

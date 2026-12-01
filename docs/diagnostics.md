@@ -73,7 +73,9 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 記録中に受け付けた準備jobは、既存の `task.enqueue`、`task.start`、`task.end` に
 `pool=PreviewPreparation.worker` を残す。キューに入れた行の `parent` が準備の試行IDで、
 同じタスクの `request` で開始と終了を追う。準備の各イベントは試行IDを `request` に使う。
-時間差は同じセッションの単調時刻 `ns` から求める。
+時間差は同じセッションの単調時刻 `ns` から求める。準備の各行に試行受付時刻 `queued_ns` と
+worker開始時刻 `worker_started_ns` も入るため、タスクの行がローテーションで消えても待機時間と実行時間を求められる。
+workerの開始前に停止通知を受けた場合は `worker_started_ns=0` とする。
 
 - `preparation.phase` は索引読込、対象枚数確認、派生キャッシュ整理、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
 - `preparation.sample` は処理が進んだときに最大30秒に1回、`preparation.exit` はworkerを抜けるときに集計を記録する。

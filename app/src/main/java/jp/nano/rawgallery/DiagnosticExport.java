@@ -49,7 +49,7 @@ final class DiagnosticExport {
           "repository.admission_start", "repository.admission_end", "repository.admission_bypass");
   private static final Set<String> PREPARATION_EVENTS =
       Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
-  private static final String[] PREPARATION_COUNTS = {
+  private static final String[] PREPARATION_METRICS = {
     "index_rows",
     "inventory_checked",
     "prune_checked",
@@ -480,7 +480,19 @@ final class DiagnosticExport {
     } catch (IllegalArgumentException unknownStage) {
       return false;
     }
-    output.put("stage", stage);
+    long timestamp = data.getLong("ns");
+    Number queued = number(data.opt("queued_ns"));
+    Number started = number(data.opt("worker_started_ns"));
+    boolean waiting = "QUEUED".equals(stage);
+    if (queued == null
+        || queued.longValue() <= 0
+        || queued.longValue() > timestamp
+        || started == null
+        || started.longValue() > timestamp
+        || (waiting ? started.longValue() != 0 : started.longValue() < queued.longValue())) {
+      return false;
+    }
+    output.put("stage", stage).put("queued_ns", queued).put("worker_started_ns", started);
     Number dropped = number(data.opt("dropped"));
     if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
     if ("preparation.stop".equals(event)) {
@@ -489,7 +501,7 @@ final class DiagnosticExport {
         return false;
       output.put("stop_reason", reason);
     } else {
-      for (String field : PREPARATION_COUNTS) {
+      for (String field : PREPARATION_METRICS) {
         Number value = number(data.opt(field));
         if (value == null || value.longValue() < 0) return false;
         output.put(field, value);

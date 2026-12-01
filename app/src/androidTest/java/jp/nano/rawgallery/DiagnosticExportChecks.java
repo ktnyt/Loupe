@@ -91,7 +91,10 @@ final class DiagnosticExportChecks {
   static void checkPreparationTelemetry() throws Exception {
     JSONObject phase =
         event("preparation.phase", 10)
+            .put("request", 10)
             .put("stage", "PRUNE")
+            .put("queued_ns", 200)
+            .put("worker_started_ns", 500)
             .put("index_rows", 11)
             .put("inventory_checked", 11)
             .put("prune_checked", 3)
@@ -106,19 +109,47 @@ final class DiagnosticExportChecks {
             .put("photo", 123)
             .put("path", PATH);
     JSONObject stop =
-        event("preparation.stop", 10)
+        event("preparation.stop", 11)
+            .put("request", 10)
             .put("stage", "PRUNE")
+            .put("queued_ns", 200)
+            .put("worker_started_ns", 500)
             .put("stop_reason", 3)
             .put("credential", SECRET);
-    JSONObject invalid = event("preparation.stop", 10).put("stage", SECRET).put("stop_reason", 3);
+    JSONObject queued =
+        event("preparation.stop", 12)
+            .put("request", 30)
+            .put("stage", "QUEUED")
+            .put("queued_ns", 700)
+            .put("worker_started_ns", 0)
+            .put("stop_reason", 3);
+    JSONObject invalid = new JSONObject(stop.toString()).put("stage", SECRET);
+    JSONObject invalidTiming = new JSONObject(stop.toString()).put("worker_started_ns", 100);
     JSONObject task =
-        event("task.enqueue", 11).put("parent", 10).put("pool", "PreviewPreparation.worker");
-    String log = phase + "\n" + stop + "\n" + invalid + "\n" + task + "\n";
+        event("task.enqueue", 13)
+            .put("request", 11)
+            .put("parent", 10)
+            .put("pool", "PreviewPreparation.worker");
+    String log =
+        phase
+            + "\n"
+            + stop
+            + "\n"
+            + queued
+            + "\n"
+            + invalid
+            + "\n"
+            + invalidTiming
+            + "\n"
+            + task
+            + "\n";
     String safe =
-        unzip(DiagnosticExport.archive(Map.of("events.jsonl", log.getBytes(StandardCharsets.UTF_8))))
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", log.getBytes(StandardCharsets.UTF_8))))
             .get("events.jsonl");
     String[] rows = safe.split("\n");
-    require(rows.length == 3);
+    require(rows.length == 4);
     JSONObject exportedPhase = new JSONObject(rows[0]);
     require("PRUNE".equals(exportedPhase.getString("stage")));
     require(exportedPhase.getInt("inventory_checked") == 11);
@@ -129,10 +160,23 @@ final class DiagnosticExportChecks {
     require(exportedStop.getLong("request") == 10);
     require(exportedStop.getInt("stop_reason") == 3);
     require("PRUNE".equals(exportedStop.getString("stage")));
-    JSONObject exportedTask = new JSONObject(rows[2]);
+    JSONObject exportedQueued = new JSONObject(rows[2]);
+    require(exportedQueued.getLong("worker_started_ns") == 0);
+    require(exportedQueued.getLong("ns") - exportedQueued.getLong("queued_ns") == 500);
+    JSONObject exportedTask = new JSONObject(rows[3]);
     require("PreviewPreparation.worker".equals(exportedTask.getString("pool")));
     require(exportedTask.getLong("parent") == 10);
     require(!safe.contains(PATH) && !safe.contains(SECRET));
+
+    // When rotation removes phase and task rows, stop still distinguishes queue time from work.
+    String rotated =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", stop.toString().getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    JSONObject retainedStop = new JSONObject(rotated);
+    require(retainedStop.getLong("worker_started_ns") - retainedStop.getLong("queued_ns") == 300);
+    require(retainedStop.getLong("ns") - retainedStop.getLong("worker_started_ns") == 600);
   }
 
   static String run(Instrumentation test) throws Exception {
