@@ -443,8 +443,6 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
                 overlap = None
                 if type(signalled) is int:
                     overlap = call_start <= signalled < call_end
-                elif ended is not None and undropped(image, ended):
-                    overlap = False
                 calls.append(dict(started_ns=call_start, ended_ns=call_end,
                                   duration_ms=round((call_end - call_start) / 1e6, 3),
                                   outcome=row['outcome'], cancellation_requested_during_call=overlap))

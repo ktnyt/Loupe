@@ -503,5 +503,15 @@ class TimelineTest(unittest.TestCase):
         self.assertIsNone(split['load_thumbnail_call_count'])
         self.assertEqual(split['load_thumbnail_calls'], [])
         self.assertEqual(split['observed_late_discards'], [])
+        # A provider task can finish while CancellationSignal.cancel() is still returning.
+        # No cancellation row at this capture boundary is not proof of no overlap.
+        interrupted_capture = [{**row, 'dropped': 0} for row in rows[:6]]
+        undropped, = self.run_timeline(interrupted_capture)['scroll_requests']
+        self.assertTrue(undropped['task_ended'])
+        self.assertEqual(undropped['load_thumbnail_call_count'], 1)
+        self.assertIsNone(undropped['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
+        before_call = e(10, 11, 'scroll.cancel', 1, signal_ns=11_000_000, queue_removed=0)
+        observed, = self.run_timeline([*interrupted_capture, before_call])['scroll_requests']
+        self.assertFalse(observed['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
 
 if __name__ == '__main__': unittest.main()

@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,6 +33,7 @@ final class ScrollMeasurementChecks {
     try (var fixture = new LibraryMediaFixture(context)) {
       fixture.seed();
       DiagnosticExportChecks.checkScrollTelemetry();
+      requireCurrentWindow();
       DiagnosticLog.init(context);
       var prefs = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
       boolean hadSetting = prefs.contains("record");
@@ -40,8 +42,9 @@ final class ScrollMeasurementChecks {
       if (original == null && !DiagnosticLog.startRecording(context))
         throw new AssertionError("Start owned diagnostics");
       var active = DiagnosticLog.currentRecorder();
-      long startedNs = SystemClock.elapsedRealtimeNanos();
+      long marker = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
       try {
+        DiagnosticLog.event(active, "input.back", marker);
         MainActivity activity =
             (MainActivity)
                 test.startActivitySync(
@@ -49,23 +52,21 @@ final class ScrollMeasurementChecks {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
           GalleryScreenChecks.finishInitialIndex(test, activity);
-          scroll(test, activity, false);
-          scroll(test, activity, true);
-          requireCancelledTraversal(test, activity);
+          scroll(test, activity, false, marker);
+          scroll(test, activity, true, marker);
+          requireCancelledTraversal(test, activity, marker);
         } finally {
           TagDetailChecks.ui(test, activity::finish);
           test.waitForIdleSync();
         }
         byte[] report = DiagnosticExport.capture(context);
-        List<JSONObject> events = events(report);
-        requireMeasurement(events, startedNs, 1);
-        requireMeasurement(events, startedNs, 2);
+        List<JSONObject> events = currentEvents(events(report), marker);
+        requireMeasurement(events, 1);
+        requireMeasurement(events, 2);
         if (events.stream()
             .noneMatch(
                 row ->
-                    row.optLong("ns") >= startedNs
-                        && row.optString("event").equals("thumbnail.call")
-                        && row.optInt("outcome") == 1))
+                    row.optString("event").equals("thumbnail.call") && row.optInt("outcome") == 1))
           throw new AssertionError("No successful ContentResolver.loadThumbnail sample");
         Files.write(new File(context.getCacheDir(), "scroll-measurement.zip").toPath(), report);
       } finally {
@@ -86,12 +87,14 @@ final class ScrollMeasurementChecks {
           throw new AssertionError("Preserve original diagnostic state");
       }
       return "PASS gallery and album swipes with post-stop hardware commits; cancelled traversal and rebind; recorder="
-          + (original == null ? "inactive-restored" : "active-preserved");
+          + (original == null ? "inactive-restored" : "active-preserved")
+          + " marker="
+          + marker;
     }
   }
 
-  private static void scroll(Instrumentation test, MainActivity activity, boolean albums)
-      throws Exception {
+  private static void scroll(
+      Instrumentation test, MainActivity activity, boolean albums, long marker) throws Exception {
     TagDetailChecks.ui(
         test,
         () -> {
@@ -131,7 +134,7 @@ final class ScrollMeasurementChecks {
       if (!occupied.await(5, TimeUnit.SECONDS)) throw new AssertionError("Hold thumbnail workers");
       long moving = SystemClock.elapsedRealtimeNanos();
       swipe(test, viewport);
-      awaitStop(activity, moving, albums ? 2 : 1);
+      awaitStop(activity, moving, albums ? 2 : 1, marker);
     } finally {
       release.countDown();
     }
@@ -144,8 +147,8 @@ final class ScrollMeasurementChecks {
         });
   }
 
-  private static void requireCancelledTraversal(Instrumentation test, MainActivity activity)
-      throws Exception {
+  private static void requireCancelledTraversal(
+      Instrumentation test, MainActivity activity, long marker) throws Exception {
     long replaced = DiagnosticLog.id();
     long live = DiagnosticLog.id();
     var softwareDrawn = new AtomicLong();
@@ -182,7 +185,7 @@ final class ScrollMeasurementChecks {
           });
       long deadline = SystemClock.uptimeMillis() + 5000;
       while (SystemClock.uptimeMillis() < deadline) {
-        var rows = events(DiagnosticExport.capture(activity));
+        var rows = currentEvents(events(DiagnosticExport.capture(activity)), marker);
         var commits =
             rows.stream()
                 .filter(
@@ -236,10 +239,13 @@ final class ScrollMeasurementChecks {
     }
   }
 
-  private static void awaitStop(Context context, long fromNs, int surface) throws Exception {
+  private static void awaitStop(Context context, long fromNs, int surface, long marker)
+      throws Exception {
     long deadline = SystemClock.uptimeMillis() + 5000;
     while (SystemClock.uptimeMillis() < deadline) {
-      if (findStop(events(DiagnosticExport.capture(context)), fromNs, surface) != null) return;
+      if (findStop(
+              currentEvents(events(DiagnosticExport.capture(context)), marker), fromNs, surface)
+          != null) return;
       SystemClock.sleep(30);
     }
     throw new AssertionError("Real list idle snapshot");
@@ -257,31 +263,89 @@ final class ScrollMeasurementChecks {
         .orElse(null);
   }
 
-  private static void requireMeasurement(List<JSONObject> events, long fromNs, int surface) {
-    JSONObject stop = findStop(events, fromNs, surface);
+  private static void requireMeasurement(List<JSONObject> events, int surface) {
+    JSONObject stop = findStop(events, 0, surface);
     if (stop == null) throw new AssertionError("Missing in-run stop for surface " + surface);
+    long stoppedNs = stop.optLong("stop_ns");
+    long stopId = stop.optLong("request");
+    long gridId = stop.optLong("grid");
+    long cutoff = stoppedNs + TimeUnit.SECONDS.toNanos(2);
     var requests = new HashSet<Long>();
-    for (JSONObject row : events)
-      if ("scroll.cell".equals(row.optString("event"))
-          && sameSession(stop, row)
-          && row.optLong("request") == stop.optLong("request")) {
-        requests.add(row.optLong("image_request"));
+    for (JSONObject row : events) {
+      long id = row.optLong("request");
+      switch (row.optString("event")) {
+        case "scroll.cell" -> {
+          if (id == stopId) requests.add(row.optLong("image_request"));
+        }
+        case "scroll.end" -> {
+          if (id == stopId) cutoff = Math.min(cutoff, row.optLong("end_ns"));
+        }
+        case "scroll.motion" -> {
+          long motion = row.optLong("motion_ns");
+          if (id == gridId && motion > stoppedNs) cutoff = Math.min(cutoff, motion);
+        }
+        default -> {}
       }
+    }
     if (requests.size() != stop.optInt("count"))
       throw new AssertionError("Incomplete current stop cells for surface " + surface);
-    boolean committed =
-        events.stream()
-            .anyMatch(
-                row ->
-                    "scroll.frame_commit".equals(row.optString("event"))
-                        && sameSession(stop, row)
-                        && row.optLong("commit_ns") > stop.optLong("stop_ns")
-                        && requests.contains(row.optLong("request")));
-    if (!committed) throw new AssertionError("No current post-stop hardware commit " + surface);
+    for (JSONObject row : events) {
+      long id = row.optLong("request");
+      long committed = row.optLong("commit_ns");
+      if (!"scroll.frame_commit".equals(row.optString("event"))
+          || committed <= stoppedNs
+          || committed >= cutoff
+          || !requests.contains(id)) continue;
+      boolean released =
+          events.stream()
+              .anyMatch(
+                  event ->
+                      "scroll.release".equals(event.optString("event"))
+                          && event.optLong("request") == id
+                          && event.optLong("ns") <= committed);
+      if (!released) return;
+    }
+    throw new AssertionError("No current post-stop hardware commit " + surface);
   }
 
-  private static boolean sameSession(JSONObject a, JSONObject b) {
-    return a.optInt("session") == b.optInt("session");
+  private static List<JSONObject> currentEvents(List<JSONObject> events, long marker) {
+    JSONObject boundary = null;
+    for (JSONObject row : events) {
+      if (!"input.back".equals(row.optString("event")) || row.optLong("request") != marker)
+        continue;
+      if (boundary != null) throw new AssertionError("Duplicate fixture marker");
+      boundary = row;
+    }
+    if (boundary == null) return List.of();
+    int session = boundary.optInt("session");
+    long seq = boundary.optLong("seq");
+    return events.stream()
+        .filter(row -> row.optInt("session") == session && row.optLong("seq") > seq)
+        .toList();
+  }
+
+  private static void requireCurrentWindow() throws Exception {
+    long marker = 99991;
+    JSONObject old =
+        new JSONObject()
+            .put("event", "scroll.stop")
+            .put("session", 3)
+            .put("seq", 13)
+            .put("request", 8)
+            .put("surface", 1)
+            .put("count", 1)
+            .put("stop_ns", 80000);
+    JSONObject boundary =
+        new JSONObject()
+            .put("event", "input.back")
+            .put("session", 7)
+            .put("seq", 1)
+            .put("request", marker);
+    JSONObject current = new JSONObject(old.toString()).put("session", 7).put("stop_ns", 900);
+    if (!currentEvents(List.of(old), marker).isEmpty()
+        || findStop(currentEvents(List.of(old, boundary, current), marker), 0, 1) != current)
+      throw new AssertionError(
+          "Fixture selects current session despite duplicate earlier-boot IDs");
   }
 
   private static List<JSONObject> events(byte[] report) throws Exception {
