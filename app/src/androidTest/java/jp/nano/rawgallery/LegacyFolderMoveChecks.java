@@ -150,6 +150,16 @@ final class LegacyFolderMoveChecks {
       scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkUncheckpointedCopy);
       for (Kind kind : Kind.values())
         scenario(context, secondary, kind, LegacyFolderMoveChecks::checkUncheckpointedPublication);
+      for (Kind kind : Kind.values()) {
+        scenario(context, secondary, kind, run -> checkSourceBeforeFirstHistory(run, false));
+        scenario(context, secondary, kind, run -> checkSourceBeforeFirstHistory(run, true));
+      }
+      scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkLateMatchingHistory);
+      scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkLateSourceAlias);
+      for (var boundary :
+          List.of(PhotoMove.Boundary.COPIED_BEFORE_CHECKPOINT, PhotoMove.Boundary.COPIED))
+        scenario(
+            context, secondary, Kind.LEGACY, run -> checkSourceDuringPendingEnd(run, boundary));
       for (Change change : Change.values())
         scenario(context, secondary, change.kind, run -> checkChange(run, change));
       for (boolean legacy : List.of(false, true)) {
@@ -1894,6 +1904,121 @@ final class LegacyFolderMoveChecks {
             && (!run.kind.pair || run.contents.equals(run.selectedContent()))
             && Arrays.equals(run.bytes, run.f.read(run.original)),
         "End can clean the proven pending file only while the exact original is intact");
+  }
+
+  private static void checkSourceBeforeFirstHistory(Run run, boolean deleted) throws Exception {
+    var afterHook = new java.util.concurrent.atomic.AtomicBoolean();
+    byte[] different = run.bytes.clone();
+    different[different.length - 1] ^= 1;
+    Uri sourceOpen = MediaStore.setRequireOriginal(run.original);
+    try (var mover =
+        run.mover(
+            at -> {
+              if (at != PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) return;
+              afterHook.set(true);
+              if (deleted) {
+                try {
+                  run.f.removeOwned(run.f.row(run.original));
+                } catch (IOException unavailable) {
+                  throw new java.io.UncheckedIOException(unavailable);
+                }
+              }
+            },
+            uri ->
+                afterHook.get() && !deleted && sourceOpen.equals(uri)
+                    ? new ByteArrayInputStream(different)
+                    : run.f.resolver.openInputStream(uri))) {
+      mover.begin(run.checkedPlan(mover, run.f.secondary));
+      expectRefused(() -> mover.run(() -> false, ignored -> {}));
+    }
+    var item = run.journal.next();
+    require(
+        afterHook.get()
+            && item.stage() == PhotoMoveStore.UPDATING_HISTORY
+            && run.sourceExists() != deleted
+            && run.historyUri().equals(run.alias.toString())
+            && (!run.kind.pair || run.contents.equals(run.selectedContent()))
+            && Arrays.equals(run.bytes, run.f.read(Uri.parse(item.target()))),
+        "Fail before the first history write when the source changes or disappears");
+  }
+
+  private static void checkLateMatchingHistory(Run run) throws Exception {
+    try (var mover =
+        run.mover(
+            at -> {
+              if (at == PhotoMove.Boundary.BEFORE_HISTORY_VERIFY)
+                run.history.recordImport(
+                    "Late matching camera",
+                    run.f.id,
+                    new ImportedKey(NAME, run.bytes.length, SHOT),
+                    run.original.toString());
+            })) {
+      mover.begin(run.checkedPlan(mover, run.f.secondary));
+      var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
+      require(
+          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          "A late matching exact/aggregate history is a new conflict");
+    }
+    require(
+        run.sourceExists()
+            && run.historyUri().equals(run.alias.toString())
+            && run.history.moveEvidence().stream()
+                .anyMatch(
+                    row ->
+                        "Late matching camera".equals(row.getCameraModel())
+                            && run.original.toString().equals(row.getUri()))
+            && run.journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+        "Keep both legacy references and the original without closing the journal");
+  }
+
+  private static void checkLateSourceAlias(Run run) throws Exception {
+    try (var mover =
+        run.mover(
+            at -> {
+              if (at == PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) run.aliasCollision = true;
+            })) {
+      mover.begin(run.checkedPlan(mover, run.f.secondary));
+      var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
+      require(
+          PhotoMove.FailureReason.SOURCE_ALIAS.code().equals(failure.reason),
+          "Refuse an aggregate alias that becomes ambiguous after confirmation");
+    }
+    require(
+        run.sourceExists()
+            && run.historyUri().equals(run.alias.toString())
+            && run.journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+        "An ambiguous alias does not grant a history update");
+  }
+
+  private static void checkSourceDuringPendingEnd(Run run, PhotoMove.Boundary boundary)
+      throws Exception {
+    pause(run, boundary);
+    var before = run.journal.next();
+    Uri target = Uri.parse(before.target());
+    Uri targetOpen = MediaStore.setRequireOriginal(target);
+    byte[] different = run.bytes.clone();
+    different[different.length - 1] ^= 1;
+    var changed = new java.util.concurrent.atomic.AtomicBoolean();
+    File sourceFile =
+        new File(PhotoStorage.requireWritable(run.f.isolatedContext(), PRIMARY), run.f.path + NAME);
+    try (var mover =
+        run.mover(
+            ignored -> {},
+            uri -> {
+              if (targetOpen.equals(uri) && changed.compareAndSet(false, true)) {
+                Files.write(sourceFile.toPath(), different);
+              }
+              return run.f.resolver.openInputStream(uri);
+            })) {
+      expectRefused(mover::abandon);
+    }
+    require(
+        changed.get()
+            && before.equals(run.journal.next())
+            && Arrays.equals(different, run.f.read(run.original))
+            && run.f.row(target).pending()
+            && Arrays.equals(run.bytes, run.f.read(target)),
+        "End retains the good pending copy if a raw write changes the source during verification");
   }
 
   private static void checkUncheckpointedCopy(Run run) throws Exception {

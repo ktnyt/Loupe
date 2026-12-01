@@ -1817,10 +1817,7 @@ final class LegacyArchiveMoveChecks {
       Object published = readMedia(f, read, projection, dated);
       Method check =
           PhotoMove.class.getDeclaredMethod(
-              "requireHistoricalMetadata",
-              read.getReturnType(),
-              read.getReturnType(),
-              String.class);
+              "requirePinnedMetadata", read.getReturnType(), read.getReturnType(), String.class);
       check.setAccessible(true);
       checkHistoricalMetadata(check, original, original, PRIMARY);
       checkHistoricalMetadata(check, published, published, secondary);

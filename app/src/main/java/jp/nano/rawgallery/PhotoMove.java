@@ -1724,7 +1724,15 @@ final class PhotoMove implements AutoCloseable {
           requireTargetRevision(item, requireOwned(target), volume);
         }
       }
-      if (scoped) requireScopedSourceEpoch(item);
+      if (scoped) {
+        Media source = requireSource(item);
+        verify(
+            source.uri(), item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
+        if (item.hasHistoricalProof())
+          requireHistoricalSource(item, cameraEvidence, archive, stopped);
+        else requireSource(item);
+        requireTargetRevision(item, requireOwned(target), volume);
+      }
       requireUnpairedLegacyFolder(item);
       requirePairedTargetAlias(item, published);
       if (ordinaryLegacyFolder(item))
@@ -1896,13 +1904,19 @@ final class PhotoMove implements AutoCloseable {
 
   private VerifiedStagedFile openVerifiedStagedFile(
       Uri uri, PhotoMoveStore.Item item, BooleanSupplier stopped) throws IOException {
+    return openVerifiedMoveFile(uri, item.bytes(), item.sha(), stopped);
+  }
+
+  private VerifiedStagedFile openVerifiedMoveFile(
+      Uri uri, long bytes, String sha, BooleanSupplier stopped) throws IOException {
     ParcelFileDescriptor descriptor =
         resolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r");
     boolean accepted = false;
     try {
-      var witness = StagedFileWitness.read(descriptor, item.bytes());
+      var witness = StagedFileWitness.read(descriptor, bytes);
       try (InputStream view = new ParcelFileDescriptor.AutoCloseInputStream(descriptor.dup())) {
-        verifyStagedBytes(view, item.bytes(), item.sha(), stopped);
+        if (sha == null) hash(view, null, bytes, stopped);
+        else verifyStagedBytes(view, bytes, sha, stopped);
       }
       var retained = new VerifiedStagedFile(uri, descriptor, witness);
       retained.requireUnchanged();
@@ -2284,40 +2298,46 @@ final class PhotoMove implements AutoCloseable {
     Uri uri = Uri.parse(item.target());
     Media pending = find(uri, FailureReason.TARGET_PIN);
     if (pending == null) return;
-    requirePinnedPending(item, pending, source, volume);
-    if (item.sha() == null) {
-      completePendingDigest(item, source, uri, volume, () -> false);
-    } else {
-      pending = verify(uri, item.bytes(), item.sha(), false, () -> false, FailureReason.TARGET_PIN);
+    String sourceSha = item.hasHistoricalProof() ? item.proofSha() : item.sha();
+    try (var retained = openVerifiedMoveFile(source.uri(), item.bytes(), sourceSha, () -> false)) {
       requirePinnedPending(item, pending, source, volume);
+      if (item.sha() == null) {
+        completePendingDigest(item, source, uri, volume, () -> false);
+      } else {
+        pending =
+            verify(uri, item.bytes(), item.sha(), false, () -> false, FailureReason.TARGET_PIN);
+        requirePinnedPending(item, pending, source, volume);
+      }
+      requireSource(item);
+      checkUnmovedHistoryForEnd(item);
+      Bundle expected =
+          queryArgs(
+              GENERATION_ADDED
+                  + "=? AND "
+                  + GENERATION_MODIFIED
+                  + "=? AND "
+                  + OWNER_PACKAGE_NAME
+                  + "=? AND "
+                  + DISPLAY_NAME
+                  + "=? AND "
+                  + RELATIVE_PATH
+                  + "=? AND "
+                  + IS_PENDING
+                  + "=1 AND "
+                  + IS_TRASHED
+                  + "=0",
+              new String[] {
+                Long.toString(pending.generationAdded()),
+                Long.toString(pending.generationModified()),
+                context.getPackageName(),
+                item.token(),
+                targetFolder(source)
+              });
+      retained.requireLinked(resolver);
+      retained.requireUnchanged();
+      if (resolver.delete(uri, expected) != 1 || find(uri, FailureReason.TARGET_PIN) != null)
+        throw targetChanged();
     }
-    requireSource(item);
-    checkUnmovedHistoryForEnd(item);
-    Bundle expected =
-        queryArgs(
-            GENERATION_ADDED
-                + "=? AND "
-                + GENERATION_MODIFIED
-                + "=? AND "
-                + OWNER_PACKAGE_NAME
-                + "=? AND "
-                + DISPLAY_NAME
-                + "=? AND "
-                + RELATIVE_PATH
-                + "=? AND "
-                + IS_PENDING
-                + "=1 AND "
-                + IS_TRASHED
-                + "=0",
-            new String[] {
-              Long.toString(pending.generationAdded()),
-              Long.toString(pending.generationModified()),
-              context.getPackageName(),
-              item.token(),
-              targetFolder(source)
-            });
-    if (resolver.delete(uri, expected) != 1 || find(uri, FailureReason.TARGET_PIN) != null)
-      throw targetChanged();
   }
 
   private boolean abandonHistorical(PhotoMoveStore.Item item) throws IOException {
@@ -2948,11 +2968,27 @@ final class PhotoMove implements AutoCloseable {
     for (var row : rows) {
       if (!locations.contains(row.getUri()))
         throw archiveMismatch(FailureReason.HISTORY_RELOCATION);
-      if (item.bytes() != row.getBytes()
-          || !matchesLegacyName(sourceName, row)
-          || row.getShot() > 0 && (taken <= 0 || taken / 1000 != row.getShot()))
+      if (!matchesOrdinaryHistory(item, sourceName, taken, row))
         throw archiveMismatch(FailureReason.HISTORY_IDENTITY);
     }
+    String aggregateSource = aggregate(Uri.parse(item.source()));
+    String aggregateTarget = item.target() == null ? null : aggregate(Uri.parse(item.target()));
+    for (var row :
+        history.moveEvidenceFor(item.source(), aggregateSource, item.target(), aggregateTarget)) {
+      if (rows.contains(row)) continue;
+      String reference = row.getUri();
+      if (Objects.equals(item.target(), reference)
+          || Objects.equals(aggregateTarget, reference)
+          || matchesOrdinaryHistory(item, sourceName, taken, row))
+        throw archiveMismatch(FailureReason.LEDGER_OR_HISTORY_CONFLICT);
+    }
+  }
+
+  private static boolean matchesOrdinaryHistory(
+      PhotoMoveStore.Item item, String name, long taken, HistoryDb.MoveEvidence row) {
+    return item.bytes() == row.getBytes()
+        && matchesLegacyName(name, row)
+        && (row.getShot() <= 0 || taken > 0 && taken / 1000 == row.getShot());
   }
 
   private void requireRelocatedHistory(PhotoMoveStore.Item item, Map<String, String> cameraEvidence)
@@ -2998,6 +3034,13 @@ final class PhotoMove implements AutoCloseable {
     if (staged != null) requireStagedSource(media);
     else if (ledger.protectsStagedPhoto(item.source()) || store.stagedProtects(item.source()))
       throw new Failure("SDカードから取り込んだ写真は、先に外部ストレージへの転送を完了してください。");
+    if (scopedLegacyMove(item)) {
+      if (!isJpeg(media) || !media.hasGenerationIdentity())
+        throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
+      if (!historicalAliasMatches(media, FailureReason.SOURCE_ALIAS))
+        throw archiveMismatch(FailureReason.SOURCE_ALIAS);
+      requireScopedSourceEpoch(item);
+    }
     return media;
   }
 
@@ -3322,10 +3365,7 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private Media queryOne(Uri uri, Bundle args, FailureReason reason) throws IOException {
-    try (Cursor rows =
-        staged == null
-            ? resolver.query(uri, COLUMNS, args, null)
-            : mediaQuery.query(uri, COLUMNS, args)) {
+    try (Cursor rows = mediaQuery.query(uri, COLUMNS, args)) {
       boolean files =
           uri.getPathSegments().size() >= 2 && "file".equals(uri.getPathSegments().get(1));
       return moveToOnlyMediaRow(rows, reason) ? media(rows, files) : null;
