@@ -685,17 +685,36 @@ final class NanoBananaBackgroundChecks {
       Fake rateLimitedStatus = new Fake(store, jpeg, saved);
       rateLimitedStatus.statusApi = NanoBananaApiChecks.rateLimitedApi();
       verifyFailureMessage(
-          test, screen, factory, rateLimitedStatus, NanoBananaApiChecks.RATE_LIMIT);
-      for (String malformed : List.of("{}", "{\"successFlag\":1,\"response\":{}}")) {
-        Fake invalidStatus = new Fake(store, jpeg, saved);
-        invalidStatus.statusApi = NanoBananaApiChecks.statusApi(malformed);
-        verifyFailureMessage(test, screen, factory, invalidStatus, NanoBananaApiChecks.API_FAILURE);
-      }
+          test, screen, factory, rateLimitedStatus, "rate_limited", NanoBananaApiChecks.RATE_LIMIT);
+      Fake missingStatusFlag = new Fake(store, jpeg, saved);
+      missingStatusFlag.statusApi = NanoBananaApiChecks.statusApi("{}");
+      verifyFailureMessage(
+          test,
+          screen,
+          factory,
+          missingStatusFlag,
+          "missing_status_flag",
+          NanoBananaApiChecks.API_FAILURE);
+      Fake missingResultUrl = new Fake(store, jpeg, saved);
+      missingResultUrl.statusApi =
+          NanoBananaApiChecks.statusApi("{\"successFlag\":1,\"response\":{}}");
+      verifyFailureMessage(
+          test,
+          screen,
+          factory,
+          missingResultUrl,
+          "missing_result_url",
+          NanoBananaApiChecks.API_FAILURE);
       Fake arbitraryFailure = new Fake(store, jpeg, saved);
       arbitraryFailure.statusFailure =
           new IOException("synthetic-key https://synthetic.invalid/result?token=private");
       verifyFailureMessage(
-          test, screen, factory, arbitraryFailure, "処理を続けられませんでした。AI編集メニューから確認してください");
+          test,
+          screen,
+          factory,
+          arbitraryFailure,
+          "arbitrary_error",
+          "処理を続けられませんでした。AI編集メニューから確認してください");
       Fake rejectedSubmit = new Fake(store, jpeg, saved);
       rejectedSubmit.submitApi = NanoBananaApiChecks.rejectedApi();
       verifySubmitFailureMessage(
@@ -1877,10 +1896,12 @@ final class NanoBananaBackgroundChecks {
       MainActivity screen,
       FixtureFactory factory,
       Fake network,
+      String scenario,
       String message)
       throws Exception {
     factory.fake = network;
     factory.lastResult = null;
+    int messagesBefore = factory.messages.size();
     factory.store.job(
         new JSONObject()
             .put("stage", "generating")
@@ -1889,11 +1910,55 @@ final class NanoBananaBackgroundChecks {
             .put("owner", "synthetic-status-owner")
             .put("version", "synthetic-version"));
     try {
-      TagDetailChecks.require(NanoBananaService.resume(screen), "resume a failing status request");
+      // The pending menu resumes on the main thread. Queue its start notice before service
+      // lifecycle callbacks can run; a synthetic status error can complete immediately.
+      TagDetailChecks.ui(
+          test,
+          () ->
+              TagDetailChecks.require(
+                  NanoBananaService.resume(screen), "resume a failing status request"));
       idle(test);
+      List<String> messages = List.copyOf(factory.messages);
+      List<String> delivered = messages.subList(messagesBefore, messages.size());
+      String last = factory.lastResult;
+      String start = "画像の生成を開始しました";
+      boolean expected = message.equals(last) && delivered.equals(List.of(start, message));
+      if (!expected) {
+        String stage = "unavailable";
+        try {
+          JSONObject pending = factory.store.job();
+          stage =
+              pending == null
+                  ? "none"
+                  : "generating".equals(pending.optString("stage")) ? "generating" : "other";
+        } catch (IOException ignored) {
+          // Keep the notification assertion as the primary failure.
+        }
+        List<String> kinds =
+            delivered.stream().limit(6).map(value -> statusMessageKind(value, message)).toList();
+        android.util.Log.e(
+            "LoupeNanoFixture",
+            "status_failure scenario="
+                + scenario
+                + " last="
+                + statusMessageKind(last, message)
+                + " order="
+                + kinds
+                + " callbacks="
+                + delivered.size()
+                + " submissions="
+                + network.submits
+                + " statuses="
+                + network.statuses
+                + " downloads="
+                + network.downloads
+                + " deletes="
+                + network.deletes
+                + " stage="
+                + stage);
+      }
       TagDetailChecks.require(
-          message.equals(factory.lastResult),
-          "service delivers only the expected safe status failure");
+          expected, "service delivers start and the expected safe status failure");
       JSONObject pending = factory.store.job();
       TagDetailChecks.require(
           network.statuses == 1
@@ -1907,6 +1972,19 @@ final class NanoBananaBackgroundChecks {
     } finally {
       factory.store.job(null);
     }
+  }
+
+  private static String statusMessageKind(String value, String expected) {
+    if (value == null) return "none";
+    if (expected.equals(value)) return "expected";
+    return switch (value) {
+      case "画像の生成を開始しました" -> "start";
+      case NanoBananaApiChecks.API_FAILURE -> "api_failure";
+      case NanoBananaApiChecks.RATE_LIMIT -> "rate_limited";
+      case "処理を続けられませんでした。AI編集メニューから確認してください" -> "generic_failure";
+      case "処理を開始できませんでした。もう一度お試しください" -> "startup_failure";
+      default -> "other";
+    };
   }
 
   private static void verifyDiscardWithRenamedPublishedResult(
