@@ -192,9 +192,9 @@ public final class PhysicalRawInputChecks {
 
   private static Input inspect(Path file, long bytes) throws IOException {
     try (var source = new RawPreview.FileSource(file.toFile())) {
-      byte[] header = new byte[4];
+      byte[] header = new byte[8];
       source.read(0, header);
-      require(Arrays.equals(header, new byte[] {'I', 'I', 0x55, 0}));
+      require(Arrays.equals(header, new byte[] {'I', 'I', 0x55, 0, 0x18, 0, 0, 0}));
       RawPreview.Result jpeg = RawPreview.inspect(source);
       require(jpeg.offset >= 0 && jpeg.length > 0 && jpeg.offset <= bytes - jpeg.length);
       require(jpeg.width > 0 && jpeg.height > 0 && jpeg.orientation >= 1 && jpeg.orientation <= 8);

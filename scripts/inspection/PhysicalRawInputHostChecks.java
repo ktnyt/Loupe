@@ -45,7 +45,7 @@ public final class PhysicalRawInputHostChecks {
       rejects(() -> PhysicalRawInputChecks.run(VERIFY, NONCE, external, internal));
       rejects(() -> PhysicalRawInputChecks.load(NONCE, external, internal));
 
-      byte[] rw2 = raw();
+      byte[] rw2 = raw(24);
       Files.write(source, rw2);
       Files.writeString(digest, "0".repeat(64));
       rejects(() -> PhysicalRawInputChecks.run(VERIFY, NONCE, external, internal));
@@ -55,6 +55,8 @@ public final class PhysicalRawInputHostChecks {
       byte[] wrongHeader = rw2.clone();
       wrongHeader[2] = 42;
       writeTransfer(source, digest, wrongHeader);
+      rejects(() -> PhysicalRawInputChecks.run(VERIFY, NONCE, external, internal));
+      writeTransfer(source, digest, raw(8));
       rejects(() -> PhysicalRawInputChecks.run(VERIFY, NONCE, external, internal));
       writeTransfer(source, digest, Arrays.copyOf(rw2, 8));
       rejects(() -> PhysicalRawInputChecks.run(VERIFY, NONCE, external, internal));
@@ -124,10 +126,11 @@ public final class PhysicalRawInputHostChecks {
     }
   }
 
-  private static byte[] raw() throws IOException {
+  private static byte[] raw(int firstIfd) throws IOException {
     try (var bytes = new ByteArrayOutputStream()) {
-      ByteBuffer header = ByteBuffer.allocate(26).order(ByteOrder.LITTLE_ENDIAN);
-      header.put((byte) 'I').put((byte) 'I').putShort((short) 0x55).putInt(8);
+      ByteBuffer header = ByteBuffer.allocate(firstIfd + 18).order(ByteOrder.LITTLE_ENDIAN);
+      header.put((byte) 'I').put((byte) 'I').putShort((short) 0x55).putInt(firstIfd);
+      header.position(firstIfd);
       header.putShort((short) 1);
       header.putShort((short) 0x0112).putShort((short) 3).putInt(1).putInt(6);
       header.putInt(0);
