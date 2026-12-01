@@ -1909,68 +1909,91 @@ final class NanoBananaBackgroundChecks {
             .put("object", "loupe-nano-temp/00000000-0000-0000-0000-000000000109.jpg")
             .put("owner", "synthetic-status-owner")
             .put("version", "synthetic-version"));
-    try {
-      // The pending menu resumes on the main thread. Queue its start notice before service
-      // lifecycle callbacks can run; a synthetic status error can complete immediately.
-      TagDetailChecks.ui(
-          test,
-          () ->
-              TagDetailChecks.require(
-                  NanoBananaService.resume(screen), "resume a failing status request"));
-      idle(test);
-      List<String> messages = List.copyOf(factory.messages);
-      List<String> delivered = messages.subList(messagesBefore, messages.size());
-      String last = factory.lastResult;
-      String start = "画像の生成を開始しました";
-      boolean expected = message.equals(last) && delivered.equals(List.of(start, message));
-      if (!expected) {
-        String stage = "unavailable";
-        try {
-          JSONObject pending = factory.store.job();
-          stage =
-              pending == null
-                  ? "none"
-                  : "generating".equals(pending.optString("stage")) ? "generating" : "other";
-        } catch (IOException ignored) {
-          // Keep the notification assertion as the primary failure.
-        }
-        List<String> kinds =
-            delivered.stream().limit(6).map(value -> statusMessageKind(value, message)).toList();
-        android.util.Log.e(
-            "LoupeNanoFixture",
-            "status_failure scenario="
-                + scenario
-                + " last="
-                + statusMessageKind(last, message)
-                + " order="
-                + kinds
-                + " callbacks="
-                + delivered.size()
-                + " submissions="
-                + network.submits
-                + " statuses="
-                + network.statuses
-                + " downloads="
-                + network.downloads
-                + " deletes="
-                + network.deletes
-                + " stage="
-                + stage);
+    try (AutoCloseable cleanup = () -> factory.store.job(null)) {
+      String checkpoint = "resume";
+      try {
+        // The pending menu resumes on the main thread. Queue its start notice before service
+        // lifecycle callbacks can run; a synthetic status error can complete immediately.
+        TagDetailChecks.ui(
+            test,
+            () ->
+                TagDetailChecks.require(
+                    NanoBananaService.resume(screen), "resume a failing status request"));
+        checkpoint = "wait_idle";
+        idle(test);
+        checkpoint = "notification";
+        TagDetailChecks.require(
+            message.equals(factory.lastResult)
+                && statusMessages(factory, messagesBefore).equals(List.of("画像の生成を開始しました", message)),
+            "service delivers start and the expected safe status failure");
+        checkpoint = "pending_state";
+        JSONObject pending = factory.store.job();
+        TagDetailChecks.require(
+            network.statuses == 1
+                && network.submits == 0
+                && network.downloads == 0
+                && network.deletes == 0
+                && pending != null
+                && pending.optString("stage").equals("generating")
+                && pending.optString("task").equals("synthetic-status-failure"),
+            "status failure preserves the job and does not generate or download");
+      } catch (Exception | AssertionError failure) {
+        recordStatusFailure(factory, network, scenario, message, checkpoint, messagesBefore);
+        throw failure;
       }
-      TagDetailChecks.require(
-          expected, "service delivers start and the expected safe status failure");
-      JSONObject pending = factory.store.job();
-      TagDetailChecks.require(
-          network.statuses == 1
-              && network.submits == 0
-              && network.downloads == 0
-              && network.deletes == 0
-              && pending != null
-              && pending.optString("stage").equals("generating")
-              && pending.optString("task").equals("synthetic-status-failure"),
-          "status failure preserves the job and does not generate or download");
-    } finally {
-      factory.store.job(null);
+    }
+  }
+
+  private static List<String> statusMessages(FixtureFactory factory, int messagesBefore) {
+    List<String> messages = List.copyOf(factory.messages);
+    return messages.subList(messagesBefore, messages.size());
+  }
+
+  private static void recordStatusFailure(
+      FixtureFactory factory,
+      Fake network,
+      String scenario,
+      String expected,
+      String checkpoint,
+      int messagesBefore) {
+    try {
+      String stage = "unavailable";
+      try {
+        JSONObject pending = factory.store.job();
+        stage =
+            pending == null
+                ? "none"
+                : "generating".equals(pending.optString("stage")) ? "generating" : "other";
+      } catch (IOException ignored) {
+        // The store read is itself one possible failure.
+      }
+      List<String> delivered = statusMessages(factory, messagesBefore);
+      List<String> kinds =
+          delivered.stream().limit(6).map(value -> statusMessageKind(value, expected)).toList();
+      android.util.Log.e(
+          "LoupeNanoFixture",
+          "status_failure scenario="
+              + scenario
+              + " checkpoint="
+              + checkpoint
+              + " last="
+              + statusMessageKind(factory.lastResult, expected)
+              + " order="
+              + kinds
+              + " callbacks="
+              + delivered.size()
+              + " submissions="
+              + network.submits
+              + " statuses="
+              + network.statuses
+              + " downloads="
+              + network.downloads
+              + " deletes="
+              + network.deletes
+              + " stage="
+              + stage);
+    } catch (Throwable ignored) {
+      // Best-effort observation must not replace the original assertion or exception.
     }
   }
 
