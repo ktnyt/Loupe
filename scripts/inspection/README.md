@@ -41,3 +41,28 @@ javac -d "$probe_classes" \
   scripts/inspection/SyntheticHandoffHostChecks.java
 java -cp "$probe_classes" jp.nano.rawgallery.inspection.SyntheticHandoffHostChecks
 ```
+
+## RW2 input for a physical comparison
+
+The clone derives its version code and name from the builder checkout's local
+`origin/main`. The comparison app APKs must share that version so the operator
+can update the verified clone across source revisions. The build verifies the
+packaged app version before publishing the APKs to its output directory.
+
+The separate `raw-input-prepare`, `raw-input-verify`, and `raw-input-cleanup` modes
+take the same `session` argument as the synthetic handoff. After prepare, the
+device-only transfer must make `input.rw2` and `input.sha256` in the clone's
+primary external cache directory `loupe-raw-handoff-<nonce>`. The digest file
+contains exactly 64 lowercase ASCII SHA-256 digits and one trailing LF.
+Complete and close both writes before verifying. Use a fresh nonce for each
+handoff. A valid digest proves agreement with the supplied bytes. The operator
+confirms the source is the one input approved for the test.
+
+Verify checks the ownership of both directories, file types, size, space for
+the private seed and trial copies, digest, RW2 header and embedded JPEG bounds.
+It keeps a read-only copy under the clone's private cache and removes the external
+transfer files after success. It returns only the input size, embedded JPEG
+dimensions and orientation. Failure output contains fixed status labels.
+The separate trial reads only the verified private copy and rechecks its digest.
+Keep it through the planned trials, then use cleanup to remove this session's
+known files. Stop if a directory was replaced or contains unexpected entries.

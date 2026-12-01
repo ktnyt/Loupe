@@ -19,6 +19,7 @@ public final class IsolationInstrumentation extends Instrumentation {
   private static final String TEST = TARGET + ".test";
   private boolean validMode, foreground, expectedSerial, failHeldOpen;
   private SyntheticHandoffChecks.Operation handoff;
+  private PhysicalRawInputChecks.Operation rawInput;
   private String session;
 
   @Override
@@ -37,9 +38,14 @@ public final class IsolationInstrumentation extends Instrumentation {
         session = arguments.getString("session");
         if (SyntheticHandoffChecks.validSession(session)) {
           handoff = SyntheticHandoffChecks.operation(mode);
+          rawInput = PhysicalRawInputChecks.operation(mode);
         }
       }
-      validMode = foreground || handoff != null || (arguments.size() == 1 && "isolation".equals(mode));
+      validMode =
+          foreground
+              || handoff != null
+              || rawInput != null
+              || (arguments.size() == 1 && "isolation".equals(mode));
     }
     start();
   }
@@ -89,7 +95,7 @@ public final class IsolationInstrumentation extends Instrumentation {
       // Instrumentation output carries only fixed labels and booleans.
     }
     boolean pass = validMode && packages && uids && privateData && mediaDenied && scratch;
-    if (pass && handoff != null) {
+    if (pass && (handoff != null || rawInput != null)) {
       runHandoff(result);
       return;
     }
@@ -118,28 +124,55 @@ public final class IsolationInstrumentation extends Instrumentation {
     finish(pass ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
   }
 
+  record HandoffCaches(Path external, Path internal) {}
+
+  static HandoffCaches handoffCaches(Context target) throws IOException {
+    if (!TARGET.equals(target.getPackageName())
+        || Process.myUid() != target.getApplicationInfo().uid) {
+      throw new IOException("Handoff isolation failed");
+    }
+    File externalCache = target.getExternalCacheDir();
+    Path expected =
+        Environment.getExternalStorageDirectory()
+            .getCanonicalFile()
+            .toPath()
+            .resolve(Path.of("Android", "data", TARGET, "cache"));
+    Path privateCache = target.getCacheDir().getCanonicalFile().toPath();
+    Path expectedPrivate = target.getDataDir().getCanonicalFile().toPath().resolve("cache");
+    if (externalCache == null
+        || !expected.equals(externalCache.toPath())
+        || !expectedPrivate.equals(privateCache)
+        || !target.getContentResolver().getPersistedUriPermissions().isEmpty()) {
+      throw new IOException("Handoff isolation failed");
+    }
+    return new HandoffCaches(expected, privateCache);
+  }
+
   private void runHandoff(Bundle result) {
+    String mode = handoff != null ? handoff.mode : rawInput.mode;
     try {
-      Context target = getTargetContext();
-      File externalCache = target.getExternalCacheDir();
-      Path expected =
-          Environment.getExternalStorageDirectory()
-              .getCanonicalFile()
-              .toPath()
-              .resolve(Path.of("Android", "data", TARGET, "cache"));
-      Path privateCache = target.getCacheDir().getCanonicalFile().toPath();
-      Path expectedPrivate = target.getDataDir().getCanonicalFile().toPath().resolve("cache");
-      if (externalCache == null
-          || !expected.equals(externalCache.toPath())
-          || !expectedPrivate.equals(privateCache)
-          || !target.getContentResolver().getPersistedUriPermissions().isEmpty()) {
-        throw new IOException("Synthetic handoff isolation failed");
+      HandoffCaches caches = handoffCaches(getTargetContext());
+      String facts = "";
+      if (handoff != null) {
+        SyntheticHandoffChecks.run(handoff, session, caches.external, caches.internal);
+      } else {
+        var verified = PhysicalRawInputChecks.run(rawInput, session, caches.external, caches.internal);
+        if (verified != null) {
+          facts =
+              " bytes="
+                  + verified.bytes()
+                  + " jpeg_width="
+                  + verified.jpegWidth()
+                  + " jpeg_height="
+                  + verified.jpegHeight()
+                  + " orientation="
+                  + verified.orientation();
+        }
       }
-      SyntheticHandoffChecks.run(handoff, session, expected, privateCache);
-      result.putString("stream", "PASS " + handoff.mode + "\n");
+      result.putString("stream", "PASS " + mode + facts + "\n");
       finish(Activity.RESULT_OK, result);
     } catch (IOException | RuntimeException failure) {
-      result.putString("stream", "FAIL " + handoff.mode + "\n");
+      result.putString("stream", "FAIL " + mode + "\n");
       finish(Activity.RESULT_CANCELED, result);
     }
   }

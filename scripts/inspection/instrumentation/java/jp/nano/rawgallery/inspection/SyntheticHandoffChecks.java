@@ -106,7 +106,7 @@ final class SyntheticHandoffChecks {
     }
   }
 
-  private static byte[] directoryKey(Path directory) throws IOException {
+  static byte[] directoryKey(Path directory) throws IOException {
     requireDirectory(directory);
     var attributes = Files.readAttributes(directory, BasicFileAttributes.class, NO_LINKS);
     Object key = attributes.fileKey();
@@ -116,7 +116,7 @@ final class SyntheticHandoffChecks {
     return bytes;
   }
 
-  private static void requireDirectory(Path directory) throws IOException {
+  static void requireDirectory(Path directory) throws IOException {
     require(Files.isDirectory(directory, NO_LINKS) && directory.equals(directory.toRealPath()));
   }
 

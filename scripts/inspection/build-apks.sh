@@ -25,6 +25,11 @@ mkdir "$host_classes"
 
 # Stage only the shared test sources by name, even when building another checkout.
 builder_root=$(cd "$inputs/../.." && pwd -P)
+python3 "$builder_root/scripts/release-version.py" --repo "$builder_root" --ref origin/main \
+  > "$output/inspection-version.json"
+version=$(python3 -c 'import json, sys; v = json.load(sys.stdin); print(v["version_code"], v["version_name"])' \
+  < "$output/inspection-version.json")
+read -r code name <<< "$version"
 fixture_sources="$output/build/fixture-sources"
 mkdir -p "$fixture_sources"
 cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewChecks.java" \
@@ -35,7 +40,8 @@ cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewC
   --project-cache-dir "$output/project-cache" --offline --no-daemon --max-workers=2 \
   --init-script "$inputs/inspection.init.gradle" \
   "-PinspectionInputs=$inputs" "-PinspectionOutput=$output/build" \
+  "-PinspectionVersionCode=$code" "-PinspectionVersionName=$name" \
   :app:assembleDebug :app:assembleDebugAndroidTest
 
-python3 "$inputs/verify-apks.py" "$sdk" "$output"
+python3 "$inputs/verify-apks.py" "$sdk" "$output" "$output/inspection-version.json"
 python3 "$inputs/test-manifest-verifier.py" "$output"

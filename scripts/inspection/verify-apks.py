@@ -221,7 +221,10 @@ def verify_components(components):
     require(actual == EXPECTED_COMPONENTS, "Unexpected inspection components or visibility")
 
 
-def main(sdk, output):
+def main(sdk, output, version_receipt=None):
+    expected_version = (
+        json.loads(version_receipt.read_text(encoding="utf-8")) if version_receipt else None
+    )
     analyzer = sdk / "cmdline-tools/latest/bin/apkanalyzer"
     signer = sdk / "build-tools/35.0.0/apksigner"
     apks = output / "build/app/outputs/apk"
@@ -234,6 +237,14 @@ def main(sdk, output):
         xml = run(analyzer, "manifest", "print", candidate)
         (output / f"{name}-manifest.xml").write_text(xml, encoding="utf-8")
         result = verify_manifest(xml, package)
+        if package == TARGET and expected_version is not None:
+            manifest = ElementTree.fromstring(xml)
+            actual_version = {
+                "version_code": int(manifest.get(ANDROID + "versionCode", "0")),
+                "version_name": manifest.get(ANDROID + "versionName"),
+            }
+            require(actual_version == expected_version, "Inspection app APK version mismatch")
+            result.update(actual_version)
         signers = re.findall(
             r"^Signer #\d+ certificate SHA-256 digest: (\w+)$",
             run(signer, "verify", "--print-certs", candidate),

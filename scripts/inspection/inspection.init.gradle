@@ -8,6 +8,8 @@ gradle.beforeProject { project ->
         def components = project.extensions.getByName('androidComponents')
         components.finalizeDsl { android ->
             android.defaultConfig.applicationId = 'jp.nano.rawgallery.healthcheck'
+            android.defaultConfig.versionCode = project.providers.gradleProperty('inspectionVersionCode').get().toInteger()
+            android.defaultConfig.versionName = project.providers.gradleProperty('inspectionVersionName').get()
             android.defaultConfig.testApplicationId = 'jp.nano.rawgallery.healthcheck.test'
             android.defaultConfig.testInstrumentationRunner =
                     'jp.nano.rawgallery.inspection.IsolationInstrumentation'
