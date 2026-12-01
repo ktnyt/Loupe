@@ -364,7 +364,7 @@ class TimelineTest(unittest.TestCase):
 
     def test_scroll_stop_requires_visible_matching_hardware_commit(self):
         def e(seq, ms, event, request, **fields):
-            return self.event(seq, ms, event, request, **{'dropped': 0, **fields})
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
 
         rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
                 e(2, 11, 'image.request', 2, size=320, scrolling=1),
@@ -406,7 +406,7 @@ class TimelineTest(unittest.TestCase):
 
     def test_scroll_provider_calls_and_cancellation_are_independent(self):
         def e(seq, ms, event, request, **fields):
-            return self.event(seq, ms, event, request, **{'dropped': 0, **fields})
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
 
         pool = 'MainActivity.images'
         rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
@@ -448,7 +448,7 @@ class TimelineTest(unittest.TestCase):
 
     def test_scroll_bounds_cancelled_snapshot_and_recorder_epochs(self):
         def e(seq, ms, event, request, **fields):
-            return self.event(seq, ms, event, request, **{'dropped': 0, **fields})
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
 
         rows = [e(1, 1, 'session', 0),
                 e(2, 10, 'image.request', 1, size=320, scrolling=1),
@@ -478,7 +478,7 @@ class TimelineTest(unittest.TestCase):
 
     def test_scroll_missing_calls_are_unknown_and_repository_recycle_is_observed(self):
         def e(seq, ms, event, request, **fields):
-            return self.event(seq, ms, event, request, **{'dropped': 0, **fields})
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
 
         pool = 'MainActivity.images'
         rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
@@ -513,5 +513,65 @@ class TimelineTest(unittest.TestCase):
         before_call = e(10, 11, 'scroll.cancel', 1, signal_ns=11_000_000, queue_removed=0)
         observed, = self.run_timeline([*interrupted_capture, before_call])['scroll_requests']
         self.assertFalse(observed['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
+
+
+    def test_scroll_report_does_not_republish_untyped_input(self):
+        raw_session = '1234abcd-a123-bb0b-c000-dd0011223344'
+        secret = 'content://synthetic/private'
+        path = '/storage/synthetic-private.jpg'
+
+        def e(seq, name, request, **fields):
+            return dict(self.event(seq, seq, name, request, **{'dropped': 0, **fields}),
+                        session=raw_session)
+
+        base = [
+            e(1, 'scroll.stop', 10, surface=secret, generation={'path': path}, dropped=True,
+              grid=21, count=0, stop_ns=100_000),
+            e(2, 'image.request', 1, size=320, scrolling=1),
+            e(3, 'task.enqueue', 2, pool='MainActivity.images', parent=1),
+            e(4, 'scroll.cancel', 1, signal_ns=3_900_000, queue_removed=True),
+            e(5, 'scroll.discard', 1, reason_code=2.0),
+            e(6, 'image.request', 6, size=320, scrolling=True),
+            e(7, 'image.request', 7, size=320, scrolling=1),
+            e(8, 'task.enqueue', 8, pool='MainActivity.images', parent=7),
+            e(9, 'task.start', 8, pool='MainActivity.images'),
+            e(10, 'thumbnail.call', 9, task=8, started_ns=9_000_000,
+              ended_ns=9_500_000, outcome=True),
+            e(11, 'task.end', 8, pool='MainActivity.images'),
+            {**e(12, 'scroll.stop', 15, surface=1, generation=0, grid=2, count=0, stop_ns=10_000),
+             'session': path},
+            {**e(13, 'scroll.stop', 16, surface=1, generation=0, grid=2, count=0, stop_ns=10_000),
+             'request': {'uri': secret}},
+        ]
+        for value in (True, 1.0, secret, {'path': path}, -1, 2**64):
+            with self.subTest(value=value):
+                rows = [{**row, 'outcome': value} if row['seq'] == 10
+                        else {**row, 'queue_removed': value} if row['seq'] == 4
+                        else {**row, 'generation': value, 'dropped': value} if row['seq'] == 1
+                        else row for row in base]
+                result = self.run_timeline(rows)
+                self.assertEqual(result['malformed_lines'], 2)
+                stop, = result['scroll_stops']
+                self.assertEqual(stop['session'], raw_session)
+                self.assertEqual(stop['stop'], 10)
+                self.assertIsNone(stop['surface'])
+                self.assertIsNone(stop['generation'])
+                self.assertIsNone(stop['dropped'])
+                self.assertFalse(stop['snapshot_complete'])
+                removed, called = result['scroll_requests']
+                self.assertEqual((removed['request'], called['request']), (1, 7))
+                self.assertIsNone(removed['queue_removed'])
+                self.assertIsNone(removed['load_thumbnail_call_count'])
+                self.assertIsNone(called['load_thumbnail_call_count'])
+                self.assertEqual(called['load_thumbnail_calls'], [])
+                self.assertEqual(removed['observed_late_discards'], [])
+                new_report = json.dumps((result['scroll_stops'], result['scroll_requests']))
+                self.assertNotIn(secret, new_report)
+                self.assertNotIn(path, new_report)
+
+        anonymous = [dict(row, session=1) for row in base if row['seq'] < 12]
+        mixed = self.run_timeline([*base, *anonymous])
+        self.assertEqual({row['session'] for row in mixed['scroll_requests']}, {1, raw_session})
+
 
 if __name__ == '__main__': unittest.main()

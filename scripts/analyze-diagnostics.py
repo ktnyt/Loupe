@@ -5,6 +5,7 @@ import bisect
 import collections
 import json
 import pathlib
+import re
 
 
 VIEWER_STEPS = ('viewer.start', 'viewer.decoded', 'viewer.bind', 'viewer.draw', 'viewer.frame_commit')
@@ -262,14 +263,35 @@ def viewers(groups, conflicted, spans):
     return result
 
 
-def scroll_measurements(ordered, groups, conflicted, window_ms):
+MAX_DIAGNOSTIC_INT = (1 << 63) - 1
+MAX_GRID_INT = (1 << 31) - 1
+RAW_SESSION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def scroll_number(value, minimum=0, maximum=MAX_DIAGNOSTIC_INT):
+    return value if type(value) is int and minimum <= value <= maximum else None
+
+
+def scroll_envelope(row):
+    session = row['session']
+    request = row['request']
+    minimum = 1 if row['event'].startswith('scroll.') or row['event'] in (
+        'thumbnail.call', 'thumbnail.discard', 'image.request') else 0
+    return ((scroll_number(session, 1) is not None
+             or (type(session) is str and RAW_SESSION.fullmatch(session) is not None))
+            and scroll_number(row['ns']) is not None and scroll_number(row['seq'], 1) is not None
+            and scroll_number(request, minimum) is not None)
+
+
+def scroll_measurements(ordered, conflicted, window_ms):
     """Match only trace records from one recorder and one live view request."""
+    ordered = [row for row in ordered if scroll_envelope(row)]
+    groups = collections.defaultdict(list)
     session_starts = collections.defaultdict(list)
     for row in ordered:
+        groups[row['session'], row['request']].append(row)
         if row['event'] == 'session':
-            boundary = row.get('started_ns')
-            session_starts[row['session']].append(
-                boundary if type(boundary) is int and 0 < boundary <= row['ns'] else row['ns'])
+            session_starts[row['session']].append(scalar_time(row, 'started_ns') or row['ns'])
     for starts in session_starts.values():
         starts.sort()
 
@@ -286,20 +308,20 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
         session, request, ns, kind = row['session'], row['request'], row['ns'], row['event']
         recording = epoch(row)
         tails[recording] = ns
-        count = row.get('dropped')
+        count = scroll_number(row.get('dropped'))
         changes = drop_changes[recording]
-        if type(count) is int and (not changes or count > changes[-1][1]):
+        if count is not None and (not changes or count > changes[-1][1]):
             changes.append((ns, count))
-        if kind == 'image.request' and row.get('scrolling') == 1:
+        if kind == 'image.request' and scroll_number(row.get('scrolling'), 1, 1) is not None:
             requests[session, request].append(row)
         elif (kind == 'task.enqueue' and row.get('pool') == 'MainActivity.images'
-              and type(row.get('parent')) is int):
+              and scroll_number(row.get('parent'), 1) is not None):
             tasks_by_image[session, row['parent']].add(request)
-        elif kind in ('thumbnail.call', 'thumbnail.discard') and type(row.get('task')) is int:
+        elif kind in ('thumbnail.call', 'thumbnail.discard') and scroll_number(row.get('task'), 1) is not None:
             provider_by_task[session, row['task']].append(row)
         elif kind == 'scroll.motion' and scalar_time(row, 'motion_ns') is not None:
             grid_boundaries[recording, request].append(row['motion_ns'])
-        elif kind == 'scroll.stop' and type(row.get('grid')) is int:
+        elif kind == 'scroll.stop' and scroll_number(row.get('grid'), 1) is not None:
             stopped = scalar_time(row, 'stop_ns')
             if stopped is not None:
                 grid_boundaries[recording, row['grid']].append(stopped)
@@ -308,7 +330,8 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
         boundaries.sort()
 
     def undropped(first, last):
-        return (type(first.get('dropped')) is int and first['dropped'] == last.get('dropped')
+        count = scroll_number(first.get('dropped'))
+        return (count is not None and count == scroll_number(last.get('dropped'))
                 and epoch(first) == epoch(last) and first['ns'] <= last['ns'])
 
     stops = []
@@ -320,17 +343,19 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
         source = starts[0]
         stopped = scalar_time(source, 'stop_ns')
         recording = epoch(source)
-        count, grid = source.get('count'), source.get('grid')
+        count = scroll_number(source.get('count'), 0, MAX_GRID_INT)
+        grid = scroll_number(source.get('grid'), 1)
+        surface = scroll_number(source.get('surface'), 1, 2)
+        dropped = scroll_number(source.get('dropped'))
         members = [row for row in rows if row['event'] == 'scroll.cell']
         ends = [row for row in rows if row['event'] == 'scroll.end']
         positions = [row.get('position') for row in members]
         unique_requests = [row.get('image_request') for row in members if row.get('image_request')]
         valid = (key not in conflicted and len(starts) == 1 and len(ends) <= 1
-                 and stopped is not None and type(grid) is int and grid > 0
-                 and type(source.get('surface')) is int and source['surface'] in (1, 2)
-                 and type(count) is int and count == len(members)
-                 and all(type(row.get('image_request')) is int and row['image_request'] >= 0
-                         and type(row.get('position')) is int and row['position'] >= 0
+                 and stopped is not None and grid is not None and surface is not None
+                 and count == len(members)
+                 and all(scroll_number(row.get('image_request')) is not None
+                         and scroll_number(row.get('position'), 0, MAX_GRID_INT) is not None
                          and row['ns'] >= source['ns'] and epoch(row) == recording for row in members)
                  and len(positions) == len(set(positions))
                  and len(unique_requests) == len(set(unique_requests)))
@@ -339,7 +364,8 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
             tail = tails[recording]
             latest = stopped + window_ms * 1_000_000
             boundary = latest
-            if ends and epoch(ends[0]) == recording:
+            if (ends and epoch(ends[0]) == recording
+                    and scroll_number(ends[0].get('reason_code'), 1, 2) is not None):
                 end = scalar_time(ends[0], 'end_ns')
                 if end is not None and end > stopped:
                     boundary = min(boundary, end)
@@ -349,8 +375,7 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
                 boundary = min(boundary, boundaries[following])
             cutoff = min(boundary, tail)
             truncated = tail < boundary
-            dropped = source.get('dropped')
-            if type(dropped) is int:
+            if dropped is not None:
                 for ns, total in drop_changes[recording]:
                     if total > dropped and ns <= cutoff:
                         gap = ns
@@ -389,16 +414,17 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
                         state = 'already_committed' if first < stopped else 'committed_after_stop'
                         if first >= stopped:
                             timing = round((first - stopped) / 1e6, 3)
-                    elif release and release.get('reason_code') in (1, 2):
+                    elif release and scroll_number(release.get('reason_code'), 1, 2) is not None:
                         state = 'replaced' if release['reason_code'] == 1 else 'detached'
                     else:
                         state = 'no_matching_commit'
                 cells.append(dict(position=member['position'], request=request,
                                   state=state, stop_to_frame_commit_ms=timing))
-        stops.append(dict(session=session, stop=stop, surface=source.get('surface'),
-                          generation=source.get('generation'), stop_ns=stopped,
+        stops.append(dict(session=session, stop=stop, surface=surface,
+                          generation=scroll_number(source.get('generation'), 0, MAX_GRID_INT),
+                          stop_ns=stopped,
                           cutoff_ns=cutoff, snapshot_complete=valid, observation_gap=gap is not None,
-                          observation_truncated=truncated, dropped=source.get('dropped'), cells=cells))
+                          observation_truncated=truncated, dropped=dropped, cells=cells))
 
     measurements = []
     for key, source in requests.items():
@@ -424,10 +450,10 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
         cancel = [row for row in rows if row['event'] == 'scroll.cancel']
         cancellation = cancel[0] if len(cancel) == 1 else None
         signalled = scalar_time(cancellation, 'signal_ns') if cancellation else None
-        queue_removed = cancellation.get('queue_removed') if cancellation else None
+        queue_removed = scroll_number(cancellation.get('queue_removed'), 0, 1) if cancellation else None
         calls = []
         late = [row['reason_code'] for row in rows if row['event'] == 'scroll.discard'
-                and row.get('reason_code') in (1, 2, 3)]
+                and scroll_number(row.get('reason_code'), 1, 3) is not None]
         provider = [row for row in provider_by_task[task_key] if epoch(row) == recording
                     and (session, row['request']) not in conflicted and started
                     and started['ns'] <= row['ns'] and (not ended or row['ns'] <= ended['ns'])]
@@ -438,14 +464,15 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
                 late.append(4)
                 continue
             call_start, call_end = scalar_time(row, 'started_ns'), scalar_time(row, 'ended_ns')
+            outcome = scroll_number(row.get('outcome'), 1, 4)
             if (provider_calls[row['request']] == 1 and call_start is not None and call_end is not None
-                    and started['ns'] <= call_start <= call_end and row.get('outcome') in (1, 2, 3, 4)):
+                    and started['ns'] <= call_start <= call_end and outcome is not None):
                 overlap = None
                 if type(signalled) is int:
                     overlap = call_start <= signalled < call_end
                 calls.append(dict(started_ns=call_start, ended_ns=call_end,
                                   duration_ms=round((call_end - call_start) / 1e6, 3),
-                                  outcome=row['outcome'], cancellation_requested_during_call=overlap))
+                                  outcome=outcome, cancellation_requested_during_call=overlap))
         exact_call_count = None
         if (not tasks and any(row['event'] == 'image.memory' and row.get('hit') is True
                               and undropped(image, row) for row in rows)):
@@ -466,8 +493,7 @@ def scroll_measurements(ordered, groups, conflicted, window_ms):
 
 
 def scalar_time(row, name):
-    value = row.get(name)
-    return value if type(value) is int and 0 < value <= row['ns'] else None
+    return scroll_number(row.get(name), 1, row['ns'])
 
 
 def analyze(paths, scroll_window_ms=2000):
@@ -478,15 +504,20 @@ def analyze(paths, scroll_window_ms=2000):
             try:
                 e = json.loads(line)
                 key = e['session'], e['seq']
+                if (type(e['session']) not in (str, int) or type(e['seq']) is not int
+                        or type(e['request']) is not int or type(e['event']) is not str
+                        or type(e['ns']) not in (int, float) or not 0 <= e['ns'] <= MAX_DIAGNOSTIC_INT):
+                    raise ValueError('invalid event envelope')
                 prior = events.get(key)
                 if prior is not None and prior != e:
                     for row in (prior, e):
                         if 'request' in row:
                             conflicted.add((row['session'], row['request']))
                 events[key] = e
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError):
                 malformed += 1
-    ordered = sorted(events.values(), key=lambda e: (e['session'], e['ns'], e['seq']))
+    ordered = sorted(events.values(),
+                     key=lambda e: (type(e['session']) is str, e['session'], e['ns'], e['seq']))
     groups = collections.defaultdict(list)
     for e in ordered:
         groups[e['session'], e['request']].append(e)
@@ -528,10 +559,10 @@ def analyze(paths, scroll_window_ms=2000):
                 ms = elapsed(es, e['event'], e['event'][:-6] + '.end')
                 if ms is not None:
                     spans.append(dict(session=session, request=request, stage=e['event'][:-6], ms=ms))
-    stops, requests = scroll_measurements(ordered, groups, conflicted, scroll_window_ms)
+    stops, requests = scroll_measurements(ordered, conflicted, scroll_window_ms)
     return dict(events=len(ordered), malformed_lines=malformed,
                 scroll_stops=stops, scroll_requests=requests,
-                dropped=max((e.get('dropped', 0) for e in ordered), default=0),
+                dropped=max((scroll_number(e.get('dropped')) or 0 for e in ordered), default=0),
                 images=rows, viewers=viewers(groups, conflicted, complete), spans=complete,
                 longest_spans=sorted(spans, key=lambda s: s['ms'], reverse=True)[:30])
 
