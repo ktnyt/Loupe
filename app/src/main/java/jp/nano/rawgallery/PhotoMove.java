@@ -1754,6 +1754,7 @@ final class PhotoMove implements AutoCloseable {
       requirePairedTargetAlias(item, published);
       if (ordinaryLegacyFolder(item))
         requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item), item.target());
+      if (scoped) store.requireUnusedMoveBinding(published.photo());
       check(stopped);
       relocateForMove(item, volume, stopped, metrics, cameraEvidence, archive);
       faults.after(Boundary.HISTORY_UPDATED);

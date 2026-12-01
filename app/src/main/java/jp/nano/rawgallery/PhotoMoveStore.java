@@ -1284,7 +1284,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                   item.targetPin().generationAdded());
       boolean pinned =
           item.hasHistoricalProof() || staged != null || PhotoMove.ordinaryLegacyFolder(item);
-      if (pinned) requireUnusedBinding(db, target, version);
+      if (pinned) requireUnusedBinding(db, target, version, PhotoMove.scopedLegacyMove(item));
       PhotoIdentityIndex.save(db, target, identity, moveUri, version);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
       if (pinned) {
@@ -1360,15 +1360,24 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         || !stagedBindingCurrent(item)) throw PhotoMove.bindingChanged();
   }
 
+  void requireUnusedMoveBinding(PhotoRepository.Photo target) throws PhotoMove.Failure {
+    requireUnusedBinding(
+        getReadableDatabase(), target, PhotoIdentityIndex.mediaVersion(target), true);
+  }
+
   private static void requireUnusedBinding(
-      SQLiteDatabase db, PhotoRepository.Photo target, String version) throws PhotoMove.Failure {
+      SQLiteDatabase db, PhotoRepository.Photo target, String version, boolean scoped)
+      throws PhotoMove.Failure {
     try (Cursor row =
         db.rawQuery(
             "SELECT 1 FROM local_photos WHERE location=? AND media_version IN (?,?)",
             new String[] {
               PhotoIdentityIndex.location(target), PhotoIdentityIndex.mediaVersion(target), version
             })) {
-      if (row.moveToFirst()) throw new PhotoMove.Failure("移動先に既存の写真の関連付けがあります。元の写真を保持しました。");
+      if (row.moveToFirst()) {
+        if (scoped) throw PhotoMove.bindingChanged();
+        throw new PhotoMove.Failure("移動先に既存の写真の関連付けがあります。元の写真を保持しました。");
+      }
     }
   }
 

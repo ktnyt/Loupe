@@ -1352,11 +1352,12 @@ final class LegacyFolderMoveChecks {
               try {
                 require(
                     active.stage() == PhotoMoveStore.COPYING
-                        && active.targetPin() == null
+                        && active.targetPin() != null
+                        && active.targetPin().generationAdded() != null
                         && run.f.row(target).pending(),
                     "Change the ordinary lower-root pending row immediately after attachment");
-                updateFixtureFolder(run, target, drift);
                 run.f.write(target, marker);
+                updateFixtureFolder(run, target, drift);
                 require(
                     drift.equals(path(run.f.resolver, target))
                         && Arrays.equals(marker, run.f.read(target)),
@@ -1457,17 +1458,29 @@ final class LegacyFolderMoveChecks {
               "UPDATE items SET dual_proof=NULL WHERE source=?",
               new Object[] {run.original.toString()});
       run.reopen();
-      var before = run.journal.next();
+      try {
+        mover.run(() -> false, ignored -> {});
+        throw new CheckFailure("A removed paired witness must not enable ordinary moves");
+      } catch (IllegalArgumentException invalid) {
+        require(
+            "Invalid legacy move source proof".equals(invalid.getMessage()),
+            "A missing paired witness is invalid before task dispatch");
+      }
+      try (Cursor row =
+          run.journal
+              .getReadableDatabase()
+              .rawQuery(
+                  "SELECT stage,dual_proof,expected_sha FROM items WHERE source=?",
+                  new String[] {run.original.toString()})) {
+        require(
+            row.moveToFirst()
+                && row.getInt(0) == PhotoMoveStore.QUEUED
+                && row.isNull(1)
+                && run.storedSha.equals(row.getString(2)),
+            "Retain the corrupt queued item and its original digest");
+      }
       require(
-          before.stage() == PhotoMoveStore.QUEUED
-              && before.dualProof() == null
-              && before.expectedSha().equals(run.storedSha)
-              && run.selectedContent() == null,
-          "Remove only the selected ledger row and dual witness from the queued fixture");
-      var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
-      require(
-          PhotoMove.FailureReason.HISTORY_IDENTITY.code().equals(failure.reason)
-              && before.equals(run.journal.next())
+          run.selectedContent() == null
               && run.f.rows(run.f.secondary).isEmpty()
               && run.historyUri().equals(run.alias.toString())
               && Arrays.equals(run.bytes, run.f.read(run.original)),
