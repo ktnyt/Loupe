@@ -106,12 +106,18 @@ final class StagedTransferBackgroundChecks {
       Activity handoffActivity = activity;
       verifyExecutionHandoff(test, handoffActivity, handoff);
 
+      long offlineStarted = SystemClock.elapsedRealtime();
+      long fixtureReadyMs;
       try (var capture = CameraImportGate.tryReservePreparation()) {
         require(capture != null, "Admit isolated offline fixture publication");
         waiting.stage();
+        fixtureReadyMs = SystemClock.elapsedRealtime() - offlineStarted;
         require(persistedJob(app), "Offline fixture has a persisted recovery Job");
       }
-      awaitOfflineJob(app, ledger);
+      long reservationReleasedMs = SystemClock.elapsedRealtime() - offlineStarted;
+      StagedPhotoTransfer.intakeFinished(app);
+      long handoffRequestedMs = SystemClock.elapsedRealtime() - offlineStarted;
+      awaitOfflineJob(app, ledger, fixtureReadyMs, reservationReleasedMs, handoffRequestedMs);
       require(
           !focused(test, handoffActivity) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
@@ -345,20 +351,36 @@ final class StagedTransferBackgroundChecks {
         .toList();
   }
 
-  private static void awaitOfflineJob(Context app, CameraImportLedger ledger) {
+  private static void awaitOfflineJob(
+      Context app,
+      CameraImportLedger ledger,
+      long fixtureReadyMs,
+      long reservationReleasedMs,
+      long handoffRequestedMs) {
     long start = SystemClock.elapsedRealtime();
+    long firstExecutingMs = -1;
     String last = null;
     while (true) {
       var state = StagedPhotoTransfer.state(app);
       if (state.phase() == StagedPhotoTransfer.Phase.WAITING_DESTINATION) return;
       var scheduled = jobs(app);
       String reason = "none";
+      long minLatencyMs = -1;
+      long initialBackoffMs = -1;
       if (!scheduled.isEmpty()) {
+        JobInfo job = scheduled.get(0);
+        minLatencyMs = job.getMinLatencyMillis();
+        initialBackoffMs = job.getInitialBackoffMillis();
         reason = "unreported";
         if (Build.VERSION.SDK_INT >= 35) {
           try {
             var scheduler = app.getSystemService(JobScheduler.class);
-            reason = String.valueOf(scheduler.getPendingJobReason(scheduled.get(0).getId()));
+            int pendingReason = scheduler.getPendingJobReason(job.getId());
+            reason = String.valueOf(pendingReason);
+            if (pendingReason == JobScheduler.PENDING_JOB_REASON_EXECUTING
+                && firstExecutingMs < 0) {
+              firstExecutingMs = SystemClock.elapsedRealtime() - start;
+            }
           } catch (RuntimeException unavailable) {
             reason = "unavailable";
           }
@@ -391,7 +413,21 @@ final class StagedTransferBackgroundChecks {
       }
       if (elapsed >= 50_000) {
         Log.e("LoupeStagedBgCheck", "Offline Job timeout " + current);
-        throw new OfflineJobTimeout(elapsed, current);
+        throw new OfflineJobTimeout(
+            elapsed,
+            current
+                + " fixtureReadyMs="
+                + fixtureReadyMs
+                + " reservationReleasedMs="
+                + reservationReleasedMs
+                + " handoffRequestedMs="
+                + handoffRequestedMs
+                + " jobFirstObservedExecutingAfterWaitMs="
+                + firstExecutingMs
+                + " jobConfiguredMinLatencyMs="
+                + minLatencyMs
+                + " jobConfiguredInitialBackoffMs="
+                + initialBackoffMs);
       }
       SystemClock.sleep(100);
     }
@@ -515,6 +551,7 @@ final class StagedTransferBackgroundChecks {
           rows(PhotoStorage.PRIMARY).isEmpty() && rows(mounted).isEmpty(),
           "Generated album is unused");
       StagedPhotoTransfer.prepareIntake(app);
+      require(persistedJob(app), "Persisted recovery Job is present before fixture publication");
       CameraImportGate.lock.lock();
       try {
         original = StagedLedgerChecks.stage(app, ledger, pinned, folder, source, bytes);
