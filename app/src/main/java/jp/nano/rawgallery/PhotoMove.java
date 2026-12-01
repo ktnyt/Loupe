@@ -17,6 +17,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -1558,9 +1559,18 @@ final class PhotoMove implements AutoCloseable {
       if (scoped && sha != null) {
         verify(original.uri(), item.bytes(), sha, true, stopped, FailureReason.SOURCE_IDENTITY);
       } else {
-        sha = scoped ? completePendingDigest(item, original, target, volume, stopped) : null;
+        var pending = scoped ? inspectPendingCopy(item, original, target, volume, stopped) : null;
+        sha = pending == null ? null : pending.sha();
         if (sha == null) {
-          sha = copy(original, target, item, volume, stopped, metrics);
+          sha =
+              copy(
+                  original,
+                  target,
+                  item,
+                  volume,
+                  stopped,
+                  metrics,
+                  pending == null ? null : pending.bytes());
           if (scoped) faults.after(Boundary.COPIED_BEFORE_CHECKPOINT);
         }
         if (scoped) {
@@ -1584,7 +1594,7 @@ final class PhotoMove implements AutoCloseable {
           // be reset if its final contents fail the full saved SHA comparison.
           try (var fd = targetOpen.open(target, "rw")) {
             if (fd == null) throw targetChanged();
-            preparePinnedWrite(item, original, target, volume, fd, stopped, false);
+            preparePinnedWrite(item, original, target, volume, fd, stopped, false, null);
             fd.getFileDescriptor().sync();
           } catch (IOException resetFailure) {
             mismatch.addSuppressed(resetFailure);
@@ -2302,7 +2312,7 @@ final class PhotoMove implements AutoCloseable {
     try (var retained = openVerifiedMoveFile(source.uri(), item.bytes(), sourceSha, () -> false)) {
       requirePinnedPending(item, pending, source, volume);
       if (item.sha() == null) {
-        completePendingDigest(item, source, uri, volume, () -> false);
+        inspectPendingCopy(item, source, uri, volume, () -> false);
       } else {
         pending =
             verify(uri, item.bytes(), item.sha(), false, () -> false, FailureReason.TARGET_PIN);
@@ -3426,18 +3436,29 @@ final class PhotoMove implements AutoCloseable {
     return ContentUris.withAppendedId(ALL, ContentUris.parseId(uri)).toString();
   }
 
+  private record PendingCopy(long bytes, String sha) {}
+
   /** A synced copy can survive an interruption just before the SQLite digest write. */
-  private String completePendingDigest(
+  private PendingCopy inspectPendingCopy(
       PhotoMoveStore.Item item, Media source, Uri target, String volume, BooleanSupplier stopped)
       throws IOException {
-    requirePinnedPending(item, requireOwned(target), source, volume);
+    Media pending = requireOwned(target);
+    requirePinnedPending(item, pending, source, volume);
     long size;
     try (var descriptor = resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "r")) {
       if (descriptor == null) throw targetChanged();
       size = descriptor.getStatSize();
+    } catch (FileNotFoundException unmaterialized) {
+      // A new pending MediaStore row may have no backing file until the first write.
+      Media current = requireOwned(target);
+      requirePinnedPending(item, current, source, volume);
+      if (pending.bytes() == 0
+          && current.bytes() == 0
+          && pending.version().equals(current.version())) return new PendingCopy(0, null);
+      throw unmaterialized;
     }
     if (size < 0 || size > item.bytes()) throw targetChanged();
-    if (size != item.bytes()) return null;
+    if (size != item.bytes()) return new PendingCopy(size, null);
     String sha;
     try (InputStream input = original(source.uri())) {
       sha = hash(input, null, item.bytes(), stopped);
@@ -3445,7 +3466,7 @@ final class PhotoMove implements AutoCloseable {
     requireSource(item);
     Media checked = verify(target, item.bytes(), sha, false, stopped, FailureReason.TARGET_PIN);
     requirePinnedPending(item, checked, source, volume);
-    return sha;
+    return new PendingCopy(size, sha);
   }
 
   private String copy(
@@ -3454,7 +3475,8 @@ final class PhotoMove implements AutoCloseable {
       PhotoMoveStore.Item item,
       String volume,
       BooleanSupplier stopped,
-      RunMetrics metrics)
+      RunMetrics metrics,
+      Long inspectedPendingSize)
       throws IOException {
     long started = SystemClock.elapsedRealtimeNanos();
     try (InputStream in = original(source.uri())) {
@@ -3471,7 +3493,8 @@ final class PhotoMove implements AutoCloseable {
           new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
         long copied =
             pinned
-                ? preparePinnedWrite(item, source, target, volume, fd, stopped, staged != null)
+                ? preparePinnedWrite(
+                    item, source, target, volume, fd, stopped, staged != null, inspectedPendingSize)
                 : 0;
         skipSourcePrefix(in, copied, stopped);
         String digest = hash(in, out, source.bytes() - copied, stopped, null, metrics);
@@ -3509,7 +3532,8 @@ final class PhotoMove implements AutoCloseable {
       String volume,
       ParcelFileDescriptor write,
       BooleanSupplier stopped,
-      boolean resume)
+      boolean resume,
+      Long inspectedPendingSize)
       throws IOException {
     requirePinnedPending(item, requireOwned(target), source, volume);
     try (ParcelFileDescriptor read =
@@ -3528,7 +3552,9 @@ final class PhotoMove implements AutoCloseable {
       requirePinnedPending(item, requireOwned(target), source, volume);
       check(stopped);
       // A complete scoped copy can predate the digest checkpoint. Never truncate it.
-      if (scopedLegacyMove(item) && opened.st_size >= source.bytes()) throw targetChanged();
+      if (inspectedPendingSize != null
+          && (opened.st_size != inspectedPendingSize || opened.st_size >= source.bytes()))
+        throw targetChanged();
       // From here on, change only the already checked descriptor. Never reopen the writable URI.
       long prefix = resume ? opened.st_size : 0;
       if (prefix < 0 || prefix > source.bytes() || opened.st_size != current.st_size)

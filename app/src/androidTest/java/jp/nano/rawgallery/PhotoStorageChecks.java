@@ -1648,7 +1648,7 @@ final class PhotoStorageChecks {
     GENERATION_MODIFIED
   };
 
-  private static List<String> targetVersion(Fixture f, Uri target) {
+  static List<String> targetVersion(Fixture f, Uri target) {
     Bundle visibility = new Bundle();
     visibility.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
     try (Cursor row = f.resolver.query(target, TARGET_VERSION_COLUMNS, visibility, null)) {

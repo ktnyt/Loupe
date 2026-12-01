@@ -17,8 +17,11 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -155,6 +158,13 @@ final class LegacyFolderMoveChecks {
         scenario(context, secondary, kind, run -> checkSourceBeforeFirstHistory(run, true));
       }
       scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkLateMatchingHistory);
+      for (var boundary :
+          List.of(PhotoMove.Boundary.BEFORE_SOURCE_DELETE, PhotoMove.Boundary.HISTORY_UPDATED))
+        scenario(
+            context,
+            secondary,
+            Kind.LEGACY,
+            run -> checkLateMatchingHistoryAfterRelocation(run, boundary));
       scenario(context, secondary, Kind.LEGACY, LegacyFolderMoveChecks::checkLateSourceAlias);
       for (var boundary :
           List.of(PhotoMove.Boundary.COPIED_BEFORE_CHECKPOINT, PhotoMove.Boundary.COPIED))
@@ -1971,6 +1981,32 @@ final class LegacyFolderMoveChecks {
         "Keep both legacy references and the original without closing the journal");
   }
 
+  private static void checkLateMatchingHistoryAfterRelocation(Run run, PhotoMove.Boundary boundary)
+      throws Exception {
+    pause(run, boundary);
+    var before = run.journal.next();
+    run.history.recordImport(
+        "Late matching camera",
+        run.f.id,
+        new ImportedKey(NAME, run.bytes.length, SHOT),
+        run.alias.toString());
+    try (var mover = run.mover(ignored -> {})) {
+      var failure =
+          boundary == PhotoMove.Boundary.BEFORE_SOURCE_DELETE
+              ? expectRefused(() -> mover.run(() -> false, ignored -> {}))
+              : expectRefused(mover::abandon);
+      require(
+          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          "Late matching history stops both source deletion and End rollback");
+    }
+    require(
+        before.equals(run.journal.next())
+            && run.sourceExists()
+            && run.historyUri().equals(before.target())
+            && Arrays.equals(run.bytes, run.f.read(Uri.parse(before.target()))),
+        "Keep both files and the relocated selected reference when another match appears");
+  }
+
   private static void checkLateSourceAlias(Run run) throws Exception {
     try (var mover =
         run.mover(
@@ -1999,22 +2035,42 @@ final class LegacyFolderMoveChecks {
     byte[] different = run.bytes.clone();
     different[different.length - 1] ^= 1;
     var changed = new java.util.concurrent.atomic.AtomicBoolean();
-    File sourceFile =
-        new File(PhotoStorage.requireWritable(run.f.isolatedContext(), PRIMARY), run.f.path + NAME);
-    try (var mover =
-        run.mover(
-            ignored -> {},
-            uri -> {
-              if (targetOpen.equals(uri) && changed.compareAndSet(false, true)) {
-                Files.write(sourceFile.toPath(), different);
-              }
-              return run.f.resolver.openInputStream(uri);
-            })) {
-      expectRefused(mover::abandon);
+    var sourceRevision = targetVersion(run.f, run.original);
+    try (ParcelFileDescriptor writer =
+            run.f.resolver.openFileDescriptor(MediaStore.setRequireOriginal(run.original), "rw");
+        var mover =
+            run.mover(
+                ignored -> {},
+                uri -> {
+                  if (targetOpen.equals(uri) && changed.compareAndSet(false, true)) {
+                    require(writer != null, "Hold the source file descriptor across End");
+                    var fd = writer.getFileDescriptor();
+                    try {
+                      require(
+                          Os.pwrite(fd, different, different.length - 1, 1, different.length - 1)
+                              == 1,
+                          "Mutate one source byte without changing its length");
+                      Os.fsync(fd);
+                    } catch (ErrnoException failure) {
+                      throw new IOException("Controlled source fixture mutation failed", failure);
+                    }
+                    require(
+                        sourceRevision.equals(targetVersion(run.f, run.original)),
+                        "The changed source still has the same indexed revision");
+                  }
+                  return run.f.resolver.openInputStream(uri);
+                })) {
+      try {
+        mover.abandon();
+        throw new CheckFailure("End deleted the only unmodified copy");
+      } catch (StagedFileWitness.Changed expected) {
+        require(
+            changed.get() && sourceRevision.equals(targetVersion(run.f, run.original)),
+            "The retained descriptor rejects the unindexed source write");
+      }
     }
     require(
-        changed.get()
-            && before.equals(run.journal.next())
+        before.equals(run.journal.next())
             && Arrays.equals(different, run.f.read(run.original))
             && run.f.row(target).pending()
             && Arrays.equals(run.bytes, run.f.read(target)),
