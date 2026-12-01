@@ -2,8 +2,10 @@ package jp.nano.rawgallery;
 
 import android.app.job.*;
 import android.content.*;
+import android.os.Build;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Local-only, resumable preview preparation. Originals are never changed or restored. */
 public final class PreviewPreparationJob extends JobService {
@@ -11,9 +13,8 @@ public final class PreviewPreparationJob extends JobService {
   private static final java.util.concurrent.ExecutorService WORKER =
       new DiagnosticExecutor("PreviewPreparation.worker", 1);
   private static volatile int visible;
-  private AtomicBoolean stopped;
-  private static final java.util.concurrent.atomic.AtomicInteger active =
-      new java.util.concurrent.atomic.AtomicInteger();
+  private PreparationTrace attempt;
+  private static final AtomicInteger active = new AtomicInteger();
 
   static void enter() {
     visible++;
@@ -81,109 +82,169 @@ public final class PreviewPreparationJob extends JobService {
         .putInt("failed", failed)
         .putString("state", state)
         .apply();
-    DiagnosticLog.event(
-        "preparation.progress", 0, "ready", ready, "total", total, "failed", failed);
   }
 
   public boolean onStartJob(JobParameters params) {
     if (browsing()) return false; // Leaving the last Activity schedules another attempt.
-    AtomicBoolean cancel = new AtomicBoolean();
-    stopped = cancel;
-    WORKER.execute(
-        () -> {
-          active.incrementAndGet();
-          android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-          int ready = 0, failed = 0, total = 0;
-          boolean retry = false, countsKnown = false;
-          try (GalleryIndex index = new GalleryIndex(this)) {
-            PhotoRepository repository = new PhotoRepository(this, true);
-            List<PhotoRepository.Photo> photos = index.load(null, "すべて").photos;
-            Set<String> keys = new HashSet<>();
-            for (PhotoRepository.Photo p : photos)
-              if (local(p)) {
-                if (cancel.get() || browsing()) {
-                  if (!cancel.get()) jobFinished(params, true);
-                  return;
-                }
-                total++;
-                keys.add(PhotoRepository.previewKey(p));
-                if (repository.prepared(p)) ready++;
-              }
-            countsKnown = true;
-            repository.prunePrepared(keys, () -> cancel.get() || browsing());
-            save(countsKnown, ready, total, 0, JobState.Kind.RUNNING, "準備中");
-            for (PhotoRepository.Photo p : photos) {
-              if (cancel.get() || browsing()) {
-                retry = true;
-                break;
-              }
-              if (!local(p)) continue;
-              boolean wasReady = repository.prepared(p);
-              if (wasReady && PreviewPlaceholders.get(this).has(p)) continue;
-              if (getFilesDir().getUsableSpace() < 1024L * 1024 * 1024) {
-                save(countsKnown, ready, total, failed, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");
-                retry = true;
-                break;
-              }
-              try {
-                if (!repository.prepare(p, () -> cancel.get() || browsing())) {
-                  retry = true;
-                  break;
-                }
-                if (!wasReady) ready++;
-                if (!cancel.get() && !browsing() && !PreviewPlaceholders.get(this).has(p)) {
-                  android.graphics.Bitmap small = PhotoRepository.bitmap(repository.preview(p), 64);
-                  try {
-                    PreviewPlaceholders.get(this).store(p, small);
-                  } finally {
-                    small.recycle();
-                  }
-                }
-              } catch (Exception e) {
-                boolean paused = cancel.get() || browsing();
-                DiagnosticLog.exception("preparation.item", paused ? "cancelled" : "failed", e);
-                if (paused) {
-                  retry = true;
-                  break;
-                }
-                failed++;
-              }
-              save(countsKnown, ready, total, failed, JobState.Kind.RUNNING, "準備中");
+    PreparationTrace trace = new PreparationTrace();
+    attempt = trace;
+    long previous = DiagnosticLog.parent();
+    if (trace.request != 0) DiagnosticLog.use(trace.request);
+    try {
+      WORKER.execute(
+          () -> {
+            try {
+              run(params, trace);
+            } finally {
+              trace.exit();
             }
-            if (browsing())
-              save(countsKnown, ready, total, failed, JobState.Kind.PAUSED, "閲覧中のため一時停止");
-            else if (!retry && !cancel.get())
-              save(
-                  countsKnown,
-                  ready,
-                  total,
-                  failed,
-                  failed == 0 ? JobState.Kind.COMPLETE : JobState.Kind.PARTIAL,
-                  failed == 0 ? "準備できました" : "一部の写真を準備できませんでした");
-          } catch (Exception e) {
-            boolean stopped = cancel.get();
-            boolean paused = browsing();
-            DiagnosticLog.exception(
-                "preparation.run", stopped ? "cancelled" : paused ? "paused" : "failed", e);
-            if (!stopped)
-              save(
-                  countsKnown,
-                  ready,
-                  total,
-                  failed,
-                  paused ? JobState.Kind.PAUSED : JobState.Kind.FAILED,
-                  paused ? "閲覧中のため一時停止" : "準備を再開できませんでした");
-            retry = true;
-          } finally {
-            active.decrementAndGet();
-          }
-          if (!cancel.get()) jobFinished(params, retry);
-        });
+          });
+    } finally {
+      if (trace.request != 0) DiagnosticLog.use(previous);
+    }
     return true;
   }
 
+  private void run(JobParameters params, PreparationTrace trace) {
+    AtomicBoolean cancel = trace.cancel;
+    trace.phase(PreparationTrace.Stage.WORKER_SETUP);
+    active.incrementAndGet();
+    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+    boolean retry = false, countsKnown = false;
+    trace.phase(PreparationTrace.Stage.INDEX_LOAD);
+    try (GalleryIndex index = new GalleryIndex(this)) {
+      try {
+        PhotoRepository repository = new PhotoRepository(this, true);
+        List<PhotoRepository.Photo> photos = index.load(null, "すべて").photos;
+        trace.indexRows = photos.size();
+        trace.phase(PreparationTrace.Stage.INVENTORY);
+        Set<String> keys = new HashSet<>();
+        for (PhotoRepository.Photo p : photos) {
+          trace.sample();
+          if (local(p)) {
+            if (cancel.get() || browsing()) {
+              if (!cancel.get()) jobFinished(params, true);
+              return;
+            }
+            trace.total++;
+            keys.add(PhotoRepository.previewKey(p));
+            if (repository.prepared(p)) trace.ready++;
+          }
+          trace.inventoryChecked++;
+        }
+        countsKnown = true;
+        trace.phase(PreparationTrace.Stage.PRUNE);
+        repository.prunePrepared(
+            keys,
+            () -> cancel.get() || browsing(),
+            trace.request == 0 ? null : trace::pruneProgress);
+        trace.stage(PreparationTrace.Stage.STATUS);
+        save(countsKnown, trace.ready, trace.total, 0, JobState.Kind.RUNNING, "準備中");
+        trace.phase(PreparationTrace.Stage.READINESS);
+        for (PhotoRepository.Photo p : photos) {
+          trace.stage(PreparationTrace.Stage.READINESS);
+          trace.sample();
+          if (cancel.get() || browsing()) {
+            retry = true;
+            break;
+          }
+          trace.preparationVisited++;
+          if (!local(p)) continue;
+          boolean wasReady = repository.prepared(p);
+          if (wasReady && PreviewPlaceholders.get(this).has(p)) continue;
+          if (getFilesDir().getUsableSpace() < 1024L * 1024 * 1024) {
+            trace.stage(PreparationTrace.Stage.STATUS);
+            save(
+                countsKnown,
+                trace.ready,
+                trace.total,
+                trace.failed,
+                JobState.Kind.PAUSED,
+                "空き容量が少ないため一時停止");
+            retry = true;
+            break;
+          }
+          try {
+            trace.stage(PreparationTrace.Stage.PREVIEW);
+            if (!repository.prepare(p, () -> cancel.get() || browsing())) {
+              retry = true;
+              break;
+            }
+            trace.previewsReturned++;
+            if (!wasReady) trace.ready++;
+            trace.sample();
+            trace.stage(PreparationTrace.Stage.PLACEHOLDER);
+            if (!cancel.get() && !browsing() && !PreviewPlaceholders.get(this).has(p)) {
+              android.graphics.Bitmap small = PhotoRepository.bitmap(repository.preview(p), 64);
+              try {
+                PreviewPlaceholders.get(this).store(p, small);
+                trace.placeholdersReturned++;
+              } finally {
+                small.recycle();
+              }
+            }
+          } catch (Exception e) {
+            boolean paused = cancel.get() || browsing();
+            DiagnosticLog.exception("preparation.item", paused ? "cancelled" : "failed", e);
+            if (paused) {
+              retry = true;
+              break;
+            }
+            trace.failed++;
+          }
+          trace.stage(PreparationTrace.Stage.STATUS);
+          save(countsKnown, trace.ready, trace.total, trace.failed, JobState.Kind.RUNNING, "準備中");
+        }
+        trace.stage(PreparationTrace.Stage.STATUS);
+        if (browsing())
+          save(
+              countsKnown,
+              trace.ready,
+              trace.total,
+              trace.failed,
+              JobState.Kind.PAUSED,
+              "閲覧中のため一時停止");
+        else if (!retry && !cancel.get())
+          save(
+              countsKnown,
+              trace.ready,
+              trace.total,
+              trace.failed,
+              trace.failed == 0 ? JobState.Kind.COMPLETE : JobState.Kind.PARTIAL,
+              trace.failed == 0 ? "準備できました" : "一部の写真を準備できませんでした");
+      } finally {
+        trace.stage(PreparationTrace.Stage.INDEX_CLOSE);
+      }
+    } catch (Exception e) {
+      boolean stopped = cancel.get();
+      boolean paused = browsing();
+      DiagnosticLog.exception(
+          "preparation.run", stopped ? "cancelled" : paused ? "paused" : "failed", e);
+      if (!stopped) {
+        trace.stage(PreparationTrace.Stage.STATUS);
+        save(
+            countsKnown,
+            trace.ready,
+            trace.total,
+            trace.failed,
+            paused ? JobState.Kind.PAUSED : JobState.Kind.FAILED,
+            paused ? "閲覧中のため一時停止" : "準備を再開できませんでした");
+      }
+      retry = true;
+    } finally {
+      active.decrementAndGet();
+    }
+    trace.stage(PreparationTrace.Stage.FINISH);
+    if (!cancel.get()) jobFinished(params, retry);
+  }
+
   public boolean onStopJob(JobParameters params) {
-    if (stopped != null) stopped.set(true);
+    PreparationTrace trace = attempt;
+    if (trace != null) {
+      PreparationTrace.Stage stage = trace.stage;
+      trace.cancel.set(true);
+      trace.stop(stage, Build.VERSION.SDK_INT >= 31 ? params.getStopReason() : -1);
+    }
     return true;
   }
 }

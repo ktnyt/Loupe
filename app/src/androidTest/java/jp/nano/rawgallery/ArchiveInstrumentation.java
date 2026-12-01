@@ -1170,6 +1170,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("preparation-diagnostics".equals(mode)) {
+        results.putString("stream", PreparationDiagnosticsChecks.run(this));
+        finish(-1, results);
+        return;
+      }
       if (diagnosticTest) {
         results.putString("stream", DiagnosticChecks.run(this));
         finish(-1, results);
