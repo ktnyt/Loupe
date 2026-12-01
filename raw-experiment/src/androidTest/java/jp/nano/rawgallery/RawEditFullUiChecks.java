@@ -305,43 +305,42 @@ final class RawEditFullUiChecks {
   }
 
   private static JSONObject captureState(
-      Instrumentation t, RawEditActivity activity, File folder, String label, long started)
-      throws Exception {
+      RawEditActivity activity, File folder, String label, long started) throws Exception {
     long until = SystemClock.uptimeMillis() + 5000;
     JSONArray attempts = new JSONArray();
     boolean confirmed = false;
     int number = 0;
     while (SystemClock.uptimeMillis() < until && !confirmed) {
       number++;
-      CountDownLatch frame = new CountDownLatch(1);
-      int[] size = new int[2];
-      t.runOnMainSync(
-          () -> {
-            View decor = activity.getWindow().getDecorView();
-            size[0] = decor.getWidth();
-            size[1] = decor.getHeight();
-            RawEditImageView image = find(decor, RawEditImageView.class);
-            RawEditPad pad = find(decor, RawEditPad.class);
-            decor.getViewTreeObserver().registerFrameCommitCallback(frame::countDown);
-            image.invalidate();
-            pad.invalidate();
-            decor.invalidate();
-          });
-      require(
-          frame.await(Math.max(1, until - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS),
-          "full state frame commits before PixelCopy");
-      Bitmap bitmap = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
-      CountDownLatch copied = new CountDownLatch(1);
-      int[] result = {-1}, points = new int[10];
-      Rect[] geometry = new Rect[4];
-      String[] badgeLabel = {""}, saveLabel = {""};
-      float[][] values = {null};
-      float[] pose = new float[4];
-      boolean[] copyFinished = {false}, abandoned = {false};
-      Object lock = new Object();
-      boolean owns = true;
-      try {
-        t.runOnMainSync(
+      try (RawFullStatePixelCopy copy = new RawFullStatePixelCopy(label, number, until)) {
+        CountDownLatch frame = new CountDownLatch(1);
+        int[] size = new int[2];
+        copy.onMain(
+            () -> {
+              View decor = activity.getWindow().getDecorView();
+              size[0] = decor.getWidth();
+              size[1] = decor.getHeight();
+              RawEditImageView image = find(decor, RawEditImageView.class);
+              RawEditPad pad = find(decor, RawEditPad.class);
+              decor
+                  .getViewTreeObserver()
+                  .registerFrameCommitCallback(
+                      () -> {
+                        copy.frameCommitted();
+                        frame.countDown();
+                      });
+              image.invalidate();
+              pad.invalidate();
+              decor.invalidate();
+            });
+        copy.awaitFrame(frame);
+        Bitmap bitmap = copy.destination(size[0], size[1]);
+        int[] points = new int[10];
+        Rect[] geometry = new Rect[4];
+        String[] badgeLabel = {""}, saveLabel = {""};
+        float[][] values = {null};
+        float[] pose = new float[4];
+        copy.onMain(
             () -> {
               View decor = activity.getWindow().getDecorView();
               RawEditImageView image = find(decor, RawEditImageView.class);
@@ -374,53 +373,50 @@ final class RawEditFullUiChecks {
               pose[1] = image.dx;
               pose[2] = image.dy;
               pose[3] = image.maxZoom();
-              PixelCopy.request(
-                  activity.getWindow(),
-                  bitmap,
-                  status -> {
-                    synchronized (lock) {
-                      result[0] = status;
-                      copyFinished[0] = true;
-                      if (abandoned[0]) bitmap.recycle();
-                    }
-                    copied.countDown();
-                  },
-                  new Handler(Looper.getMainLooper()));
+              copy.submit(
+                  (listener, handler) ->
+                      PixelCopy.request(activity.getWindow(), bitmap, listener, handler),
+                  0);
             });
-        if (!copied.await(Math.max(1, until - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS)) {
-          synchronized (lock) {
-            if (!copyFinished[0]) {
-              abandoned[0] = true;
-              owns = false;
-            }
-          }
-          throw new AssertionError("full state PixelCopy completes");
-        }
+        int result = copy.awaitStatus();
+        require(
+            result == PixelCopy.SUCCESS, "full state PixelCopy Android status " + copy.evidence());
         int[] colors = new int[5];
-        boolean tab = false, photo = false, cursor = false;
-        if (result[0] == PixelCopy.SUCCESS) {
-          for (int i = 0; i < 5; i++) colors[i] = bitmap.getPixel(points[i * 2], points[i * 2 + 1]);
-          tab = (colors[0] & 0xffffff) == 0xededea;
-          photo =
-              Color.red(colors[1]) > 32
-                  && Color.green(colors[1]) > 32
-                  && Color.blue(colors[1]) > 32;
-          cursor =
-              Color.red(colors[2]) > 96
-                  && Color.green(colors[2]) > 96
-                  && Color.blue(colors[2]) > 96
-                  && light(colors[2]) - Math.max(light(colors[3]), light(colors[4])) >= 15;
-        }
+        for (int i = 0; i < 5; i++) colors[i] = bitmap.getPixel(points[i * 2], points[i * 2 + 1]);
+        boolean tab = (colors[0] & 0xffffff) == 0xededea;
+        boolean photo =
+            Color.red(colors[1]) > 32 && Color.green(colors[1]) > 32 && Color.blue(colors[1]) > 32;
+        boolean cursor =
+            Color.red(colors[2]) > 96
+                && Color.green(colors[2]) > 96
+                && Color.blue(colors[2]) > 96
+                && light(colors[2]) - Math.max(light(colors[3]), light(colors[4])) >= 15;
         confirmed = tab && photo && cursor;
         JSONObject attempt = new JSONObject();
         attempt.put("attempt", number);
         attempt.put("elapsedMs", SystemClock.uptimeMillis() - started);
-        attempt.put("pixelCopy", result[0]);
+        attempt.put("pixelCopy", result);
+        attempt.put("pixelCopyPhases", copy.evidence());
         attempt.put("tab", tab);
         attempt.put("photo", photo);
         attempt.put("cursor", cursor);
         attempt.put("probeArgb", new JSONArray(colors));
         attempts.put(attempt);
+        copy.recordPixels(
+            "windowPx="
+                + size[0]
+                + "x"
+                + size[1]
+                + " probeXY="
+                + Arrays.toString(points)
+                + " tab="
+                + tab
+                + " photo="
+                + photo
+                + " cursor="
+                + cursor
+                + " argb="
+                + attempt.getJSONArray("probeArgb"));
         if (confirmed) {
           try (OutputStream out = new FileOutputStream(new File(folder, label + ".png"))) {
             require(
@@ -445,12 +441,14 @@ final class RawEditFullUiChecks {
           record.put("maxZoom", pose[3]);
           return record;
         }
-      } finally {
-        if (owns) bitmap.recycle();
       }
       Thread.sleep(40);
     }
-    throw new AssertionError("full state capture must show current WB, synthetic photo and cursor");
+    throw new AssertionError(
+        "full state "
+            + label
+            + " capture must show current WB, synthetic photo and cursor; "
+            + attempts.optJSONObject(attempts.length() - 1));
   }
 
   private static boolean cancelOriginalDialog(Instrumentation t) {
@@ -645,6 +643,7 @@ final class RawEditFullUiChecks {
     File folder = null;
     JSONArray captures = new JSONArray();
     long started = SystemClock.uptimeMillis();
+    Throwable primaryFailure = null;
     try {
       activity =
           (RawEditActivity)
@@ -680,7 +679,7 @@ final class RawEditFullUiChecks {
           });
       folder = new File(cache, "full-ui-states-" + font[0] + "-" + height[0]);
       require(folder.isDirectory() || folder.mkdirs(), "synthetic full-state capture directory");
-      captures.put(captureState(t, a, folder, "fullprepare", started));
+      captures.put(captureState(a, folder, "fullprepare", started));
       t.runOnMainSync(
           () -> {
             save(a).performClick();
@@ -705,7 +704,7 @@ final class RawEditFullUiChecks {
                 "default WB capture state restored");
           });
       t.waitForIdleSync();
-      captures.put(captureState(t, a, folder, "savewait", started));
+      captures.put(captureState(a, folder, "savewait", started));
       // Only permission bits on this isolated synthetic test's private cache change, for the failed
       // write.
       try {
@@ -742,7 +741,7 @@ final class RawEditFullUiChecks {
                 Arrays.equals(initial[0], state(a).getFloatArray("values")),
                 "failure preserves values");
           });
-      captures.put(captureState(t, a, folder, "preparefail", started));
+      captures.put(captureState(a, folder, "preparefail", started));
       t.runOnMainSync(
           () -> {
             View retry = description(a.getWindow().getDecorView(), "原寸を準備できません");
@@ -784,33 +783,42 @@ final class RawEditFullUiChecks {
                 image.maxZoom() > previewMax,
                 "ready 150 percent zoom bound uses original dimensions");
           });
-      captures.put(captureState(t, a, folder, "ready", started));
+      captures.put(captureState(a, folder, "ready", started));
       require(
           created(context, baseline).isEmpty(),
           "no JPEG created by cancelled original confirmation");
       activity = recreateWithOriginalPose(t, a);
+    } catch (Exception | Error failure) {
+      primaryFailure = failure;
+      throw failure;
     } finally {
-      if (changedMode) Os.chmod(cache.getPath(), originalMode);
-      gate.close();
-      if (activity != null) {
-        RawEditActivity closing = activity;
-        t.runOnMainSync(closing::finish);
-      }
-      if (gate.task != null) gate.task.get(10, TimeUnit.SECONDS);
-      RawEditFullSession.initial(() -> {}).get(30, TimeUnit.SECONDS);
-      if (folder != null) {
-        JSONObject manifest = new JSONObject();
-        manifest.put("input", "debug synthetic 6000x4000 only");
-        manifest.put("originalCacheMode", originalMode);
-        manifest.put("restoredCacheMode", Os.stat(cache.getPath()).st_mode & 07777);
-        manifest.put("elapsedMs", SystemClock.uptimeMillis() - started);
-        manifest.put("states", captures);
-        try (Writer out =
-            new OutputStreamWriter(
-                new FileOutputStream(new File(folder, "manifest.json")),
-                java.nio.charset.StandardCharsets.UTF_8)) {
-          out.write(manifest.toString(2));
+      try {
+        if (changedMode) Os.chmod(cache.getPath(), originalMode);
+        gate.close();
+        if (activity != null) {
+          RawEditActivity closing = activity;
+          RawFullStatePixelCopy.onMainUntil(closing::finish, SystemClock.uptimeMillis() + 5000);
         }
+        if (gate.task != null) gate.task.get(10, TimeUnit.SECONDS);
+        RawEditFullSession.initial(() -> {}).get(30, TimeUnit.SECONDS);
+        if (folder != null) {
+          JSONObject manifest = new JSONObject();
+          manifest.put("input", "debug synthetic 6000x4000 only");
+          manifest.put("originalCacheMode", originalMode);
+          manifest.put("restoredCacheMode", Os.stat(cache.getPath()).st_mode & 07777);
+          manifest.put("elapsedMs", SystemClock.uptimeMillis() - started);
+          manifest.put("states", captures);
+          try (Writer out =
+              new OutputStreamWriter(
+                  new FileOutputStream(new File(folder, "manifest.json")),
+                  java.nio.charset.StandardCharsets.UTF_8)) {
+            out.write(manifest.toString(2));
+          }
+        }
+      } catch (Exception | Error cleanupFailure) {
+        if (primaryFailure == null) throw cleanupFailure;
+        primaryFailure.addSuppressed(cleanupFailure);
+        android.util.Log.w("RawFullStatePixelCopy", "fullstates cleanup failed", cleanupFailure);
       }
     }
     await(

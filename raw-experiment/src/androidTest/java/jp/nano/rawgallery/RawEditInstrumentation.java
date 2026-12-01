@@ -62,6 +62,7 @@ public final class RawEditInstrumentation extends Instrumentation {
   public void onStart() {
     Bundle result = new Bundle();
     String phase = "core";
+    String fullStatesResult = "";
     String pairedRaw = "";
     try {
       core();
@@ -86,10 +87,17 @@ public final class RawEditInstrumentation extends Instrumentation {
         phase = "full.publish";
         RawEditPublishChecks.run(this);
       }
+      if (arguments != null
+          && Boolean.parseBoolean(arguments.getString("fullstatecopycontrols", "false"))) {
+        phase = "full.states.pixelcopy.controls";
+        RawFullStatePixelCopy.runControls();
+        fullStatesResult = "PASS RAW fullstates PixelCopy controls\n";
+      }
       if (fullUiGate != null) {
         if (Boolean.parseBoolean(arguments.getString("fullstates", "false"))) {
           phase = "full.states";
           RawEditFullUiChecks.runStates(this, fullUiGate);
+          fullStatesResult += "PASS RAW fullstates four state captures\n";
         } else {
           phase = "full.ui";
           RawEditFullUiChecks.run(this, fullUiGate);
@@ -118,6 +126,7 @@ public final class RawEditInstrumentation extends Instrumentation {
       result.putString(
           "stream",
           "PASS raw-editor GPU neutral/orientation/brightness/saturation/comparison; XY/edge independent; native\n"
+              + fullStatesResult
               + pairedRaw);
       finish(Activity.RESULT_OK, result);
     } catch (Throwable error) {
