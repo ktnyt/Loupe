@@ -127,6 +127,7 @@ final class PreparationTrace {
         "ready",
         ready,
         "failed",
+        failed,
         "preview_ns",
         previewNs + (stage == Stage.PREVIEW ? elapsed : 0),
         "placeholder_ns",
