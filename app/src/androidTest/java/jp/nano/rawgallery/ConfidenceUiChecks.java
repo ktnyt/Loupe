@@ -311,7 +311,15 @@ final class ConfidenceUiChecks {
       ui(t, () -> TagDetailChecks.inspect((View) get(a, "root")));
       ConsistencyLayoutChecks.captureHardware(t, a, (View) get(a, "root"), dir, prefix + "-long");
       ConfidenceAsyncChecks.run(t, a, selected, photos, ids, db, cache);
-      return "PASS tag confidence UI with generated photos and disposable databases: threshold persists without training; all scores retained; teaching pass/save failure/retry/undo failure/retry and correct completion count; cached learning and current-image stability; pending-threshold race, human conflict retry, insufficient undo, detached analysis notifications, save/analysis completion, DB result reload and fresh Activity restoration; busy Back guard; real layout and PixelCopy. No user judgments modified.\n";
+      TagHistogramUiChecks.run(t, photos, dir, prefix + "-histogram");
+      return "PASS tag confidence UI with generated photos and disposable databases: threshold"
+          + " persists without training; all scores retained; teaching pass/save"
+          + " failure/retry/undo failure/retry and correct completion count; cached learning"
+          + " and current-image stability; pending-threshold race, human conflict retry,"
+          + " insufficient undo, detached analysis notifications, save/analysis completion,"
+          + " DB result reload and fresh Activity restoration; busy Back guard; real layout"
+          + " and PixelCopy. PASS whole-library histogram scope, touch input, learning"
+          + " states and tag isolation. No user judgments modified.\n";
     } finally {
       ui(
           t,

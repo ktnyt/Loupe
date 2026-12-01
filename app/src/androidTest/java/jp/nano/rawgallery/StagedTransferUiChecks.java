@@ -23,6 +23,9 @@ final class StagedTransferUiChecks {
   static final String MODE = "camera-pilot-staged-transfer-ui";
 
   static String run(Instrumentation test, int width, float font) throws Exception {
+    var diagnostic = new android.os.Bundle();
+    diagnostic.putInt("loupeStagedTransferUiPid", android.os.Process.myPid());
+    test.sendStatus(0, diagnostic);
     var app = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE), "Emulator only");
     require(app.getSystemService(UsbManager.class).getDeviceList().isEmpty(), "No USB devices");

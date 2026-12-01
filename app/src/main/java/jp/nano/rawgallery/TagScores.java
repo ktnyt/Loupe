@@ -3,6 +3,8 @@ package jp.nano.rawgallery;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.os.Build;
+import android.os.CancellationSignal;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
@@ -143,42 +145,90 @@ final class TagScores {
     SQLiteDatabase db = store.getReadableDatabase();
     db.beginTransactionNonExclusive();
     try {
-      Preferences preferences = preferences(tag);
-      TagConfidence.Model model = null;
-      long revision = -1;
-      try (Cursor c =
-          db.rawQuery(
-              "SELECT revision,parameters FROM confidence_models WHERE tag=? AND pipeline=?",
-              new String[] {tag, pipeline()})) {
-        if (c.moveToFirst()) {
-          revision = c.getLong(0);
-          model = TagConfidence.Model.decode(c.getBlob(1));
-        }
-      }
-      Map<String, Double> values = new HashMap<>();
-      if (model != null)
-        try (Cursor c =
-            db.rawQuery(
-                "SELECT p.source,s.score FROM confidence_scores s JOIN photos p ON p.id=s.photo WHERE s.tag=?",
-                new String[] {tag})) {
-          while (c.moveToNext()) {
-            double value = c.getDouble(1);
-            TagConfidence.requireScore(value);
-            values.put(c.getString(0), value);
-          }
-        }
-      Snapshot result =
-          new Snapshot(
-              preferences,
-              model,
-              revision,
-              model != null && revision != store.judgmentRevision(tag),
-              values);
+      Snapshot result = readSnapshot(db, tag, null);
       db.setTransactionSuccessful();
       return result;
     } finally {
       db.endTransaction();
     }
+  }
+
+  Snapshot snapshotForHistogram(String tag, CancellationSignal cancellation) {
+    SQLiteDatabase db = store.getReadableDatabase();
+    if (Build.VERSION.SDK_INT >= 35) {
+      db.beginTransactionReadOnly();
+      try {
+        Snapshot result = readSnapshot(db, tag, cancellation);
+        db.setTransactionSuccessful();
+        return result;
+      } finally {
+        db.endTransaction();
+      }
+    }
+    HistogramPublication before = histogramPublication(db, tag, cancellation);
+    Snapshot result = readSnapshot(db, tag, cancellation);
+    if (!Objects.equals(before, histogramPublication(db, tag, cancellation))
+        || (before != null && before.threshold != result.preferences.threshold))
+      throw new IllegalStateException("Tag scores changed during the read");
+    return result;
+  }
+
+  private record HistogramPublication(
+      long modelRow, long judgmentRevision, long epoch, double threshold, boolean enabled) {}
+
+  /** A model replacement changes its rowid even when it uses the same judgment revision. */
+  private static HistogramPublication histogramPublication(
+      SQLiteDatabase db, String tag, CancellationSignal cancellation) {
+    try (Cursor c =
+        db.rawQuery(
+            "SELECT m.rowid,r.revision,p.epoch,p.threshold,p.enabled FROM tags t "
+                + "LEFT JOIN confidence_models m ON m.tag=t.id AND m.pipeline=? "
+                + "LEFT JOIN reevaluation r ON r.tag=t.id "
+                + "LEFT JOIN confidence_preferences p ON p.tag=t.id WHERE t.id=?",
+            new String[] {pipeline(), tag},
+            cancellation)) {
+      return c.moveToFirst()
+          ? new HistogramPublication(
+              c.getLong(0),
+              c.getLong(1),
+              c.getLong(2),
+              c.isNull(3) ? TagConfidence.DEFAULT_THRESHOLD : c.getDouble(3),
+              c.getInt(4) != 0)
+          : null;
+    }
+  }
+
+  private Snapshot readSnapshot(SQLiteDatabase db, String tag, CancellationSignal cancellation) {
+    Preferences preferences = preferences(tag);
+    long judgmentRevision = store.judgmentRevision(tag);
+    TagConfidence.Model model = null;
+    long revision = -1;
+    try (Cursor c =
+        db.rawQuery(
+            "SELECT revision,parameters FROM confidence_models WHERE tag=? AND pipeline=?",
+            new String[] {tag, pipeline()},
+            cancellation)) {
+      if (c.moveToFirst()) {
+        revision = c.getLong(0);
+        model = TagConfidence.Model.decode(c.getBlob(1));
+      }
+    }
+    Map<String, Double> values = new HashMap<>();
+    if (model != null)
+      try (Cursor c =
+          db.rawQuery(
+              "SELECT p.source,s.score FROM confidence_scores s JOIN photos p ON p.id=s.photo WHERE s.tag=?",
+              new String[] {tag},
+              cancellation)) {
+        while (c.moveToNext()) {
+          if (cancellation != null) cancellation.throwIfCanceled();
+          double value = c.getDouble(1);
+          TagConfidence.requireScore(value);
+          values.put(c.getString(0), value);
+        }
+      }
+    return new Snapshot(
+        preferences, model, revision, model != null && revision != judgmentRevision, values);
   }
 
   Map<String, AutomaticTags.Decision> effective(String tag) {

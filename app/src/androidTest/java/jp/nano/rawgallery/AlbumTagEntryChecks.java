@@ -224,16 +224,39 @@ final class AlbumTagEntryChecks {
       GalleryScreenChecks.settle(t, a);
       Activity scoped = openTagsViaMenu(t, a, false);
       tagScreen[0] = scoped;
+      waitFor(
+          t,
+          "scoped tag screen receives focus before Back",
+          () -> {
+            Button create = button(scoped.getWindow().getDecorView(), "新しいタグ");
+            return scoped.hasWindowFocus()
+                && !scoped.isFinishing()
+                && !scoped.isDestroyed()
+                && !a.hasWindowFocus()
+                && create != null
+                && create.isShown();
+          });
       if (!"/__existing_scope__".equals(scoped.getIntent().getStringExtra("folder"))
           || !"GR".equals(scoped.getIntent().getStringExtra("camera")))
         throw new AssertionError("existing scope changed");
-      main(
-          t,
+      t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+      Check scopedGalleryResumed =
           () -> {
-            scoped.finish();
-            return true;
-          });
-      waitFor(t, "main focus", () -> a.hasWindowFocus());
+            View scopedRoot = (View) field(a, "root");
+            Button menu = button(scopedRoot, "設定とその他");
+            return (scoped.isFinishing() || scoped.isDestroyed())
+                && !scoped.hasWindowFocus()
+                && a.hasWindowFocus()
+                && !a.isFinishing()
+                && !a.isDestroyed()
+                && !(boolean) field(a, "albumHome")
+                && "/__existing_scope__".equals(field(a, "albumFolder"))
+                && "GR".equals(field(a, "filter"))
+                && menu != null
+                && menu.isShown();
+          };
+      waitFor(t, "Back from tags restores the scoped gallery", scopedGalleryResumed);
+      GalleryScreenChecks.settle(t, a);
       int eligibleAlbum = -1;
       PhotoRepository.Photo firstPhoto = null;
       try (GalleryIndex catalog = new GalleryIndex(a)) {
@@ -254,6 +277,7 @@ final class AlbumTagEntryChecks {
         int albumPosition = eligibleAlbum;
         GalleryIndex.Album album = albums.get(albumPosition);
         PhotoRepository.Photo photo = firstPhoto;
+        waitFor(t, "scoped gallery receives focus before leaving the album", scopedGalleryResumed);
         t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         waitFor(
             t, "album home restored", () -> a.hasWindowFocus() && (boolean) field(a, "albumHome"));

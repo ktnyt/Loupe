@@ -124,6 +124,8 @@ android {
         }
     }
     compileSdk 35
+    // The RAW experiment also consumes src/main/res. Gallery-only resources belong to the app.
+    sourceSets.main.res.srcDir 'src/gallery/res'
     sourceSets.androidTest.java.srcDir 'src/sharedTest/java'
     sourceSets.androidTest.java.srcDir rootProject.file('tests/fixtures/paired-raw-java')
     sourceSets.androidTest.assets.srcDir rootProject.file('tests/fixtures/paired-raw')
