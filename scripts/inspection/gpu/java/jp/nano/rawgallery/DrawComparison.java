@@ -91,7 +91,9 @@ public final class DrawComparison {
       run = session;
       phase = 3;
       ui(test, session::start);
-      require(session.done.await(8, TimeUnit.SECONDS) && !session.failed);
+      boolean completed = session.done.await(10, TimeUnit.SECONDS);
+      if (session.calibration != null && !session.armed) phase = 8;
+      require(completed && !session.failed);
       metrics.awaitFence();
       phase = 4;
       ui(
@@ -161,6 +163,36 @@ public final class DrawComparison {
     }
   }
 
+  // Editor gesture updates are 40 ms apart. Observe that presentation cadence for at
+  // least two trial lengths and require the final trial length at one sampled display mode.
+  static final class DisplayCalibration {
+    private static final long STEP_NS = 40_000_000L;
+    private long first, next, last, stableSince;
+    private int mode;
+    private float hz;
+
+    boolean due(long ns) {
+      return ns >= next;
+    }
+
+    boolean matches(int currentMode, float currentHz) {
+      return mode == currentMode && hz == currentHz;
+    }
+
+    boolean sample(long ns, int currentMode, float currentHz) {
+      require(ns > last && currentMode > 0 && Float.isFinite(currentHz) && currentHz > 0);
+      if (first == 0) first = ns;
+      require(ns - first < 6_000_000_000L);
+      if (last == 0 || ns - last > 3 * STEP_NS || !matches(currentMode, currentHz))
+        stableSince = ns;
+      last = ns;
+      mode = currentMode;
+      hz = currentHz;
+      next = first + ((ns - first) / STEP_NS + 1) * STEP_NS;
+      return ns - first >= 3_200_000_000L && ns - stableSince >= 1_600_000_000L;
+    }
+  }
+
   private static final class Run
       implements Choreographer.FrameCallback, ViewTreeObserver.OnPreDrawListener {
     final MainActivity app;
@@ -168,12 +200,15 @@ public final class DrawComparison {
     final WindowSamples samples;
     final CountDownLatch done = new CountDownLatch(1);
     long first, lastCheck;
-    boolean failed, armed, active, ended;
+    final DisplayCalibration calibration;
+    volatile boolean armed;
+    boolean failed, active, ended;
 
     Run(MainActivity app, Scene scene, WindowSamples samples) {
       this.app = app;
       this.scene = scene;
       this.samples = samples;
+      calibration = scene instanceof EditorDraw ? new DisplayCalibration() : null;
     }
 
     void start() throws Exception {
@@ -190,6 +225,23 @@ public final class DrawComparison {
           lastCheck = ns;
         }
         if (!armed) {
+          if (calibration != null) {
+            View decor = app.getWindow().getDecorView();
+            boolean settled = false;
+            if (calibration.due(ns)) {
+              Display display = decor.getDisplay();
+              settled =
+                  calibration.sample(ns, display.getMode().getModeId(), display.getRefreshRate());
+              if (!settled) decor.invalidate();
+            }
+            if (!settled) {
+              Choreographer.getInstance().postFrameCallback(this);
+              return;
+            }
+            require(protectedWindow(app) && scene.ready());
+            Display display = decor.getDisplay();
+            require(calibration.matches(display.getMode().getModeId(), display.getRefreshRate()));
+          }
           // The current traversal's intended vsync precedes this callback. Start the
           // counters now and deliver the first scene input in the following traversal.
           samples.begin();
