@@ -32,8 +32,8 @@ final class PreparationDiagnosticsChecks {
     try {
       long marker = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
       DiagnosticLog.event("input.back", marker);
-      JSONObject boundary = await(context, new Window(0, 0), "input.back", marker, null);
-      Window current = new Window(boundary.getInt("session"), boundary.getLong("seq"));
+      JSONObject boundary = await(context, null, "input.back", marker, null);
+      Window current = new Window(marker, boundary.getLong("seq"), boundary.getLong("ns"));
       long request;
       JSONObject stop;
       synchronized (field.get(null)) {
@@ -125,19 +125,32 @@ final class PreparationDiagnosticsChecks {
   private static JSONObject find(Context context, Window current, Predicate<JSONObject> accept)
       throws Exception {
     var files = DiagnosticExportChecks.unzip(DiagnosticExport.capture(context));
+    int session = 0;
     for (String file : new String[] {"previous.jsonl", "events.jsonl"}) {
       for (String line : files.getOrDefault(file, "").split("\n")) {
         if (line.isEmpty()) continue;
         JSONObject row = new JSONObject(line);
-        if ((current.session() == 0 || row.getInt("session") == current.session())
-            && row.getLong("seq") > current.after()
-            && accept.test(row)) return row;
+        if (current != null) {
+          // The ZIP renumbers sessions when an older recording rotates out.
+          if (current.matchesMarker(row)) session = row.getInt("session");
+          if (session == 0
+              || row.getInt("session") != session
+              || row.getLong("seq") <= current.seq()) continue;
+        }
+        if (accept.test(row)) return row;
       }
     }
     return null;
   }
 
-  private record Window(int session, long after) {}
+  private record Window(long request, long seq, long ns) {
+    boolean matchesMarker(JSONObject row) throws Exception {
+      return "input.back".equals(row.getString("event"))
+          && row.getLong("request") == request
+          && row.getLong("seq") == seq
+          && row.getLong("ns") == ns;
+    }
+  }
 
   private static void require(boolean pass, String message) {
     if (!pass) throw new AssertionError(message);
