@@ -45,6 +45,9 @@ final class RawFullStatePixelCopy implements AutoCloseable {
 
   private record CallbackResult(long enteredAt, int status) {}
 
+  private record DeliverySnapshot(
+      long enqueueEntry, EnqueueResult enqueue, CallbackResult callback) {}
+
   private final String state;
   private final int attempt;
   private final long deadline;
@@ -80,12 +83,21 @@ final class RawFullStatePixelCopy implements AutoCloseable {
     return "state=" + state + " attempt=" + attempt + " budgetMs=" + (deadline - started);
   }
 
+  private DeliverySnapshot deliverySnapshot() {
+    EnqueueResult enqueue = enqueueResult;
+    return new DeliverySnapshot(enqueueEntry, enqueue, callbackResult);
+  }
+
   synchronized String evidence() {
+    return evidence(deliverySnapshot());
+  }
+
+  private String evidence(DeliverySnapshot delivery) {
     EnumMap<Phase, Long> snapshot = new EnumMap<>(phases);
     // Acceptance brackets the actual MessageQueue insertion with entry and return.
-    CallbackResult callback = callbackResult;
-    EnqueueResult enqueue = enqueueResult;
-    long entry = enqueueEntry;
+    CallbackResult callback = delivery.callback();
+    EnqueueResult enqueue = delivery.enqueue();
+    long entry = delivery.enqueueEntry();
     if (entry != Long.MAX_VALUE) snapshot.put(Phase.FRAMEWORK_ENQUEUE_ENTRY, entry);
     if (enqueue != null) {
       snapshot.put(
@@ -235,34 +247,47 @@ final class RawFullStatePixelCopy implements AutoCloseable {
 
   int awaitStatus() throws InterruptedException {
     delivered.await(Math.max(0, deadline - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
-    CallbackResult callback = callbackResult;
-    if (callback != null && callback.enteredAt() <= deadline) return callback.status();
-    EnqueueResult enqueue = enqueueResult;
-    if (enqueue != null && !enqueue.accepted()) {
-      throw new AssertionError("full state PixelCopy callback queue rejected " + evidence());
+    AssertionError failure;
+    synchronized (this) {
+      DeliverySnapshot delivery = deliverySnapshot();
+      CallbackResult callback = delivery.callback();
+      if (callback != null && callback.enteredAt() <= deadline) return callback.status();
+      EnqueueResult enqueue = delivery.enqueue();
+      if (enqueue != null && !enqueue.accepted()) {
+        throw new AssertionError(
+            "full state PixelCopy callback queue rejected " + evidence(delivery));
+      }
+      failure = abandonAtDeadline(delivery);
     }
-    throw deadlineFailure();
+    logEvidence();
+    throw failure;
   }
 
   private AssertionError deadlineFailure() {
     AssertionError failure;
     synchronized (this) {
-      mark(Phase.ABANDONED);
-      String stage;
-      EnqueueResult enqueue = enqueueResult;
-      if (phaseTime(Phase.REQUEST_STARTED) > deadline) {
-        stage = "prelude exhausted";
-      } else if (enqueueEntry > deadline) {
-        stage = "framework result did not reach callback Handler by deadline";
-      } else if (enqueue == null || enqueue.returnedAt() > deadline) {
-        stage = "framework enqueue outcome crossed deadline";
-      } else {
-        stage = "callback queue deadline";
-      }
-      failure = new AssertionError("full state PixelCopy " + stage + " " + evidence());
-      closeLocked();
+      failure = abandonAtDeadline(deliverySnapshot());
     }
     logEvidence();
+    return failure;
+  }
+
+  private AssertionError abandonAtDeadline(DeliverySnapshot delivery) {
+    mark(Phase.ABANDONED);
+    String stage;
+    EnqueueResult enqueue = delivery.enqueue();
+    if (phaseTime(Phase.REQUEST_STARTED) > deadline) {
+      stage = "prelude exhausted";
+    } else if (delivery.enqueueEntry() > deadline) {
+      stage = "framework result did not reach callback Handler by deadline";
+    } else if (enqueue == null || enqueue.returnedAt() > deadline) {
+      stage = "framework enqueue outcome crossed deadline";
+    } else {
+      stage = "callback queue deadline";
+    }
+    AssertionError failure =
+        new AssertionError("full state PixelCopy " + stage + " " + evidence(delivery));
+    closeLocked();
     return failure;
   }
 
@@ -376,6 +401,7 @@ final class RawFullStatePixelCopy implements AutoCloseable {
       }
       checkLateCallback(surface);
       checkDelayedCallbackPublication(surface);
+      checkCallbackVisibleAtClassification();
       checkMainQueueDeadline();
     } finally {
       surface.release();
@@ -462,6 +488,40 @@ final class RawFullStatePixelCopy implements AutoCloseable {
         release.countDown();
       }
       check(copy.delivered.await(2, TimeUnit.SECONDS), copy);
+    }
+  }
+
+  private static void checkCallbackVisibleAtClassification() throws Exception {
+    try (RawFullStatePixelCopy copy =
+        new RawFullStatePixelCopy(
+            "callback-visible-at-classification", 1, SystemClock.uptimeMillis() + 800)) {
+      // Model an already accepted framework send and a callback whose on-time receipt is
+      // published after the wait deadline, while the classifier is waiting for its monitor.
+      copy.submit((listener, handler) -> {}, 0);
+      long ingress = SystemClock.uptimeMillis();
+      copy.enqueueEntry = ingress;
+      copy.enqueueResult = new EnqueueResult(ingress, true);
+      CallbackResult receipt = new CallbackResult(ingress, PixelCopy.SUCCESS);
+      FutureTask<Integer> status = new FutureTask<>(copy::awaitStatus);
+      Thread waiter = new Thread(status, "fullstates-status-classification");
+      synchronized (copy) {
+        waiter.start();
+        long until = copy.deadline + 2000;
+        while (SystemClock.uptimeMillis() < until && waiter.getState() != Thread.State.BLOCKED) {
+          SystemClock.sleep(5);
+        }
+        check(
+            waiter.getState() == Thread.State.BLOCKED
+                && SystemClock.uptimeMillis() >= copy.deadline
+                && ingress <= copy.deadline
+                && copy.callbackResult == null,
+            copy);
+        copy.callbackResult = receipt;
+      }
+      check(
+          status.get(2, TimeUnit.SECONDS) == PixelCopy.SUCCESS
+              && copy.phaseTime(Phase.ABANDONED) == Long.MAX_VALUE,
+          copy);
     }
   }
 
