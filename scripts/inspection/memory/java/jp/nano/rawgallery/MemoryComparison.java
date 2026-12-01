@@ -13,6 +13,7 @@ import android.os.*;
 import android.util.LruCache;
 import android.view.*;
 import java.io.*;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.nio.file.*;
 import java.util.*;
@@ -256,7 +257,7 @@ public final class MemoryComparison {
     ZoomImageView image;
     ViewTreeObserver tree;
     Runnable pending;
-    Bitmap pendingBitmap;
+    WeakReference<Bitmap> pendingBitmap;
     long clickNs;
     boolean invalid;
     RectF poseBefore;
@@ -291,26 +292,28 @@ public final class MemoryComparison {
             || bound == null
             || !image.isShown()
             || !image.getGlobalVisibleRect(new Rect())) return true;
-        if (pending != null && bound == pendingBitmap) return true;
+        if (pending != null && bound == pendingBitmap.get()) return true;
         // A traversal may supersede an outstanding submission. A late callback cannot win.
         if (pending != null) tree.unregisterFrameCommitCallback(pending);
-        pendingBitmap = bound;
+        pendingBitmap = new WeakReference<>(bound);
         pending =
             new Runnable() {
               @Override
               public void run() {
                 if (pending != this) return;
+                Bitmap submitted = pendingBitmap.get();
                 pending = null;
                 pendingBitmap = null;
+                if (submitted == null) return;
                 try {
                   require(ready(app));
                   if (image.isAttachedToWindow()
                       && image.isShown()
                       && state.contentEquals(image.getStateDescription())
-                      && bitmap() == bound
+                      && bitmap() == submitted
                       && (Boolean) get(app, "detail")
                       && (Integer) get(app, "index") == 0
-                      && ((List<?>) get(app, "photos")).get(0) == photo) stage.commit(bound);
+                      && ((List<?>) get(app, "photos")).get(0) == photo) stage.commit(submitted);
                 } catch (Exception | AssertionError e) {
                   invalid = true;
                 }
@@ -415,16 +418,22 @@ public final class MemoryComparison {
               && ORIGINAL.contentEquals(frames.image.getStateDescription())) {
             try {
               Bitmap bound = frames.bitmap();
-              if (bound != null)
+              if (bound != null) {
+                var candidate = new WeakReference<>(bound);
                 tree.registerFrameCommitCallback(
                     () -> {
                       try {
+                        Bitmap current = frames.bitmap();
                         submitted[0] =
-                            ready(app) && frames.image.isShown() && bound == frames.bitmap();
+                            ready(app)
+                                && frames.image.isShown()
+                                && current != null
+                                && current == candidate.get();
                       } catch (Exception ignored) {
                         frames.invalid = true;
                       }
                     });
+              }
             } catch (Exception failure) {
               frames.invalid = true;
             }
