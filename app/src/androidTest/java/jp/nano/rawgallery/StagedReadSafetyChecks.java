@@ -5,6 +5,7 @@ import static jp.nano.rawgallery.camera.StagedLedgerChecks.require;
 import android.app.Instrumentation;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +51,9 @@ final class StagedReadSafetyChecks {
       try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
         rejectsOverwriteBeforeColdPreview(test, fixture, raw);
       }
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
+      rejectsChangedStagedProofAtCompactPublication(fixture);
     }
   }
 
@@ -293,6 +298,106 @@ final class StagedReadSafetyChecks {
                   && !derivedMetadata.exists(),
               "Cold preview failure comes from original bytes and leaves no prepared output");
         }
+      }
+    }
+  }
+
+  private static void rejectsChangedStagedProofAtCompactPublication(
+      PhotoStorageChecks.Fixture fixture) throws Exception {
+    var base = fixture.isolatedContext();
+    File directory =
+        Files.createTempDirectory(base.getCacheDir().toPath(), "staged-compact-proof-").toFile();
+    Context context =
+        new ContextWrapper(base) {
+          @Override
+          public Context getApplicationContext() {
+            return this;
+          }
+
+          @Override
+          public File getCacheDir() {
+            return directory;
+          }
+
+          @Override
+          public File getFilesDir() {
+            return directory;
+          }
+        };
+    byte[] bytes = PhotoStorageChecks.jpeg(0xff3489b3);
+    String sourceSha = StagedLedgerChecks.hash(bytes);
+    String replacementSha = StagedLedgerChecks.hash(PhotoStorageChecks.jpeg(0xff7752ab));
+    require(!sourceSha.equals(replacementSha), "Staged fixture digests must differ");
+    try (var ledger = fixture.ledger();
+        var history = fixture.history()) {
+      var source = fixture.source("sd-usb:", "COMPACT-PROOF.JPG", bytes);
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var photo = fixture.photo(origin);
+      var repository =
+          new PhotoRepository(context, false, () -> fixture.move(ledger, history, point -> {}));
+      var oldProof = repository.readProof(photo);
+      require(
+          oldProof != null && sourceSha.equals(oldProof.sha()),
+          "Initial proof comes from the real ledger");
+      var field = PhotoRepository.class.getDeclaredField("PUBLISH_LOCK");
+      field.setAccessible(true);
+      Object lock = field.get(null);
+      String key = PhotoRepository.previewKey(photo);
+      File sources = new File(context.getCacheDir(), "previews");
+      File derived = new File(context.getFilesDir(), "prepared-previews/" + key + ".webp");
+      File metadata = new File(derived.getPath() + ".json");
+      var changed = new AtomicBoolean();
+      boolean refused = false;
+      try {
+        repository.preview(
+            photo,
+            () -> {
+              if (Thread.holdsLock(lock) || changed.get()) return false;
+              if (!new File(sources, key + ".jpg").isFile()
+                  || !new File(sources, key + ".json").isFile()
+                  || !BackgroundPreviewChecks.hasCompactPart(sources, false)
+                  || BackgroundPreviewChecks.hasCompactPart(sources, true)) return false;
+              ledger
+                  .getWritableDatabase()
+                  .execSQL(
+                      "UPDATE staged_transfers SET stored_sha=? WHERE source_uri=?",
+                      new String[] {replacementSha, origin.toString()});
+              try {
+                var changedProof = repository.readProof(photo);
+                require(
+                    changedProof != null
+                        && !oldProof.equals(changedProof)
+                        && replacementSha.equals(changedProof.sha()),
+                    "Real ledger proof changed after compact");
+              } catch (IOException unexpected) {
+                throw new AssertionError("Cannot read changed staged proof", unexpected);
+              }
+              changed.set(true);
+              return false;
+            });
+      } catch (IOException expected) {
+        require(
+            "プレビューの参照が変わりました。".equals(expected.getMessage()),
+            "Final publish refuses a changed proof");
+        refused = true;
+      } finally {
+        ledger
+            .getWritableDatabase()
+            .execSQL(
+                "UPDATE staged_transfers SET stored_sha=? WHERE source_uri=?",
+                new String[] {sourceSha, origin.toString()});
+      }
+      require(
+          changed.get() && refused && !derived.exists() && !metadata.exists(),
+          "Changed staged proof never publishes the completed compact pair");
+      require(
+          repository.preview(photo).file.isFile(),
+          "Restoring the original proof permits a fresh compact");
+    } finally {
+      try (var files = Files.walk(directory.toPath())) {
+        for (var file : files.sorted(Comparator.reverseOrder()).toList())
+          Files.deleteIfExists(file);
       }
     }
   }

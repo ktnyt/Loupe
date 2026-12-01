@@ -38,9 +38,11 @@ final class ViewerPhotoLoad {
       BooleanSupplier current,
       Display display,
       ViewerTrace trace) {
+    BooleanSupplier cancelled =
+        () -> Thread.currentThread().isInterrupted() || !current.getAsBoolean();
     if (trace != null) trace.started(ViewerTrace.PREVIEW);
     try {
-      PhotoRepository.Preview preview = repository.preview(photo);
+      PhotoRepository.Preview preview = repository.previewForViewer(photo, cancelled);
       Bitmap bitmap = PhotoRepository.bitmapBounded(preview, 1600);
       if (trace != null) trace.decoded(ViewerTrace.PREVIEW, bitmap);
       postImage(
@@ -51,8 +53,10 @@ final class ViewerPhotoLoad {
           trace,
           ViewerTrace.PREVIEW);
     } catch (Exception missingPreview) {
-      if (trace != null) trace.end(ViewerTrace.PREVIEW, ViewerTrace.FAILED);
-      postFailure(main, current, display::previewUnavailable);
+      boolean aborted = cancelled(missingPreview, cancelled);
+      if (trace != null)
+        trace.end(ViewerTrace.PREVIEW, aborted ? ViewerTrace.STALE : ViewerTrace.FAILED);
+      if (!aborted) postFailure(main, current, display::previewUnavailable);
     }
     if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) {
       if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.STALE);
@@ -61,8 +65,9 @@ final class ViewerPhotoLoad {
     if (trace != null) trace.started(ViewerTrace.ORIGINAL);
     try {
       PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
-      repository.withFullPreview(
+      repository.withFullPreviewForViewer(
           original,
+          cancelled,
           full -> {
             Bitmap high = PhotoRepository.bitmapBounded(full, 4000);
             if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, high);
@@ -76,10 +81,19 @@ final class ViewerPhotoLoad {
             return null;
           });
     } catch (Exception unavailable) {
-      if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.FAILED);
-      boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
-      postFailure(main, current, () -> display.originalUnavailable(legacy));
+      boolean aborted = cancelled(unavailable, cancelled);
+      if (trace != null)
+        trace.end(ViewerTrace.ORIGINAL, aborted ? ViewerTrace.STALE : ViewerTrace.FAILED);
+      if (!aborted) {
+        boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
+        postFailure(main, current, () -> display.originalUnavailable(legacy));
+      }
     }
+  }
+
+  private static boolean cancelled(Exception failure, BooleanSupplier cancelled) {
+    if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+    return cancelled.getAsBoolean();
   }
 
   /** Until delivery succeeds, the load owns the decoded image. */

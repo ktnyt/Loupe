@@ -51,12 +51,15 @@ class TimelineTest(unittest.TestCase):
                        ('bind', {}), ('draw', dict(hardware=hardware)), ('frame_commit', {})))]
 
     def run_viewers(self, events):
+        return self.run_timeline(events)['viewers']
+
+    def run_timeline(self, events):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d)/'events.jsonl'
             p.write_text('\n'.join(json.dumps(e) for e in reversed(events)))
             result = m.analyze([p, p])
             self.assertFalse(any(span['stage'] == 'viewer' for span in result['longest_spans']))
-            return result['viewers']
+            return result
 
     def test_dual_frame_and_original_after_superseded_preview(self):
         events = [self.viewer_row(1, 'open', origin='grid'),
@@ -166,5 +169,196 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(row['preview']['status'], 'unavailable')
                 self.assertEqual(row['preview']['open_to_draw_ms'], 4 if observed else None)
                 self.assertIsNone(row['first_frame_commit_ms'])
+
+    @staticmethod
+    def event(seq, ns, name, request, **fields):
+        return dict(session='view', seq=seq, ns=ns*1000000, event=name, request=request, **fields)
+
+    def admission_fixture(self):
+        e = self.event
+        return [
+            self.viewer_row(1, 'open', ns=1, origin='grid'),
+            e(2, 2, 'task.start', 20, pool='MainActivity.actions'),
+            self.viewer_row(3, 'start', ns=3, parent=20, stage='preview', dropped=0),
+            e(4, 4, 'repository.preview.start', 21, parent=20),
+            e(5, 5, 'repository.admission_start', 22, parent=21, lane='serial'),
+            e(6, 7, 'raw.extract.start', 23, parent=21),
+            e(7, 8, 'raw.extract.end', 23, parent=23),
+            e(8, 9, 'repository.admission_end', 22, parent=21, lane='serial',
+              outcome='acquired', wait_ns=1000000, dropped=0),
+            e(9, 10, 'repository.preview.end', 21, parent=21),
+            self.viewer_row(10, 'decoded', ns=11, stage='preview',
+                            width=40, height=20, allocation_bytes=3200),
+            self.viewer_row(11, 'start', ns=13, parent=20, stage='original'),
+            e(12, 14, 'repository.sourcePreview.start', 24, parent=20),
+            e(13, 15, 'repository.admission_start', 25, parent=24, lane='serial'),
+            e(14, 23, 'repository.admission_end', 25, parent=24, lane='serial',
+              outcome='acquired', wait_ns=3000000),
+            e(15, 24, 'repository.sourcePreview.end', 24),
+            self.viewer_row(16, 'decoded', ns=25, stage='original',
+                            width=40, height=20, allocation_bytes=3200),
+            e(17, 26, 'task.end', 20, pool='MainActivity.actions'),
+        ]
+
+    def test_each_viewer_stage_joins_only_its_complete_spans_beyond_top_thirty(self):
+        rows = self.admission_fixture()
+        rows.append(self.event(90, 1, 'task.enqueue', 20, pool='MainActivity.actions'))
+        for i in range(35):
+            seq = 100+i*2
+            rows.extend([self.event(seq, 50+i, 'raw.extract.start', 50+i, parent=999),
+                         self.event(seq+1, 150+i, 'raw.extract.end', 50+i)])
+        result = self.run_timeline(rows)
+        viewer, = result['viewers']
+        self.assertEqual(viewer['preview']['admission'],
+                         dict(status='acquired', lane='serial', wait_ms=1))
+        self.assertEqual(viewer['original']['admission'],
+                         dict(status='acquired', lane='serial', wait_ms=3))
+        self.assertCountEqual([v['stage'] for v in viewer['preview']['repository_spans']],
+                              ('repository.preview', 'raw.extract'))
+        self.assertEqual([v['stage'] for v in viewer['original']['repository_spans']],
+                         ['repository.sourcePreview'])
+        self.assertGreater(len(result['spans']), 30)
+        task, = [span for span in result['spans'] if span['stage'] == 'task']
+        self.assertEqual(task['enqueue_to_start_ms'], 1)
+        self.assertTrue(all(span['request'] != 23 for span in result['longest_spans']))
+
+    def test_candidate_admission_keeps_one_wait_and_both_reasons(self):
+        for change in (None, 'missing', 'invalid', 'wrong_lane'):
+            with self.subTest(change=change):
+                rows = self.admission_fixture()
+                rows[4]['lane'] = 'viewer'
+                rows[7].update(lane='viewer', reason_bits=3)
+                if change == 'missing':
+                    del rows[7]['reason_bits']
+                elif change == 'invalid':
+                    rows[7]['reason_bits'] = 4
+                elif change == 'wrong_lane':
+                    rows[7]['lane'] = 'normal'
+                viewer, = self.run_timeline(rows)['viewers']
+                expected = (dict(status='acquired', lane='viewer', wait_ms=1, reason_bits=3)
+                            if change is None else None)
+                self.assertEqual(viewer['preview']['admission'], expected)
+                self.assertEqual(viewer['original']['admission'],
+                                 dict(status='acquired', lane='serial', wait_ms=3))
+
+    def test_missing_ambiguous_dropped_and_restarted_work_stays_unknown(self):
+        for case in ('parent', 'missing parent scope', 'task end', 'wrong pool', 'start only',
+                     'two attempts', 'recording restart', 'dropped', 'two viewers', 'missing open',
+                     'orphan start', 'ambiguous scope'):
+            with self.subTest(case=case):
+                rows = self.admission_fixture()
+                if case == 'parent':
+                    rows[2].pop('parent')
+                elif case == 'missing parent scope':
+                    rows = [e for e in rows if e['seq'] != 4]
+                elif case == 'task end':
+                    rows.pop()
+                elif case == 'wrong pool':
+                    rows[1]['pool'] = rows[-1]['pool'] = 'MainActivity.images'
+                elif case == 'start only':
+                    rows = [e for e in rows if e['seq'] != 8]
+                elif case == 'two attempts':
+                    rows += [dict(rows[4], seq=40, request=30), dict(rows[7], seq=41, request=30)]
+                elif case == 'recording restart':
+                    rows += [self.event(40, 6, 'session', 0)]
+                elif case == 'dropped':
+                    rows[2]['dropped'], rows[9]['dropped'] = 0, 1
+                elif case == 'two viewers':
+                    rows += [self.viewer_row(40, 'start', ns=6, request=2, stage='preview', parent=20)]
+                elif case == 'missing open':
+                    rows.pop(0)
+                elif case == 'orphan start':
+                    rows[4]['parent'] = 999
+                elif case == 'ambiguous scope':
+                    rows += [self.event(40, 5, 'repository.preview.start', 26, parent=20),
+                             self.event(41, 9, 'repository.preview.end', 26)]
+                viewer = self.run_viewers(rows)[0]
+                self.assertIsNone(viewer['preview']['admission'])
+
+    def test_bypasses_and_cancel_observed_after_ui_end(self):
+        rows = self.admission_fixture()
+        rows = [e for e in rows if e['seq'] not in (5, 8, 12, 13, 14, 15)]
+        rows += [self.event(30, 5, 'repository.admission_bypass', 22, parent=21,
+                            reason='prepared_hit'),
+                 self.event(31, 15, 'repository.admission_bypass', 25, parent=20,
+                            reason='jpeg_full')]
+        viewer, = self.run_viewers(rows)
+        self.assertEqual(viewer['preview']['admission'],
+                         dict(status='bypassed', reason='prepared_hit', wait_ms=None))
+        self.assertEqual(viewer['original']['admission'],
+                         dict(status='bypassed', reason='jpeg_full', wait_ms=None))
+        for outcome in ('cancelled', 'interrupted'):
+            rows = self.admission_fixture()[:9] + [self.event(17, 26, 'task.end', 20,
+                                                             pool='MainActivity.actions')]
+            rows[7]['outcome'] = outcome
+            rows += [self.viewer_row(30, 'end', ns=6, stage='preview', reason='detached')]
+            viewer, = self.run_viewers(rows)
+            self.assertEqual(viewer['preview']['admission'],
+                             dict(status=outcome, lane='serial', wait_ms=1))
+            self.assertIsNone(viewer['preview']['open_to_frame_commit_ms'])
+
+    def test_complete_legacy_lock_waits_outside_top_thirty(self):
+        rows = self.admission_fixture()
+        rows += [self.event(30, 5, 'repository.lock_wait', 21, parent=21),
+                 self.event(31, 7, 'repository.lock_acquired', 21, parent=21),
+                 self.event(32, 32, 'repository.lock_wait', 40),
+                 self.event(33, 31, 'repository.lock_acquired', 40),
+                 self.event(34, 33, 'repository.lock_wait', 41),
+                 self.event(35, 34, 'repository.lock_wait', 42),
+                 self.event(36, 35, 'repository.lock_wait', 42),
+                 self.event(37, 36, 'repository.lock_acquired', 42)]
+        for i in range(35):
+            seq = 100+i*2
+            rows += [self.event(seq, 50+i, 'raw.extract.start', 50+i),
+                     self.event(seq+1, 150+i, 'raw.extract.end', 50+i)]
+        result = self.run_timeline(rows)
+        waits = [span for span in result['spans'] if span['stage'] == 'lock']
+        self.assertEqual([(w['request'], w['parent'], w['ms']) for w in waits], [(21, 20, 2)])
+        self.assertFalse(any(span['stage'] == 'lock' for span in result['longest_spans']))
+
+    def test_preview_never_claims_following_stage_or_work_outside_its_ancestor(self):
+        rows = [e for e in self.admission_fixture() if e['event'] != 'viewer.decoded'
+                or e['stage'] != 'preview']
+        rows += [self.viewer_row(30, 'end', ns=25.5, stage='preview', reason='superseded'),
+                 self.event(31, 10.5, 'raw.inspect.start', 40, parent=21),
+                 self.event(32, 11, 'raw.inspect.end', 40),
+                 self.event(33, 10.6, 'repository.admission_bypass', 42, parent=21,
+                            reason='prepared_hit')]
+        viewer, = self.run_viewers(rows)
+        self.assertCountEqual([span['request'] for span in viewer['preview']['repository_spans']],
+                              [21, 23])
+        self.assertEqual([span['request'] for span in viewer['original']['repository_spans']], [24])
+        self.assertEqual(viewer['preview']['admission']['wait_ms'], 1)
+        rows = [e for e in rows if e['request'] != 22]
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+
+    def test_late_abort_drops_or_missing_counter_make_wait_unknown(self):
+        rows = self.admission_fixture()[:9] + [self.event(17, 26, 'task.end', 20,
+                                                         pool='MainActivity.actions', dropped=1)]
+        rows += [self.viewer_row(30, 'end', ns=6, stage='preview', reason='detached', dropped=0)]
+        rows[7]['outcome'] = 'cancelled'
+        rows[8]['dropped'] = 1
+        rows[7]['dropped'] = 1
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+        rows[7].pop('dropped')
+        viewer, = self.run_viewers(rows)
+        self.assertIsNone(viewer['preview']['admission'])
+        rows[7]['dropped'] = 0
+        viewer, = self.run_viewers(rows)
+        self.assertEqual(viewer['preview']['admission']['wait_ms'], 1)
+
+    def test_collided_span_id_leaves_independent_work_intact(self):
+        rows = self.admission_fixture()
+        rows += [self.event(30, 6, 'raw.inspect.start', 23, parent=21),
+                 self.event(31, 9, 'raw.inspect.end', 23),
+                 self.event(32, 40, 'raw.inspect.start', 40),
+                 self.event(33, 43, 'raw.inspect.end', 40)]
+        result = self.run_timeline(rows)
+        viewer, = result['viewers']
+        self.assertEqual([span['request'] for span in viewer['preview']['repository_spans']], [21])
+        self.assertEqual(viewer['original']['admission']['wait_ms'], 3)
+        self.assertTrue(any(span['request'] == 40 for span in result['spans']))
 
 if __name__ == '__main__': unittest.main()

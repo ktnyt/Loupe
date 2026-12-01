@@ -44,6 +44,9 @@ final class DiagnosticExport {
           "viewer.draw",
           "viewer.frame_commit",
           "viewer.end");
+  private static final Set<String> ADMISSION_EVENTS =
+      Set.of(
+          "repository.admission_start", "repository.admission_end", "repository.admission_bypass");
   private static final Set<String> VIEWER_REASONS =
       Set.of(
           ViewerTrace.FAILED,
@@ -385,7 +388,8 @@ final class DiagnosticExport {
           String event = data.optString("event");
           String session = data.optString("session");
           boolean viewer = VIEWER_EVENTS.contains(event);
-          if ((!viewer && !EVENTS.contains(event))
+          boolean admission = ADMISSION_EVENTS.contains(event);
+          if ((!viewer && !admission && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -396,8 +400,9 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
-          if (viewer) {
-            if (!viewerFields(event, data, output)) continue;
+          if (viewer || admission) {
+            if (viewer ? !viewerFields(event, data, output) : !admissionFields(event, data, output))
+              continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
             safe.append(output).append('\n');
@@ -415,6 +420,13 @@ final class DiagnosticExport {
                 && entry.getValue().contains(value)) {
               output.put(entry.getKey(), value);
             }
+          }
+          if (event.equals("task.enqueue")
+              || event.equals("task.start")
+              || event.equals("task.end")) {
+            Object pool = data.opt("pool");
+            if ("MainActivity.actions".equals(pool) || "MainActivity.images".equals(pool))
+              output.put("pool", pool);
           }
           if ("operation.exception".equals(event)) {
             Class<?> exception = exceptionClass(data.optString("exception"));
@@ -449,6 +461,10 @@ final class DiagnosticExport {
     if (!"preview".equals(stage) && !"original".equals(stage)) return false;
     output.put("stage", stage);
     switch (event) {
+      case "viewer.start":
+        Number parent = number(data.opt("parent"));
+        if (parent != null && parent.longValue() > 0) output.put("parent", parent);
+        break;
       case "viewer.decoded":
         for (String name : new String[] {"width", "height", "allocation_bytes"}) {
           Number value = number(data.opt(name));
@@ -466,6 +482,51 @@ final class DiagnosticExport {
           return false;
         output.put("reason", reason);
         break;
+    }
+    return true;
+  }
+
+  private static boolean admissionFields(String event, JSONObject data, JSONObject output)
+      throws JSONException {
+    Number parent = number(data.opt("parent"));
+    if (parent == null
+        || parent.longValue() <= 0
+        || data.getLong("request") <= 0
+        || data.getLong("seq") <= 0
+        || data.getLong("ns") < 0) return false;
+    output.put("parent", parent);
+    Number dropped = number(data.opt("dropped"));
+    if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
+    Object lane = data.opt("lane");
+    boolean candidate = "normal".equals(lane) || "viewer".equals(lane) || "background".equals(lane);
+    if (event.equals("repository.admission_bypass")) {
+      if (lane != null && !candidate) return false;
+      if (candidate) output.put("lane", lane);
+      Object reason = data.opt("reason");
+      if (!"prepared_hit".equals(reason) && !"jpeg_full".equals(reason)) return false;
+      output.put("reason", reason);
+      return true;
+    }
+    if (!candidate && !"serial".equals(lane)) return false;
+    output.put("lane", lane);
+    if (event.equals("repository.admission_end")) {
+      Object outcome = data.opt("outcome");
+      Number wait = number(data.opt("wait_ns"));
+      if ((!"acquired".equals(outcome)
+              && !"cancelled".equals(outcome)
+              && !"interrupted".equals(outcome))
+          || wait == null
+          || wait.longValue() < 0
+          || wait.longValue() > data.getLong("ns")) return false;
+      output.put("outcome", outcome).put("wait_ns", wait);
+      if (candidate) {
+        Number reasons = number(data.opt("reason_bits"));
+        if (reasons == null
+            || reasons.longValue() < 0
+            || reasons.longValue() > 3
+            || ("background".equals(lane) && reasons.longValue() != 0)) return false;
+        output.put("reason_bits", reasons);
+      }
     }
     return true;
   }

@@ -1138,6 +1138,15 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("foreground-preview-lanes".equals(mode)) {
+        String expectedSerial = cameraPilotArguments.getString("expectedSerial", "false");
+        if (!"true".equals(expectedSerial) && !"false".equals(expectedSerial))
+          throw new IllegalArgumentException("Invalid expectedSerial");
+        results.putString(
+            "stream", ForegroundPreviewChecks.run(this, Boolean.parseBoolean(expectedSerial)));
+        finish(-1, results);
+        return;
+      }
       if ("thumbnail-cancellation".equals(mode)) {
         results.putString("stream", ThumbnailCancellationChecks.run(this));
         finish(-1, results);
@@ -1237,6 +1246,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(": ").append(failure.getMessage());
     if (failure instanceof CameraImportLedgerChecks.FixtureDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);
+    if (failure instanceof ViewerTraceChecks.AdmissionFailure diagnostic)
+      result.append(":").append(diagnostic.detail);
+    if (failure instanceof ForegroundPreviewChecks.Failure)
+      result.append(": ").append(failure.getMessage());
     if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof StagedTransferBackgroundChecks.OfflineJobTimeout diagnostic)
