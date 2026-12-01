@@ -47,6 +47,21 @@ final class DiagnosticExport {
   private static final Set<String> ADMISSION_EVENTS =
       Set.of(
           "repository.admission_start", "repository.admission_end", "repository.admission_bypass");
+  private static final Set<String> PREPARATION_EVENTS =
+      Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
+  private static final String[] PREPARATION_COUNTS = {
+    "index_rows",
+    "inventory_checked",
+    "prune_checked",
+    "preparation_visited",
+    "previews_returned",
+    "placeholders_returned",
+    "total",
+    "ready",
+    "failed",
+    "preview_ns",
+    "placeholder_ns"
+  };
   private static final Set<String> VIEWER_REASONS =
       Set.of(
           ViewerTrace.FAILED,
@@ -392,7 +407,8 @@ final class DiagnosticExport {
           String session = data.optString("session");
           boolean viewer = VIEWER_EVENTS.contains(event);
           boolean admission = ADMISSION_EVENTS.contains(event);
-          if ((!viewer && !admission && !EVENTS.contains(event))
+          boolean preparation = PREPARATION_EVENTS.contains(event);
+          if ((!viewer && !admission && !preparation && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -403,9 +419,14 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
-          if (viewer || admission) {
-            if (viewer ? !viewerFields(event, data, output) : !admissionFields(event, data, output))
-              continue;
+          if (viewer || admission || preparation) {
+            boolean valid =
+                viewer
+                    ? viewerFields(event, data, output)
+                    : admission
+                        ? admissionFields(event, data, output)
+                        : preparationFields(event, data, output);
+            if (!valid) continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
             safe.append(output).append('\n');
@@ -428,8 +449,9 @@ final class DiagnosticExport {
               || event.equals("task.start")
               || event.equals("task.end")) {
             Object pool = data.opt("pool");
-            if ("MainActivity.actions".equals(pool) || "MainActivity.images".equals(pool))
-              output.put("pool", pool);
+            if ("MainActivity.actions".equals(pool)
+                || "MainActivity.images".equals(pool)
+                || "PreviewPreparation.worker".equals(pool)) output.put("pool", pool);
           }
           if ("operation.exception".equals(event)) {
             Class<?> exception = exceptionClass(data.optString("exception"));
@@ -446,6 +468,34 @@ final class DiagnosticExport {
       }
     }
     return safe.toString();
+  }
+
+  private static boolean preparationFields(String event, JSONObject data, JSONObject output)
+      throws JSONException {
+    if (data.getLong("request") <= 0 || data.getLong("seq") <= 0 || data.getLong("ns") < 0)
+      return false;
+    String stage = data.optString("stage");
+    try {
+      PreparationTrace.Stage.valueOf(stage);
+    } catch (IllegalArgumentException unknownStage) {
+      return false;
+    }
+    output.put("stage", stage);
+    Number dropped = number(data.opt("dropped"));
+    if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
+    if ("preparation.stop".equals(event)) {
+      Number reason = number(data.opt("stop_reason"));
+      if (reason == null || reason.longValue() < -1 || reason.longValue() > Integer.MAX_VALUE)
+        return false;
+      output.put("stop_reason", reason);
+    } else {
+      for (String field : PREPARATION_COUNTS) {
+        Number value = number(data.opt(field));
+        if (value == null || value.longValue() < 0) return false;
+        output.put(field, value);
+      }
+    }
+    return true;
   }
 
   private static boolean viewerFields(String event, JSONObject data, JSONObject output)

@@ -88,6 +88,53 @@ final class DiagnosticExportChecks {
             && !exported.has("unknown_numeric_identity"));
   }
 
+  static void checkPreparationTelemetry() throws Exception {
+    JSONObject phase =
+        event("preparation.phase", 10)
+            .put("stage", "PRUNE")
+            .put("index_rows", 11)
+            .put("inventory_checked", 11)
+            .put("prune_checked", 3)
+            .put("preparation_visited", 0)
+            .put("previews_returned", 0)
+            .put("placeholders_returned", 0)
+            .put("total", 9)
+            .put("ready", 6)
+            .put("failed", 0)
+            .put("preview_ns", 0)
+            .put("placeholder_ns", 0)
+            .put("photo", 123)
+            .put("path", PATH);
+    JSONObject stop =
+        event("preparation.stop", 10)
+            .put("stage", "PRUNE")
+            .put("stop_reason", 3)
+            .put("credential", SECRET);
+    JSONObject invalid = event("preparation.stop", 10).put("stage", SECRET).put("stop_reason", 3);
+    JSONObject task =
+        event("task.enqueue", 11).put("parent", 10).put("pool", "PreviewPreparation.worker");
+    String log = phase + "\n" + stop + "\n" + invalid + "\n" + task + "\n";
+    String safe =
+        unzip(DiagnosticExport.archive(Map.of("events.jsonl", log.getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    String[] rows = safe.split("\n");
+    require(rows.length == 3);
+    JSONObject exportedPhase = new JSONObject(rows[0]);
+    require("PRUNE".equals(exportedPhase.getString("stage")));
+    require(exportedPhase.getInt("inventory_checked") == 11);
+    require(exportedPhase.getInt("prune_checked") == 3);
+    require(exportedPhase.getLong("request") == 10);
+    require(!exportedPhase.has("photo"));
+    JSONObject exportedStop = new JSONObject(rows[1]);
+    require(exportedStop.getLong("request") == 10);
+    require(exportedStop.getInt("stop_reason") == 3);
+    require("PRUNE".equals(exportedStop.getString("stage")));
+    JSONObject exportedTask = new JSONObject(rows[2]);
+    require("PreviewPreparation.worker".equals(exportedTask.getString("pool")));
+    require(exportedTask.getLong("parent") == 10);
+    require(!safe.contains(PATH) && !safe.contains(SECRET));
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));

@@ -68,6 +68,24 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 
 クラッシュ要約のZIP取込み上限は8 KiB。従来の `frame` だけを含む要約も扱う。ZIPを組み立てるときは、検証できた最上位の例外クラスか固定値 `unknown` を含む要約を対象とする。フレームのクラス・メソッドと原因例外のクラスも検査する。端末内に記録されていても、たとえば `org.json.JSONException` はZIPの `causes` から省かれる。アプリ版と行番号は符号付き32ビット整数の範囲に限る。
 
+## バックグラウンドのプレビュー準備
+
+記録中に受け付けた準備jobは、既存の `task.enqueue`、`task.start`、`task.end` に
+`pool=PreviewPreparation.worker` を残す。キューに入れた行の `parent` が準備の試行IDで、
+同じタスクの `request` で開始と終了を追う。準備の各イベントは試行IDを `request` に使う。
+時間差は同じセッションの単調時刻 `ns` から求める。
+
+- `preparation.phase` は索引読込、対象枚数確認、派生キャッシュ整理、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
+- `preparation.sample` は処理が進んだときに最大30秒に1回、`preparation.exit` はworkerを抜けるときに集計を記録する。
+  `inventory_checked` は確認済み索引行数、`total` は準備対象数、`prune_checked` は整理時に走査済みのファイル数、
+  `preparation_visited` は2回目の走査で取り上げた索引行数。プレビューとThumbHashは処理から正常に戻った回数と累積時間をそれぞれ残す。
+  整理数は削除数と、処理回数は新規書込み数と区別する。
+- `preparation.stop` はAndroidから停止の通知が来た時点の処理箇所と `JobParameters.getStopReason()` の数値を残す。
+  API 30では停止理由が取れないため `-1` とする。停止通知後もworkerが同期処理から戻るまでは `preparation.exit` が出ない場合がある。
+
+準備の集計イベントに写真を識別する項目はない。記録の途中切り替え、ログのローテーション、イベント欠落がある区間は境界が揃っているか確認する。
+停止区間の最後に件数の進行が見えても、停止理由や経過時間だけでは消費電力と個別I/Oの原因は確定しない。
+
 ## 画面取得による計測への影響を避ける
 
 画面は端末の共有領域へ保存せず、Macへ直接取得する。

@@ -23,6 +23,7 @@ final class DiagnosticChecks {
 
   static String run(Instrumentation test) throws Exception {
     DiagnosticExportChecks.checkStagedMetrics();
+    DiagnosticExportChecks.checkPreparationTelemetry();
     File cache = test.getTargetContext().getCacheDir();
     checkRotatedCapture(cache);
     checkFrameDeadline(cache);
