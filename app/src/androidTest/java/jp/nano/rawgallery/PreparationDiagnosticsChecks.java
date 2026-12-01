@@ -10,6 +10,7 @@ import android.os.SystemClock;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import org.json.JSONObject;
 
@@ -28,42 +29,49 @@ final class PreparationDiagnosticsChecks {
     require(cache.isDirectory() || cache.mkdir(), "derived cache directory");
     File orphan = Files.createTempFile(cache.toPath(), "fixture-", ".webp").toFile();
     scheduler.cancel(7013);
-    long after = DiagnosticLog.id();
     try {
+      long marker = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+      DiagnosticLog.event("input.back", marker);
+      JSONObject boundary = await(context, new Window(0, 0), "input.back", marker, null);
+      Window current = new Window(boundary.getInt("session"), boundary.getLong("seq"));
       long request;
       JSONObject stop;
       synchronized (field.get(null)) {
         PreviewPreparationJob.schedule(context);
         String start = shell(test, "cmd jobscheduler run -f" + target);
         require(start.contains("Running job"), "start 7013: " + start);
-        JSONObject prune = await(context, after, "preparation.phase", 0, "PRUNE");
+        JSONObject prune = await(context, current, "preparation.phase", 0, "PRUNE");
         request = prune.getLong("request");
         long deadline = SystemClock.elapsedRealtime() + 5_000;
         while (!pruneWaiting() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
         require(pruneWaiting(), "worker is waiting at the prune lock");
         String timeout = shell(test, "cmd jobscheduler timeout" + target);
         require(!timeout.contains("Error") && !timeout.contains("Exception"), timeout);
-        stop = await(context, after, "preparation.stop", request, "PRUNE");
+        stop = await(context, current, "preparation.stop", request, "PRUNE");
         require(stop.getInt("stop_reason") == JobParameters.STOP_REASON_TIMEOUT, "OS timeout");
         require(
-            find(context, after, row("preparation.exit", request, null)) == null,
+            find(context, current, row("preparation.exit", request, null)) == null,
             "stop arrives while worker is still blocked");
       }
-      JSONObject exit = await(context, after, "preparation.exit", request, null);
+      JSONObject exit = await(context, current, "preparation.exit", request, null);
       require(exit.getLong("ns") >= stop.getLong("ns"), "worker exits after OS timeout");
       require(orphan.isFile(), "cancellation preserves the derived fixture");
       JSONObject enqueued =
           find(
               context,
-              after,
+              current,
               candidate ->
                   row("task.enqueue", 0, null).test(candidate)
                       && candidate.optLong("parent") == request
                       && "PreviewPreparation.worker".equals(candidate.optString("pool")));
       require(enqueued != null, "export contains correlated queue boundary");
       long task = enqueued.getLong("request");
-      JSONObject started = await(context, after, "task.start", task, null);
-      JSONObject ended = await(context, after, "task.end", task, null);
+      JSONObject started = await(context, current, "task.start", task, null);
+      JSONObject ended = await(context, current, "task.end", task, null);
+      require(
+          enqueued.getLong("dropped") == stop.getLong("dropped")
+              && stop.getLong("dropped") == exit.getLong("dropped"),
+          "no diagnostics dropped while the job ran");
       require(
           enqueued.getLong("ns") <= started.getLong("ns")
               && started.getLong("ns") <= stop.getLong("ns")
@@ -104,28 +112,32 @@ final class PreparationDiagnosticsChecks {
   }
 
   private static JSONObject await(
-      Context context, long after, String event, long request, String stage) throws Exception {
+      Context context, Window current, String event, long request, String stage) throws Exception {
     long deadline = SystemClock.elapsedRealtime() + 5_000;
     do {
-      var found = find(context, after, row(event, request, stage));
+      var found = find(context, current, row(event, request, stage));
       if (found != null) return found;
       SystemClock.sleep(40);
     } while (SystemClock.elapsedRealtime() < deadline);
     throw new AssertionError("missing exported " + event + " " + stage);
   }
 
-  private static JSONObject find(Context context, long after, Predicate<JSONObject> accept)
+  private static JSONObject find(Context context, Window current, Predicate<JSONObject> accept)
       throws Exception {
     var files = DiagnosticExportChecks.unzip(DiagnosticExport.capture(context));
     for (String file : new String[] {"previous.jsonl", "events.jsonl"}) {
       for (String line : files.getOrDefault(file, "").split("\n")) {
         if (line.isEmpty()) continue;
         JSONObject row = new JSONObject(line);
-        if (row.getLong("seq") > after && accept.test(row)) return row;
+        if ((current.session() == 0 || row.getInt("session") == current.session())
+            && row.getLong("seq") > current.after()
+            && accept.test(row)) return row;
       }
     }
     return null;
   }
+
+  private record Window(int session, long after) {}
 
   private static void require(boolean pass, String message) {
     if (!pass) throw new AssertionError(message);
