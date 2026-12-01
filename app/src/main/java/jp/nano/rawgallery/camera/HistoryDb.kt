@@ -382,26 +382,15 @@ class HistoryDb
             destination: String,
             references: Array<String>,
         ): Boolean {
-            require(references.size == 4 && destination in references)
-            val db = writableDatabase
-            db.beginTransaction()
-            try {
-                if (selectedEvidence(db, expected.id, references) != listOf(expected)) return false
+            require(references.size == 4 && expected.uri in references && destination in references)
+            return writableDatabase.transaction {
+                if (selectedEvidence(this, expected.id, references) != listOf(expected)) return@transaction false
                 val values = ContentValues().apply { put("dest_uri", destination) }
-                if (db.update(
-                        "imported",
-                        values,
-                        "id=? AND dest_uri=?",
-                        arrayOf(expected.id.toString(), expected.uri),
-                    ) != 1 ||
-                    selectedEvidence(db, expected.id, references) != listOf(expected.copy(uri = destination))
-                ) {
-                    return false
-                }
-                db.setTransactionSuccessful()
-                return true
-            } finally {
-                db.endTransaction()
+                check(
+                    update("imported", values, "id=? AND dest_uri=?", arrayOf(expected.id.toString(), expected.uri)) == 1 &&
+                        selectedEvidence(this, expected.id, references) == listOf(expected.copy(uri = destination)),
+                ) { "The selected move history changed during update" }
+                true
             }
         }
 

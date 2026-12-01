@@ -42,9 +42,12 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       CompletedProof sourceProof,
       CompletedProof pendingCompletion,
       TargetPin targetPin,
-      DualProof dualProof) {
+      DualProof dualProof,
+      String sourceEpoch) {
     Item {
       boolean historical = archiveProof != null || sourceProof != null || dualProof != null;
+      if (sourceEpoch != null && (historical || sourceEpoch.isEmpty() || expectedSha != null))
+        throw new IllegalArgumentException("Invalid ordinary legacy move source epoch");
       if (archiveProof != null && sourceProof != null
           || pendingCompletion != null && !historical
           || dualProof == null
@@ -96,6 +99,43 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       return archiveProof != null
           ? archiveProof.historyFingerprint()
           : sourceProof.historyFingerprint();
+    }
+
+    Item(
+        String source,
+        String sourceAlias,
+        String version,
+        String expectedSha,
+        String legacyIds,
+        long bytes,
+        String token,
+        String target,
+        String sha,
+        int stage,
+        Identity identity,
+        ArchiveProof archiveProof,
+        CompletedProof sourceProof,
+        CompletedProof pendingCompletion,
+        TargetPin targetPin,
+        DualProof dualProof) {
+      this(
+          source,
+          sourceAlias,
+          version,
+          expectedSha,
+          legacyIds,
+          bytes,
+          token,
+          target,
+          sha,
+          stage,
+          identity,
+          archiveProof,
+          sourceProof,
+          pendingCompletion,
+          targetPin,
+          dualProof,
+          null);
     }
 
     Item(
@@ -459,7 +499,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             + "bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
             + "archive_key TEXT, tag_source TEXT, sort_time INTEGER, "
             + String.join(",", ARCHIVE_COLUMNS)
-            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT, dual_proof TEXT)");
+            + ", proof_previous TEXT, proof_completion TEXT, target_pin TEXT, dual_proof TEXT, source_epoch TEXT)");
     db.execSQL("CREATE INDEX " + name + "_stage ON " + name + "(stage)");
   }
 
@@ -483,7 +523,11 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       addStagedReadIndexes(db);
     }
     db.execSQL("ALTER TABLE items ADD COLUMN dual_proof TEXT");
-    if (from >= 5) db.execSQL("ALTER TABLE staged_items ADD COLUMN dual_proof TEXT");
+    db.execSQL("ALTER TABLE items ADD COLUMN source_epoch TEXT");
+    if (from >= 5) {
+      db.execSQL("ALTER TABLE staged_items ADD COLUMN dual_proof TEXT");
+      db.execSQL("ALTER TABLE staged_items ADD COLUMN source_epoch TEXT");
+    }
   }
 
   private static void createCompleted(SQLiteDatabase db) {
@@ -625,15 +669,15 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       else
         db.execSQL("INSERT INTO staged_batch VALUES(1,?,1,0,?)", new Object[] {volume, intakeId});
       for (Item item : planned) {
-        if (intakeId != null && item.dualProof() != null)
-          throw new IllegalArgumentException("Staged moves do not use a paired history proof");
+        if (intakeId != null && (item.dualProof() != null || item.sourceEpoch() != null))
+          throw new IllegalArgumentException("Staged moves do not use a legacy folder proof");
         ArchiveProof proof = item.archiveProof();
         db.execSQL(
             "INSERT INTO "
                 + items
                 + "(source,source_alias,version,expected_sha,legacy_ids,bytes,"
                 + ARCHIVE_FIELDS
-                + ",proof_previous,dual_proof) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                + ",proof_previous,dual_proof,source_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             new Object[] {
               item.source(),
               item.sourceAlias(),
@@ -648,7 +692,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
               proof == null ? null : proof.epoch(),
               proof == null ? null : proof.historyFingerprint(),
               encode(item.sourceProof()),
-              encodeDual(item.dualProof())
+              encodeDual(item.dualProof()),
+              item.sourceEpoch()
             });
       }
       db.setTransactionSuccessful();
@@ -663,7 +708,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
             .rawQuery(
                 "SELECT source,source_alias,version,expected_sha,legacy_ids,bytes,token,target,sha,stage,archive_key,tag_source,sort_time,"
                     + ARCHIVE_FIELDS
-                    + ",proof_previous,proof_completion,target_pin,dual_proof FROM "
+                    + ",proof_previous,proof_completion,target_pin,dual_proof,source_epoch FROM "
                     + items
                     + " "
                     + "WHERE stage<"
@@ -672,8 +717,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                 null)) {
       if (!row.moveToFirst()) return null;
       DualProof dualProof = decodeDual(row.getString(22));
-      if ("staged_items".equals(items) && dualProof != null)
-        throw new IllegalStateException("Unexpected paired proof in staged move");
+      String sourceEpoch = row.getString(23);
+      if ("staged_items".equals(items) && (dualProof != null || sourceEpoch != null))
+        throw new IllegalStateException("Unexpected legacy folder proof in staged move");
       return new Item(
           row.getString(0),
           row.getString(1),
@@ -692,7 +738,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
           decode(row.getString(19)),
           decode(row.getString(20)),
           decodeTargetPin(row.getString(21)),
-          dualProof);
+          dualProof,
+          sourceEpoch);
     }
   }
 
@@ -848,6 +895,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     values.putNull("proof_previous");
     values.putNull("proof_completion");
     values.putNull("target_pin");
+    values.putNull("dual_proof");
+    values.putNull("source_epoch");
     if (db.update(
             "items",
             values,
@@ -1042,6 +1091,18 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     update(item, values);
   }
 
+  /** Retain the complete copied digest before the next interruptible operation. */
+  void checkpointCopy(Item item, String sha) throws PhotoMove.Failure {
+    ContentValues values = new ContentValues();
+    values.put("sha", sha);
+    if (!PhotoMove.scopedLegacyMove(item)
+        || item.stage() != COPYING
+        || item.target() == null
+        || item.sha() != null
+        || !fingerprint(sha)) throw PhotoMove.bindingChanged();
+    update(item, values);
+  }
+
   void verified(Item item, String sha, TargetPin pin) {
     ContentValues values = new ContentValues();
     values.put("sha", sha);
@@ -1214,10 +1275,12 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                   Uri.parse(item.target()),
                   item.targetPin().epoch(),
                   item.targetPin().generationAdded());
-      if (item.hasHistoricalProof() || staged != null) requireUnusedBinding(db, target, version);
+      boolean pinned =
+          item.hasHistoricalProof() || staged != null || PhotoMove.ordinaryLegacyFolder(item);
+      if (pinned) requireUnusedBinding(db, target, version);
       PhotoIdentityIndex.save(db, target, identity, moveUri, version);
       db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
-      if (item.hasHistoricalProof() || staged != null) {
+      if (pinned) {
         var witness = bindingWitness(db, target, moveUri, version);
         ContentValues values = new ContentValues();
         values.put("stage", REMAPPED);
@@ -1249,7 +1312,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   boolean stagedBindingCurrent(Item item) {
-    BindingWitness witness = item.targetPin().binding();
+    BindingWitness witness = item.targetPin() == null ? null : item.targetPin().binding();
     Identity identity = item.identity();
     if (witness == null || identity == null) return false;
     try (Cursor row =
@@ -1268,6 +1331,26 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                 })) {
       return row.moveToFirst();
     }
+  }
+
+  boolean hasMoveBinding(Item item, PhotoRepository.Photo target) {
+    BindingWitness witness = item.targetPin() == null ? null : item.targetPin().binding();
+    return witness != null
+        && witness.moveUri().equals(target.uri.toString())
+        && witness.location().equals(PhotoIdentityIndex.location(target))
+        && witness.mediaVersion().equals(PhotoIdentityIndex.mediaVersion(target))
+        && stagedBindingCurrent(item);
+  }
+
+  void requireRollbackBinding(Item item) throws PhotoMove.Failure {
+    var pin = item.targetPin();
+    if (pin == null
+        || pin.binding() == null
+        || item.target() == null
+        || !PhotoMove.galleryUri(Uri.parse(item.target()))
+            .toString()
+            .equals(pin.binding().moveUri())
+        || !stagedBindingCurrent(item)) throw PhotoMove.bindingChanged();
   }
 
   private static void requireUnusedBinding(
@@ -1295,7 +1378,15 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   void done(Item item) {
-    setStage(item, DONE);
+    if (item.sourceEpoch() == null) {
+      setStage(item, DONE);
+    } else {
+      ContentValues values = new ContentValues();
+      values.put("stage", DONE);
+      values.putNull("target_pin");
+      values.putNull("source_epoch");
+      update(item, values);
+    }
   }
 
   void finish() {
@@ -1317,23 +1408,28 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       Batch batch = batch();
       if (batch == null || rollback != null && !rollback.equals(next()))
         throw new IOException("The move journal changed before ending the move");
-      if (rollback != null && rollback.stage() == REMAPPED && rollback.targetPin() != null) {
-        BindingWitness witness = rollback.targetPin().binding();
+      if (rollback != null && rollback.stage() == REMAPPED) {
+        boolean strict = PhotoMove.scopedLegacyMove(rollback);
+        if (strict) requireRollbackBinding(rollback);
+        BindingWitness witness =
+            rollback.targetPin() == null ? null : rollback.targetPin().binding();
         if (witness != null) {
           Identity identity = rollback.identity();
-          db.delete(
-              "local_photos",
-              "rowid=? AND location=? AND media_version=? AND move_uri=?"
-                  + " AND archive_key=? AND tag_source=? AND sort_time=?",
-              new String[] {
-                Long.toString(witness.rowId()),
-                witness.location(),
-                witness.mediaVersion(),
-                witness.moveUri(),
-                identity.archiveKey(),
-                identity.tagSource(),
-                Long.toString(identity.sortTime())
-              });
+          int removed =
+              db.delete(
+                  "local_photos",
+                  "rowid=? AND location=? AND media_version=? AND move_uri=?"
+                      + " AND archive_key=? AND tag_source=? AND sort_time=?",
+                  new String[] {
+                    Long.toString(witness.rowId()),
+                    witness.location(),
+                    witness.mediaVersion(),
+                    witness.moveUri(),
+                    identity.archiveKey(),
+                    identity.tagSource(),
+                    Long.toString(identity.sortTime())
+                  });
+          if (strict && removed != 1) throw PhotoMove.bindingChanged();
         }
       }
       clearBatch(db);
@@ -1343,6 +1439,70 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     } finally {
       db.endTransaction();
     }
+  }
+
+  Batch abandonKeepingOrdinaryTarget(Item item, PhotoRepository.Photo source) throws IOException {
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      Batch batch = batch();
+      if (batch == null || !PhotoMove.ordinaryLegacyFolder(item) || !item.equals(next()))
+        throw PhotoMove.bindingChanged();
+      requireRollbackBinding(item);
+      if (source != null) detachOrdinarySource(db, item, source);
+      clearBatch(db);
+      db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
+      db.setTransactionSuccessful();
+      return batch;
+    } finally {
+      db.endTransaction();
+    }
+  }
+
+  private static void detachOrdinarySource(
+      SQLiteDatabase db, Item item, PhotoRepository.Photo source) throws IOException {
+    Identity expected = item.identity();
+    if (!PhotoMove.galleryUri(Uri.parse(item.source())).equals(source.uri))
+      throw PhotoMove.bindingChanged();
+    String location = PhotoIdentityIndex.location(source);
+    String version = PhotoIdentityIndex.mediaVersion(source);
+    String selected = "location=? AND media_version=? AND archive_key=? AND tag_source=?";
+    String[] args = {location, version, expected.archiveKey(), expected.tagSource()};
+    long rowId;
+    long sortTime;
+    try (Cursor row =
+        db.rawQuery("SELECT rowid,sort_time FROM local_photos WHERE " + selected, args)) {
+      if (!row.moveToFirst()) throw PhotoMove.bindingChanged();
+      rowId = row.getLong(0);
+      sortTime = row.getLong(1);
+      if (source
+              .withIdentity(new Identity(expected.archiveKey(), expected.tagSource(), sortTime))
+              .sortTime()
+          != expected.sortTime()) throw PhotoMove.bindingChanged();
+    }
+    if (db.update(
+            "local_photos",
+            retainedCopyIdentity(),
+            selected + " AND rowid=? AND sort_time=?",
+            new String[] {
+              location,
+              version,
+              expected.archiveKey(),
+              expected.tagSource(),
+              Long.toString(rowId),
+              Long.toString(sortTime)
+            })
+        != 1) throw PhotoMove.bindingChanged();
+  }
+
+  private static ContentValues retainedCopyIdentity() throws IOException {
+    String duplicate = "retained-copy:" + UUID.randomUUID();
+    ContentValues replacement = new ContentValues();
+    replacement.put("archive_key", PhotoRepository.digest(duplicate));
+    replacement.put("tag_source", duplicate);
+    replacement.put("sort_time", 0);
+    replacement.putNull("move_uri");
+    return replacement;
   }
 
   void abandon(String rollbackTarget) throws IOException {
@@ -1399,7 +1559,20 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   }
 
   private void update(Item item, ContentValues values) {
-    if (getWritableDatabase().update(items, values, "source=?", new String[] {item.source()}) != 1)
-      throw new IllegalStateException("Move journal entry is missing");
+    SQLiteDatabase db = getWritableDatabase();
+    if (!PhotoMove.scopedLegacyMove(item)) {
+      if (db.update(items, values, "source=?", new String[] {item.source()}) != 1)
+        throw new IllegalStateException("Move journal entry is missing");
+      return;
+    }
+    db.beginTransaction();
+    try {
+      if (!item.equals(next())
+          || db.update(items, values, "source=?", new String[] {item.source()}) != 1)
+        throw new IllegalStateException("The checked legacy move journal changed");
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
   }
 }

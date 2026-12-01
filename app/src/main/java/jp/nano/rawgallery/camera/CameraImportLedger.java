@@ -1167,7 +1167,9 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
 
   public synchronized boolean relocateSelected(
       MoveContent expected, String destination, String[] references) {
-    if (references.length != 4 || !List.of(references).contains(destination))
+    if (references.length != 4
+        || !List.of(references).contains(expected.uri())
+        || !List.of(references).contains(destination))
       throw new IllegalArgumentException("Move destination must be one of the checked references");
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();

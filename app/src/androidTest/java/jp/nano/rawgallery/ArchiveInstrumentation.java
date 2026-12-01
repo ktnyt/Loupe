@@ -412,6 +412,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
                 "photo-storage-import-guard",
                 "photo-storage-archive",
                 "photo-storage-archive-snapshot",
+                "photo-storage-folder-probe",
+                "photo-storage-legacy-folder",
                 "photo-storage-archive-ui",
                 "photo-storage-inventory",
                 "photo-storage-inventory-ui",
@@ -1049,6 +1051,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
           photoStorageReport = PhotoStorageChecks.checkImportHistoryGuard(this);
         } else if ("photo-storage-archive".equals(photoStorageMode)) {
           photoStorageReport = LegacyArchiveMoveChecks.run(this, secondary);
+        } else if ("photo-storage-folder-probe".equals(photoStorageMode)) {
+          photoStorageReport = LegacyFolderMoveChecks.probe(this, secondary);
+        } else if ("photo-storage-legacy-folder".equals(photoStorageMode)) {
+          photoStorageReport =
+              LegacyFolderMoveChecks.run(
+                  this, secondary, cameraPilotArguments.getString("legacy_case", "all"));
         } else if ("photo-storage-archive-snapshot".equals(photoStorageMode)) {
           String cadence = cameraPilotArguments.getString("archive_cadence_ms");
           photoStorageReport = LegacyArchiveMoveChecks.checkSnapshots(this, secondary, cadence);

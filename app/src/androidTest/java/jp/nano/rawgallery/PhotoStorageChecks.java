@@ -776,7 +776,7 @@ final class PhotoStorageChecks {
       try (PhotoMoveStore store = new PhotoMoveStore(fixture)) {
         SQLiteDatabase updated = store.getWritableDatabase();
         require(
-            updated.getVersion() == 6
+            updated.getVersion() == PhotoMoveStore.VERSION
                 && journalTable(updated, "staged_batch")
                 && journalTable(updated, "staged_items")
                 && journalTable(updated, "staged_aliases")
