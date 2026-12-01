@@ -623,6 +623,7 @@ public final class MainActivity extends DiagnosticActivity {
     body = vertical();
     root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
     grid = new ScrollingGrid(this);
+    observeScrollStops(grid, 1);
     grid.setVerticalScrollBarEnabled(false);
     grid.addHeaderView(listHeader, null, false);
     grid.setNumColumns(3);
@@ -716,6 +717,108 @@ public final class MainActivity extends DiagnosticActivity {
         });
   }
 
+  private void observeScrollStops(ScrollingGrid grid, int surface) {
+    var observer = new ScrollStops(grid, surface);
+    grid.setOnScrollListener(observer);
+    grid.addOnAttachStateChangeListener(observer);
+  }
+
+  private final class ScrollStops
+      implements AbsListView.OnScrollListener, View.OnAttachStateChangeListener {
+    private final ScrollingGrid grid;
+    private final int surface;
+    private int state = SCROLL_STATE_IDLE;
+    private long stop;
+    private DiagnosticLog.Recorder recorder;
+
+    ScrollStops(ScrollingGrid grid, int surface) {
+      this.grid = grid;
+      this.surface = surface;
+    }
+
+    @Override
+    public void onScrollStateChanged(AbsListView view, int next) {
+      int previous = state;
+      state = next;
+      if (next != SCROLL_STATE_IDLE) {
+        end(1);
+        return;
+      }
+      if (previous != SCROLL_STATE_TOUCH_SCROLL && previous != SCROLL_STATE_FLING) return;
+      var active = DiagnosticLog.currentRecorder();
+      if (active == null || !grid.isAttachedToWindow()) return;
+      long stoppedNs = SystemClock.elapsedRealtimeNanos();
+      var cells = new ArrayList<VisibleRequest>();
+      int headers = grid.getHeaderViewsCount();
+      int first = grid.getFirstVisiblePosition();
+      Rect viewport = new Rect();
+      if (grid.getGlobalVisibleRect(viewport)) {
+        Rect bounds = new Rect();
+        for (int row = 0; row < grid.getChildCount(); row++) {
+          int position = first + row - headers;
+          if (position < 0 || !(grid.getChildAt(row) instanceof ViewGroup children)) continue;
+          int columns = children.getChildCount();
+          for (int col = 0; col < columns; col++) {
+            View cell = children.getChildAt(col);
+            if (!(cell instanceof ViewGroup group)
+                || group.getChildCount() == 0
+                || !(group.getChildAt(0) instanceof DiagnosticImageView image)
+                || !image.isShown()
+                || !image.isAttachedToWindow()
+                || !image.getGlobalVisibleRect(bounds)
+                || !Rect.intersects(viewport, bounds)) continue;
+            long request = image.getTag() instanceof ImageLoad load ? load.request : 0;
+            cells.add(new VisibleRequest(position * columns + col, request));
+          }
+        }
+      }
+      recorder = active;
+      stop = DiagnosticLog.id();
+      DiagnosticLog.event(
+          active,
+          "scroll.stop",
+          stop,
+          "stop_ns",
+          stoppedNs,
+          "surface",
+          surface,
+          "generation",
+          generation,
+          "count",
+          cells.size());
+      for (VisibleRequest cell : cells)
+        DiagnosticLog.event(
+            active,
+            "scroll.cell",
+            stop,
+            "position",
+            cell.position(),
+            "image_request",
+            cell.request());
+    }
+
+    @Override
+    public void onScroll(AbsListView view, int first, int visible, int total) {}
+
+    @Override
+    public void onViewAttachedToWindow(View view) {}
+
+    @Override
+    public void onViewDetachedFromWindow(View view) {
+      state = SCROLL_STATE_IDLE;
+      end(2);
+    }
+
+    private void end(int reason) {
+      if (stop == 0) return;
+      DiagnosticLog.event(recorder, "scroll.end", stop, "reason_code", reason);
+      stop = 0;
+      recorder = null;
+    }
+  }
+
+  private record VisibleRequest(int position, long request) {}
+
   private static final class ImageLoad {
     volatile boolean cancelled, complete;
     final long request;
@@ -737,12 +840,21 @@ public final class MainActivity extends DiagnosticActivity {
     if (load.cancelled) return;
     load.cancelled = true;
     if (!scrollingThumbnails.remove(load)) return;
-    if (load.removeQueued != null
-        && load.removeQueued.getAsBoolean()
-        && DiagnosticLog.currentRecorder() != null)
+    boolean removed = load.removeQueued != null && load.removeQueued.getAsBoolean();
+    if (removed && DiagnosticLog.currentRecorder() != null)
       DiagnosticLog.event("image.discard", load.request);
     load.removeQueued = null;
+    var recording = DiagnosticLog.currentRecorder();
+    long signalNs = recording == null ? 0 : SystemClock.elapsedRealtimeNanos();
     load.providerCancellation.cancel();
+    DiagnosticLog.event(
+        recording,
+        "scroll.cancel",
+        load.request,
+        "signal_ns",
+        signalNs,
+        "queue_removed",
+        removed ? 1 : 0);
   }
 
   private void finishScrollingThumbnail(ImageLoad load) {
@@ -791,6 +903,8 @@ public final class MainActivity extends DiagnosticActivity {
           DiagnosticLog.photo(photo),
           "size",
           size,
+          "scrolling",
+          scrollingThumbnail ? 1 : 0,
           "format",
           photo.isVideo() ? "VIDEO" : photo.isJpeg() ? "JPEG" : "RAW");
     }
@@ -807,7 +921,8 @@ public final class MainActivity extends DiagnosticActivity {
       DiagnosticLog.event("image.memory", request, "hit", cached != null);
     if (cached != null) {
       load.complete = true;
-      if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).bound(request);
+      if (image instanceof DiagnosticImageView)
+        ((DiagnosticImageView) image).bound(request, scrollingThumbnail);
       image.setImageBitmap(cached);
       if (DiagnosticLog.currentRecorder() != null) DiagnosticLog.event("image.bind", request);
       complete.accept(true);
@@ -851,8 +966,11 @@ public final class MainActivity extends DiagnosticActivity {
                     : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
-              if (DiagnosticLog.currentRecorder() != null)
+              if (DiagnosticLog.currentRecorder() != null) {
                 DiagnosticLog.event("image.discard", request);
+                if (scrollingThumbnail)
+                  DiagnosticLog.event("scroll.discard", request, "reason_code", 1);
+              }
               return;
             }
             if (!scrollingThumbnail) cacheThumbnail(key, cacheEpoch, bitmap);
@@ -868,7 +986,7 @@ public final class MainActivity extends DiagnosticActivity {
                           PreviewPlaceholders.get(this).remember(photo, bitmap);
                         }
                         if (image instanceof DiagnosticImageView)
-                          ((DiagnosticImageView) image).bound(request);
+                          ((DiagnosticImageView) image).bound(request, scrollingThumbnail);
                         image.setImageBitmap(bitmap);
                         image.setStateDescription("表示済み");
                         if (DiagnosticLog.currentRecorder() != null)
@@ -876,15 +994,20 @@ public final class MainActivity extends DiagnosticActivity {
                         complete.accept(true);
                       } else {
                         if (scrollingThumbnail) bitmap.recycle();
-                        if (DiagnosticLog.currentRecorder() != null)
+                        if (DiagnosticLog.currentRecorder() != null) {
                           DiagnosticLog.event("image.discard", request);
+                          if (scrollingThumbnail)
+                            DiagnosticLog.event("scroll.discard", request, "reason_code", 2);
+                        }
                       }
                     });
             if (!scrollingThumbnail) PreviewPlaceholders.get(this).remember(photo, bitmap);
             else if (!posted) {
               bitmap.recycle();
-              if (DiagnosticLog.currentRecorder() != null)
+              if (DiagnosticLog.currentRecorder() != null) {
                 DiagnosticLog.event("image.discard", request);
+                DiagnosticLog.event("scroll.discard", request, "reason_code", 3);
+              }
             }
           } catch (Exception e) {
             if (cancelled.getAsBoolean()) {
@@ -2250,10 +2373,13 @@ public final class MainActivity extends DiagnosticActivity {
                   rememberAlbums();
                   body.removeAllViews();
                   // ListView owns attached headers; update its adapter instead of reparenting one.
-                  ScrollingGrid albumGrid =
-                      listHeader.getParent() instanceof ScrollingGrid
-                          ? (ScrollingGrid) listHeader.getParent()
-                          : new ScrollingGrid(this);
+                  ScrollingGrid albumGrid;
+                  if (listHeader.getParent() instanceof ScrollingGrid existing) {
+                    albumGrid = existing;
+                  } else {
+                    albumGrid = new ScrollingGrid(this);
+                    observeScrollStops(albumGrid, 2);
+                  }
                   if (listHeader.getParent() == null)
                     albumGrid.addHeaderView(listHeader, null, false);
                   albumGridView = albumGrid;

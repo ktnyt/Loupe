@@ -361,4 +361,85 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(viewer['original']['admission']['wait_ms'], 3)
         self.assertTrue(any(span['request'] == 40 for span in result['spans']))
 
+
+    def test_scroll_stop_requires_visible_matching_hardware_commit(self):
+        def e(seq, ms, event, request, **fields):
+            return self.event(seq, ms, event, request, **fields)
+
+        rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
+                e(2, 11, 'image.request', 2, size=320, scrolling=1),
+                e(3, 12, 'image.request', 3, size=320, scrolling=1),
+                e(4, 13, 'image.request', 4, size=320, scrolling=1),
+                e(5, 14, 'image.draw', 1, hardware=True),
+                e(6, 15, 'image.frame_commit', 1),
+                e(7, 16, 'scroll.frame_commit', 1, commit_ns=15_000_000),
+                e(8, 19, 'scroll.stop', 5, surface=1, generation=9, count=5, stop_ns=18_000_000),
+                *[e(9+i, 20, 'scroll.cell', 5, position=i, image_request=request)
+                  for i, request in enumerate((1, 2, 3, 0, 4))],
+                e(14, 21, 'image.draw', 2, hardware=True),
+                e(15, 23, 'image.frame_commit', 2),
+                e(16, 24, 'scroll.frame_commit', 2, commit_ns=22_000_000),
+                e(17, 25, 'image.draw', 3, hardware=False),
+                e(18, 26, 'image.frame_commit', 3),
+                e(19, 27, 'scroll.frame_commit', 3, commit_ns=26_000_000),
+                e(20, 28, 'scroll.end', 5, reason_code=1, dropped=2),
+                e(21, 29, 'image.draw', 4, hardware=True),
+                e(22, 30, 'image.frame_commit', 4),
+                e(23, 31, 'scroll.frame_commit', 4, commit_ns=30_000_000)]
+        stop, = self.run_timeline(rows)['scroll_stops']
+        self.assertTrue(stop['snapshot_complete'])
+        self.assertFalse(stop['observation_truncated'])
+        self.assertEqual(stop['dropped'], 2)
+        self.assertEqual([(c['state'], c['stop_to_frame_commit_ms']) for c in stop['cells']],
+                         [('already_committed', None), ('committed_after_stop', 4),
+                          ('no_matching_commit', None), ('unobserved_request', None),
+                          ('no_matching_commit', None)])
+        for changed in ([row for row in rows if row['seq'] != 9],
+                        [{**row, 'image_request': []} if row['seq'] == 9 else row for row in rows]):
+            invalid, = self.run_timeline(changed)['scroll_stops']
+            self.assertFalse(invalid['snapshot_complete'])
+            self.assertEqual(invalid['cells'], [])
+        omitted = [row for row in rows if row['seq'] not in (15, 20)]
+        open_stop, = self.run_timeline(omitted)['scroll_stops']
+        self.assertTrue(open_stop['observation_truncated'])
+        self.assertEqual(open_stop['cells'][1]['state'], 'no_matching_commit')
+
+    def test_scroll_provider_calls_and_cancellation_are_independent(self):
+        def e(seq, ms, event, request, **fields):
+            return self.event(seq, ms, event, request, **fields)
+
+        pool = 'MainActivity.images'
+        rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
+                e(2, 11, 'task.enqueue', 2, pool=pool, parent=1),
+                e(3, 12, 'task.start', 2, pool=pool),
+                e(4, 13, 'thumbnail.provider.start', 3, parent=2),
+                e(5, 18, 'scroll.cancel', 1, signal_ns=16_000_000, queue_removed=0),
+                e(6, 18, 'thumbnail.call', 3, task=2, started_ns=14_000_000,
+                  ended_ns=17_000_000, outcome=3),
+                e(7, 25, 'thumbnail.provider.end', 3),
+                e(8, 26, 'task.end', 2, pool=pool),
+                e(9, 27, 'image.discard', 1),
+                e(10, 30, 'image.request', 4, size=320, scrolling=1),
+                e(11, 31, 'task.enqueue', 5, pool=pool, parent=4),
+                e(12, 32, 'scroll.cancel', 4, signal_ns=32_000_000, queue_removed=1),
+                e(13, 33, 'task.cancel', 5),
+                e(14, 34, 'image.request', 6, size=320, scrolling=1),
+                e(15, 35, 'scroll.discard', 6, reason_code=2)]
+        running, removed, late = self.run_timeline(rows)['scroll_requests']
+        self.assertEqual(running['queue_ms'], 1)
+        call, = running['load_thumbnail_calls']
+        self.assertEqual(call['duration_ms'], 3)
+        self.assertEqual(call['outcome'], 3)
+        self.assertTrue(call['cancellation_requested_during_call'])
+        self.assertEqual(running['late_discards'], [])
+        self.assertEqual(removed['queue_removed'], 1)
+        self.assertEqual(removed['load_thumbnail_calls'], [])
+        self.assertIsNone(removed['queue_ms'])
+        self.assertEqual(late['late_discards'], [2])
+        self.assertIsNone(late['queue_removed'])
+        duplicate = e(16, 11, 'task.enqueue', 2, pool=pool, parent=1)
+        ambiguous, _, _ = self.run_timeline([*rows, duplicate])['scroll_requests']
+        self.assertIsNone(ambiguous['task'])
+        self.assertEqual(ambiguous['load_thumbnail_calls'], [])
+
 if __name__ == '__main__': unittest.main()

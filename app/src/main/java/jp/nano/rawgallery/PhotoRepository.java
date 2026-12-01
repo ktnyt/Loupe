@@ -834,15 +834,19 @@ public final class PhotoRepository {
     if (staged != null) return thumbnailBitmap(preview(p, cancelled, staged), edge, bounded);
     Uri actual = p.uri;
     if ("media".equals(actual.getAuthority())) {
+      long task = DiagnosticLog.parent();
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("thumbnail.provider")) {
         if (signal != null) {
           checkPreparation(cancelled);
           signal.throwIfCanceled();
         }
         Bitmap bitmap =
-            context
-                .getContentResolver()
-                .loadThumbnail(actual, new android.util.Size(edge, edge), signal);
+            loadProviderThumbnail(
+                context.getContentResolver(),
+                actual,
+                new android.util.Size(edge, edge),
+                signal,
+                task);
         if (bitmap == null) throw new IOException("No provider thumbnail");
         boolean transferred = false;
         try {
@@ -882,6 +886,47 @@ public final class PhotoRepository {
     }
     if (p.isVideo()) return videoThumbnail(p, edge, cancelled);
     return thumbnailBitmap(preview(p, cancelled), edge, bounded);
+  }
+
+  private static Bitmap loadProviderThumbnail(
+      ContentResolver resolver,
+      Uri uri,
+      android.util.Size size,
+      CancellationSignal signal,
+      long task)
+      throws IOException {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null || task == 0) return resolver.loadThumbnail(uri, size, signal);
+    long started = SystemClock.elapsedRealtimeNanos();
+    long ended = 0;
+    int outcome = 4;
+    try {
+      Bitmap bitmap = resolver.loadThumbnail(uri, size, signal);
+      ended = SystemClock.elapsedRealtimeNanos();
+      outcome = bitmap == null ? 2 : 1;
+      return bitmap;
+    } catch (OperationCanceledException cancelled) {
+      ended = SystemClock.elapsedRealtimeNanos();
+      outcome = 3;
+      throw cancelled;
+    } catch (IOException | RuntimeException failure) {
+      ended = SystemClock.elapsedRealtimeNanos();
+      throw failure;
+    } finally {
+      if (ended != 0)
+        DiagnosticLog.event(
+            recorder,
+            "thumbnail.call",
+            DiagnosticLog.parent(),
+            "task",
+            task,
+            "started_ns",
+            started,
+            "ended_ns",
+            ended,
+            "outcome",
+            outcome);
+    }
   }
 
   private static Bitmap thumbnailBitmap(Preview preview, int edge, boolean bounded)

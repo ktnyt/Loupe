@@ -1162,6 +1162,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("scroll-measurement".equals(mode)) {
+        results.putString("stream", ScrollMeasurementChecks.run(this));
+        finish(-1, results);
+        return;
+      }
       if ("preparation-diagnostics".equals(mode)) {
         results.putString("stream", PreparationDiagnosticsChecks.run(this));
         finish(-1, results);

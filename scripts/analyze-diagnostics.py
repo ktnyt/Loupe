@@ -261,7 +261,130 @@ def viewers(groups, conflicted, spans):
     return result
 
 
-def analyze(paths):
+def scroll_measurements(ordered, groups, conflicted, window_ms):
+    """Measure only ordered samples with an explicit live hardware commit."""
+    session_tail, dropped = {}, {}
+    tasks_by_image = collections.defaultdict(set)
+    calls_by_task = collections.defaultdict(list)
+    requests, stops = collections.defaultdict(list), []
+    for row in ordered:
+        session, request, ns, kind = row['session'], row['request'], row['ns'], row['event']
+        session_tail[session] = ns
+        if type(row.get('dropped')) is int:
+            dropped[session] = max(dropped.get(session, 0), row['dropped'])
+        if kind == 'image.request' and row.get('scrolling') == 1:
+            requests[session, request].append(row)
+        elif (kind == 'task.enqueue' and row.get('pool') == 'MainActivity.images'
+              and type(row.get('parent')) is int):
+            tasks_by_image[session, row['parent']].add(request)
+        elif kind == 'thumbnail.call' and type(row.get('task')) is int:
+            calls_by_task[session, row['task']].append(row)
+
+    for key, rows in groups.items():
+        session, stop = key
+        start = [row for row in rows if row['event'] == 'scroll.stop']
+        if not start:
+            continue
+        source = start[0]
+        stopped = source.get('stop_ns')
+        count = source.get('count')
+        members = [row for row in rows if row['event'] == 'scroll.cell']
+        ends = [row for row in rows if row['event'] == 'scroll.end']
+        positions = [row.get('position') for row in members]
+        unique_requests = [row.get('image_request') for row in members if row.get('image_request')]
+        valid = (key not in conflicted and len(start) == 1 and len(ends) <= 1
+                 and type(stopped) is int and 0 < stopped <= source['ns']
+                 and type(source.get('surface')) is int and source['surface'] in (1, 2)
+                 and type(count) is int and count == len(members)
+                 and all(type(row.get('image_request')) is int and row['image_request'] >= 0
+                         and type(row.get('position')) is int and row['position'] >= 0
+                         and row['ns'] >= source['ns'] for row in members)
+                 and len(positions) == len(set(positions))
+                 and len(unique_requests) == len(set(unique_requests))
+                 and (not ends or ends[0]['ns'] >= max((row['ns'] for row in members),
+                                                        default=source['ns'])))
+        cutoff = min(stopped + window_ms * 1_000_000,
+                     ends[0]['ns'] if ends else session_tail[session]) if valid else None
+        cells = []
+        if valid:
+            for member in sorted(members, key=lambda row: row['position']):
+                request = member['image_request']
+                image_key = session, request
+                image = requests.get(image_key, [])
+                timing = None
+                state = 'unobserved_request'
+                if len(image) == 1 and image_key not in conflicted and image[0]['ns'] <= stopped:
+                    events = groups[image_key]
+                    draws = [row['ns'] for row in events
+                             if row['event'] == 'image.draw' and row.get('hardware') is True]
+                    generic = [row['ns'] for row in events if row['event'] == 'image.frame_commit']
+                    commits = [row['commit_ns'] for row in events
+                               if row['event'] == 'scroll.frame_commit'
+                               and type(row.get('commit_ns')) is int
+                               and image[0]['ns'] <= row['commit_ns'] <= min(row['ns'], cutoff)
+                               and any(image[0]['ns'] <= draw <= row['commit_ns'] for draw in draws)
+                               and any(row['commit_ns'] <= commit <= row['ns'] for commit in generic)]
+                    if commits:
+                        first = min(commits)
+                        state = 'already_committed' if first < stopped else 'committed_after_stop'
+                        if first >= stopped:
+                            timing = round((first - stopped) / 1e6, 3)
+                    else:
+                        state = 'no_matching_commit'
+                cells.append(dict(position=member['position'], request=request,
+                                  state=state, stop_to_frame_commit_ms=timing))
+        stops.append(dict(session=session, stop=stop, surface=source.get('surface'),
+                          generation=source.get('generation'), stop_ns=stopped,
+                          cutoff_ns=cutoff, snapshot_complete=valid,
+                          observation_truncated=valid and not ends
+                          and session_tail[session] < stopped + window_ms * 1_000_000,
+                          dropped=dropped.get(session), cells=cells))
+
+    measurements = []
+    for key, source in requests.items():
+        session, request = key
+        if key in conflicted or len(source) != 1:
+            continue
+        rows = groups[key]
+        tasks = tasks_by_image[key]
+        task = next(iter(tasks)) if len(tasks) == 1 else None
+        task_rows = groups.get((session, task), []) if (session, task) not in conflicted else []
+        queue = [row for row in task_rows if row['event'] == 'task.enqueue']
+        starts = [row['ns'] for row in task_rows if row['event'] == 'task.start']
+        ends = [row['ns'] for row in task_rows if row['event'] == 'task.end']
+        linked = (len(queue) == 1 and queue[0].get('parent') == request
+                  and queue[0].get('pool') == 'MainActivity.images'
+                  and source[0]['ns'] <= queue[0]['ns'] and len(starts) <= 1 and len(ends) <= 1)
+        queued = queue[0]['ns'] if linked else None
+        started = starts[0] if linked and starts and queued <= starts[0] else None
+        ended = ends[0] if started is not None and ends and started <= ends[0] else None
+        cancel = [row for row in rows if row['event'] == 'scroll.cancel']
+        cancellation = cancel[0] if len(cancel) == 1 else None
+        signalled = cancellation.get('signal_ns') if cancellation else None
+        calls = []
+        for row in calls_by_task[session, task] if task_rows else []:
+            call_start, call_end = row.get('started_ns'), row.get('ended_ns')
+            if ((session, row['request']) not in conflicted
+                    and type(call_start) is int and type(call_end) is int
+                    and started is not None and started <= call_start <= call_end <= row['ns']
+                    and (ended is None or call_end <= ended) and row.get('outcome') in (1, 2, 3, 4)):
+                calls.append(dict(started_ns=call_start, ended_ns=call_end,
+                                  duration_ms=round((call_end - call_start) / 1e6, 3),
+                                  outcome=row['outcome'],
+                                  cancellation_requested_during_call=
+                                  call_start <= signalled < call_end if type(signalled) is int else None))
+        measurements.append(dict(
+            session=session, request=request, task=task if linked else None, request_ns=source[0]['ns'],
+            queue_ms=round((started - queued) / 1e6, 3)
+            if started is not None and queued is not None and queued <= started else None,
+            task_ended=ended is not None, queue_removed=cancellation.get('queue_removed') if cancellation else None,
+            signal_ns=signalled, load_thumbnail_calls=calls,
+            late_discards=[row['reason_code'] for row in rows if row['event'] == 'scroll.discard'
+                           and row.get('reason_code') in (1, 2, 3)]))
+    return stops, measurements
+
+
+def analyze(paths, scroll_window_ms=2000):
     events, malformed = {}, 0
     conflicted = set()
     for path in paths:
@@ -319,7 +442,9 @@ def analyze(paths):
                 ms = elapsed(es, e['event'], e['event'][:-6] + '.end')
                 if ms is not None:
                     spans.append(dict(session=session, request=request, stage=e['event'][:-6], ms=ms))
+    stops, requests = scroll_measurements(ordered, groups, conflicted, scroll_window_ms)
     return dict(events=len(ordered), malformed_lines=malformed,
+                scroll_stops=stops, scroll_requests=requests,
                 dropped=max((e.get('dropped', 0) for e in ordered), default=0),
                 images=rows, viewers=viewers(groups, conflicted, complete), spans=complete,
                 longest_spans=sorted(spans, key=lambda s: s['ms'], reverse=True)[:30])
@@ -327,5 +452,8 @@ def analyze(paths):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('files', nargs='+')
+    p.add_argument('--scroll-window-ms', type=int, default=2000)
     args = p.parse_args()
-    print(json.dumps(analyze(args.files), ensure_ascii=False, indent=2))
+    if args.scroll_window_ms <= 0:
+        p.error('--scroll-window-ms must be positive')
+    print(json.dumps(analyze(args.files, args.scroll_window_ms), ensure_ascii=False, indent=2))
