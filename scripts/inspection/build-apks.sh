@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 && ( $# != 3 || ${3:-} != memory ) ]]; then
-  printf 'Usage: %s <source checkout> <new output directory> [memory]\n' "$0" >&2
+if [[ $# != 2 && ( $# != 3 || ( ${3:-} != memory && ${3:-} != gpu ) ) ]]; then
+  printf 'Usage: %s <source checkout> <new output directory> [memory|gpu]\n' "$0" >&2
   exit 2
 fi
 inputs=$(cd "$(dirname "$0")" && pwd -P)
@@ -35,7 +35,7 @@ mkdir -p "$fixture_sources"
 if [[ ${3:-} == memory ]]; then
   mkdir "$output/build/chart-assets"
   "$JAVA_HOME/bin/java" -Djava.awt.headless=true "$inputs/memory/MakeCharts.java" "$output/build/chart-assets"
-else
+elif [[ ${3:-} != gpu ]]; then
   cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewChecks.java" \
      "$builder_root/app/src/sharedTest/java/jp/nano/rawgallery/ExifParityData.java" \
      "$fixture_sources/"

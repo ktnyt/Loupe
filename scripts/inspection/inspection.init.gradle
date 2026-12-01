@@ -14,12 +14,14 @@ gradle.beforeProject { project ->
             android.defaultConfig.testInstrumentationRunner =
                     'jp.nano.rawgallery.inspection.IsolationInstrumentation'
             android.sourceSets.debug.manifest.srcFile(new File(inputs, 'app-manifest.xml'))
-            def memory = project.providers.gradleProperty('inspectionFamily').getOrElse('foreground') == 'memory'
-            def tests = new File(inputs, memory ? 'memory' : 'instrumentation')
+            def family = project.providers.gradleProperty('inspectionFamily').getOrElse('foreground')
+            def familyDir = [foreground: 'instrumentation', memory: 'memory', gpu: 'gpu'][family]
+            if (familyDir == null) throw new GradleException('Unknown inspection family')
+            def tests = new File(inputs, familyDir)
             android.sourceSets.androidTest.setRoot(tests.absolutePath)
             android.sourceSets.androidTest.manifest.srcFile(new File(inputs, 'instrumentation/AndroidManifest.xml'))
             android.sourceSets.androidTest.java.setSrcDirs([new File(tests, 'java'), new File(output, 'fixture-sources')])
-            android.sourceSets.androidTest.assets.setSrcDirs(memory ? [new File(output, 'chart-assets')] : [])
+            android.sourceSets.androidTest.assets.setSrcDirs(family == 'memory' ? [new File(output, 'chart-assets')] : [])
             android.externalNativeBuild.cmake.buildStagingDirectory = new File(output, 'cmake')
         }
         components.beforeVariants(components.selector().withBuildType('release')) { variant ->
