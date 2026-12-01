@@ -4,6 +4,8 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.*;
 import android.net.Uri;
+import android.os.Build;
+import android.os.CancellationSignal;
 import android.provider.MediaStore;
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -188,6 +190,76 @@ final class GalleryIndex extends SQLiteOpenHelper {
     }
     result.bundles.addAll(groups.values());
     return result;
+  }
+
+  /**
+   * Returns null before the index has published an inventory, or all tag-eligible photo sources.
+   */
+  List<String> completedTagPhotoSources() {
+    return completedTagPhotoSources(new CancellationSignal());
+  }
+
+  List<String> completedTagPhotoSources(CancellationSignal cancellation) {
+    SQLiteDatabase db = getReadableDatabase();
+    if (Build.VERSION.SDK_INT >= 35) {
+      db.beginTransactionReadOnly();
+      try {
+        List<String> sources = readTagPhotoSources(db, cancellation, false);
+        db.setTransactionSuccessful();
+        return sources;
+      } finally {
+        db.endTransaction();
+      }
+    }
+    return readTagPhotoSources(db, cancellation, true);
+  }
+
+  private static List<String> readTagPhotoSources(
+      SQLiteDatabase db, CancellationSignal cancellation, boolean verifyPublication) {
+    // Without a read-only transaction, a later CursorWindow may see a new publication.
+    String marker = verifyPublication ? ",state.signature,state.updated" : "";
+    try (Cursor rows =
+        db.rawQuery(
+            "SELECT " + COLS + marker + " FROM state LEFT JOIN photos ON 1=1 WHERE state.id=1",
+            null,
+            cancellation)) {
+      List<String> sources = null;
+      String signature = null;
+      long updated = 0;
+      while (rows.moveToNext()) {
+        cancellation.throwIfCanceled();
+        if (sources == null) {
+          sources = new ArrayList<>();
+          if (verifyPublication) {
+            signature = rows.getString(15);
+            updated = rows.getLong(16);
+          }
+        } else if (verifyPublication
+            && (!Objects.equals(signature, rows.getString(15)) || updated != rows.getLong(16))) {
+          throw new IllegalStateException("Photo inventory changed during the read");
+        }
+        if (rows.isNull(0)) continue;
+        PhotoRepository.Photo photo = photo(rows, 0);
+        if (tagEligible(photo)) sources.add(TagStore.source(photo));
+      }
+      if (verifyPublication) {
+        try (Cursor state =
+            db.rawQuery("SELECT signature,updated FROM state WHERE id=1", null, cancellation)) {
+          boolean ready = state.moveToFirst();
+          if (ready != (sources != null)
+              || (ready
+                  && (!Objects.equals(signature, state.getString(0))
+                      || updated != state.getLong(1)))) {
+            throw new IllegalStateException("Photo inventory changed during the read");
+          }
+        }
+      }
+      return sources;
+    }
+  }
+
+  static boolean tagEligible(PhotoRepository.Photo photo) {
+    return !photo.isVideo() && "content".equals(photo.uri.getScheme());
   }
 
   private static int burstGapFromSignature(String signature) {

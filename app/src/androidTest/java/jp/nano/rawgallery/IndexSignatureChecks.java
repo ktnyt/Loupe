@@ -62,6 +62,70 @@ final class IndexSignatureChecks {
     };
   }
 
+  static void checkTagPhotoInventory(Context context) throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "tag-photo-index-").toFile();
+    try (GalleryIndex index = new GalleryIndex(isolated(context, root))) {
+      SQLiteDatabase db = index.getWritableDatabase();
+      check(index.completedTagPhotoSources() == null, "inventory has never been published");
+      db.execSQL("INSERT INTO state(id,signature,updated) VALUES(1,'synthetic-empty',0)");
+      check(
+          List.of().equals(index.completedTagPhotoSources()), "published empty inventory is known");
+
+      var photo =
+          new PhotoRepository.Photo(
+              Uri.parse("content://media/external/images/media/1"),
+              "first.jpg",
+              "first-album",
+              128,
+              12,
+              0);
+      var moved =
+          new PhotoRepository.Photo(
+              Uri.parse("content://fixture/raw/2"), "second.ORF", "other-camera-album", 256, 20, 0);
+      var video =
+          new PhotoRepository.Photo(
+              Uri.parse("content://media/external/video/media/3"),
+              "movie.MP4",
+              "video-album",
+              512,
+              30,
+              0);
+      var archived =
+          new PhotoRepository.Photo(
+              Uri.parse("archive://fixture/4"), "archive.jpg", "archive-album", 256, 40, 0);
+      for (var row : List.of(photo, moved, video, archived)) {
+        db.execSQL(
+            "INSERT INTO photos(uri,name,folder,album_folder,camera,size,modified,taken)"
+                + " VALUES(?,?,?,?,?,?,?,?)",
+            new Object[] {
+              row.uri.toString(),
+              row.name,
+              row.folder,
+              row.folder,
+              row.folder,
+              row.size,
+              row.modified,
+              row.taken
+            });
+      }
+      db.execSQL(
+          "UPDATE photos SET archive_key=?,tag_source=? WHERE uri=?",
+          new Object[] {"fixture-archive-key", "retained-tag-source", moved.uri.toString()});
+      var eligible = index.completedTagPhotoSources();
+      check(
+          eligible.size() == 2
+              && eligible.contains(TagStore.source(photo))
+              && eligible.contains("retained-tag-source"),
+          "all albums and cameras contribute tag-eligible sources; video and archive-only rows are"
+              + " excluded");
+    } finally {
+      try (var paths = Files.walk(root.toPath())) {
+        for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+      }
+    }
+  }
+
   private record SourceSignature(
       String whole,
       String media,

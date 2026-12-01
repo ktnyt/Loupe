@@ -3,6 +3,7 @@ package jp.nano.rawgallery;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.function.BooleanSupplier;
 
 /** Human judgments and separately stored, correctable automatic assignments. */
 public final class TagActivity extends DiagnosticActivity {
@@ -102,6 +104,18 @@ public final class TagActivity extends DiagnosticActivity {
   private final Map<String, TagJudgments.Entry> latestJudgments = new HashMap<>();
   private final List<Button> teachingButtons = new ArrayList<>();
   private StatusView teachingStatus, learningStatus;
+  private TagScoreHistogramUi.Teaching histogramView;
+  private TagScoreHistogramUi.Detail histogramDetail;
+  private android.app.Dialog histogramDialog;
+  private TagScoreHistogramUi.Data histogramData;
+  private int histogramGeneration;
+  private final DiagnosticExecutor histogramWorker =
+      new DiagnosticExecutor("TagActivity.histogram", 1);
+  private BooleanSupplier removeQueuedHistogram;
+  private CancellationSignal histogramRead;
+  private boolean histogramLoading, histogramReadFailed, histogramLearningFailed;
+  // An isolated teaching fixture may supply a wider inventory than its visible selection.
+  private List<PhotoRepository.Photo> histogramFixturePhotos;
   private Button analysisAction;
   private boolean learning, examplesKnown, learningUnavailable, resultPrepared;
   private int examplePositive, exampleNegative;
@@ -179,6 +193,8 @@ public final class TagActivity extends DiagnosticActivity {
 
   private int screen(String title) {
     generation++;
+    histogramView = null;
+    dismissHistogram();
     confidenceSummary = null;
     attachedState = null;
     emptyPhotos = null;
@@ -464,7 +480,7 @@ public final class TagActivity extends DiagnosticActivity {
             List<String> ids = new ArrayList<>();
             Map<String, String> storedIds = store.photoIds();
             for (PhotoRepository.Photo photo : snapshot.photos) {
-              if (photo.isVideo() || !"content".equals(photo.uri.getScheme())) continue;
+              if (!GalleryIndex.tagEligible(photo)) continue;
               local.add(photo);
               ids.add(storedIds.get(TagStore.source(photo)));
             }
@@ -527,6 +543,7 @@ public final class TagActivity extends DiagnosticActivity {
 
   private void showTag() {
     if (busy) return;
+    if (browseMode == 3) cancelHistogramRequest();
     browseMode = 0;
     stopAnalysis();
     reviewing = false;
@@ -1127,6 +1144,12 @@ public final class TagActivity extends DiagnosticActivity {
     int epoch = ++learningGeneration;
     String tagId = tag.id;
     learning = true;
+    boolean teaching = browseMode == 3;
+    if (teaching) {
+      cancelHistogramRequest();
+      histogramLearningFailed = false;
+      refreshHistogram();
+    }
     if (learningStatus != null)
       learningStatus.show(StatusView.Symbol.WAITING, "保存した判断から計算しています。前回の結果を表示しています");
     worker.execute(
@@ -1140,6 +1163,8 @@ public final class TagActivity extends DiagnosticActivity {
                     if (epoch == learningGeneration) {
                       learning = false;
                       updateLearningStatus();
+                      if (browseMode == 3 && tag != null && tag.id.equals(tagId))
+                        requestHistogram();
                     }
                   });
               return;
@@ -1162,6 +1187,7 @@ public final class TagActivity extends DiagnosticActivity {
                     exampleNegative = examples[1];
                     learningUnavailable = !applied && (examples[0] == 0 || examples[1] == 0);
                     updateLearningStatus();
+                    if (browseMode == 3) requestHistogram();
                   }
                 });
           } catch (java.util.concurrent.CancellationException cancelled) {
@@ -1170,6 +1196,10 @@ public final class TagActivity extends DiagnosticActivity {
                 () -> {
                   if (!isDestroyed() && epoch == learningGeneration) {
                     learning = false;
+                    if (browseMode == 3 && tag != null && tag.id.equals(tagId)) {
+                      histogramLearningFailed = true;
+                      refreshHistogram();
+                    }
                     StatusFeedback.show(
                         this,
                         StatusView.Symbol.FAILED,
@@ -1185,6 +1215,9 @@ public final class TagActivity extends DiagnosticActivity {
   private void startTeaching() {
     if (busy) return;
     stopAnalysis();
+    histogramData = null;
+    histogramReadFailed = false;
+    histogramLearningFailed = false;
     teachingSeen.clear();
     teachingUndo.clear();
     teachingCount = 0;
@@ -1192,6 +1225,138 @@ public final class TagActivity extends DiagnosticActivity {
     for (TagJudgments.Value value : labels())
       if (value == TagJudgments.Value.UNDECIDED) teachingTotal++;
     nextTeaching();
+    requestHistogram();
+  }
+
+  private void refreshHistogram() {
+    if (histogramView == null) return;
+    TagScoreHistogramUi.State state;
+    if (learning) state = TagScoreHistogramUi.State.COMPUTING;
+    else if (histogramReadFailed || histogramLearningFailed)
+      state = TagScoreHistogramUi.State.FAILED;
+    else if (histogramLoading || histogramData == null) state = TagScoreHistogramUi.State.LOADING;
+    else if (histogramData.raw.total == 0) state = TagScoreHistogramUi.State.READY;
+    else if (histogramData.hasModel && !histogramData.stale)
+      state = TagScoreHistogramUi.State.READY;
+    else if (learningUnavailable) state = TagScoreHistogramUi.State.INSUFFICIENT;
+    else if (!histogramData.hasModel) state = TagScoreHistogramUi.State.NO_MODEL;
+    else state = TagScoreHistogramUi.State.STALE;
+    double threshold = histogramData == null ? displayThreshold : histogramData.threshold;
+    histogramView.bind(histogramData, state, threshold);
+    if (histogramDetail != null) histogramDetail.bind(histogramData, state, threshold);
+  }
+
+  private void requestHistogram() {
+    if (browseMode != 3 || isDestroyed() || tag == null) return;
+    String tagId = tag.id;
+    cancelHistogramRequest();
+    int request = histogramGeneration;
+    CancellationSignal cancellation = new CancellationSignal();
+    histogramRead = cancellation;
+    histogramLoading = true;
+    histogramReadFailed = false;
+    refreshHistogram();
+    List<PhotoRepository.Photo> fixture =
+        isolatedPhotos
+            ? new ArrayList<>(histogramFixturePhotos == null ? photos : histogramFixturePhotos)
+            : null;
+    removeQueuedHistogram =
+        histogramWorker.executeRemovable(
+            () -> {
+              if (cancellation.isCanceled()) return;
+              TagScoreHistogramUi.Data result;
+              try (DiagnosticLog.Scope span = DiagnosticLog.span("tag.distribution")) {
+                List<String> sources;
+                if (fixture == null) {
+                  try (GalleryIndex index = new GalleryIndex(this)) {
+                    sources = index.completedTagPhotoSources(cancellation);
+                  }
+                } else {
+                  sources = new ArrayList<>(fixture.size());
+                  for (PhotoRepository.Photo photo : fixture) {
+                    cancellation.throwIfCanceled();
+                    if (!photo.isVideo()) sources.add(TagStore.source(photo));
+                  }
+                }
+                if (sources == null) throw new IllegalStateException("Photo inventory unavailable");
+                cancellation.throwIfCanceled();
+                TagScores.Snapshot currentScores;
+                try (TagStore store = openStore()) {
+                  currentScores = new TagScores(store).snapshotForHistogram(tagId, cancellation);
+                }
+                cancellation.throwIfCanceled();
+                result = new TagScoreHistogramUi.Data(sources, currentScores, span.id);
+              } catch (Exception error) {
+                if (cancellation.isCanceled()) return;
+                main.post(
+                    () -> {
+                      if (!currentHistogram(request, tagId)) return;
+                      finishHistogramRead();
+                      histogramReadFailed = true;
+                      refreshHistogram();
+                    });
+                return;
+              }
+              if (cancellation.isCanceled()) return;
+              main.post(
+                  () -> {
+                    if (!currentHistogram(request, tagId)) return;
+                    histogramData = result;
+                    finishHistogramRead();
+                    refreshHistogram();
+                    DiagnosticLog.event(
+                        "tag.distribution.display",
+                        result.trace,
+                        "total",
+                        result.raw.total,
+                        "scored",
+                        result.raw.scored);
+                  });
+            });
+  }
+
+  private void cancelHistogramRequest() {
+    histogramGeneration++;
+    if (removeQueuedHistogram != null) removeQueuedHistogram.getAsBoolean();
+    if (histogramRead != null) histogramRead.cancel();
+    finishHistogramRead();
+  }
+
+  private void finishHistogramRead() {
+    histogramRead = null;
+    removeQueuedHistogram = null;
+    histogramLoading = false;
+  }
+
+  private boolean currentHistogram(int request, String tagId) {
+    return !isDestroyed()
+        && browseMode == 3
+        && request == histogramGeneration
+        && tag != null
+        && tag.id.equals(tagId);
+  }
+
+  private void showHistogram() {
+    if (busy || histogramDialog != null) return;
+    if (histogramReadFailed) requestHistogram();
+    histogramDetail = new TagScoreHistogramUi.Detail(this);
+    android.app.Dialog shown = TagScoreHistogramUi.dialog(this, histogramDetail);
+    histogramDialog = shown;
+    shown.setOnDismissListener(
+        ignored -> {
+          if (histogramDialog != shown) return;
+          histogramDialog = null;
+          histogramDetail = null;
+        });
+    refreshHistogram();
+    shown.show();
+  }
+
+  private void dismissHistogram() {
+    android.app.Dialog shown = histogramDialog;
+    histogramDialog = null;
+    histogramDetail = null;
+    if (shown != null) shown.dismiss();
   }
 
   private void nextTeaching() {
@@ -1261,6 +1426,14 @@ public final class TagActivity extends DiagnosticActivity {
           });
     }
     int controls = root.getChildCount();
+    histogramView = new TagScoreHistogramUi.Teaching(this);
+    histogramView.setOnClickListener(
+        view -> {
+          GalleryUi.feedback(view);
+          showHistogram();
+        });
+    root.addView(histogramView, new LinearLayout.LayoutParams(-1, -2));
+    refreshHistogram();
     LinearLayout actions = new LinearLayout(this);
     actions.setOrientation(
         getResources().getConfiguration().screenWidthDp < 360
@@ -1366,6 +1539,7 @@ public final class TagActivity extends DiagnosticActivity {
                     if (!undo) photoIds.set(index, savedId);
                     else teachingUndo.remove(teachingUndo.size() - 1);
                     showTeaching();
+                    requestHistogram();
                     teachingStatus.show(
                         StatusView.Symbol.FAILED,
                         "ほかの操作で判断が更新されました。最新の判断を読み込みました。写真を確認してもう一度操作してください");
@@ -2095,6 +2269,9 @@ public final class TagActivity extends DiagnosticActivity {
   }
 
   protected void onDestroy() {
+    cancelHistogramRequest();
+    histogramWorker.shutdownNow();
+    dismissHistogram();
     learningGeneration++;
     stopAnalysis();
     generation++;

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tag_score_threshold_count">スコア %1$s以上 %2$d枚</string>
+    <string name="tag_score_threshold_unknown">スコア %1$s以上 —</string>
+</resources>
