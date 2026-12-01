@@ -13,11 +13,12 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import jp.nano.rawgallery.ForegroundPreviewChecks;
+import jp.nano.rawgallery.PhysicalViewerChecks;
 
 public final class IsolationInstrumentation extends Instrumentation {
   private static final String TARGET = "jp.nano.rawgallery.healthcheck";
   private static final String TEST = TARGET + ".test";
-  private boolean validMode, foreground, expectedSerial, failHeldOpen;
+  private boolean validMode, foreground, physicalViewer, expectedSerial, failHeldOpen;
   private SyntheticHandoffChecks.Operation handoff;
   private PhysicalRawInputChecks.Operation rawInput;
   private String session;
@@ -34,15 +35,20 @@ public final class IsolationInstrumentation extends Instrumentation {
               && "foreground-preview-lanes".equals(mode)
               && ("true".equals(serial) || "false".equals(serial));
       expectedSerial = "true".equals(serial);
-      if (arguments.size() == 2) {
-        session = arguments.getString("session");
-        if (SyntheticHandoffChecks.validSession(session)) {
+      session = arguments.getString("session");
+      if (SyntheticHandoffChecks.validSession(session)) {
+        if (arguments.size() == 2) {
           handoff = SyntheticHandoffChecks.operation(mode);
           rawInput = PhysicalRawInputChecks.operation(mode);
         }
+        physicalViewer =
+            arguments.size() == 3
+                && "physical-viewer".equals(mode)
+                && (expectedSerial || "false".equals(serial));
       }
       validMode =
           foreground
+              || physicalViewer
               || handoff != null
               || rawInput != null
               || (arguments.size() == 1 && "isolation".equals(mode));
@@ -99,6 +105,10 @@ public final class IsolationInstrumentation extends Instrumentation {
       runHandoff(result);
       return;
     }
+    if (pass && physicalViewer) {
+      runPhysicalViewer(result);
+      return;
+    }
     if (pass && foreground) {
       try {
         result.putString("stream", ForegroundPreviewChecks.run(this, expectedSerial, failHeldOpen));
@@ -122,6 +132,18 @@ public final class IsolationInstrumentation extends Instrumentation {
             + " restricted=" + mediaDenied
             + " freshScratch=" + scratch + "\n");
     finish(pass ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
+  }
+
+  private void runPhysicalViewer(Bundle result) {
+    try {
+      handoffCaches(getTargetContext());
+      var outcome = PhysicalViewerChecks.run(this, session, expectedSerial);
+      result.putString("stream", outcome.report());
+      finish(outcome.pass() ? Activity.RESULT_OK : Activity.RESULT_CANCELED, result);
+    } catch (Exception | AssertionError failure) {
+      result.putString("stream", "FAIL physical-viewer\n");
+      finish(Activity.RESULT_CANCELED, result);
+    }
   }
 
   record HandoffCaches(Path external, Path internal) {}

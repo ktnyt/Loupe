@@ -272,7 +272,7 @@ public final class ForegroundPreviewChecks {
     }
   }
 
-  private static void settleInitialIndex(Instrumentation test, MainActivity activity)
+  static void settleInitialIndex(Instrumentation test, MainActivity activity)
       throws Exception {
     ui(
         test,
@@ -300,6 +300,41 @@ public final class ForegroundPreviewChecks {
         });
   }
 
+  static long seedPhysicalGallery(
+      Instrumentation test,
+      MainActivity activity,
+      PhotoRepository repository,
+      List<PhotoRepository.Photo> photos,
+      List<List<Integer>> bundles,
+      int selectedIndex,
+      Bitmap tile) {
+    if (selectedIndex < 0 || selectedIndex >= photos.size())
+      throw new IllegalArgumentException("selected fixture index");
+    PhotoRepository.Photo selected = photos.get(selectedIndex);
+    long[] epoch = {-1};
+    ui(
+        test,
+        () -> {
+          set(activity, "repository", repository);
+          set(activity, "photos", new ArrayList<>(photos));
+          set(activity, "bundles", new ArrayList<>(bundles));
+          set(activity, "albumFolder", null);
+          set(activity, "filter", "すべて");
+          set(activity, "rankFilter", 0);
+          set(activity, "burstMembers", null);
+          set(activity, "selecting", false);
+          set(activity, "pendingRestore", null);
+          set(
+              activity,
+              "indexedBurstGapMillis",
+              BurstGapSettings.readMillis(SettingsRepository.open(activity)));
+          epoch[0] = (Long) field(activity, "thumbCacheEpoch");
+          thumbnailCache(activity).put(imageKey(activity, selected), tile);
+          call(activity, "gallery");
+        });
+    return epoch[0];
+  }
+
   private static boolean waitingInRepository(Thread thread) {
     if (thread == null) return false;
     Thread.State state = thread.getState();
@@ -322,6 +357,25 @@ public final class ForegroundPreviewChecks {
       long seedEpoch,
       Sources sources)
       throws InterruptedException {
+    return tapSeededCell(
+        test,
+        activity,
+        selected,
+        tile,
+        seedKey,
+        seedEpoch,
+        () -> sources.selectedEntered.getCount() == 1);
+  }
+
+  static long tapSeededCell(
+      Instrumentation test,
+      MainActivity activity,
+      PhotoRepository.Photo selected,
+      Bitmap tile,
+      String seedKey,
+      long seedEpoch,
+      java.util.function.BooleanSupplier selectedUnopened)
+      throws InterruptedException {
     long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
     long[] request = {0};
     String[] observation = {""};
@@ -343,7 +397,7 @@ public final class ForegroundPreviewChecks {
             boolean sameKey = seedKey.equals(imageKey(activity, selected));
             boolean inCache = thumbnailCache(activity).get(seedKey) == tile;
             boolean sameEpoch = (Long) field(activity, "thumbCacheEpoch") == seedEpoch;
-            boolean unopened = sources.selectedEntered.getCount() == 1;
+            boolean unopened = selectedUnopened.getAsBoolean();
             observation[0] =
                 "found="
                     + (cell != null)
@@ -378,7 +432,7 @@ public final class ForegroundPreviewChecks {
     throw new Failure("selected gallery tile was not ready; " + observation[0]);
   }
 
-  private static String imageKey(MainActivity activity, PhotoRepository.Photo photo) {
+  static String imageKey(MainActivity activity, PhotoRepository.Photo photo) {
     try {
       var method =
           MainActivity.class.getDeclaredMethod("imageKey", PhotoRepository.Photo.class, int.class);
@@ -491,7 +545,11 @@ public final class ForegroundPreviewChecks {
     }
   }
 
-  private static final class Recording implements AutoCloseable {
+  static boolean viewerSerialWaiting(List<JSONObject> rows, long request) {
+    return new ViewerEvents(rows, request).serialWaiting();
+  }
+
+  static final class Recording implements AutoCloseable {
     private final Context target, fixture;
     private final SharedPreferences settings;
     private final boolean hadSetting, previousSetting;
@@ -550,6 +608,8 @@ public final class ForegroundPreviewChecks {
       for (String line : lines) {
         if (!line.contains("\"viewer.")
             && !line.contains("\"repository.")
+            && !line.contains("\"image.request\"")
+            && !line.contains("\"raw.extract.")
             && !line.contains("\"task.start\"")) continue;
         JSONObject event = new JSONObject(line);
         if (session.equals(event.optString("session")) && event.optLong("ns") >= since)
@@ -786,7 +846,7 @@ public final class ForegroundPreviewChecks {
     return (LruCache<String, Bitmap>) field(activity, "thumbs");
   }
 
-  private static Object field(Object owner, String name) {
+  static Object field(Object owner, String name) {
     try {
       var field = owner.getClass().getDeclaredField(name);
       field.setAccessible(true);
