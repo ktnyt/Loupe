@@ -652,17 +652,23 @@ final class PhotoMove implements AutoCloseable {
       }
       String sourceAlias = proof.alias();
       String sourceEpoch = null;
-      if (legacyFolder(row.path()) && historicalProof == null) {
+      if (legacyFolder(row.path())) {
         sourceEpoch = LegacyArchiveMoveProof.epoch(context, row.volume());
-        String recorded = selectedLegacyUri(proof);
-        if (recorded == null
-            || sourceEpoch == null
-            || !row.hasGenerationIdentity()
-            || !historical.visibleAlias(row)) {
+        if (sourceEpoch == null
+            || historicalProof != null
+                && (historicalProof.archive() == null
+                    || !sourceEpoch.equals(historicalProof.archive().epoch()))) {
           skipped.add(exact);
           continue;
         }
-        sourceAlias = exact.equals(recorded) ? null : recorded;
+        if (historicalProof == null) {
+          String recorded = selectedLegacyUri(proof);
+          if (recorded == null || !row.hasGenerationIdentity() || !historical.visibleAlias(row)) {
+            skipped.add(exact);
+            continue;
+          }
+          sourceAlias = exact.equals(recorded) ? null : recorded;
+        }
       }
       eligible.put(
           exact,
@@ -2654,15 +2660,41 @@ final class PhotoMove implements AutoCloseable {
   }
 
   static boolean scopedLegacyMove(PhotoMoveStore.Item item) {
-    return item.dualProof() != null || legacyFolderVersion(item.version());
+    return item.dualProof() != null || item.sourceEpoch() != null;
   }
 
   static boolean ordinaryLegacyFolder(PhotoMoveStore.Item item) {
-    return !item.hasHistoricalProof() && legacyFolderVersion(item.version());
+    return !item.hasHistoricalProof() && item.sourceEpoch() != null;
   }
 
   static boolean legacyFolderVersion(String version) {
-    return legacyFolder(originalFolder(version));
+    return version != null && legacyFolder(originalFolder(version));
+  }
+
+  static boolean validLegacyFolderSource(String uri, String version, long bytes) {
+    if (!legacyFolderVersion(version)
+        || uri == null
+        || !CameraImportHistoryPlan.validUri(uri)
+        || !PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(Uri.parse(uri)))) return false;
+    String[] fields = version.split("\n", -1);
+    int path = fields.length - 8;
+    String name = String.join("\n", Arrays.asList(fields).subList(0, path));
+    if (moveFolder(fields[path]) == null
+        || !"image/jpeg".equals(fields[path + 1])
+        || !"image/jpeg".equals(RawFormats.mime(name))) return false;
+    try {
+      long added = Long.parseLong(fields[path + 6]);
+      long modified = Long.parseLong(fields[path + 7]);
+      Long.parseLong(fields[path + 3]);
+      Long.parseLong(fields[path + 4]);
+      Long.parseLong(fields[path + 5]);
+      return bytes > 0
+          && Long.parseLong(fields[path + 2]) == bytes
+          && added >= 0
+          && modified >= added;
+    } catch (NumberFormatException malformed) {
+      return false;
+    }
   }
 
   private static String originalFolder(PhotoMoveStore.Item item) {

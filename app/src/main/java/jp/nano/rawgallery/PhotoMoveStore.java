@@ -46,8 +46,15 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       String sourceEpoch) {
     Item {
       boolean historical = archiveProof != null || sourceProof != null || dualProof != null;
-      if (sourceEpoch != null && (historical || sourceEpoch.isEmpty() || expectedSha != null))
-        throw new IllegalArgumentException("Invalid ordinary legacy move source epoch");
+      if (sourceEpoch == null
+          ? PhotoMove.legacyFolderVersion(version) && dualProof == null
+          : sourceEpoch.isEmpty()
+              || sourceProof != null
+              || dualProof != null
+              || expectedSha != null
+              || archiveProof != null && !sourceEpoch.equals(archiveProof.epoch())
+              || !PhotoMove.validLegacyFolderSource(source, version, bytes))
+        throw new IllegalArgumentException("Invalid legacy move source proof");
       if (archiveProof != null && sourceProof != null
           || pendingCompletion != null && !historical
           || dualProof == null

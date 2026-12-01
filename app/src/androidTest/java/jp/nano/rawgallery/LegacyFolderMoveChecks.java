@@ -175,6 +175,9 @@ final class LegacyFolderMoveChecks {
           List.of(PhotoMove.Boundary.COPIED_BEFORE_CHECKPOINT, PhotoMove.Boundary.COPIED))
         scenario(
             context, secondary, Kind.LEGACY, run -> checkSourceDuringPendingEnd(run, boundary));
+      for (Kind kind : List.of(Kind.LEGACY, Kind.ARCHIVE))
+        for (String corruption : List.of("canonical", "malformed", "missing-epoch"))
+          scenario(context, secondary, kind, run -> checkCorruptSourceProof(run, corruption));
       for (Change change : Change.values())
         scenario(context, secondary, change.kind, run -> checkChange(run, change));
       for (boolean legacy : List.of(false, true)) {
@@ -2188,6 +2191,58 @@ final class LegacyFolderMoveChecks {
             && run.f.row(target).pending()
             && Arrays.equals(run.bytes, run.f.read(target)),
         "End retains the good pending copy if a raw write changes the source during verification");
+  }
+
+  private static void checkCorruptSourceProof(Run run, String corruption) throws Exception {
+    pause(run, PhotoMove.Boundary.COPIED);
+    var before = run.journal.next();
+    Uri target = Uri.parse(before.target());
+    require(
+        before.sourceEpoch() != null && before.sha().equals(run.storedSha),
+        "A scoped lower move persists its source proof before an interruption");
+    var corrupt = new ContentValues();
+    switch (corruption) {
+      case "canonical" ->
+          corrupt.put(
+              "version", before.version().replace("pictures/CameraSync/", "Pictures/CameraSync/"));
+      case "malformed" -> corrupt.put("version", "unreadable fixture revision");
+      case "missing-epoch" -> corrupt.putNull("source_epoch");
+      default -> throw new AssertionError(corruption);
+    }
+    var db = run.journal.getWritableDatabase();
+    require(
+        db.update("items", corrupt, "source=?", new String[] {before.source()}) == 1,
+        "Mutate only the synthetic private journal");
+    run.f.removeOwned(run.f.row(run.original));
+    try (var mover = run.mover(ignored -> {})) {
+      for (Operation operation :
+          List.<Operation>of(mover::abandon, () -> mover.run(() -> false, ignored -> {}))) {
+        try {
+          operation.run();
+          throw new CheckFailure("A malformed scoped proof must not fall back to an older move");
+        } catch (IllegalArgumentException invalid) {
+          require(
+              "Invalid legacy move source proof".equals(invalid.getMessage()),
+              "Refuse inconsistent scope before any mutation");
+        }
+      }
+    }
+    try (Cursor row =
+        db.rawQuery(
+            "SELECT stage,target,sha FROM items WHERE source=?", new String[] {before.source()})) {
+      require(
+          row.moveToFirst()
+              && row.getInt(0) == PhotoMoveStore.COPYING
+              && before.target().equals(row.getString(1))
+              && before.sha().equals(row.getString(2)),
+          "Keep the unfinished journal for review");
+    }
+    require(
+        !run.sourceExists()
+            && run.f.row(target).pending()
+            && Arrays.equals(run.bytes, run.f.read(target))
+            && run.historyUri().equals(run.alias.toString()),
+        "Keep the sole pending copy and history after private journal corruption");
   }
 
   private static void checkUncheckpointedCopy(Run run) throws Exception {
