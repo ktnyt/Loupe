@@ -1289,17 +1289,39 @@ final class LegacyFolderMoveChecks {
     Uri target = Uri.parse(before.target());
     byte[] changed = run.bytes.clone();
     changed[changed.length - 1] ^= 1;
+    var revision = targetVersion(run.f, target);
     var finalCheck = new java.util.concurrent.atomic.AtomicBoolean();
-    try (PhotoMove mover =
-        run.mover(
-            at -> {
-              if (at == PhotoMove.Boundary.BEFORE_SOURCE_DELETE) finalCheck.set(true);
-            },
-            uri ->
-                finalCheck.get() && target.getPath().equals(uri.getPath())
-                    ? new ByteArrayInputStream(changed)
-                    : run.f.resolver.openInputStream(uri))) {
-      expectRefused(() -> mover.run(() -> false, ignored -> {}));
+    try (ParcelFileDescriptor writer =
+            run.f.resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "rw");
+        PhotoMove mover =
+            run.mover(
+                at -> {
+                  if (at != PhotoMove.Boundary.BEFORE_SOURCE_DELETE) return;
+                  try {
+                    require(
+                        writer != null
+                            && Os.pwrite(
+                                    writer.getFileDescriptor(),
+                                    changed,
+                                    changed.length - 1,
+                                    1,
+                                    changed.length - 1)
+                                == 1,
+                        "Change one destination byte at the source deletion boundary");
+                    Os.fsync(writer.getFileDescriptor());
+                    require(
+                        revision.equals(targetVersion(run.f, target)),
+                        "The destination bytes changed without an indexed revision change");
+                    finalCheck.set(true);
+                  } catch (IOException | ErrnoException failure) {
+                    throw new AssertionError(
+                        "Observe the real unindexed destination change", failure);
+                  }
+                })) {
+      var rejected = expectRefused(() -> mover.run(() -> false, ignored -> {}));
+      require(
+          PhotoMove.FailureReason.SHA_MISMATCH.code().equals(rejected.reason),
+          "Final retained-descriptor reading rejects different destination bytes");
     }
     require(
         finalCheck.get()
@@ -1308,8 +1330,8 @@ final class LegacyFolderMoveChecks {
             && run.historyUri().equals(target.toString())
             && run.selectedContent().uri().equals(target.toString())
             && Arrays.equals(run.bytes, run.f.read(run.original))
-            && Arrays.equals(run.bytes, run.f.read(target)),
-        "The final target byte check runs after the interruptible boundary and keeps both actual copies");
+            && Arrays.equals(changed, run.f.read(target)),
+        "The final destination byte check preserves the source and journal");
   }
 
   private static void checkPendingFolderAfterAttachment(Run run) throws Exception {
