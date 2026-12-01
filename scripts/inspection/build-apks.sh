@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-  printf 'Usage: %s <source checkout> <new output directory>\n' "$0" >&2
+if [[ $# != 2 && ( $# != 3 || ${3:-} != memory ) ]]; then
+  printf 'Usage: %s <source checkout> <new output directory> [memory]\n' "$0" >&2
   exit 2
 fi
 inputs=$(cd "$(dirname "$0")" && pwd -P)
@@ -32,14 +32,19 @@ version=$(python3 -c 'import json, sys; v = json.load(sys.stdin); print(v["versi
 read -r code name <<< "$version"
 fixture_sources="$output/build/fixture-sources"
 mkdir -p "$fixture_sources"
-cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewChecks.java" \
-   "$builder_root/app/src/sharedTest/java/jp/nano/rawgallery/ExifParityData.java" \
-   "$fixture_sources/"
+if [[ ${3:-} == memory ]]; then
+  mkdir "$output/build/chart-assets"
+  "$JAVA_HOME/bin/java" -Djava.awt.headless=true "$inputs/memory/MakeCharts.java" "$output/build/chart-assets"
+else
+  cp "$builder_root/app/src/androidTest/java/jp/nano/rawgallery/ForegroundPreviewChecks.java" \
+     "$builder_root/app/src/sharedTest/java/jp/nano/rawgallery/ExifParityData.java" \
+     "$fixture_sources/"
+fi
 
 "$source_checkout/gradlew" --project-dir "$source_checkout" \
   --project-cache-dir "$output/project-cache" --offline --no-daemon --max-workers=2 \
   --init-script "$inputs/inspection.init.gradle" \
-  "-PinspectionInputs=$inputs" "-PinspectionOutput=$output/build" \
+  "-PinspectionFamily=${3:-foreground}" "-PinspectionInputs=$inputs" "-PinspectionOutput=$output/build" \
   "-PinspectionVersionCode=$code" "-PinspectionVersionName=$name" \
   :app:assembleDebug :app:assembleDebugAndroidTest
 
