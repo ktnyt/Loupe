@@ -461,6 +461,8 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(found['cells'][0]['stop_to_frame_commit_ms'], 5)
         for kind, changed in {
                 'lost end': [*rows, e(8, 21, 'scroll.motion', 21, motion_ns=20_000_000)],
+                'malformed end reason': [*rows, e(8, 21, 'scroll.end', 5,
+                                                 end_ns=20_000_000, reason_code=True)],
                 'next stop': [*rows, e(8, 21, 'scroll.stop', 6, stop_ns=20_000_000,
                                       surface=2, grid=21, count=0)],
                 'restart': [*rows, e(8, 20, 'session', 0, started_ns=19_500_000)],
@@ -572,6 +574,31 @@ class TimelineTest(unittest.TestCase):
         anonymous = [dict(row, session=1) for row in base if row['seq'] < 12]
         mixed = self.run_timeline([*base, *anonymous])
         self.assertEqual({row['session'] for row in mixed['scroll_requests']}, {1, raw_session})
+
+
+
+    def test_scroll_task_without_identity_and_missing_drops_stay_unknown(self):
+        def e(seq, name, request, **fields):
+            return dict(self.event(seq, seq, name, request, **fields), session=1)
+
+        pool = 'MainActivity.images'
+        clean = [e(1, 'session', 0), e(2, 'image.request', 1, size=320, scrolling=1),
+                 e(3, 'task.enqueue', 2, pool=pool, parent=1),
+                 e(4, 'task.start', 2, pool=pool),
+                 e(5, 'task.end', 2, pool=pool)]
+        linked, = self.run_timeline(clean)['scroll_requests']
+        self.assertEqual(linked['task'], 2)
+        self.assertEqual(linked['queue_ms'], 1)
+        zero_task = [{**row, 'request': 0} if row['request'] == 2 else row for row in clean]
+        result = self.run_timeline(zero_task)
+        request, = result['scroll_requests']
+        self.assertIsNone(request['task'])
+        self.assertIsNone(request['queue_ms'])
+        self.assertFalse(request['task_ended'])
+        self.assertIsNone(result['dropped'])
+        malformed = [{**row, 'dropped': True} for row in clean]
+        self.assertIsNone(self.run_timeline(malformed)['dropped'])
+        self.assertEqual(self.run_timeline([*malformed, e(6, 'activity.pause', 0, dropped=0)])['dropped'], 0)
 
 
 if __name__ == '__main__': unittest.main()

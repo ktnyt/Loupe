@@ -276,7 +276,8 @@ def scroll_envelope(row):
     session = row['session']
     request = row['request']
     minimum = 1 if row['event'].startswith('scroll.') or row['event'] in (
-        'thumbnail.call', 'thumbnail.discard', 'image.request') else 0
+        'thumbnail.call', 'thumbnail.discard', 'image.request',
+        'task.enqueue', 'task.start', 'task.end') else 0
     return ((scroll_number(session, 1) is not None
              or (type(session) is str and RAW_SESSION.fullmatch(session) is not None))
             and scroll_number(row['ns']) is not None and scroll_number(row['seq'], 1) is not None
@@ -364,8 +365,7 @@ def scroll_measurements(ordered, conflicted, window_ms):
             tail = tails[recording]
             latest = stopped + window_ms * 1_000_000
             boundary = latest
-            if (ends and epoch(ends[0]) == recording
-                    and scroll_number(ends[0].get('reason_code'), 1, 2) is not None):
+            if ends and epoch(ends[0]) == recording:
                 end = scalar_time(ends[0], 'end_ns')
                 if end is not None and end > stopped:
                     boundary = min(boundary, end)
@@ -562,7 +562,8 @@ def analyze(paths, scroll_window_ms=2000):
     stops, requests = scroll_measurements(ordered, conflicted, scroll_window_ms)
     return dict(events=len(ordered), malformed_lines=malformed,
                 scroll_stops=stops, scroll_requests=requests,
-                dropped=max((scroll_number(e.get('dropped')) or 0 for e in ordered), default=0),
+                dropped=max((count for e in ordered
+                             if (count := scroll_number(e.get('dropped'))) is not None), default=None),
                 images=rows, viewers=viewers(groups, conflicted, complete), spans=complete,
                 longest_spans=sorted(spans, key=lambda s: s['ms'], reverse=True)[:30])
 
