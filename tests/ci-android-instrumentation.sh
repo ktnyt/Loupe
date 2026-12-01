@@ -106,10 +106,58 @@ fi
 "$adb" -s "$serial" install -g app/build/outputs/apk/debug/app-debug.apk
 "$adb" -s "$serial" install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
+staged_exit_reason() {
+  local since=$1 result=$2 pid reason
+  pid=$(LC_ALL=C awk '
+    /^INSTRUMENTATION_STATUS: loupeStagedTransferUiPid=/ {
+      count++
+      if ($0 ~ /^INSTRUMENTATION_STATUS: loupeStagedTransferUiPid=[1-9][0-9]{0,6}$/) {
+        sub(/^.*=/, "")
+        pid = $0
+      }
+    }
+    END { if (count == 1 && pid != "") print pid }
+  ' <<< "$result")
+  if [[ -n "$since" && -n "$pid" ]]; then
+    reason=$("$adb" -s "$serial" shell dumpsys activity exit-info jp.nano.rawgallery 2>/dev/null |
+      LC_ALL=C awk -v since="$since" -v wanted="$pid" '
+        /^[[:blank:]]*ApplicationExitInfo #[0-9]+:/ { stamp = pid = ""; next }
+        /^[[:blank:]]*timestamp=/ {
+          stamp = substr($0, index($0, "timestamp=") + 10, 23)
+          pid = ""
+          if (match($0, /[[:blank:]]pid=[1-9][0-9]*[[:blank:]]/))
+            pid = substr($0, RSTART + 5, RLENGTH - 6)
+          next
+        }
+        /^[[:blank:]]*process=jp[.]nano[.]rawgallery[[:blank:]]+reason=[0-9][0-9]?[[:blank:]]/ {
+          if (pid == wanted && stamp >= since && stamp > latest &&
+              stamp ~ /^[0-9-]+ [0-9:.]+$/ && length(stamp) == 23) {
+            match($0, /reason=[0-9]+/)
+            reason = substr($0, RSTART + 7, RLENGTH - 7)
+            latest = stamp
+          }
+        }
+        END { if (latest != "") print reason }
+      ') || reason=
+  fi
+  printf 'staged_transfer_exit reason=%s\n' "${reason:-unavailable}"
+}
+
 run_instrumentation() {
   local label=$1 result status=0 expected exact=0 stderr_file="$work/instrumentation.stderr"
   shift
   printf '\nRunning Android instrumentation: %s\n' "$label"
+  local started=
+  case "$label" in
+    camera-pilot-staged-transfer-ui|camera-pilot-staged-transfer-ui\ \(*\))
+      started=$("$adb" -s "$serial" shell "date '+%Y-%m-%d %H:%M:%S.%N'" 2>/dev/null) || started=
+      started=${started%$'\r'}
+      if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}$ ]]; then
+        started=${started:0:23}
+      else
+        started=
+      fi ;;
+  esac
   result=$("$adb" -s "$serial" shell am instrument -w -r "$@" < /dev/null 2>"$stderr_file") || status=$?
   printf '%s\n' "$result"
   if [[ -s "$stderr_file" ]]; then cat "$stderr_file" >&2; fi
@@ -150,6 +198,9 @@ run_instrumentation() {
       "$adb" -s "$serial" logcat -d -s LoupeLookFixture:I '*:S' || true
     elif [[ "$label" == viewer-screen ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeViewerTap:I '*:S' || true
+    elif [[ "$label" == camera-pilot-staged-transfer-ui || "$label" == camera-pilot-staged-transfer-ui\ \(*\) ]] &&
+        grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result"; then
+      staged_exit_reason "$started" "$result"
     elif [[ "$label" == tag-confidence ||
             "$label" == 'tag-confidence (confidence_rebuild_delay_ms=12000)' ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true

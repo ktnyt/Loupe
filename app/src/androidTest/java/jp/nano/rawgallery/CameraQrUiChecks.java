@@ -4,6 +4,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -116,24 +117,89 @@ public final class CameraQrUiChecks {
     }
   }
 
+  private record RegistrationUi(
+      boolean focused,
+      boolean attached,
+      boolean finishing,
+      boolean destroyed,
+      boolean fixtureVisible,
+      boolean forgetPresent,
+      boolean forgetLaidOut,
+      boolean loadError,
+      boolean empty) {
+    static RegistrationUi read(CameraBleActivity activity) {
+      View decor = activity.getWindow().getDecorView();
+      TextView forget = findText(decor, FIXTURE_NAME + "の登録を忘れる");
+      return new RegistrationUi(
+          activity.hasWindowFocus(),
+          decor.isAttachedToWindow(),
+          activity.isFinishing(),
+          activity.isDestroyed(),
+          findText(decor, FIXTURE_NAME) != null,
+          forget != null,
+          forget != null && forget.isLaidOut(),
+          findText(decor, "登録情報を読み取れません。QRを再登録してください。") != null,
+          findText(decor, "登録はありません") != null);
+    }
+
+    boolean ready() {
+      return focused && fixtureVisible && forgetPresent && forgetLaidOut;
+    }
+
+    String phase() {
+      if (!attached) return "attach";
+      if (!focused) return "focus";
+      if (loadError) return "load_error";
+      if (empty) return "empty";
+      if (!fixtureVisible) return "fixture";
+      return forgetPresent ? "layout" : "forget";
+    }
+
+    String timeout(long elapsed, boolean everFocused) {
+      return "phase="
+          + phase()
+          + " elapsed_ms="
+          + elapsed
+          + " focused="
+          + focused
+          + " ever_focused="
+          + everFocused
+          + " attached="
+          + attached
+          + " finishing="
+          + finishing
+          + " destroyed="
+          + destroyed
+          + " fixture="
+          + fixtureVisible
+          + " forget="
+          + forgetPresent
+          + " laid_out="
+          + forgetLaidOut
+          + " load_error="
+          + loadError
+          + " empty="
+          + empty;
+    }
+  }
+
   private static void awaitRegisteredUi(Instrumentation t, CameraBleActivity activity)
       throws Exception {
-    long deadline = SystemClock.uptimeMillis() + 10_000;
-    boolean[] ready = {false};
+    long start = SystemClock.uptimeMillis();
+    long deadline = start + 10_000;
+    RegistrationUi[] last = {null};
+    boolean everFocused = false;
     do {
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            View root = activity.getWindow().getDecorView();
-            ready[0] =
-                activity.hasWindowFocus()
-                    && findText(root, FIXTURE_NAME) != null
-                    && findText(root, FIXTURE_NAME + "の登録を忘れる") != null
-                    && findText(root, FIXTURE_NAME + "の登録を忘れる").isLaidOut();
-          });
-      if (ready[0]) return;
+      TagDetailChecks.ui(t, () -> last[0] = RegistrationUi.read(activity));
+      everFocused |= last[0].focused;
+      if (last[0].ready()) return;
       Thread.sleep(50);
     } while (SystemClock.uptimeMillis() < deadline);
+    Bundle diagnostic = new Bundle();
+    diagnostic.putString(
+        "loupeQrRegistrationTimeout",
+        last[0].timeout(SystemClock.uptimeMillis() - start, everFocused));
+    t.sendStatus(0, diagnostic);
     throw new AssertionError("bounded wait for synthetic BLE registration UI expired");
   }
 
