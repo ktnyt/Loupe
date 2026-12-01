@@ -781,10 +781,19 @@ public final class PhotoRepository {
 
   // Run only off the UI thread. Remove derived images whose indexed source/version is gone.
   void prunePrepared(java.util.Set<String> keep, java.util.function.BooleanSupplier cancelled) {
+    prunePrepared(keep, cancelled, null);
+  }
+
+  void prunePrepared(
+      java.util.Set<String> keep,
+      java.util.function.BooleanSupplier cancelled,
+      java.util.function.IntConsumer progress) {
     File[] files = prepared.listFiles();
     if (files == null) return;
-    for (File file : files) {
+    for (int index = 0; index < files.length; index++) {
+      if (progress != null) progress.accept(index);
       if (cancelled.getAsBoolean()) return;
+      File file = files[index];
       String name = file.getName();
       if (!name.endsWith(".webp") && !name.endsWith(".webp.json")) continue;
       String key = name.substring(0, name.indexOf(".webp"));
@@ -794,6 +803,7 @@ public final class PhotoRepository {
           file.delete();
         }
     }
+    if (progress != null) progress.accept(files.length);
   }
 
   Bitmap thumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
