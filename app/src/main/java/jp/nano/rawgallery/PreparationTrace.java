@@ -24,6 +24,8 @@ final class PreparationTrace {
   private final DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
   final long request = recorder == null ? 0 : DiagnosticLog.id();
   private final long queuedNs = recorder == null ? 0 : SystemClock.elapsedRealtimeNanos();
+  private final PreparationRetention.Attempt retained =
+      DiagnosticLog.acceptPreparation(recorder, request, queuedNs);
   final AtomicBoolean cancel = new AtomicBoolean();
   // The JobService callback can read the last entered stage without waiting for the worker.
   volatile Stage stage = Stage.QUEUED;
@@ -36,7 +38,7 @@ final class PreparationTrace {
 
   void phase(Stage next) {
     stage(next);
-    snapshot("preparation.phase");
+    snapshot(PreparationRetention.Kind.PHASE);
   }
 
   void stage(Stage next) {
@@ -51,11 +53,11 @@ final class PreparationTrace {
     stage = next;
     if (next == Stage.PREVIEW && !previewEntered) {
       previewEntered = true;
-      snapshot("preparation.phase");
+      snapshot(PreparationRetention.Kind.PHASE);
     }
     if (next == Stage.PLACEHOLDER && !placeholderEntered) {
       placeholderEntered = true;
-      snapshot("preparation.phase");
+      snapshot(PreparationRetention.Kind.PHASE);
     }
   }
 
@@ -69,27 +71,23 @@ final class PreparationTrace {
     long now = SystemClock.elapsedRealtimeNanos();
     if (now - lastSampleNs < SAMPLE_INTERVAL_NS) return;
     lastSampleNs = now;
-    snapshot("preparation.sample");
+    snapshot(PreparationRetention.Kind.SAMPLE);
   }
 
   void stop(Stage observed, int reason) {
     if (recorder == null) return;
-    DiagnosticLog.event(
+    DiagnosticLog.preparation(
         recorder,
-        "preparation.stop",
-        request,
-        "stage",
-        observed.name(),
-        "stop_reason",
+        retained,
+        PreparationRetention.Kind.STOP,
+        observed,
+        observed == Stage.QUEUED ? 0 : workerStartedNs,
         reason,
-        "queued_ns",
-        queuedNs,
-        "worker_started_ns",
-        observed == Stage.QUEUED ? 0 : workerStartedNs);
+        null);
   }
 
   void exit() {
-    snapshot("preparation.exit");
+    snapshot(PreparationRetention.Kind.EXIT);
   }
 
   private void addStageTime(long now) {
@@ -97,40 +95,27 @@ final class PreparationTrace {
     if (stage == Stage.PLACEHOLDER) placeholderNs += now - stageStartedNs;
   }
 
-  private void snapshot(String event) {
-    if (recorder == null) return;
+  private void snapshot(PreparationRetention.Kind kind) {
+    if (retained == null || DiagnosticLog.currentRecorder() != recorder) return;
     long elapsed = SystemClock.elapsedRealtimeNanos() - stageStartedNs;
-    DiagnosticLog.event(
+    DiagnosticLog.preparation(
         recorder,
-        event,
-        request,
-        "stage",
-        stage.name(),
-        "queued_ns",
-        queuedNs,
-        "worker_started_ns",
+        retained,
+        kind,
+        stage,
         workerStartedNs,
-        "index_rows",
-        indexRows,
-        "inventory_checked",
-        inventoryChecked,
-        "prune_checked",
-        pruneChecked,
-        "preparation_visited",
-        preparationVisited,
-        "previews_returned",
-        previewsReturned,
-        "placeholders_returned",
-        placeholdersReturned,
-        "total",
-        total,
-        "ready",
-        ready,
-        "failed",
-        failed,
-        "preview_ns",
-        previewNs + (stage == Stage.PREVIEW ? elapsed : 0),
-        "placeholder_ns",
-        placeholderNs + (stage == Stage.PLACEHOLDER ? elapsed : 0));
+        0,
+        new PreparationRetention.Metrics(
+            indexRows,
+            inventoryChecked,
+            pruneChecked,
+            preparationVisited,
+            previewsReturned,
+            placeholdersReturned,
+            total,
+            ready,
+            failed,
+            previewNs + (stage == Stage.PREVIEW ? elapsed : 0),
+            placeholderNs + (stage == Stage.PLACEHOLDER ? elapsed : 0)));
   }
 }

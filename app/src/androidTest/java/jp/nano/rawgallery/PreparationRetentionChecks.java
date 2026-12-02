@@ -1,0 +1,232 @@
+package jp.nano.rawgallery;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.Build;
+import android.os.SystemClock;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Map;
+import org.json.JSONObject;
+
+/** Uses the real recorder and ZIP exporter in an isolated private directory. */
+final class PreparationRetentionChecks {
+  private static final String PRIVATE = "fixture-secret-content://photo/path.jpg";
+  private static final String FILL = "f".repeat(48 * 1024);
+  private static final int ROTATION_LINES =
+      4 * (DiagnosticExport.EVENT_FILE_LIMIT / FILL.length() + 2);
+  private static final long MARKER = 193_601;
+
+  static String run(Instrumentation test) throws Exception {
+    Context context = test.getTargetContext();
+    require("ranchu".equals(Build.HARDWARE), "dedicated emulator only");
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "preparation-retention").toFile();
+    Context isolated =
+        new ContextWrapper(context) {
+          @Override
+          public File getFilesDir() {
+            return root;
+          }
+        };
+    Path folder = root.toPath().resolve("diagnostics");
+    Path file = folder.resolve(PreparationRetention.FILE);
+    var original = DiagnosticLog.currentRecorder();
+    if (original != null)
+      require(DiagnosticLog.stopRecording(context, original), "stop app writer");
+    try {
+      require(DiagnosticLog.startRecording(isolated), "start isolated writer");
+      var recording = DiagnosticLog.currentRecorder();
+      PreparationTrace first = new PreparationTrace();
+      first.phase(PreparationTrace.Stage.WORKER_SETUP);
+      first.pruneProgress(21);
+      first.phase(PreparationTrace.Stage.PRUNE);
+      first.stop(first.stage, -1);
+      await(isolated, "stopped", first.request, "unknown");
+
+      PreparationTrace second = new PreparationTrace();
+      second.phase(PreparationTrace.Stage.WORKER_SETUP);
+      first.exit();
+      JSONObject late = await(isolated, "stopped", first.request, "observed");
+      require(request(late.getJSONObject("latest")) == second.request, "late exit changed latest");
+      JSONObject firstStopped = late.getJSONObject("stopped");
+      require(firstStopped.getJSONObject("stop").getInt("stop_reason") == -1, "stop reason");
+      require(firstStopped.getJSONObject("exit").getInt("prune_checked") == 21, "late exit count");
+      require(
+          firstStopped.getJSONObject("observation").getString("stage").equals("PRUNE"), "stage");
+
+      // Retain an exit that arrived before the OS callback, even after the next acceptance.
+      second.phase(PreparationTrace.Stage.FINISH);
+      second.exit();
+      PreparationTrace third = new PreparationTrace();
+      second.stop(second.stage, 3);
+      first.exit();
+      JSONObject reverse = await(isolated, "stopped", second.request, "observed");
+      require(
+          request(reverse.getJSONObject("latest")) == third.request,
+          "reverse order changed latest");
+      JSONObject stopped = reverse.getJSONObject("stopped");
+      require(
+          stopped.getJSONObject("exit").getLong("seq")
+              < stopped.getJSONObject("stop").getLong("seq"),
+          "exit-before-stop ordering");
+      require(stopped.getJSONObject("stop").getInt("stop_reason") == 3, "new stop reason");
+
+      // More than three complete file fills. Old preparation rows must leave both generic files.
+      for (int i = 0; i < ROTATION_LINES; i++) {
+        DiagnosticLog.event("video.prepared", MARKER, "fixture", FILL);
+      }
+      DiagnosticLog.event("video.prepared", MARKER, "elapsed_ms", 1);
+      require(DiagnosticLog.stopRecording(isolated, recording), "drain isolated writer");
+      Map<String, String> rotated =
+          DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+      require(
+          !rotated.getOrDefault("previous.jsonl", "").contains("preparation."),
+          "previous not rotated");
+      require(
+          !rotated.getOrDefault("events.jsonl", "").contains("preparation."),
+          "current not rotated");
+      JSONObject marker = new JSONObject(rotated.get("events.jsonl").trim());
+      require(marker.getLong("request") == MARKER, "last generic marker missing");
+      JSONObject persisted = new JSONObject(rotated.get(PreparationRetention.FILE));
+      require(
+          request(persisted.getJSONObject("latest")) == third.request, "latest lost to rotation");
+      JSONObject persistedStop = persisted.getJSONObject("stopped");
+      require(request(persistedStop) == second.request, "stop lost to rotation");
+      require(
+          persistedStop.getJSONObject("exit").getLong("seq")
+              == stopped.getJSONObject("exit").getLong("seq"),
+          "exit lost to rotation");
+      require(
+          persistedStop.getJSONObject("stop").getInt("session") == marker.getInt("session"),
+          "ZIP session mismatch");
+      require(Files.size(file) <= PreparationRetention.LIMIT, "retained size");
+
+      byte[] before = Files.readAllBytes(file);
+      third.exit();
+      require(
+          java.util.Arrays.equals(before, Files.readAllBytes(file)),
+          "opt-out late exit modified file");
+      require(DiagnosticLog.startRecording(isolated), "restart isolated writer");
+      PreparationTrace restarted = new PreparationTrace();
+      third.stop(third.stage, 3);
+      JSONObject across = await(isolated, "latest", restarted.request, "unknown");
+      require(
+          request(across.getJSONObject("stopped")) == second.request,
+          "restart lost stop or accepted old callbacks");
+      require(
+          DiagnosticLog.stopRecording(isolated, DiagnosticLog.currentRecorder()),
+          "stop restarted writer");
+
+      checkCorruptInput(isolated, file);
+      checkWriterFailure(isolated, folder);
+      return "PASS retained preparation: generic rotation, late and reversed exit, opt-out, ZIP validation and isolated write failure";
+    } finally {
+      var active = DiagnosticLog.currentRecorder();
+      if (active != null) DiagnosticLog.stopRecording(isolated, active);
+      if (original != null) DiagnosticLog.startRecording(context);
+      try (var children = Files.walk(root.toPath())) {
+        for (Path path :
+            children
+                .sorted(Comparator.reverseOrder())
+                .collect(java.util.stream.Collectors.toList())) Files.deleteIfExists(path);
+      }
+    }
+  }
+
+  private static void checkCorruptInput(Context isolated, Path file) throws Exception {
+    JSONObject raw = new JSONObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+    JSONObject stopped = raw.getJSONObject("stopped");
+    JSONObject accepted = stopped.getJSONObject("accepted");
+    String rawSession = accepted.getString("session");
+    accepted.put("photo", PRIVATE);
+    stopped.getJSONObject("stop").put("file_uri", PRIVATE);
+    stopped
+        .getJSONObject("exit")
+        .put("request", stopped.getJSONObject("exit").getLong("request") + 1);
+    raw.put("arbitrary", PRIVATE);
+    Files.write(file, raw.toString().getBytes(StandardCharsets.UTF_8));
+    String text =
+        DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated))
+            .get(PreparationRetention.FILE);
+    require(
+        !text.contains(PRIVATE) && !text.contains(rawSession),
+        "retained ZIP exposed private fields");
+    JSONObject safe = new JSONObject(text).getJSONObject("stopped");
+    require(
+        !safe.has("exit") && safe.getString("exit_state").equals("unknown"),
+        "invalid exit attributed");
+
+    for (byte[] invalid :
+        new byte[][] {
+          new byte[PreparationRetention.LIMIT + 1], "{bad".getBytes(StandardCharsets.UTF_8)
+        }) {
+      Files.write(file, invalid);
+      Map<String, String> output = DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+      require(
+          !output.containsKey(PreparationRetention.FILE) && output.containsKey("events.jsonl"),
+          "invalid retained file affected ZIP");
+    }
+    Path target =
+        Files.write(
+            file.resolveSibling("fixture-target"), raw.toString().getBytes(StandardCharsets.UTF_8));
+    Files.delete(file);
+    Files.createSymbolicLink(file, target);
+    Map<String, String> output = DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+    require(
+        !output.containsKey(PreparationRetention.FILE) && output.containsKey("events.jsonl"),
+        "retained export followed symlink");
+    Files.delete(file);
+  }
+
+  private static void checkWriterFailure(Context isolated, Path folder) throws Exception {
+    Path blocked = Files.createDirectory(folder.resolve(PreparationRetention.FILE + ".tmp"));
+    Path child = Files.write(blocked.resolve("fixture"), PRIVATE.getBytes(StandardCharsets.UTF_8));
+    require(DiagnosticLog.startRecording(isolated), "start writer with blocked retained path");
+    var active = DiagnosticLog.currentRecorder();
+    new PreparationTrace();
+    DiagnosticLog.event("video.prepared", MARKER, "elapsed_ms", 2);
+    require(
+        DiagnosticLog.stopRecording(isolated, active), "retained failure stopped regular writer");
+    Map<String, String> output = DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+    require(
+        !output.containsKey(PreparationRetention.FILE)
+            && output.get("events.jsonl").contains("\"elapsed_ms\":2"),
+        "generic write lost to retained write failure");
+    Files.delete(child);
+    Files.delete(blocked);
+  }
+
+  private static JSONObject await(Context context, String role, long request, String exitState)
+      throws Exception {
+    long deadline = SystemClock.elapsedRealtime() + 5000;
+    do {
+      String source =
+          DiagnosticExportChecks.unzip(DiagnosticExport.capture(context))
+              .get(PreparationRetention.FILE);
+      if (source != null) {
+        JSONObject snapshot = new JSONObject(source);
+        JSONObject attempt = snapshot.optJSONObject(role);
+        if (attempt != null
+            && request(attempt) == request
+            && exitState.equals(attempt.getString("exit_state"))) {
+          return snapshot;
+        }
+      }
+      SystemClock.sleep(10);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    throw new AssertionError("retained " + role + " did not reach " + exitState);
+  }
+
+  private static long request(JSONObject attempt) throws Exception {
+    return attempt.getJSONObject("accepted").getLong("request");
+  }
+
+  private static void require(boolean success, String failure) {
+    if (!success) throw new AssertionError(failure);
+  }
+}
