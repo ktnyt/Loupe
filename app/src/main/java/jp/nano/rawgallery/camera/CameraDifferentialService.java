@@ -16,6 +16,7 @@ import java.util.function.Function;
 import jp.nano.rawgallery.CameraImportActivity;
 import jp.nano.rawgallery.ImportHistoryGuard;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.SdImportLatency;
 import jp.nano.rawgallery.StagedPhotoTransfer;
 
 /** Read-only Wi-Fi and mounted SD imports, serialized with the existing USB importer. */
@@ -85,11 +86,19 @@ public final class CameraDifferentialService extends Service {
         new java.util.concurrent.atomic.AtomicReference<>(State.OPEN);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final java.util.function.BiConsumer<SdConfirmation, String> response;
+    private final SdImportLatency.Attempt latency;
     private java.lang.ref.WeakReference<CameraOperationDelivery> pendingDelivery;
     private final CameraOperationTask.Cancellation cancellation =
         new CameraOperationTask.Cancellation();
 
     public SdConfirmation(java.util.function.BiConsumer<SdConfirmation, String> response) {
+      this(null, response);
+    }
+
+    public SdConfirmation(
+        SdImportLatency.Attempt latency,
+        java.util.function.BiConsumer<SdConfirmation, String> response) {
+      this.latency = latency;
       this.response = response;
     }
 
@@ -100,6 +109,7 @@ public final class CameraDifferentialService extends Service {
         delivery = pendingDelivery == null ? null : pendingDelivery.get();
         pendingDelivery = null;
       }
+      SdImportLatency.end(latency, SdImportLatency.End.CANCELLED, 0);
       if (delivery != null) delivery.discardPending();
       cancellation.cancel();
     }
@@ -118,13 +128,17 @@ public final class CameraDifferentialService extends Service {
     }
 
     boolean claim() {
-      return state.compareAndSet(State.OPEN, State.CLAIMED);
+      if (!state.compareAndSet(State.OPEN, State.CLAIMED)) return false;
+      SdImportLatency.stage(latency, SdImportLatency.Stage.CLAIMED);
+      return true;
     }
 
     void complete(String failure) {
       State previous = state.getAndSet(State.FINISHED);
-      if (previous != State.CANCELLED && previous != State.FINISHED)
+      if (previous != State.CANCELLED && previous != State.FINISHED) {
+        if (failure != null) SdImportLatency.end(latency, SdImportLatency.End.REJECTED, 0);
         main.post(() -> response.accept(this, failure));
+      }
     }
   }
 
@@ -481,6 +495,8 @@ public final class CameraDifferentialService extends Service {
             && SdSourceRegistrations.mountedVolume(this, tree) != null)
           SdManualFormats.remember(this, tree, volume, request.getStringExtra(SD_KINDS));
         beginImport(false, true);
+        runMetrics.latency = confirmation.latency;
+        SdImportLatency.stage(runMetrics.latency, SdImportLatency.Stage.WORKER_STARTED);
         progressStarted = true;
         confirmation.complete(null);
       }
@@ -1142,6 +1158,7 @@ public final class CameraDifferentialService extends Service {
       }
       List<CameraDocumentSource.Entry> selected = selectedPhotos(listing.photos, kinds);
       runMetrics.listed = listing.photos.size();
+      SdImportLatency.listing(runMetrics.latency, runMetrics.listed, runMetrics.listingMs);
       String noCandidates = noSdCandidates(listing, selected.size());
       if (noCandidates != null) {
         CameraPhotoPublisher.check(stopped);
@@ -1164,6 +1181,12 @@ public final class CameraDifferentialService extends Service {
               !verify && stable
                   ? importer.receiptStorage()
                   : receipt -> CameraPhotoImporter.ReceiptStorage.VERIFY);
+      SdImportLatency.classified(
+          runMetrics.latency,
+          runMetrics.checked,
+          runMetrics.known,
+          candidates.size(),
+          runMetrics.historyMs);
       var indexRecovery = new SdIndexRecovery(this, tree, sourceVolume);
       SdImport importOriginal =
           entry -> {

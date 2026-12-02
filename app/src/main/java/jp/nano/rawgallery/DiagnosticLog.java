@@ -8,6 +8,7 @@ import android.util.Log;
 import java.io.*;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
@@ -16,6 +17,7 @@ final class DiagnosticLog {
   private static final String SESSION = UUID.randomUUID().toString();
   private static final AtomicLong IDS = new AtomicLong(), DROPPED = new AtomicLong();
   private static final ThreadLocal<Long> PARENT = ThreadLocal.withInitial(() -> 0L);
+  private static final String SD_CONSENT = "sd_import_consent";
   private static final Object CONFIG = new Object();
   static final Object FILES = new Object();
   private static volatile Recorder recorder;
@@ -57,11 +59,22 @@ final class DiagnosticLog {
       synchronized (DiagnosticLog.class) {
         if (recorder == requested) {
           recorder = null;
+          SdImportLatency.retire(requested.sdImport);
+          requested.sdImport = null;
           requested.queue.add(Recorder.STOP);
         }
       }
       // A failed recorder detaches itself. Its final result still belongs to this request.
-      return requested.awaitStop();
+      boolean stopped = requested.awaitStop();
+      synchronized (FILES) {
+        try {
+          SdImportLatency.purge(new File(context.getFilesDir(), "diagnostics"));
+        } catch (IOException | SecurityException error) {
+          Log.e("LoupeDiagnostic", "sd_import_retention_purge_failed");
+          return false;
+        }
+      }
+      return stopped;
     }
   }
 
@@ -69,14 +82,41 @@ final class DiagnosticLog {
     return context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
   }
 
+  static String sdImportConsent(Context context) {
+    SharedPreferences prefs = settings(context);
+    boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    return prefs.getBoolean("record", debug) ? prefs.getString(SD_CONSENT, "initial") : null;
+  }
+
+  static byte[] activeSdImport(String consent) {
+    synchronized (DiagnosticLog.class) {
+      Recorder current = recorder;
+      return current == null || current.sdImport == null || !current.sdConsent.equals(consent)
+          ? null
+          : SdImportLatency.snapshot(
+              current.sdImport,
+              SESSION,
+              consent,
+              current.sdImportVersion == current.sdPersistedVersion
+                  ? SdImportLatency.Storage.PERSISTED
+                  : SdImportLatency.Storage.LIVE_ONLY);
+    }
+  }
+
   private static boolean remember(SharedPreferences prefs, boolean record) {
     boolean hadSetting = prefs.contains("record");
     boolean previous = prefs.getBoolean("record", false);
-    if (prefs.edit().putBoolean("record", record).commit()) return true;
+    String previousConsent = prefs.getString(SD_CONSENT, null);
+    SharedPreferences.Editor edit = prefs.edit().putBoolean("record", record);
+    if (record) edit.putString(SD_CONSENT, UUID.randomUUID().toString());
+    else edit.remove(SD_CONSENT);
+    if (edit.commit()) return true;
     // commit() updates the in-memory value even when writing to disk fails.
     SharedPreferences.Editor restore = prefs.edit();
     if (hadSetting) restore.putBoolean("record", previous);
     else restore.remove("record");
+    if (previousConsent == null) restore.remove(SD_CONSENT);
+    else restore.putString(SD_CONSENT, previousConsent);
     restore.apply();
     return false;
   }
@@ -111,7 +151,7 @@ final class DiagnosticLog {
               .getLongVersionCode();
     } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
     }
-    Recorder started = new Recorder(sink, folder);
+    Recorder started = new Recorder(sink, folder, prefs.getString(SD_CONSENT, "initial"));
     started.thread.start();
     latestRecorderToken = started.token;
     synchronized (DiagnosticLog.class) {
@@ -142,24 +182,45 @@ final class DiagnosticLog {
     private final ArrayBlockingQueue<String> queue = new ArrayBlockingQueue<>(2050);
     private final PreparationRetention retention = new PreparationRetention();
     private boolean retentionWakeQueued;
+    private final String sdConsent;
+    volatile SdImportLatency.Attempt sdImport;
+    long sdImportVersion;
+    private long sdPersistedVersion;
     private final Thread thread;
     private final Object token = new Object();
     private boolean failed;
 
-    Recorder(DiagnosticWriter sink, File folder) {
+    Recorder(DiagnosticWriter sink, File folder, String sdConsent) {
+      this.sdConsent = sdConsent;
       thread = new Thread(() -> write(sink, folder), "loupe-diagnostics");
       thread.setDaemon(true);
     }
 
     private void write(DiagnosticWriter sink, File folder) {
+      long retryAfter = 0, retryDelay = 100;
       try (sink) {
         while (true) {
-          String line = queue.take();
+          String line =
+              retryAfter == 0
+                  ? queue.take()
+                  : queue.poll(
+                      Math.max(0, retryAfter - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
           PreparationRetention.Snapshot snapshot;
+          byte[] sdSnapshot = null;
+          long sdVersion = 0;
           synchronized (DiagnosticLog.class) {
             if (line == RETAINED) retentionWakeQueued = false;
             snapshot = retention.take();
+            if (sdImport != null
+                && sdImportVersion != sdPersistedVersion
+                && SystemClock.uptimeMillis() >= retryAfter) {
+              sdSnapshot =
+                  SdImportLatency.snapshot(
+                      sdImport, SESSION, sdConsent, SdImportLatency.Storage.PERSISTED);
+              sdVersion = sdImportVersion;
+            }
           }
+          boolean saved = false;
           synchronized (FILES) {
             if (snapshot != null) {
               try {
@@ -168,16 +229,40 @@ final class DiagnosticLog {
                 Log.e("LoupeDiagnostic", "preparation_retention_failed");
               }
             }
+            if (sdSnapshot != null) {
+              try {
+                SdImportLatency.persist(folder, sdSnapshot);
+                saved = true;
+              } catch (IOException | SecurityException error) {
+                Log.e("LoupeDiagnostic", "sd_import_retention_failed");
+              }
+            }
             if (line == STOP) return;
-            if (line == RETAINED) continue;
-            sink.write(line);
-            sink.flush();
+            if (line != null && line != RETAINED) {
+              sink.write(line);
+              sink.flush();
+            }
+          }
+          if (saved) {
+            synchronized (DiagnosticLog.class) {
+              sdPersistedVersion = sdVersion;
+            }
+            retryAfter = 0;
+            retryDelay = 100;
+          } else if (sdVersion != 0) {
+            // Keep the prior atomic file and retry the newest revision even without generic events.
+            retryAfter = SystemClock.uptimeMillis() + retryDelay;
+            retryDelay = Math.min(5000, retryDelay * 2);
+          } else if (line == null && SystemClock.uptimeMillis() >= retryAfter) {
+            retryAfter = 0;
           }
         }
       } catch (Exception error) {
         failed = true;
         synchronized (DiagnosticLog.class) {
           if (recorder == this) recorder = null;
+          SdImportLatency.retire(sdImport);
+          sdImport = null;
           queue.clear();
         }
         logFailure(error);
@@ -185,7 +270,7 @@ final class DiagnosticLog {
     }
 
     // Called only while holding DiagnosticLog.class, including the generic offer path.
-    private void wakeRetention() {
+    void wakeRetention() {
       if (!retentionWakeQueued) {
         queue.add(RETAINED);
         retentionWakeQueued = true;

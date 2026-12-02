@@ -64,6 +64,7 @@ public final class CameraPhotoImporter {
 
   public void setMetrics(CameraImportMetrics metrics) {
     this.metrics = metrics;
+    publisher.setLatency(metrics == null ? null : metrics.latency);
     if (staged && metrics != null) metrics.stagedPhases = true;
     publisher.setReadCounter(
         n -> {

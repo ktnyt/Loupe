@@ -6,6 +6,8 @@ CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEの
 
 合成モードの一覧は実行順。共有履歴とカメラ資格情報の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。`burst-gap-millis` は連写番号あり・なしを合成JPEGで検証する。`camera-pilot-ble-diagnostics` では、検査用APKへの権限付与後にBLEの事前検査で保存する診断項目を合成入力で検証する。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`confidence-store`・`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
 
+CIは各モードを空の標準入力で実行し、モード一覧の読み取り口を子プロセスに渡さない。成功した行の順序・件数・引数を設定一覧と照合し、一致しなければ失敗とする。別枠の `raw-edit-full` は必須で、一覧の件数には含めない。
+
 `camera-ledger-teardown` は `camera-ledger` の直後に実行する。合成データ用にアプリの非公開領域に作った実際のSQLiteデータベースを使い、最初の削除を失敗させても後続のデータベースが削除されることを確かめる。検査本体が例外やエラーを出したときは、その失敗が主例外のまま残り、後片付けの失敗も記録されることを確かめる。後片付けだけが失敗する場合と、すべて成功する場合も検査する。
 
 `RawEditInstrumentation` の `full` はEGLの色・向き・比較表示に加え、合成DNGのデコード、原寸タイル、JPEG保存と中止を検査する。本体の `photo-storage-import-guard` は、移動が取り込み履歴を更新する間だけ、新しい取り込みを止めることを確かめる。`diagnostic-failures` は合成エラーを使い、クラッシュや保存失敗の記録と、個人データを出力しないことを検査する。
@@ -15,6 +17,8 @@ CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEの
 `media-observer-lifecycle` は開いている一覧の通常更新と、Activityの破棄後に届くMediaStore通知と更新処理が再実行されないことを確かめる。
 
 `import-latency`、`import-deferred`、`import-interruption`、`import-pause-interruption` は、合成RAWを使って新規入力の表示と中断を確認する。処理速度を比較する場合は、端末、画面、画像、診断の条件をそろえて測定する。[取り込みから一覧反映まで](diagnostics.md#新規取り込みから一覧反映まで)
+
+`sd-import-latency` は書き込み可能な副ストレージを備えた専用 AVD で、合成 JPEG の MediaStore 公開、一覧索引の適用、実際のハードウェアフレーム提出を検査する。通常ログの回転とキューの飽和を発生させ、保持記録の ZIP 出力、外部保存先の検証前後、記録を無効にした後の扱いも確かめる。`sd-import-latency-restart-seed` と `sd-import-latency-restart-verify` はこの順に別プロセスで実行し、保存済み観測を出力できることと、写真との対応付けが復元されないことを検査する。実際の SD カードの選択や取り込み時間は実機で別に測る。
 
 `camera-pilot-sd-usb-reprobe` はUSB機器を接続していない専用エミュレータで、手動で開く操作と長押し、再認識の表示、USB許可の保留・拒否、フォルダ選択、取り込みとの排他を検査する。実機やUSBパススルーでは実行を拒否する。実際のUSB許可、マウント中のリーダーの取得と解放、カードの再認識と転送は別途実機で確認する。[SD再認識の契約](sd-usb-reprobe.md)
 

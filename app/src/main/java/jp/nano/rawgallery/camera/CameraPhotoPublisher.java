@@ -15,6 +15,7 @@ import java.security.*;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.SdImportLatency;
 
 /** MediaStore + SQLite publication saga; owned pending rows are recoverable at every boundary. */
 public final class CameraPhotoPublisher {
@@ -129,6 +130,12 @@ public final class CameraPhotoPublisher {
 
   static final CommitCheck NO_COMMIT_CHECK = () -> {};
 
+  private SdImportLatency.Attempt latency;
+
+  void setLatency(SdImportLatency.Attempt latency) {
+    this.latency = latency;
+  }
+
   public Uri publish(
       CameraImportFile source,
       File staged,
@@ -229,7 +236,7 @@ public final class CameraPhotoPublisher {
       p = ledger.pending(p.token);
       faults.after(Boundary.FILE_VERIFIED);
       // An admitted publication must finish or recover with its receipt, even after a stop.
-      completePublication(p, target, () -> false);
+      completePublication(p, target, () -> false, latency);
       return target;
     } catch (IOException | RuntimeException failure) {
       CameraImportLedger.Pending current = ledger.pending(p.token);
@@ -802,11 +809,16 @@ public final class CameraPhotoPublisher {
     return exact;
   }
 
-  private void completePublication(CameraImportLedger.Pending p, Uri uri, BooleanSupplier cancelled)
+  private void completePublication(
+      CameraImportLedger.Pending p,
+      Uri uri,
+      BooleanSupplier cancelled,
+      SdImportLatency.Attempt trace)
       throws IOException {
     State current = state(uri);
     owned(current);
     Revision verifiedPending = null;
+    SdImportLatency.Publication observation = null;
     if (current.pending()) {
       requirePublicationContent(p);
       verifiedPending = verifyReady(p, uri, cancelled);
@@ -828,12 +840,22 @@ public final class CameraPhotoPublisher {
           values.put(MediaStore.MediaColumns.DATE_TAKEN, p.source.captureSeconds * 1000);
       }
       int updated;
+      var expected = exactPending(verifiedPending.row());
+      observation =
+          SdImportLatency.intake(
+              trace,
+              uri,
+              p.token,
+              p.stagingTarget == null ? null : p.stagingTarget.volume(),
+              verifiedPending.epoch(),
+              verifiedPending.row().generationAdded());
       try {
-        updated = resolver.update(uri, values, exactPending(verifiedPending.row()));
+        updated = resolver.update(uri, values, expected);
       } catch (SecurityException refused) {
         throw new IOException("Photo publish failed", refused);
       }
       if (updated != 1) throw new IOException("Photo publish failed");
+      SdImportLatency.published(observation);
       faults.after(Boundary.PUBLISHED);
     }
     requirePublicationContent(p);
@@ -853,6 +875,7 @@ public final class CameraPhotoPublisher {
         p.token,
         p.stagingTarget == null ? null : published.publication(),
         p.stagingTarget == null ? null : published.row().folder() + published.row().name());
+    SdImportLatency.verified(observation);
     faults.after(Boundary.RECEIPT_SAVED);
   }
 
@@ -943,7 +966,7 @@ public final class CameraPhotoPublisher {
         discardUnpublished(p);
         continue;
       }
-      completePublication(p, uri, cancelled);
+      completePublication(p, uri, cancelled, null);
     }
   }
 

@@ -2,6 +2,7 @@ package jp.nano.rawgallery.camera;
 
 import android.content.Context;
 import java.io.*;
+import jp.nano.rawgallery.SdImportLatency;
 
 /** Closed counters only: never writes photo names, paths, source IDs, or credentials. */
 public final class CameraImportMetrics {
@@ -12,6 +13,7 @@ public final class CameraImportMetrics {
   private long firstSavedMs = -1;
   boolean stagedPhases;
   long sourcePrepareNs, internalPublishNs;
+  SdImportLatency.Attempt latency;
   public int listed = -1,
       checked,
       known,
@@ -94,6 +96,17 @@ public final class CameraImportMetrics {
   public void terminal(String outcome, String message) {
     content();
     ImportProgress.INSTANCE.photoTerminal(outcome, message);
+    if (latency != null)
+      SdImportLatency.end(
+          latency,
+          switch (outcome) {
+            case "complete" -> SdImportLatency.End.COMPLETE;
+            case "no_candidates" -> SdImportLatency.End.NO_CANDIDATES;
+            case "index_pending" -> SdImportLatency.End.INDEX_PENDING;
+            case "cancelled" -> SdImportLatency.End.CANCELLED;
+            default -> SdImportLatency.End.FAILED;
+          },
+          saved);
     persist(outcome, "operation");
   }
 
