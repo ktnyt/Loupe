@@ -128,7 +128,9 @@ final class GalleryPhotoKeyCompatibilityChecks {
     }
   }
 
-  static ColdControl runColdControl(Context target, Bundle results) throws Throwable {
+  static ColdControl runColdControl(Context target, Bundle results, boolean stopControls)
+      throws Throwable {
+    results.putString("gallery_key_stop_controls", stopControls ? "failed" : "not_requested");
     results.putString("gallery_key_cold_recorder_changed", "not_checked");
     results.putString("gallery_key_cold_stop_a", "not_attempted");
     results.putString("gallery_key_cold_cleanup_b", "not_attempted");
@@ -146,25 +148,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
       if (DiagnosticLog.currentRecorder() != null)
         return coldGateRejected(results, "active_recorder");
       results.putString("gallery_key_cold_gate", "accepted");
-      File files =
-          Files.createTempDirectory(target.getFilesDir().toPath(), "gallery-key-cold-").toFile();
-      Context isolated =
-          new ContextWrapper(target) {
-            @Override
-            public Context getApplicationContext() {
-              return this;
-            }
-
-            @Override
-            public File getFilesDir() {
-              return files;
-            }
-
-            @Override
-            public SharedPreferences getSharedPreferences(String name, int mode) {
-              return super.getSharedPreferences(files.getName() + "-" + name, MODE_PRIVATE);
-            }
-          };
+      Context isolated = privateRecordingContext(target, "gallery-key-cold-");
       if (!DiagnosticLog.startRecording(isolated)) return ColdControl.CONTROL_INCONCLUSIVE;
       DiagnosticLog.Recorder first = DiagnosticLog.currentRecorder();
       if (first == null) return ColdControl.CONTROL_INCONCLUSIVE;
@@ -211,6 +195,12 @@ final class GalleryPhotoKeyCompatibilityChecks {
       }
       // A superseded writer can still be alive. The host must stop this disposable process.
       if (failure != null) throw failure;
+      if (stopControls
+          && outcome == ColdControl.CONTROL_NOT_REPRODUCED
+          && DiagnosticLog.currentRecorder() == null) {
+        DiagnosticExportChecks.checkFailedRecording(isolated);
+        results.putString("gallery_key_stop_controls", "passed");
+      }
       return outcome;
     }
   }
@@ -218,6 +208,31 @@ final class GalleryPhotoKeyCompatibilityChecks {
   private static ColdControl coldGateRejected(Bundle results, String reason) {
     results.putString("gallery_key_cold_gate", reason);
     return ColdControl.CONTROL_INCONCLUSIVE;
+  }
+
+  private static Context privateRecordingContext(Context context, String prefix) throws Exception {
+    File directory = Files.createTempDirectory(context.getFilesDir().toPath(), prefix).toFile();
+    return new ContextWrapper(context) {
+      @Override
+      public Context getApplicationContext() {
+        return this;
+      }
+
+      @Override
+      public File getFilesDir() {
+        return directory;
+      }
+
+      @Override
+      public File getCacheDir() {
+        return directory;
+      }
+
+      @Override
+      public SharedPreferences getSharedPreferences(String name, int mode) {
+        return super.getSharedPreferences(directory.getName() + "-" + name, MODE_PRIVATE);
+      }
+    };
   }
 
   private static void checkMeasurementIsolation(Instrumentation test, PhotoRepository.Photo noise)
@@ -310,26 +325,39 @@ final class GalleryPhotoKeyCompatibilityChecks {
       Bundle results)
       throws Throwable {
     results.putBoolean("gallery_key_body_completed", false);
+    results.putBoolean("gallery_key_caller_preserved", false);
     results.putString("gallery_key_stop_result", "not_attempted");
     results.putString("gallery_key_prefs_restore_result", "not_attempted");
-    SharedPreferences settings = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
-    boolean hadSetting = settings.contains("record");
-    boolean previousSetting = settings.getBoolean("record", false);
     RecorderFields fields = new RecorderFields();
-    DiagnosticLog.Recorder observedRecorder = DiagnosticLog.currentRecorder();
-    boolean start = observedRecorder == null;
+    Context recordingContext = context;
+    SharedPreferences settings = null;
+    boolean hadSetting = false;
+    boolean previousSetting = false;
+    DiagnosticLog.Recorder originalCaller = null;
+    DiagnosticLog.Recorder observedRecorder = null;
     DiagnosticLog.Recorder ownedRecorder = null;
     long parent = DiagnosticLog.id();
     long previousParent = DiagnosticLog.use(parent);
     Throwable failure = null;
     try {
-      if (start) {
-        require(DiagnosticLog.startRecording(context), "start diagnostic fixture recorder");
-        ownedRecorder = DiagnosticLog.currentRecorder();
-        observedRecorder = ownedRecorder;
-        require(ownedRecorder != null, "diagnostic fixture recorder is active");
+      synchronized (fields.lock) {
+        originalCaller = DiagnosticLog.currentRecorder();
+        observedRecorder = originalCaller;
+        if (originalCaller == null) {
+          recordingContext = privateRecordingContext(context, "gallery-key-correlation-");
+          SharedPreferences prefs =
+              recordingContext.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+          hadSetting = prefs.contains("record");
+          previousSetting = prefs.getBoolean("record", false);
+          settings = prefs;
+          require(
+              DiagnosticLog.startRecording(recordingContext), "start diagnostic fixture recorder");
+          ownedRecorder = DiagnosticLog.currentRecorder();
+          observedRecorder = ownedRecorder;
+          require(ownedRecorder != null, "diagnostic fixture recorder is active");
+        }
+        fields.record(results, "acquired", observedRecorder);
       }
-      fields.record(results, "acquired", observedRecorder);
       long photoId = DiagnosticLog.photo(ordinary);
       Field sessionField = DiagnosticLog.class.getDeclaredField("SESSION");
       sessionField.setAccessible(true);
@@ -352,7 +380,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
         require(
             !repository.prepare(photo, () -> entered.getAndSet(true)), "prepared photo canceled");
       }
-      awaitPreparationEvents(context, session, parent, photoId);
+      awaitPreparationEvents(recordingContext, session, parent, photoId);
       results.putBoolean("gallery_key_body_completed", true);
     } catch (Throwable error) {
       failure = error;
@@ -364,10 +392,10 @@ final class GalleryPhotoKeyCompatibilityChecks {
     } catch (Throwable error) {
       failure = preserveFirst(failure, error);
     }
-    if (start && ownedRecorder != null) {
+    if (ownedRecorder != null) {
       try {
         results.putString("gallery_key_stop_result", "threw");
-        boolean stopped = DiagnosticLog.stopRecording(context, ownedRecorder);
+        boolean stopped = DiagnosticLog.stopRecording(recordingContext, ownedRecorder);
         results.putString("gallery_key_stop_result", Boolean.toString(stopped));
         require(stopped, "stop diagnostic fixture recorder");
       } catch (Throwable error) {
@@ -379,7 +407,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
     } catch (Throwable error) {
       failure = preserveFirst(failure, error);
     }
-    if (start) {
+    if (settings != null) {
       try {
         results.putString("gallery_key_prefs_restore_result", "threw");
         SharedPreferences.Editor restore = settings.edit();
@@ -391,6 +419,16 @@ final class GalleryPhotoKeyCompatibilityChecks {
       } catch (Throwable error) {
         failure = preserveFirst(failure, error);
       }
+    }
+    try {
+      synchronized (fields.lock) {
+        require(
+            DiagnosticLog.currentRecorder() == originalCaller,
+            "preserve correlation caller recorder state");
+        results.putBoolean("gallery_key_caller_preserved", true);
+      }
+    } catch (Throwable error) {
+      failure = preserveFirst(failure, error);
     }
     if (failure != null) throw failure;
   }

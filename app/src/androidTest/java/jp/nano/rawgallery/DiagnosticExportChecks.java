@@ -890,7 +890,7 @@ final class DiagnosticExportChecks {
     return candidate;
   }
 
-  private static void checkFailedRecording(Context context) throws Exception {
+  static void checkFailedRecording(Context context) throws Exception {
     File root =
         Files.createTempDirectory(context.getCacheDir().toPath(), "diagnostic-writer-fixture")
             .toFile();

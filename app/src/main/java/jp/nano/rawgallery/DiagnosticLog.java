@@ -28,6 +28,8 @@ final class DiagnosticLog {
     synchronized (CONFIG) {
       if (initialized) return;
       initialized = true;
+      // Explicit recording can begin before this first initialization.
+      if (recorder != null) return;
       boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
       SharedPreferences prefs = settings(context);
       if (prefs.getBoolean("record", debug)

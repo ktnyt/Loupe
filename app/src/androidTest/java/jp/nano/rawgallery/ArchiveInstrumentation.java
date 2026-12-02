@@ -263,7 +263,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
   public void onCreate(Bundle args) {
     super.onCreate(args);
     if (args != null && "true".equals(args.getString("gallery_key_cold_probe"))) {
-      runGalleryKeyColdControl();
+      runGalleryKeyColdControl("true".equals(args.getString("gallery_key_stop_controls")));
       return;
     }
     cameraPilotArguments = args == null ? new Bundle() : new Bundle(args);
@@ -494,12 +494,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
     start();
   }
 
-  private void runGalleryKeyColdControl() {
+  private void runGalleryKeyColdControl(boolean stopControls) {
     Bundle results = new Bundle();
     var outcome = GalleryPhotoKeyCompatibilityChecks.ColdControl.CONTROL_INCONCLUSIVE;
     String failure = "";
     try {
-      outcome = GalleryPhotoKeyCompatibilityChecks.runColdControl(getTargetContext(), results);
+      outcome =
+          GalleryPhotoKeyCompatibilityChecks.runColdControl(
+              getTargetContext(), results, stopControls);
     } catch (Throwable error) {
       outcome =
           GalleryPhotoKeyCompatibilityChecks.ColdControl.valueOf(
@@ -508,7 +510,9 @@ public final class ArchiveInstrumentation extends Instrumentation {
     }
     results.putString("gallery_key_cold_control", outcome.name());
     results.putString("stream", outcome.name() + "\n" + failure);
-    finish(outcome.resultCode, results);
+    boolean controlsPassed =
+        !stopControls || "passed".equals(results.getString("gallery_key_stop_controls"));
+    finish(failure.isEmpty() && controlsPassed ? outcome.resultCode : 0, results);
   }
 
   private void validateSortDimensions(Context context) {
