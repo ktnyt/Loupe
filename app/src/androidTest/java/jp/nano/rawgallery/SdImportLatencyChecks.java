@@ -55,7 +55,7 @@ final class SdImportLatencyChecks {
       require(optionalReport(logging) == null, "fresh recorder already has a retained attempt");
       var beforeAcceptance = SdImportLatency.indexObservations();
       require(beforeAcceptance != null, "observer missing before first accepted attempt");
-      SdLatencyActivityFixture.run(test, app, () -> optionalReport(logging));
+      SdLatencyActivityFixture.run(test, app, secondary, () -> optionalReport(logging));
       activity =
           (MainActivity)
               test.startActivitySync(
@@ -63,9 +63,9 @@ final class SdImportLatencyChecks {
       GalleryScreenChecks.finishInitialIndex(test, activity);
       normal(test, activity, logging, secondary);
       rotate(logging);
-      SdCatalogLatencyChecks.run(test, activity, logging, secondary);
       publicationOverlap(test, activity, logging, secondary);
       indexInterleave(test, activity, logging, secondary, beforeAcceptance);
+      SdCatalogLatencyChecks.run(test, activity, logging, secondary);
       stage(test, activity, logging, secondary, false, false);
       stage(test, activity, logging, secondary, true, false);
       stage(test, activity, logging, secondary, true, true);
@@ -119,7 +119,7 @@ final class SdImportLatencyChecks {
       var emptyList = SdImportLatency.indexObservations();
       emptyList.applied(0, true, false);
       long id = report(logging).getLong("attempt");
-      waitDisk(logging, id, "COMPLETE");
+      waitDisk(logging, id, "COMPLETE", -1, true);
       Files.write(
           receipt,
           new JSONObject()
@@ -794,6 +794,12 @@ final class SdImportLatencyChecks {
 
   private static JSONObject waitDisk(Context logging, long attempt, String end, int overflow)
       throws Exception {
+    return waitDisk(logging, attempt, end, overflow, false);
+  }
+
+  private static JSONObject waitDisk(
+      Context logging, long attempt, String end, int overflow, boolean emptyCatalogApply)
+      throws Exception {
     Path file = retained(logging);
     long deadline = SystemClock.uptimeMillis() + 5000;
     do {
@@ -802,12 +808,20 @@ final class SdImportLatencyChecks {
           var data = new JSONObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
           if (data.getLong("attempt") == attempt
               && end.equals(data.getString("end"))
-              && (overflow < 0 || data.getInt("overflow") == overflow)) return data;
+              && (overflow < 0 || data.getInt("overflow") == overflow)
+              && (!emptyCatalogApply || hasEmptyCatalogApply(data))) return data;
         }
       }
       SystemClock.sleep(20);
     } while (SystemClock.uptimeMillis() < deadline);
     throw new AssertionError("retained attempt not written to disk");
+  }
+
+  private static boolean hasEmptyCatalogApply(JSONObject data) {
+    var catalog = data.optJSONObject("catalog");
+    var applies = catalog == null ? null : catalog.optJSONArray("applies");
+    var first = applies == null ? null : applies.optJSONObject(0);
+    return first != null && first.optInt("rows", -1) == 0;
   }
 
   private static long marker() {

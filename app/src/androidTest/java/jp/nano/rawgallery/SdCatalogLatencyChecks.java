@@ -188,15 +188,45 @@ final class SdCatalogLatencyChecks {
             && SdImportLatency.match(unproved) == null,
         "wrong birth or unproved SAF locator credited a positive match");
 
+    var identity = new PhotoMoveStore.Identity("fixture-archive", "fixture-tag");
+    var proved =
+        new PhotoRepository.Photo(
+            unproved.uri,
+            unproved.name,
+            unproved.folder,
+            unproved.size,
+            0,
+            0,
+            0,
+            0,
+            identity,
+            unproved.mediaRevision);
+    SdImportLatency.documentVerified(proved, proved.mediaRevision, identity);
+    var capturedImage = SdImportLatency.observe(proved);
+    require(capturedImage != null, "SAF proof was never recognized");
+    var proofWithdrawn = observe(List.of(proved));
+    SdImportLatency.documentUnproved(proved, proved.mediaRevision);
+    proofWithdrawn.applied(1, false, false);
+    long frame = SystemClock.elapsedRealtimeNanos();
+    SdImportLatency.frameObserved(capturedImage, frame, frame);
+    var revoked = applies(logging).getJSONObject(2);
+    var untouched = publication(report(logging), 0, "intake");
+    require(
+        revoked.getInt("exact_intake") == 0
+            && revoked.getInt("weak_unmatched") == 1
+            && untouched.getLong("applied_ns") == 0
+            && untouched.getLong("frame_ns") == 0,
+        "withdrawn SAF proof lost the current locator or credited a positive observation");
+
     observe(List.of(reused, exact)).applied(2, false, false);
-    var both = applies(logging).getJSONObject(2);
+    var both = applies(logging).getJSONObject(3);
     require(
         both.getInt("exact_intake") == 1 && both.getInt("weak_unmatched") == 0,
         "a current exact match did not supersede a weak sighting for the same slot");
     var changed = observe(List.of(exact));
     SdImportLatency.expectedDestination(attempt, secondary);
     changed.applied(1, false, false);
-    checkScope(applies(logging).getJSONObject(3), 1, "UNKNOWN", 0, 0);
+    checkScope(applies(logging).getJSONObject(4), 1, "UNKNOWN", 0, 0);
 
     // A weak reference to a provisional target cannot be inherited by its replacement.
     attempt = begin();
@@ -497,6 +527,31 @@ final class SdCatalogLatencyChecks {
     bad = copy(raw);
     bad.getJSONObject("catalog").getJSONArray("applies").getJSONObject(0).put("rows", 0.25);
     rejects(bad, "fractional count");
+
+    bad = copy(raw);
+    bad.put("photos", new JSONArray());
+    singleApply(bad, 1).put("exact_intake", 1);
+    rejects(bad, "exact intake with no retained photos");
+
+    bad = copy(raw);
+    var intakeOnly = bad.getJSONArray("photos").getJSONObject(0);
+    intakeOnly.remove("destination");
+    bad.put("photos", new JSONArray().put(intakeOnly));
+    singleApply(bad, 1).put("exact_destination", 1);
+    rejects(bad, "exact destination with no retained destination");
+
+    bad = copy(raw);
+    var bothLocations = bad.getJSONArray("photos").getJSONObject(0);
+    bad.put("photos", new JSONArray().put(bothLocations));
+    singleApply(bad, 3).put("exact_intake", 1).put("exact_destination", 1).put("weak_unmatched", 1);
+    rejects(bad, "combined matches exceed the retained publication slots");
+  }
+
+  private static JSONObject singleApply(JSONObject raw, int rows) throws Exception {
+    var catalog = raw.getJSONObject("catalog");
+    var first = catalog.getJSONArray("applies").getJSONObject(0).put("rows", rows);
+    catalog.put("applies", new JSONArray().put(first)).put("apply_overflow", false);
+    return first;
   }
 
   private static void expandTimes(Object value, boolean sizeBoundOnly) throws Exception {

@@ -2,15 +2,18 @@ package jp.nano.rawgallery;
 
 import android.Manifest;
 import android.app.Instrumentation;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import androidx.appcompat.app.AlertDialog;
 import java.lang.reflect.Field;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
 import jp.nano.rawgallery.camera.MountedCameraCard;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.JSONObject;
@@ -21,8 +24,10 @@ import org.json.JSONObject;
  */
 final class SdLatencyActivityFixture {
   private static final String SOURCE_REJECTION = "接続したSDカードのDCIMフォルダを選んでください。";
+  private static final String DESTINATION_REJECTION = "保存先が変わりました。取り込み元と保存先を確認してください。";
 
-  static void run(Instrumentation test, Context app, Callable<JSONObject> read) throws Exception {
+  static void run(Instrumentation test, Context app, String secondary, Callable<JSONObject> read)
+      throws Exception {
     require(
         !android.provider.MediaStore.getExternalVolumeNames(app).contains("0d43-e001"),
         "rejection control must not identify a mounted volume");
@@ -47,7 +52,16 @@ final class SdLatencyActivityFixture {
                 button.isEnabled() && button.performClick(), "click actual format confirmation");
           });
       JSONObject rejected = await(read, -1, "REJECTED");
-      verifySubmission(test, original, rejected, read);
+      verifySubmission(test, original, rejected, SOURCE_REJECTION);
+      var empty = SdImportLatency.indexObservations();
+      require(empty != null, "submitted source fixture did not have a current recorder");
+      empty.applied(0, true, false);
+      var initiallyKnown =
+          read.call().getJSONObject("catalog").getJSONArray("applies").getJSONObject(0);
+      require(
+          "COMPLETE".equals(initiallyKnown.getString("destination_coverage"))
+              && initiallyKnown.getInt("destination_rows") == 0,
+          "checked destination was not available before any publication");
 
       // Seed exactly the state held while request 406 waits. The OS permission dialog is not
       // shown: the test APK already has the permissions needed to resume this boundary.
@@ -84,19 +98,55 @@ final class SdLatencyActivityFixture {
           read.call().getLong("attempt") == id && "OPEN".equals(read.call().getString("end")),
           "configuration recreation cancelled the pending attempt");
       prepareProbe(test, recreated);
-      TagDetailChecks.ui(
-          test,
-          () ->
+      String saved = PhotoStorage.selected(app);
+      String changed = saved.equalsIgnoreCase(secondary) ? PhotoStorage.PRIMARY : secondary;
+      var beforeService = new AtomicReference<SdImportLatency.IndexObservations>();
+      CameraImportActivity.SdSubmission realSubmission = recreated.sdSubmission;
+      try {
+        TagDetailChecks.ui(
+            test,
+            () -> {
+              recreated.sdSubmission =
+                  (start, registrationOnly, confirmation) -> {
+                    var load = SdImportLatency.indexObservations();
+                    require(
+                        load != null && saved.equals(start.destination()), "wrong queued target");
+                    var oldRow =
+                        ContentUris.withAppendedId(MediaStore.Files.getContentUri(saved), 912001);
+                    load.read(new PhotoRepository.Photo(oldRow, "SYNTHETIC.JPG", "", 0, 0, 0));
+                    beforeService.set(load);
+                    require(
+                        PhotoStorage.select(app, changed),
+                        "switch owned fixture storage preference");
+                    realSubmission.submit(start, registrationOnly, confirmation);
+                  };
               recreated.onRequestPermissionsResult(
                   406,
                   new String[] {
                     Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.ACCESS_MEDIA_LOCATION
                   },
-                  new int[] {
-                    PackageManager.PERMISSION_GRANTED, PackageManager.PERMISSION_GRANTED
-                  }));
-      JSONObject resumed = await(read, id, "REJECTED");
-      verifySubmission(test, recreated, resumed, read);
+                  new int[] {PackageManager.PERMISSION_GRANTED, PackageManager.PERMISSION_GRANTED});
+            });
+        JSONObject resumed = await(read, id, "REJECTED");
+        verifySubmission(test, recreated, resumed, DESTINATION_REJECTION);
+        var load = beforeService.get();
+        require(load != null, "fixture did not submit through the real service");
+        load.applied(1, true, false);
+        var invalidated =
+            read.call().getJSONObject("catalog").getJSONArray("applies").getJSONObject(0);
+        require(
+            invalidated.getInt("rows") == 1
+                && "UNKNOWN".equals(invalidated.getString("destination_coverage"))
+                && invalidated.getInt("destination_rows") == 0,
+            "service-observed target replacement retained the old destination scope");
+      } finally {
+        TagDetailChecks.ui(
+            test,
+            () -> {
+              recreated.sdSubmission = realSubmission;
+              require(PhotoStorage.select(app, saved), "restore fixture storage preference");
+            });
+      }
 
       var cancelled =
           SdImportLatency.accept(
@@ -142,7 +192,7 @@ final class SdLatencyActivityFixture {
       Instrumentation test,
       CameraImportActivity activity,
       JSONObject result,
-      Callable<JSONObject> read)
+      String expectedRejection)
       throws Exception {
     require(
         "FORMAT_CONFIRMATION".equals(result.getString("action"))
@@ -150,24 +200,16 @@ final class SdLatencyActivityFixture {
             && result.getLong("submitted_ns") >= result.getLong("source_verified_ns")
             && result.getLong("claimed_ns") == 0,
         "format confirmation did not reach real service rejection");
-    var load = SdImportLatency.indexObservations();
-    require(load != null, "submitted source fixture did not have a current recorder");
-    load.applied(0, true, false);
-    var applied = read.call().getJSONObject("catalog").getJSONArray("applies").getJSONObject(0);
-    require(
-        "COMPLETE".equals(applied.getString("destination_coverage"))
-            && applied.getInt("destination_rows") == 0,
-        "checked destination was not available before any publication");
-    // The real service replies with its missing-volume reason, before it claims/copies anything.
+    // The real service replies before it claims/copies anything.
     long until = SystemClock.uptimeMillis() + 5000;
     while (SystemClock.uptimeMillis() < until) {
       boolean[] replied = {false};
       TagDetailChecks.ui(
-          test, () -> replied[0] = SOURCE_REJECTION.equals(field(activity, "connectionFailure")));
+          test, () -> replied[0] = expectedRejection.equals(field(activity, "connectionFailure")));
       if (replied[0]) return;
       SystemClock.sleep(30);
     }
-    throw new AssertionError("real service missing-volume reply did not arrive");
+    throw new AssertionError("real service rejection reply did not arrive");
   }
 
   private static JSONObject await(Callable<JSONObject> read, long id, String end) throws Exception {
