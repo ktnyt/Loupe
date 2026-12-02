@@ -11,11 +11,16 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -31,6 +36,7 @@ final class PreparationDiagnosticsChecks {
     require("ranchu".equals(Build.HARDWARE) && Build.VERSION.SDK_INT >= 31, "API 31+ emulator");
     DiagnosticExportChecks.checkPreparationTelemetry();
     Context context = test.getTargetContext();
+    checkSavedState(context);
     try (var recording = new FixtureRecording(test, context)) {
       recording.start(expectedRecorder);
       runJob(test, context, recording.exportContext);
@@ -123,8 +129,8 @@ final class PreparationDiagnosticsChecks {
     String newPrep = "not_observed";
     String sdPreserved = "not_checked";
     String callerPrepPreserved = "not_checked";
-    byte[] callerSd;
-    byte[] callerPrep;
+    SavedState callerSd;
+    SavedState callerPrep;
     Path priorBackup;
     byte[] backupBytes;
 
@@ -207,17 +213,16 @@ final class PreparationDiagnosticsChecks {
     }
 
     private void snapshotCaller() throws Exception {
-      var directory = new File(caller.getFilesDir(), "diagnostics");
+      Path files = caller.getFilesDir().toPath();
       synchronized (DiagnosticLog.FILES) {
-        callerSd = DiagnosticExport.read(directory, SdImportLatency.FILE, SdImportLatency.LIMIT);
-        callerPrep =
-            DiagnosticExport.read(directory, PreparationRetention.FILE, PreparationRetention.LIMIT);
+        callerSd = SavedState.read(files, SdImportLatency.FILE, SdImportLatency.LIMIT);
+        callerPrep = SavedState.read(files, PreparationRetention.FILE, PreparationRetention.LIMIT);
       }
     }
 
     private void backupPrior() throws Exception {
       priorPrep = "backup_failed";
-      JSONObject prior = DiagnosticExport.retainedPreparation(callerPrep, new HashMap<>());
+      JSONObject prior = DiagnosticExport.retainedPreparation(callerPrep.bytes(), new HashMap<>());
       if (prior.length() == 0) {
         priorPrep = "absent";
         return;
@@ -287,10 +292,7 @@ final class PreparationDiagnosticsChecks {
           require(
               caller.deleteSharedPreferences(root.getFileName().toString()),
               "could not remove the preparation fixture preferences");
-          try (var paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList()))
-              Files.delete(path);
-          }
+          deleteOwnedTree(root);
         }
         verifyRetainedState();
       } finally {
@@ -303,22 +305,18 @@ final class PreparationDiagnosticsChecks {
     }
 
     private void verifyRetainedState() throws Exception {
-      var directory = new File(caller.getFilesDir(), "diagnostics");
+      Path files = caller.getFilesDir().toPath();
       synchronized (DiagnosticLog.FILES) {
         if (callerSd != null) {
           boolean same =
-              Arrays.equals(
-                  callerSd,
-                  DiagnosticExport.read(directory, SdImportLatency.FILE, SdImportLatency.LIMIT));
+              callerSd.sameAs(SavedState.read(files, SdImportLatency.FILE, SdImportLatency.LIMIT));
           sdPreserved = Boolean.toString(same);
           require(same, "preparation fixture changed the caller's retained SD record");
         }
         if (callerPrep != null && original == null) {
           boolean same =
-              Arrays.equals(
-                  callerPrep,
-                  DiagnosticExport.read(
-                      directory, PreparationRetention.FILE, PreparationRetention.LIMIT));
+              callerPrep.sameAs(
+                  SavedState.read(files, PreparationRetention.FILE, PreparationRetention.LIMIT));
           callerPrepPreserved = Boolean.toString(same);
           require(same, "owned preparation fixture changed caller preparation evidence");
         }
@@ -330,6 +328,116 @@ final class PreparationDiagnosticsChecks {
             "previous preparation backup did not survive the fixture");
         priorPrep = "backed_up";
       }
+    }
+  }
+
+  private record SavedState(boolean present, byte[] bytes) {
+    private static final SavedState ABSENT = new SavedState(false, new byte[0]);
+
+    boolean sameAs(SavedState other) {
+      return present == other.present && Arrays.equals(bytes, other.bytes);
+    }
+
+    static SavedState read(Path files, String name, int limit) throws IOException {
+      requireDirectory(files);
+      Path directory = files.resolve("diagnostics");
+      try {
+        requireDirectory(directory);
+      } catch (NoSuchFileException absent) {
+        requireDirectory(files);
+        return ABSENT;
+      }
+      Path file = directory.resolve(name);
+      BasicFileAttributes attrs;
+      try {
+        attrs = attributes(file);
+      } catch (NoSuchFileException absent) {
+        requireDirectory(directory);
+        return ABSENT;
+      }
+      if (!attrs.isRegularFile() || attrs.size() > limit)
+        throw new IOException("retained diagnostics file is invalid or exceeds its size limit");
+      var bytes = new ByteArrayOutputStream((int) attrs.size());
+      byte[] buffer = new byte[4096];
+      try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+        int count;
+        while ((count = input.read(buffer, 0, Math.min(buffer.length, limit + 1 - bytes.size())))
+            != -1) {
+          if (count > limit - bytes.size())
+            throw new IOException("retained diagnostics file exceeded its size limit during read");
+          bytes.write(buffer, 0, count);
+        }
+      }
+      if (bytes.size() != attrs.size())
+        throw new IOException("retained diagnostics file changed during snapshot");
+      return new SavedState(true, bytes.toByteArray());
+    }
+
+    private static BasicFileAttributes attributes(Path path) throws IOException {
+      return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static void requireDirectory(Path directory) throws IOException {
+      if (!attributes(directory).isDirectory())
+        throw new IOException("retained diagnostics parent is not a directory");
+    }
+  }
+
+  private static void checkSavedState(Context context) throws Exception {
+    Path root = Files.createTempDirectory(context.getCacheDir().toPath(), "preparation-snapshot");
+    try {
+      String name = "fixture.json";
+      Path directory = root.resolve("diagnostics");
+      Path file = directory.resolve(name);
+      var missingDirectory = SavedState.read(root, name, 4);
+      Files.createDirectory(directory);
+      var missingFile = SavedState.read(root, name, 4);
+      Files.createFile(file);
+      var empty = SavedState.read(root, name, 4);
+      require(
+          !missingFile.present()
+              && missingDirectory.sameAs(missingFile)
+              && empty.present()
+              && !empty.sameAs(missingFile),
+          "missing retained output and an empty file must be distinguishable");
+      Files.write(file, new byte[] {1});
+      var populated = SavedState.read(root, name, 4);
+      Files.write(file, new byte[0]);
+      require(!populated.sameAs(SavedState.read(root, name, 4)), "truncation was missed");
+
+      Files.write(file, new byte[5]);
+      rejectSavedState(root, name);
+      Files.delete(file);
+      Files.createDirectory(file);
+      rejectSavedState(root, name);
+      Files.delete(file);
+      Files.createSymbolicLink(file, directory.resolve("missing"));
+      rejectSavedState(root, name);
+      Files.delete(file);
+      Files.delete(directory);
+      Files.createSymbolicLink(directory, root.resolve("missing"));
+      rejectSavedState(root, name);
+      Files.delete(directory);
+      Files.createFile(directory);
+      rejectSavedState(root, name);
+    } finally {
+      deleteOwnedTree(root);
+    }
+  }
+
+  private static void rejectSavedState(Path root, String name) throws Exception {
+    try {
+      SavedState.read(root, name, 4);
+    } catch (IOException rejected) {
+      return;
+    }
+    throw new AssertionError("invalid snapshot path or size was treated as a valid file state");
+  }
+
+  private static void deleteOwnedTree(Path root) throws IOException {
+    try (var paths = Files.walk(root)) {
+      for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList()))
+        Files.delete(path);
     }
   }
 
