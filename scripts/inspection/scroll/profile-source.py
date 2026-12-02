@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind the build to a clean Git profile subtree and snapshot its regular blobs."""
+"""Check Git inputs and snapshot the regular blobs of the inspection profile."""
 
 from pathlib import Path, PurePosixPath
 import re
@@ -12,6 +12,15 @@ OBJECT_ID = re.compile(r"[a-f0-9]{40}")
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args])
+
+
+def check_product_index(checkout):
+    # With -v, skip-worktree entries use S and assume-unchanged entries use lowercase tags.
+    # Use NUL termination so path bytes cannot be mistaken for a status prefix.
+    for entry in git(checkout, "ls-files", "-v", "-z").split(b"\0"):
+        tag = entry[:1]
+        if tag == b"S" or tag.islower():
+            raise ValueError("Product index contains assume-unchanged or skip-worktree entries")
 
 
 def check_profile(profile):
@@ -57,6 +66,9 @@ def check_profile(profile):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "check-product-index":
+        check_product_index(Path(sys.argv[2]))
+        return
     operation, profile, argument = sys.argv[1:]
     oid, files = check_profile(Path(profile).absolute())
     if operation == "capture":

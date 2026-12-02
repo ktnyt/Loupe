@@ -114,6 +114,8 @@ class ProfileTreeChecks(unittest.TestCase):
         self.profile.mkdir(parents=True)
         self.assertions = self.profile / "Assertions.java"
         self.assertions.write_text("class Assertions { boolean checked = true; }\n")
+        self.product_input = self.root / "gradlew"
+        self.product_input.write_text("#!/bin/sh\nexit 0\n")
         (self.root / ".gitignore").write_text("*.ignored.java\n")
         self.git("init", "-q", "--template=")
         self.commit_fixture()
@@ -152,6 +154,20 @@ class ProfileTreeChecks(unittest.TestCase):
         self.commit_fixture()
         with self.assertRaises(ValueError):
             profile.check_profile(self.profile)
+
+    def test_accepts_product_index_without_hidden_entries(self):
+        profile.check_product_index(self.root)
+
+    def test_rejects_product_index_flags_even_when_status_is_clean(self):
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, "--", self.product_input.name)
+                self.product_input.write_text("#!/bin/sh\nexit 1\n")
+                self.assertEqual(self.git("status", "--porcelain"), b"")
+                with self.assertRaisesRegex(ValueError, "assume-unchanged or skip-worktree"):
+                    profile.check_product_index(self.root)
+                self.git("update-index", "--no-" + flag, "--", self.product_input.name)
+                self.product_input.write_text("#!/bin/sh\nexit 0\n")
 
 
 if __name__ == "__main__":

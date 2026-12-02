@@ -14,6 +14,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/inspection/scroll/test-verifier.py
 
 Commit the inspection profile before building. The builder checks the profile against its Git tree before and after Gradle, rejects modified, ignored and untracked files, and builds from a private snapshot of the committed regular blobs. The signed source asset and the receipt for each APK include the captured `profile_tree` alongside the pinned product source.
 
+The builder also rejects assume-unchanged and skip-worktree flags anywhere in the product checkout's Git index, including build scripts. It checks the index before and after Gradle.
+
 The build produces `scroll-preflight.apk`, `scroll-preflight-test.apk`, their decoded binary manifests, and `verified-apks.json`. The receipt is written only after both APKs pass identity, manifest, source asset, signer, and hash checks. Install only a complete matching pair. The APKs use `jp.nano.rawgallery.scrollmeasure` and `jp.nano.rawgallery.scrollmeasure.test`. Neither requests Internet, media, or storage permissions. The target retains the normal boot permission for its persisted index job and its private signature permission. Its screens are private. The only exported components are job services protected by Android's system bind permission.
 
 ## Emulator gate and steps

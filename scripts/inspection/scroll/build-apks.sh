@@ -11,6 +11,7 @@ source=7cc3868a14fe966469dcf1413b12d2046eabb8c0
 tree=28064d50690f30d568d1879069657f8480485646
 [[ "$(git -C "$checkout" rev-parse HEAD)" == "$source" ]]
 [[ "$(git -C "$checkout" rev-parse 'HEAD^{tree}')" == "$tree" ]]
+python3 -I "$profile/profile-source.py" check-product-index "$checkout"
 [[ -z "$(git -C "$checkout" status --porcelain --untracked-files=all)" ]]
 [[ -z "$(git -C "$checkout" status --short --ignored -- app/src)" ]]
 umask 077
@@ -35,6 +36,7 @@ done
   :app:assembleDebug :app:assembleDebugAndroidTest
 
 [[ "$(git -C "$checkout" rev-parse HEAD)" == "$source" ]]
+python3 -I "$snapshot/profile-source.py" check-product-index "$checkout"
 [[ -z "$(git -C "$checkout" status --porcelain --untracked-files=all)" ]]
 [[ -z "$(git -C "$checkout" status --short --ignored -- app/src)" ]]
 python3 -I "$snapshot/profile-source.py" verify "$profile" "$profile_tree"
