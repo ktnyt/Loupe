@@ -113,6 +113,8 @@ comparison-labels
 ranking-result
 diagnostics
 diagnostic-failures
+preparation-retention
+preparation-diagnostics
 
 # Synthetic imports and interruption
 import-latency
