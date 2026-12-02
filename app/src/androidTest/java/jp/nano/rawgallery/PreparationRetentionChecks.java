@@ -282,6 +282,8 @@ final class PreparationRetentionChecks {
     safe = exportRetained(isolated, file, pristine);
     require(!safe.has("stopped") && safe.has("latest"), "conflicting positive stop retained");
 
+    checkNumericBounds(isolated, file, original);
+
     for (byte[] invalid :
         new byte[][] {
           new byte[PreparationRetention.LIMIT + 1], "{bad".getBytes(StandardCharsets.UTF_8)
@@ -302,6 +304,55 @@ final class PreparationRetentionChecks {
         !output.containsKey(PreparationRetention.FILE) && output.containsKey("events.jsonl"),
         "retained export followed symlink");
     Files.delete(file);
+  }
+
+  private static void checkNumericBounds(Context isolated, Path file, String original)
+      throws Exception {
+    JSONObject snapshot = new JSONObject(original);
+    JSONObject stopped = snapshot.getJSONObject("stopped");
+    JSONObject stop = stopped.getJSONObject("stop");
+    JSONObject exit = stopped.getJSONObject("exit");
+    String validExit = exit.toString();
+    long started = exit.getLong("worker_started_ns");
+    long elapsed = exit.getLong("ns") - started;
+    long hugeElapsed = Long.MAX_VALUE - started;
+    require(elapsed > 0 && hugeElapsed > Long.MAX_VALUE / 2, "fixture lacks timer bounds");
+
+    JSONObject[] invalidExits = {
+      new JSONObject(validExit).put("prune_checked", (long) Integer.MAX_VALUE + 1),
+      new JSONObject(validExit).put("preview_ns", elapsed + 1),
+      new JSONObject(validExit).put("preview_ns", elapsed).put("placeholder_ns", 1),
+      new JSONObject(validExit)
+          .put("ns", Long.MAX_VALUE)
+          .put("preview_ns", hugeElapsed)
+          .put("placeholder_ns", hugeElapsed)
+    };
+    for (JSONObject invalid : invalidExits) {
+      stopped.put("exit", invalid);
+      JSONObject safe = exportRetained(isolated, file, snapshot).getJSONObject("stopped");
+      require(
+          "unknown".equals(safe.getString("exit_state"))
+              && !safe.has("exit")
+              && safe.getJSONObject("stop").getLong("seq") == stop.getLong("seq")
+              && safe.getJSONObject("stop").getInt("stop_reason") == stop.getInt("stop_reason"),
+          "invalid metrics were accepted or erased the valid stop");
+    }
+
+    for (long preview : new long[] {0, elapsed / 2, elapsed}) {
+      long placeholder = elapsed - preview;
+      exit.put("prune_checked", Integer.MAX_VALUE)
+          .put("preview_ns", preview)
+          .put("placeholder_ns", placeholder);
+      stopped.put("exit", exit);
+      JSONObject safe = exportRetained(isolated, file, snapshot).getJSONObject("stopped");
+      JSONObject valid = safe.getJSONObject("exit");
+      require(
+          "observed".equals(safe.getString("exit_state"))
+              && valid.getInt("prune_checked") == Integer.MAX_VALUE
+              && valid.getLong("preview_ns") == preview
+              && valid.getLong("placeholder_ns") == placeholder,
+          "exact metric bounds rejected");
+    }
   }
 
   private static JSONObject exportRetained(Context isolated, Path file, JSONObject raw)

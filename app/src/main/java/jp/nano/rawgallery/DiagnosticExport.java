@@ -61,7 +61,7 @@ final class DiagnosticExport {
           "thumbnail.discard");
   private static final Set<String> PREPARATION_EVENTS =
       Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
-  private static final String[] PREPARATION_METRICS = {
+  private static final String[] PREPARATION_COUNTS = {
     "index_rows",
     "inventory_checked",
     "prune_checked",
@@ -70,9 +70,7 @@ final class DiagnosticExport {
     "placeholders_returned",
     "total",
     "ready",
-    "failed",
-    "preview_ns",
-    "placeholder_ns"
+    "failed"
   };
   private static final Set<String> VIEWER_REASONS =
       Set.of(
@@ -705,11 +703,24 @@ final class DiagnosticExport {
     } else {
       // The worker enters WORKER_SETUP before the first observation and its final exit.
       if (waiting) return false;
-      for (String field : PREPARATION_METRICS) {
+      for (String field : PREPARATION_COUNTS) {
         Number value = number(data.opt(field));
-        if (value == null || value.longValue() < 0) return false;
+        if (value == null || value.longValue() < 0 || value.longValue() > Integer.MAX_VALUE)
+          return false;
         output.put(field, value);
       }
+
+      long elapsed = timestamp - started.longValue();
+      Number preview = number(data.opt("preview_ns"));
+      Number placeholder = number(data.opt("placeholder_ns"));
+      // The two worker stages do not overlap. Subtract before comparing to avoid overflow.
+      if (preview == null
+          || preview.longValue() < 0
+          || preview.longValue() > elapsed
+          || placeholder == null
+          || placeholder.longValue() < 0
+          || placeholder.longValue() > elapsed - preview.longValue()) return false;
+      output.put("preview_ns", preview).put("placeholder_ns", placeholder);
     }
     return true;
   }
