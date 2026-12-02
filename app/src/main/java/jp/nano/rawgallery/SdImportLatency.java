@@ -106,6 +106,7 @@ public final class SdImportLatency {
     private final int slot;
     private final String epoch;
     private DocumentProof documentProof;
+    private long documentProofGeneration;
     private long returnedNs, verifiedNs, appliedNs, drawnNs, frameNs, unavailableNs, notVisibleNs;
 
     private Publication(Attempt attempt, int slot, long beginNs, String epoch, long added) {
@@ -121,13 +122,16 @@ public final class SdImportLatency {
 
   private record DocumentProof(Uri uri, PhotoMoveStore.Identity identity) {}
 
-  record ImageObservation(Publication publication, DocumentProof document) {
+  record ImageObservation(Publication publication, long proofGeneration) {
     static ImageObservation direct(Publication publication) {
-      return publication == null ? null : new ImageObservation(publication, null);
+      return publication == null ? null : new ImageObservation(publication, 0);
     }
 
     boolean current() {
-      return stillBound(publication) && (document == null || document == publication.documentProof);
+      return stillBound(publication)
+          && (proofGeneration == 0
+              || publication.documentProof != null
+                  && proofGeneration == publication.documentProofGeneration);
     }
   }
 
@@ -160,6 +164,7 @@ public final class SdImportLatency {
   static void retire(Attempt attempt) {
     if (attempt == null) return;
     attempt.hasKeys = false;
+    for (Publication publication : attempt.keys.values()) publication.documentProof = null;
     attempt.keys.clear();
     attempt.staged.clear();
     attempt.photos.clear();
@@ -300,7 +305,10 @@ public final class SdImportLatency {
         return;
       }
       var proof = new DocumentProof(display.uri, identity);
-      if (!proof.equals(found.documentProof)) found.documentProof = proof;
+      if (!proof.equals(found.documentProof)) {
+        found.documentProof = proof;
+        found.documentProofGeneration++;
+      }
     }
   }
 
@@ -388,6 +396,7 @@ public final class SdImportLatency {
             && old.added == targetAdded
             && old.epoch.equals(targetEpoch)) return old;
         if (old.verifiedNs != 0) return null;
+        old.documentProof = null;
         attempt.keys.values().remove(old);
       }
       if (attempt.keys.containsKey(to)) return null;
@@ -418,7 +427,7 @@ public final class SdImportLatency {
     Publication found = matching(attempt, photo);
     if (found == null) return null;
     return new ImageObservation(
-        found, "media".equals(photo.uri.getAuthority()) ? null : found.documentProof);
+        found, "media".equals(photo.uri.getAuthority()) ? 0 : found.documentProofGeneration);
   }
 
   /**
@@ -476,8 +485,7 @@ public final class SdImportLatency {
   }
 
   static void frame(Publication publication, long drawn, long committed) {
-    if (publication != null)
-      frameObserved(new ImageObservation(publication, null), drawn, committed);
+    frameObserved(ImageObservation.direct(publication), drawn, committed);
   }
 
   static void frameObserved(ImageObservation observation, long drawn, long committed) {
