@@ -83,12 +83,11 @@ final class DiagnosticLog {
 
   // The configuration lock serializes open, preference updates and draining the previous recorder.
   private static boolean start(Context context, SharedPreferences prefs, boolean persist) {
+    File folder = new File(context.getFilesDir(), "diagnostics");
     DiagnosticWriter sink;
     try {
       synchronized (FILES) {
-        sink =
-            new DiagnosticWriter(
-                new File(context.getFilesDir(), "diagnostics"), DiagnosticExport.EVENT_FILE_LIMIT);
+        sink = new DiagnosticWriter(folder, DiagnosticExport.EVENT_FILE_LIMIT);
       }
     } catch (IOException | SecurityException error) {
       logFailure(error);
@@ -112,7 +111,7 @@ final class DiagnosticLog {
               .getLongVersionCode();
     } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
     }
-    Recorder started = new Recorder(sink);
+    Recorder started = new Recorder(sink, folder);
     started.thread.start();
     latestRecorderToken = started.token;
     synchronized (DiagnosticLog.class) {
@@ -138,23 +137,39 @@ final class DiagnosticLog {
 
   static final class Recorder {
     private static final String STOP = new String();
-    // The last slot is reserved for STOP, even when the event queue is full.
-    private final ArrayBlockingQueue<String> queue = new ArrayBlockingQueue<>(2049);
+    private static final String RETAINED = new String();
+    // Reserve one slot each for retained updates and STOP.
+    private final ArrayBlockingQueue<String> queue = new ArrayBlockingQueue<>(2050);
+    private final PreparationRetention retention = new PreparationRetention();
+    private boolean retentionWakeQueued;
     private final Thread thread;
     private final Object token = new Object();
     private boolean failed;
 
-    Recorder(DiagnosticWriter sink) {
-      thread = new Thread(() -> write(sink), "loupe-diagnostics");
+    Recorder(DiagnosticWriter sink, File folder) {
+      thread = new Thread(() -> write(sink, folder), "loupe-diagnostics");
       thread.setDaemon(true);
     }
 
-    private void write(DiagnosticWriter sink) {
+    private void write(DiagnosticWriter sink, File folder) {
       try (sink) {
         while (true) {
           String line = queue.take();
-          if (line == STOP) return;
+          PreparationRetention.Snapshot snapshot;
+          synchronized (DiagnosticLog.class) {
+            if (line == RETAINED) retentionWakeQueued = false;
+            snapshot = retention.take();
+          }
           synchronized (FILES) {
+            if (snapshot != null) {
+              try {
+                retention.write(folder, snapshot);
+              } catch (IOException | org.json.JSONException | SecurityException error) {
+                Log.e("LoupeDiagnostic", "preparation_retention_failed");
+              }
+            }
+            if (line == STOP) return;
+            if (line == RETAINED) continue;
             sink.write(line);
             sink.flush();
           }
@@ -167,6 +182,18 @@ final class DiagnosticLog {
         }
         logFailure(error);
       }
+    }
+
+    // Called only while holding DiagnosticLog.class, including the generic offer path.
+    private void wakeRetention() {
+      if (!retentionWakeQueued) {
+        queue.add(RETAINED);
+        retentionWakeQueued = true;
+      }
+    }
+
+    private void offer(String line) {
+      if (queue.remainingCapacity() <= 2 || !queue.offer(line)) DROPPED.incrementAndGet();
     }
 
     boolean awaitStop() {
@@ -220,27 +247,77 @@ final class DiagnosticLog {
   static void event(Recorder target, String event, long request, Object... fields) {
     if (target == null) return;
     try {
-      JSONObject j =
-          new JSONObject()
-              .put("session", SESSION)
-              .put("seq", id())
-              .put("ns", SystemClock.elapsedRealtimeNanos())
-              .put("event", event)
-              .put("request", request)
-              .put("parent", parent())
-              .put("thread", Thread.currentThread().getId())
-              .put("dropped", DROPPED.get());
+      JSONObject j = row(event, request);
       for (int i = 0; i < fields.length; i += 2) j.put((String) fields[i], fields[i + 1]);
       String line = j.toString();
       synchronized (DiagnosticLog.class) {
-        if (recorder == target
-            && (target.queue.remainingCapacity() <= 1 || !target.queue.offer(line))) {
-          DROPPED.incrementAndGet();
-        }
+        if (recorder == target) target.offer(line);
       }
     } catch (Exception e) {
       DROPPED.incrementAndGet();
     }
+  }
+
+  static PreparationRetention.Attempt acceptPreparation(
+      Recorder target, long request, long queuedNs) {
+    if (target == null) return null;
+    try {
+      JSONObject accepted =
+          row(PreparationRetention.Kind.ACCEPTED.event, request)
+              .put("stage", PreparationTrace.Stage.QUEUED.name())
+              .put("queued_ns", queuedNs)
+              .put("worker_started_ns", 0);
+      var attempt = new PreparationRetention.Attempt(request, queuedNs, accepted.toString());
+      synchronized (DiagnosticLog.class) {
+        if (recorder != target) return null;
+        target.retention.accept(attempt);
+        target.wakeRetention();
+      }
+      return attempt;
+    } catch (Exception error) {
+      DROPPED.incrementAndGet();
+      return null;
+    }
+  }
+
+  static void preparation(
+      Recorder target,
+      PreparationRetention.Attempt attempt,
+      PreparationRetention.Kind kind,
+      PreparationTrace.Stage stage,
+      long workerStartedNs,
+      int stopReason,
+      PreparationRetention.Metrics metrics) {
+    if (attempt == null || recorder != target) return;
+    try {
+      JSONObject row =
+          row(kind.event, attempt.request)
+              .put("stage", stage.name())
+              .put("queued_ns", attempt.queuedNs)
+              .put("worker_started_ns", workerStartedNs);
+      if (kind == PreparationRetention.Kind.STOP) row.put("stop_reason", stopReason);
+      else metrics.write(row);
+      String line = row.toString();
+      synchronized (DiagnosticLog.class) {
+        if (recorder != target) return;
+        if (target.retention.update(attempt, kind, line)) target.wakeRetention();
+        target.offer(line);
+      }
+    } catch (Exception error) {
+      DROPPED.incrementAndGet();
+    }
+  }
+
+  private static JSONObject row(String event, long request) throws org.json.JSONException {
+    return new JSONObject()
+        .put("session", SESSION)
+        .put("seq", id())
+        .put("ns", SystemClock.elapsedRealtimeNanos())
+        .put("event", event)
+        .put("request", request)
+        .put("parent", parent())
+        .put("thread", Thread.currentThread().getId())
+        .put("dropped", DROPPED.get());
   }
 
   /** Pass only fixed phase/outcome labels. Never record exception text or stack traces here. */

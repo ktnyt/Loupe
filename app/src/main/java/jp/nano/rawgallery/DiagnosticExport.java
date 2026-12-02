@@ -61,7 +61,7 @@ final class DiagnosticExport {
           "thumbnail.discard");
   private static final Set<String> PREPARATION_EVENTS =
       Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
-  private static final String[] PREPARATION_METRICS = {
+  private static final String[] PREPARATION_COUNTS = {
     "index_rows",
     "inventory_checked",
     "prune_checked",
@@ -70,9 +70,7 @@ final class DiagnosticExport {
     "placeholders_returned",
     "total",
     "ready",
-    "failed",
-    "preview_ns",
-    "placeholder_ns"
+    "failed"
   };
   private static final Set<String> VIEWER_REASONS =
       Set.of(
@@ -356,11 +354,18 @@ final class DiagnosticExport {
     synchronized (DiagnosticLog.FILES) {
       for (String name : EVENT_FILES) snapshots.put(name, read(folder, name, EVENT_FILE_LIMIT));
       snapshots.put(CRASH_FILE, read(folder, CRASH_FILE, CRASH_FILE_LIMIT));
+      try {
+        snapshots.put(
+            PreparationRetention.FILE,
+            read(folder, PreparationRetention.FILE, PreparationRetention.LIMIT));
+      } catch (IOException | SecurityException ignored) {
+        // Retention is supplemental to the current and previous event files.
+      }
     }
     return archive(snapshots);
   }
 
-  private static byte[] read(File folder, String name, int limit) throws IOException {
+  static byte[] read(File folder, String name, int limit) throws IOException {
     var path = new File(folder, name).toPath();
     if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return new byte[0];
     try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -388,6 +393,11 @@ final class DiagnosticExport {
           add(zip, name, events);
           entries++;
         }
+      }
+      JSONObject retained = retainedPreparation(snapshots.get(PreparationRetention.FILE), sessions);
+      if (retained.length() != 0) {
+        add(zip, PreparationRetention.FILE, retained.toString() + "\n");
+        entries++;
       }
       byte[] crash = snapshots.get(CRASH_FILE);
       if (crash != null && crash.length <= CRASH_FILE_LIMIT) {
@@ -535,6 +545,130 @@ final class DiagnosticExport {
     return true;
   }
 
+  /** Null sessions preserves the internal session token for the writer's stopped slot. */
+  static JSONObject retainedPreparation(byte[] source, Map<String, Integer> sessions) {
+    JSONObject kept = new JSONObject();
+    if (source == null || source.length == 0 || source.length > PreparationRetention.LIMIT)
+      return kept;
+    try {
+      JSONObject data = new JSONObject(new String(source, StandardCharsets.UTF_8));
+      JSONObject latest = retainedAttempt(data.optJSONObject("latest"), false);
+      JSONObject stopped = retainedAttempt(data.optJSONObject("stopped"), true);
+      if (latest != null && stopped != null) {
+        JSONObject latestAccepted = latest.getJSONObject("accepted");
+        JSONObject stoppedAccepted = stopped.getJSONObject("accepted");
+        if (latestAccepted.getString("session").equals(stoppedAccepted.getString("session"))
+            && latestAccepted.getLong("request") == stoppedAccepted.getLong("request")
+            && conflictingPreparationStart(
+                latest.optJSONObject("observation"),
+                latest.optJSONObject("stop"),
+                latest.optJSONObject("exit"),
+                stopped.optJSONObject("observation"),
+                stopped.optJSONObject("stop"),
+                stopped.optJSONObject("exit"))) {
+          latest = withoutStartedRows(latest, false);
+          stopped = withoutStartedRows(stopped, true);
+        }
+      }
+      if (sessions != null) {
+        remapRetainedSession(latest, sessions);
+        remapRetainedSession(stopped, sessions);
+      }
+      kept.put("latest", latest).put("stopped", stopped);
+    } catch (JSONException | StackOverflowError ignored) {
+      // Retention can outlive a process or an app version.
+    }
+    return kept;
+  }
+
+  private static JSONObject retainedAttempt(JSONObject data, boolean requiresStop)
+      throws JSONException {
+    if (data == null) return null;
+    JSONObject accepted = retainedRow(data.optJSONObject("accepted"), "preparation.accepted", null);
+    if (accepted == null) return null;
+    JSONObject observation = data.optJSONObject("observation");
+    observation =
+        retainedRow(
+            observation,
+            observation != null && "preparation.sample".equals(observation.optString("event"))
+                ? "preparation.sample"
+                : "preparation.phase",
+            accepted);
+    JSONObject stop = retainedRow(data.optJSONObject("stop"), "preparation.stop", accepted);
+    JSONObject exit = retainedRow(data.optJSONObject("exit"), "preparation.exit", accepted);
+    if (requiresStop && stop == null) return null;
+    JSONObject attempt =
+        new JSONObject()
+            .put("accepted", accepted)
+            .put("observation", observation)
+            .put("stop", stop)
+            .put("exit", exit)
+            .put("exit_state", exit == null ? "unknown" : "observed");
+    return conflictingPreparationStart(observation, stop, exit)
+        ? withoutStartedRows(attempt, requiresStop)
+        : attempt;
+  }
+
+  private static JSONObject withoutStartedRows(JSONObject attempt, boolean requiresStop)
+      throws JSONException {
+    // No positive anchor can be chosen as authoritative. A queued stop is independent.
+    JSONObject stop = attempt.optJSONObject("stop");
+    if (stop != null && stop.getLong("worker_started_ns") > 0) attempt.remove("stop");
+    if (requiresStop && !attempt.has("stop")) return null;
+    attempt.remove("observation");
+    attempt.remove("exit");
+    return attempt.put("exit_state", "unknown");
+  }
+
+  private static boolean conflictingPreparationStart(JSONObject... rows) throws JSONException {
+    long started = 0;
+    for (JSONObject row : rows) {
+      if (row == null) continue;
+      long candidate = row.getLong("worker_started_ns");
+      if (candidate == 0) continue;
+      if (started != 0 && started != candidate) return true;
+      started = candidate;
+    }
+    return false;
+  }
+
+  private static void remapRetainedSession(JSONObject attempt, Map<String, Integer> sessions)
+      throws JSONException {
+    if (attempt == null) return;
+    String token = attempt.getJSONObject("accepted").getString("session");
+    int session = sessions.computeIfAbsent(token, ignored -> sessions.size() + 1);
+    for (String key : new String[] {"accepted", "observation", "stop", "exit"}) {
+      JSONObject row = attempt.optJSONObject(key);
+      if (row != null) row.put("session", session);
+    }
+  }
+
+  private static JSONObject retainedRow(JSONObject data, String event, JSONObject accepted)
+      throws JSONException {
+    if (data == null || !event.equals(data.opt("event"))) return null;
+    String session = data.optString("session");
+    Number request = number(data.opt("request"));
+    Number seq = number(data.opt("seq"));
+    Number timestamp = number(data.opt("ns"));
+    if (!SESSION.matcher(session).matches() || request == null || seq == null || timestamp == null)
+      return null;
+    JSONObject row =
+        new JSONObject()
+            .put("event", event)
+            .put("session", session)
+            .put("request", request)
+            .put("seq", seq)
+            .put("ns", timestamp);
+    if (!preparationFields(event, data, row)) return null;
+    if (accepted != null
+        && (!session.equals(accepted.getString("session"))
+            || request.longValue() != accepted.getLong("request")
+            || row.getLong("queued_ns") != accepted.getLong("queued_ns")
+            || seq.longValue() <= accepted.getLong("seq")
+            || timestamp.longValue() < accepted.getLong("ns"))) return null;
+    return row;
+  }
+
   private static boolean preparationFields(String event, JSONObject data, JSONObject output)
       throws JSONException {
     if (data.getLong("request") <= 0 || data.getLong("seq") <= 0 || data.getLong("ns") < 0)
@@ -560,17 +694,33 @@ final class DiagnosticExport {
     output.put("stage", stage).put("queued_ns", queued).put("worker_started_ns", started);
     Number dropped = number(data.opt("dropped"));
     if (dropped != null && dropped.longValue() >= 0) output.put("dropped", dropped);
+    if ("preparation.accepted".equals(event)) return waiting;
     if ("preparation.stop".equals(event)) {
       Number reason = number(data.opt("stop_reason"));
       if (reason == null || reason.longValue() < -1 || reason.longValue() > Integer.MAX_VALUE)
         return false;
       output.put("stop_reason", reason);
     } else {
-      for (String field : PREPARATION_METRICS) {
+      // The worker enters WORKER_SETUP before the first observation and its final exit.
+      if (waiting) return false;
+      for (String field : PREPARATION_COUNTS) {
         Number value = number(data.opt(field));
-        if (value == null || value.longValue() < 0) return false;
+        if (value == null || value.longValue() < 0 || value.longValue() > Integer.MAX_VALUE)
+          return false;
         output.put(field, value);
       }
+
+      long elapsed = timestamp - started.longValue();
+      Number preview = number(data.opt("preview_ns"));
+      Number placeholder = number(data.opt("placeholder_ns"));
+      // The two worker stages do not overlap. Subtract before comparing to avoid overflow.
+      if (preview == null
+          || preview.longValue() < 0
+          || preview.longValue() > elapsed
+          || placeholder == null
+          || placeholder.longValue() < 0
+          || placeholder.longValue() > elapsed - preview.longValue()) return false;
+      output.put("preview_ns", preview).put("placeholder_ns", placeholder);
     }
     return true;
   }
