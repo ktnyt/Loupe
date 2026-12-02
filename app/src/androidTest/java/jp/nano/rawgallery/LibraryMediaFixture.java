@@ -16,6 +16,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Small owned MediaStore inputs for the real library paths on an empty CI AVD. */
 final class LibraryMediaFixture implements AutoCloseable {
@@ -39,6 +40,15 @@ final class LibraryMediaFixture implements AutoCloseable {
   }
 
   static final class GuardFailure extends AssertionError {
+    // Both fixtures generate these folder components with UUID.randomUUID().
+    private static final String UUID_V4 =
+        "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+    private static final Pattern STAGED_BACKGROUND_FOLDER =
+        Pattern.compile("Pictures/CameraSync/LoupeStagedBackground/" + UUID_V4 + "/");
+    private static final Pattern CAMERA_UUID_FOLDER =
+        Pattern.compile("Pictures/CameraSync/" + UUID_V4 + "/");
+    private static final Pattern CAMERA_UUID_RAW_FOLDER =
+        Pattern.compile("Pictures/CameraSync/" + UUID_V4 + "-RAW/");
     final String detail;
 
     GuardFailure(boolean ranchu, boolean mediaImagesGranted, List<PhotoRepository.Photo> rows) {
@@ -50,6 +60,7 @@ final class LibraryMediaFixture implements AutoCloseable {
       if (rows == null) return " scan=skipped";
       int mediaPrimary = 0, mediaSecondary = 0, documents = 0, archived = 0, other = 0;
       int cameraSyncMedia = 0, libraryFixtureMedia = 0;
+      int stagedBackgroundFolder = 0, cameraUuidFolder = 0, cameraUuidRawFolder = 0;
       for (PhotoRepository.Photo row : rows) {
         if (row.isArchived()) {
           archived++;
@@ -58,6 +69,9 @@ final class LibraryMediaFixture implements AutoCloseable {
           else mediaSecondary++;
           if (row.folder.startsWith("Pictures/CameraSync/")
               || row.folder.startsWith("Movies/CameraSync/")) cameraSyncMedia++;
+          if (STAGED_BACKGROUND_FOLDER.matcher(row.folder).matches()) stagedBackgroundFolder++;
+          if (CAMERA_UUID_FOLDER.matcher(row.folder).matches()) cameraUuidFolder++;
+          if (CAMERA_UUID_RAW_FOLDER.matcher(row.folder).matches()) cameraUuidRawFolder++;
           if (row.folder.startsWith(LIBRARY_ROOT)) libraryFixtureMedia++;
         } else if (DocumentsContract.isTreeUri(row.uri)) {
           documents++;
@@ -80,7 +94,13 @@ final class LibraryMediaFixture implements AutoCloseable {
           + " cameraSyncMedia="
           + cameraSyncMedia
           + " libraryFixtureMedia="
-          + libraryFixtureMedia;
+          + libraryFixtureMedia
+          + " stagedBackgroundFolder="
+          + stagedBackgroundFolder
+          + " cameraUuidFolder="
+          + cameraUuidFolder
+          + " cameraUuidRawFolder="
+          + cameraUuidRawFolder;
     }
   }
 

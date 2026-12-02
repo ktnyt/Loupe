@@ -506,6 +506,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
+      if ("library-empty-probe".equals(mode)) {
+        results.putString(
+            "stream", LibraryEmptyProbeChecks.run(this, context, cameraPilotArguments));
+        finish(-1, results);
+        return;
+      }
       if ("exif-parity".equals(mode)) {
         results.putString("stream", ExifParityChecks.run(context));
         finish(-1, results);
