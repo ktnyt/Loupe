@@ -88,7 +88,8 @@ workerの開始前に停止通知を受けた場合は `worker_started_ns=0` と
 `preparation-attempts.json` は診断記録を有効にしてから受け付けた準備試行のうち、
 最後に受け付けた試行を `latest`、最後に Android から停止通知を受けた試行を `stopped` に保持する。
 両者が同じ試行を指すこともある。各試行には `accepted`、直近の工程または集計 `observation`、
-観測できた場合の `stop` と `exit` が入る。各行は通常ログと同じ `session`、`request`、`seq`、`ns` で照合できる。
+観測できた場合の `stop` と `exit` が入る。`accepted` はこのファイルだけに記録する。
+通常ログに対応する行が残っていれば、同じ `session`、`request`、`seq`、`ns` で照合できる。
 `exit_state=unknown` は終了が観測されていないことを示す。終了の成否、停止理由、電池消費はこの値から判定できない。
 新しい試行の受付や通常ログの回転後も、別の停止通知で置き換わるまで `stopped` を保持する。
 保存は診断 writer がまとめて行い、ファイルは 16 KiB 以下。記録を停止する操作は確定済みの更新を書き切ってから戻り、

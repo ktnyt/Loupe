@@ -554,8 +554,22 @@ final class DiagnosticExport {
       return kept;
     try {
       JSONObject data = new JSONObject(new String(source, StandardCharsets.UTF_8));
-      JSONObject latest = retainedAttempt(data.optJSONObject("latest"), false, sessions);
-      JSONObject stopped = retainedAttempt(data.optJSONObject("stopped"), true, sessions);
+      JSONObject latest = retainedAttempt(data.optJSONObject("latest"), false);
+      JSONObject stopped = retainedAttempt(data.optJSONObject("stopped"), true);
+      if (latest != null && stopped != null) {
+        JSONObject latestAccepted = latest.getJSONObject("accepted");
+        JSONObject stoppedAccepted = stopped.getJSONObject("accepted");
+        if (latestAccepted.getString("session").equals(stoppedAccepted.getString("session"))
+            && latestAccepted.getLong("request") == stoppedAccepted.getLong("request")) {
+          // A single writer emits identical copies when the two roles refer to the same attempt.
+          // If damaged copies disagree, retain only the independently valid stopped copy.
+          latest = stopped;
+        }
+      }
+      if (sessions != null) {
+        remapRetainedSession(latest, sessions);
+        if (stopped != latest) remapRetainedSession(stopped, sessions);
+      }
       kept.put("latest", latest).put("stopped", stopped);
     } catch (JSONException | StackOverflowError ignored) {
       // Retention can outlive a process or an app version.
@@ -563,8 +577,8 @@ final class DiagnosticExport {
     return kept;
   }
 
-  private static JSONObject retainedAttempt(
-      JSONObject data, boolean requiresStop, Map<String, Integer> sessions) throws JSONException {
+  private static JSONObject retainedAttempt(JSONObject data, boolean requiresStop)
+      throws JSONException {
     if (data == null) return null;
     JSONObject accepted = retainedRow(data.optJSONObject("accepted"), "preparation.accepted", null);
     if (accepted == null) return null;
@@ -577,21 +591,43 @@ final class DiagnosticExport {
                 : "preparation.phase",
             accepted);
     JSONObject stop = retainedRow(data.optJSONObject("stop"), "preparation.stop", accepted);
-    if (requiresStop && stop == null) return null;
     JSONObject exit = retainedRow(data.optJSONObject("exit"), "preparation.exit", accepted);
-    if (sessions != null) {
-      int session =
-          sessions.computeIfAbsent(accepted.getString("session"), ignored -> sessions.size() + 1);
-      for (JSONObject row : new JSONObject[] {accepted, observation, stop, exit}) {
-        if (row != null) row.put("session", session);
-      }
+    if (conflictingPreparationStart(observation, stop, exit)) {
+      // No positive anchor can be chosen as authoritative. A queued stop is independent.
+      observation = null;
+      exit = null;
+      if (stop != null && stop.getLong("worker_started_ns") > 0) stop = null;
     }
+    if (requiresStop && stop == null) return null;
     return new JSONObject()
         .put("accepted", accepted)
         .put("observation", observation)
         .put("stop", stop)
         .put("exit", exit)
         .put("exit_state", exit == null ? "unknown" : "observed");
+  }
+
+  private static boolean conflictingPreparationStart(JSONObject... rows) throws JSONException {
+    long started = 0;
+    for (JSONObject row : rows) {
+      if (row == null) continue;
+      long candidate = row.getLong("worker_started_ns");
+      if (candidate == 0) continue;
+      if (started != 0 && started != candidate) return true;
+      started = candidate;
+    }
+    return false;
+  }
+
+  private static void remapRetainedSession(JSONObject attempt, Map<String, Integer> sessions)
+      throws JSONException {
+    if (attempt == null) return;
+    String token = attempt.getJSONObject("accepted").getString("session");
+    int session = sessions.computeIfAbsent(token, ignored -> sessions.size() + 1);
+    for (String key : new String[] {"accepted", "observation", "stop", "exit"}) {
+      JSONObject row = attempt.optJSONObject(key);
+      if (row != null) row.put("session", session);
+    }
   }
 
   private static JSONObject retainedRow(JSONObject data, String event, JSONObject accepted)
@@ -652,6 +688,8 @@ final class DiagnosticExport {
         return false;
       output.put("stop_reason", reason);
     } else {
+      // The worker enters WORKER_SETUP before the first observation and its final exit.
+      if (waiting) return false;
       for (String field : PREPARATION_METRICS) {
         Number value = number(data.opt(field));
         if (value == null || value.longValue() < 0) return false;
