@@ -215,6 +215,7 @@ final class PreparationRetentionChecks {
     checkCorruptInput(isolated, file);
     checkWriterFailure(isolated, folder);
     checkQueueSaturation(isolated);
+    checkDuplicateRoleCorruption(isolated, file);
   }
 
   private static void checkCorruptInput(Context isolated, Path file) throws Exception {
@@ -309,6 +310,57 @@ final class PreparationRetentionChecks {
     return new JSONObject(
         DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated))
             .get(PreparationRetention.FILE));
+  }
+
+  private static void checkDuplicateRoleCorruption(Context isolated, Path file) throws Exception {
+    String original = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    JSONObject pristine = new JSONObject(original);
+    JSONObject latest = pristine.getJSONObject("latest");
+    JSONObject stopped = pristine.getJSONObject("stopped");
+    long exitSeq = latest.getJSONObject("exit").getLong("seq");
+    require(
+        request(latest) == request(stopped)
+            && stopped.getJSONObject("exit").getLong("seq") == exitSeq,
+        "duplicate role fixture does not share the exit");
+
+    for (boolean missing : new boolean[] {true, false}) {
+      JSONObject damaged = new JSONObject(original);
+      JSONObject damagedStop = damaged.getJSONObject("stopped");
+      if (missing) damagedStop.remove("exit");
+      else damagedStop.getJSONObject("exit").put("stage", "QUEUED");
+      JSONObject exported = exportRetained(isolated, file, damaged);
+      JSONObject keptLatest = exported.getJSONObject("latest");
+      JSONObject keptStopped = exported.getJSONObject("stopped");
+      require(
+          "observed".equals(keptLatest.getString("exit_state"))
+              && keptLatest.getJSONObject("exit").getLong("seq") == exitSeq
+              && "unknown".equals(keptStopped.getString("exit_state"))
+              && !keptStopped.has("exit")
+              && keptStopped.getJSONObject("stop").getInt("stop_reason") == -1
+              && keptLatest.getJSONObject("accepted").getInt("session")
+                  == keptStopped.getJSONObject("accepted").getInt("session"),
+          "damaged stopped copy removed independently valid latest exit");
+    }
+
+    // Both copies can be locally consistent and still disagree on this attempt's start.
+    JSONObject observation = stopped.getJSONObject("observation");
+    long queued = observation.getLong("queued_ns");
+    long started = observation.getLong("worker_started_ns");
+    long conflictingStart = started > queued ? queued : started + 1;
+    require(conflictingStart <= observation.getLong("ns"), "fixture lacks distinct anchor");
+    observation.put("worker_started_ns", conflictingStart);
+    stopped.getJSONObject("exit").put("worker_started_ns", conflictingStart);
+    JSONObject exported = exportRetained(isolated, file, pristine);
+    for (String role : new String[] {"latest", "stopped"}) {
+      JSONObject attempt = exported.getJSONObject(role);
+      require(
+          attempt.has("accepted")
+              && attempt.getJSONObject("stop").getLong("worker_started_ns") == 0
+              && !attempt.has("observation")
+              && !attempt.has("exit")
+              && "unknown".equals(attempt.getString("exit_state")),
+          "two copies attributed conflicting positive starts");
+    }
   }
 
   private static void checkQueueSaturation(Context isolated) throws Exception {

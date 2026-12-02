@@ -560,15 +560,21 @@ final class DiagnosticExport {
         JSONObject latestAccepted = latest.getJSONObject("accepted");
         JSONObject stoppedAccepted = stopped.getJSONObject("accepted");
         if (latestAccepted.getString("session").equals(stoppedAccepted.getString("session"))
-            && latestAccepted.getLong("request") == stoppedAccepted.getLong("request")) {
-          // A single writer emits identical copies when the two roles refer to the same attempt.
-          // If damaged copies disagree, retain only the independently valid stopped copy.
-          latest = stopped;
+            && latestAccepted.getLong("request") == stoppedAccepted.getLong("request")
+            && conflictingPreparationStart(
+                latest.optJSONObject("observation"),
+                latest.optJSONObject("stop"),
+                latest.optJSONObject("exit"),
+                stopped.optJSONObject("observation"),
+                stopped.optJSONObject("stop"),
+                stopped.optJSONObject("exit"))) {
+          latest = withoutStartedRows(latest, false);
+          stopped = withoutStartedRows(stopped, true);
         }
       }
       if (sessions != null) {
         remapRetainedSession(latest, sessions);
-        if (stopped != latest) remapRetainedSession(stopped, sessions);
+        remapRetainedSession(stopped, sessions);
       }
       kept.put("latest", latest).put("stopped", stopped);
     } catch (JSONException | StackOverflowError ignored) {
@@ -592,19 +598,28 @@ final class DiagnosticExport {
             accepted);
     JSONObject stop = retainedRow(data.optJSONObject("stop"), "preparation.stop", accepted);
     JSONObject exit = retainedRow(data.optJSONObject("exit"), "preparation.exit", accepted);
-    if (conflictingPreparationStart(observation, stop, exit)) {
-      // No positive anchor can be chosen as authoritative. A queued stop is independent.
-      observation = null;
-      exit = null;
-      if (stop != null && stop.getLong("worker_started_ns") > 0) stop = null;
-    }
     if (requiresStop && stop == null) return null;
-    return new JSONObject()
-        .put("accepted", accepted)
-        .put("observation", observation)
-        .put("stop", stop)
-        .put("exit", exit)
-        .put("exit_state", exit == null ? "unknown" : "observed");
+    JSONObject attempt =
+        new JSONObject()
+            .put("accepted", accepted)
+            .put("observation", observation)
+            .put("stop", stop)
+            .put("exit", exit)
+            .put("exit_state", exit == null ? "unknown" : "observed");
+    return conflictingPreparationStart(observation, stop, exit)
+        ? withoutStartedRows(attempt, requiresStop)
+        : attempt;
+  }
+
+  private static JSONObject withoutStartedRows(JSONObject attempt, boolean requiresStop)
+      throws JSONException {
+    // No positive anchor can be chosen as authoritative. A queued stop is independent.
+    JSONObject stop = attempt.optJSONObject("stop");
+    if (stop != null && stop.getLong("worker_started_ns") > 0) attempt.remove("stop");
+    if (requiresStop && !attempt.has("stop")) return null;
+    attempt.remove("observation");
+    attempt.remove("exit");
+    return attempt.put("exit_state", "unknown");
   }
 
   private static boolean conflictingPreparationStart(JSONObject... rows) throws JSONException {
