@@ -233,19 +233,28 @@ final class SdCatalogLatencyChecks {
     SdImportLatency.expectedDestination(attempt, secondary);
     var staged = staging(attempt, canonical, secondary, 1);
     Uri target = item(secondary, 901001);
-    require(
-        SdImportLatency.destination(staged, target, secondary, true, EPOCH, 2) != null,
-        "provisional destination");
+    var provisional = SdImportLatency.destination(staged, target, secondary, true, EPOCH, 2);
+    require(provisional != null, "provisional destination");
+    SdImportLatency.published(provisional);
+    observe(List.of(photo(target, target, 2))).applied(1, false, false);
     var weak = observe(List.of(photo(target, target, 3)));
     var replacement = SdImportLatency.destination(staged, target, secondary, true, EPOCH, 3);
     require(replacement != null, "replace provisional slot");
     SdImportLatency.published(replacement);
     SdImportLatency.verified(replacement);
     weak.applied(1, false, false);
+    var afterReplacement = report(logging);
+    var applied = afterReplacement.getJSONObject("catalog").getJSONArray("applies");
+    var earlier = applied.getJSONObject(0);
+    var currentDestination = publication(afterReplacement, 0, "destination");
+    long priorApply = earlier.getLong("applied_ns");
     require(
-        applies(logging).getJSONObject(0).getInt("weak_unmatched") == 0
-            && publication(report(logging), 0, "destination").getLong("applied_ns") == 0,
-        "a replacement inherited the provisional weak sighting");
+        earlier.getInt("exact_destination") == 1
+            && publication(afterReplacement, 0, "intake").getLong("verified_ns") <= priorApply
+            && priorApply < currentDestination.getLong("begin_ns")
+            && applied.getJSONObject(1).getInt("weak_unmatched") == 0
+            && currentDestination.getLong("applied_ns") == 0,
+        "destination replacement erased historical scope or inherited the old observation");
   }
 
   private static void interleavedBuildsAndConsent(Context logging, String secondary)
@@ -545,6 +554,29 @@ final class SdCatalogLatencyChecks {
     bad.put("photos", new JSONArray().put(bothLocations));
     singleApply(bad, 3).put("exact_intake", 1).put("exact_destination", 1).put("weak_unmatched", 1);
     rejects(bad, "combined matches exceed the retained publication slots");
+
+    bad = copy(raw);
+    retainFirstPhoto(bad);
+    long input = bad.getLong("input_ns");
+    require(input < publication(bad, 0, "intake").getLong("begin_ns"), "intake chronology control");
+    singleApply(bad, 1).put("read_ns", input).put("applied_ns", input).put("exact_intake", 1);
+    rejects(bad, "exact intake before the only intake began");
+
+    bad = copy(raw);
+    retainFirstPhoto(bad);
+    long intakeVerified = publication(bad, 0, "intake").getLong("verified_ns");
+    require(input < intakeVerified, "destination chronology control");
+    var earlyTarget = singleApply(bad, 1).put("read_ns", input).put("exact_destination", 1);
+    earlyTarget.put("applied_ns", intakeVerified - 1);
+    rejects(bad, "exact destination before intake verification");
+    earlyTarget.put("applied_ns", intakeVerified);
+    require(
+        fixtureArchive(encoded(bad)).containsKey(SdImportLatency.FILE),
+        "destination slot should be available at its parent verification boundary");
+  }
+
+  private static void retainFirstPhoto(JSONObject raw) throws Exception {
+    raw.put("photos", new JSONArray().put(raw.getJSONArray("photos").getJSONObject(0)));
   }
 
   private static JSONObject singleApply(JSONObject raw, int rows) throws Exception {

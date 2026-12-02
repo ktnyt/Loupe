@@ -103,8 +103,11 @@ final class SdImportCatalog {
     return catalog(builds, lists, rebuildOverflow, applyOverflow, carryInOverflow);
   }
 
-  static JSONObject sanitize(
-      JSONObject raw, long input, long observed, int intakeSlots, int destinationSlots)
+  // A retained destination may have replaced an earlier binding in the same slot. Its stable
+  // lower bound is the parent's intake verification, with zero denoting no destination slot.
+  record SlotTimes(long intakeBegin, long destinationEarliest) {}
+
+  static JSONObject sanitize(JSONObject raw, long input, long observed, List<SlotTimes> slots)
       throws JSONException {
     integer(raw, "version", 1, 1);
     boolean rebuildOverflow = flag(raw, "rebuild_overflow");
@@ -123,8 +126,7 @@ final class SdImportCatalog {
       rebuilds.put(row);
     }
     for (int i = 0; i < lists.length(); i++) {
-      Apply row =
-          sanitizeApply(lists.getJSONObject(i), input, observed, intakeSlots, destinationSlots);
+      Apply row = sanitizeApply(lists.getJSONObject(i), input, observed, slots);
       if (row.applied < previousApply) throw invalid();
       previousApply = row.applied;
       applies.put(row.encode());
@@ -193,8 +195,7 @@ final class SdImportCatalog {
   }
 
   private static Apply sanitizeApply(
-      JSONObject raw, long input, long observed, int intakeSlots, int destinationSlots)
-      throws JSONException {
+      JSONObject raw, long input, long observed, List<SlotTimes> slots) throws JSONException {
     long read = time(raw, "read_ns", input, observed);
     long applied = integer(raw, "applied_ns", input, observed);
     int rows = count(raw, "rows", Integer.MAX_VALUE);
@@ -203,6 +204,11 @@ final class SdImportCatalog {
     int destination = count(raw, "destination_rows", rows);
     int unknown = count(raw, "unknown_local_rows", rows - destination);
     boolean matchCoverage = flag(raw, "match_coverage");
+    int intakeSlots = 0, destinationSlots = 0;
+    for (SlotTimes slot : slots) {
+      if (slot.intakeBegin <= applied) intakeSlots++;
+      if (slot.destinationEarliest != 0 && slot.destinationEarliest <= applied) destinationSlots++;
+    }
     int exactIntake = count(raw, "exact_intake", intakeSlots);
     int exactDestination = count(raw, "exact_destination", destinationSlots);
     int weak =

@@ -898,22 +898,24 @@ public final class SdImportLatency {
       if (rows.length() > PHOTO_LIMIT
           || (result.getLong("overflow") > 0 && rows.length() != PHOTO_LIMIT)) return null;
       var photos = new JSONArray();
-      int destinationSlots = 0;
+      var slots = new ArrayList<SdImportCatalog.SlotTimes>(rows.length());
       for (int i = 0; i < rows.length(); i++) {
         JSONObject row = rows.getJSONObject(i);
         long token = integer(row, "token", i + 1, i + 1);
         JSONObject intake = publication(row.getJSONObject("intake"), input, observed, true);
+        long intakeBegin = intake.getLong("begin_ns");
         long terminal = result.getLong("end_ns");
-        if (terminal != 0 && intake.getLong("begin_ns") > terminal) return null;
+        if (terminal != 0 && intakeBegin > terminal) return null;
         var resultRow = new JSONObject().put("token", token).put("intake", intake);
+        long destinationEarliest = 0;
         if (row.has("destination")) {
-          long intakeVerified = intake.getLong("verified_ns");
-          if (intakeVerified == 0) return null;
+          destinationEarliest = intake.getLong("verified_ns");
+          if (destinationEarliest == 0) return null;
           resultRow.put(
               "destination",
-              publication(row.getJSONObject("destination"), intakeVerified, observed, false));
-          destinationSlots++;
+              publication(row.getJSONObject("destination"), destinationEarliest, observed, false));
         }
+        slots.add(new SdImportCatalog.SlotTimes(intakeBegin, destinationEarliest));
         JSONObject destination = resultRow.optJSONObject("destination");
         long first = intake.getLong("frame_ns");
         long finalFrame = destination == null ? 0 : destination.getLong("frame_ns");
@@ -929,8 +931,7 @@ public final class SdImportLatency {
       if (raw.has("catalog"))
         result.put(
             "catalog",
-            SdImportCatalog.sanitize(
-                raw.getJSONObject("catalog"), input, observed, photos.length(), destinationSlots));
+            SdImportCatalog.sanitize(raw.getJSONObject("catalog"), input, observed, slots));
       result.put("session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
       return result;
     } catch (JSONException | IllegalArgumentException | StackOverflowError invalid) {
