@@ -150,6 +150,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
   }
 
   Snapshot load(String folder, String camera) {
+    return load(folder, camera, null);
+  }
+
+  Snapshot load(String folder, String camera, SdImportLatency.IndexObservations observations) {
     Snapshot result = new Snapshot();
     List<String> where = new ArrayList<>(), args = new ArrayList<>();
     if (folder != null) {
@@ -184,7 +188,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
           // A cursor window refilled after publication may span two grouping settings.
           result.burstGapMillis = -1;
         }
-        result.photos.add(photo(c, 0));
+        PhotoRepository.Photo photo = photo(c, 0);
+        result.photos.add(photo);
+        if (observations != null) observations.read(photo);
         groups.computeIfAbsent(c.getInt(15), k -> new ArrayList<>()).add(i);
       }
     }

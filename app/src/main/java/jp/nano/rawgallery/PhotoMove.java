@@ -1675,7 +1675,10 @@ final class PhotoMove implements AutoCloseable {
                       pin.generationModified().toString(),
                       context.getPackageName()
                     });
+            var observation =
+                staged == null ? null : SdImportLatency.destination(staged, target, volume, true);
             changed = resolver.update(target, values, expected);
+            if (changed == 1) SdImportLatency.published(observation);
           } else {
             changed = resolver.update(target, values, null, null);
           }
@@ -1766,6 +1769,8 @@ final class PhotoMove implements AutoCloseable {
         requirePairedTargetAlias(item, current);
       }
       store.remapped(item, published.photo(), item.identity(), oldReferences, staged, fileModified);
+      if (staged != null)
+        SdImportLatency.verified(SdImportLatency.destination(staged, target, volume, false));
       faults.after(Boundary.REMAPPED);
       item = store.next();
     }

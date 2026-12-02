@@ -148,7 +148,29 @@ public final class CameraImportActivity extends AppCompatActivity {
       long generation,
       boolean picked,
       String previousRegistration,
-      boolean rememberFormats) {
+      boolean rememberFormats,
+      SdImportLatency.Attempt latency) {
+    SdStart(
+        Uri tree,
+        String target,
+        String destination,
+        String kinds,
+        long generation,
+        boolean picked,
+        String previousRegistration,
+        boolean rememberFormats) {
+      this(
+          tree,
+          target,
+          destination,
+          kinds,
+          generation,
+          picked,
+          previousRegistration,
+          rememberFormats,
+          null);
+    }
+
     SdStart(
         Uri tree,
         String target,
@@ -162,10 +184,33 @@ public final class CameraImportActivity extends AppCompatActivity {
 
     SdStart withKinds(String kinds, boolean remember) {
       return new SdStart(
-          tree, target, destination, kinds, generation, picked, previousRegistration, remember);
+          tree,
+          target,
+          destination,
+          kinds,
+          generation,
+          picked,
+          previousRegistration,
+          remember,
+          latency);
+    }
+
+    SdStart withLatency(SdImportLatency.Attempt attempt) {
+      return new SdStart(
+          tree,
+          target,
+          destination,
+          kinds,
+          generation,
+          picked,
+          previousRegistration,
+          rememberFormats,
+          attempt);
     }
   }
 
+  private SdImportLatency.Input sdCtaInput;
+  private SdImportLatency.Attempt sdVerifyingLatency;
   private SdPicker sdPicker;
   private SdStart pendingSdStart;
   private CameraDifferentialService.SdConfirmation submittedSd;
@@ -612,6 +657,8 @@ public final class CameraImportActivity extends AppCompatActivity {
     if (removeMountObserver != null) removeMountObserver.run();
     abandonSdSubmission();
     cancelSdStatusLoad();
+    if (pendingSdStart != null)
+      SdImportLatency.end(pendingSdStart.latency(), SdImportLatency.End.CANCELLED, 0);
     sdSettingsDialog.dismiss();
     if (permission != null) {
       try {
@@ -781,6 +828,8 @@ public final class CameraImportActivity extends AppCompatActivity {
     abandonSdSubmission();
     cancelSdStatusLoad();
     if (sourceCheck.cancel()) {
+      cancelSdVerificationTrace();
+      endSdCta(SdImportLatency.End.CANCELLED);
       discoveringUnboundSource = false;
       starting = false;
       connectionFailure = "取り込み元の確認を中止しました。もう一度長押ししてください。";
@@ -1152,6 +1201,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private void quickCancelled() {
+    sdCtaInput = null;
     connectionFailure = "取り込みをキャンセルしました。";
     renderStatus();
   }
@@ -1551,6 +1601,7 @@ public final class CameraImportActivity extends AppCompatActivity {
         || starting
         || migrating
         || submittedSd != null) return;
+    sdCtaInput = null;
     Intent intent =
         new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             .addFlags(
@@ -1686,11 +1737,11 @@ public final class CameraImportActivity extends AppCompatActivity {
     super.onRequestPermissionsResult(request, permissions, results);
     if (request != 406) return;
     if (checkSelfPermission(photoPermission()) != PackageManager.PERMISSION_GRANTED) {
-      clearPendingSdStart();
+      rejectPendingSdStart();
       showSdPermissionStatus("写真すべてへのアクセスが必要です。再度許可するか、アプリの権限設定を確認してください。");
     } else if (checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION)
         != PackageManager.PERMISSION_GRANTED) {
-      clearPendingSdStart();
+      rejectPendingSdStart();
       showSdPermissionStatus("オリジナルの保存には写真の位置情報へのアクセスが必要です。再度操作するか、アプリの権限設定を確認してください。");
     } else {
       showSdPermissionStatus("写真のオリジナルへのアクセスを許可しました。");
@@ -1713,8 +1764,11 @@ public final class CameraImportActivity extends AppCompatActivity {
   private void discardSdStatusForReprobe() {
     cancelSdStatusLoad();
     discoveringUnboundSource = false;
-    if (sourceCheck.cancel()) starting = false;
-    clearPendingSdStart();
+    if (sourceCheck.cancel()) {
+      cancelSdVerificationTrace();
+      starting = false;
+    }
+    rejectPendingSdStart();
     sdSourceState = null;
     setSdSourceStatus("");
     sdChecking.setVisibility(View.GONE);
@@ -1830,8 +1884,11 @@ public final class CameraImportActivity extends AppCompatActivity {
       }
       // An unbound discovery has no captured source to invalidate. It takes the real mount
       // generation after the lower-priority USB session closes, then validates it normally.
-      if (!discoveringUnboundSource && sourceCheck.cancel()) starting = false;
-      clearPendingSdStart();
+      if (!discoveringUnboundSource && sourceCheck.cancel()) {
+        cancelSdVerificationTrace();
+        starting = false;
+      }
+      rejectPendingSdStart();
       if (pending) showSdFailure("カードの接続が変わりました。取り込み元を確認してください。");
     }
     handler.removeCallbacks(refreshAfterMountChange);
@@ -1858,6 +1915,12 @@ public final class CameraImportActivity extends AppCompatActivity {
         });
   }
 
+  private void rejectPendingSdStart() {
+    if (pendingSdStart != null)
+      SdImportLatency.end(pendingSdStart.latency(), SdImportLatency.End.REJECTED, 0);
+    clearPendingSdStart();
+  }
+
   private void clearPendingSdStart() {
     pendingSdStart = null;
     pendingSdPermission = false;
@@ -1876,6 +1939,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void startSd(SdStartMode mode) {
     if (!canStartSourceAction() || !sdObserversReady()) return;
+    sdCtaInput = mode == SdStartMode.MANUAL ? SdImportLatency.input() : null;
     discoverQuickSource(true, null, mode);
   }
 
@@ -1990,10 +2054,15 @@ public final class CameraImportActivity extends AppCompatActivity {
           }
           String saved = SdManualFormats.saved(this, request.tree(), request.destination());
           SdStart selected = saved == null ? request : request.withKinds(saved, false);
-          if (saved != null && mode == SdStartMode.MANUAL && !request.picked())
-            requestSdStart(selected);
-          else if (saved == null || mode != SdStartMode.ATTACH || request.picked())
+          if (saved != null && mode == SdStartMode.MANUAL && !request.picked()) {
+            var latency = SdImportLatency.accept(sdCtaInput, SdImportLatency.Action.REMEMBERED_SD);
+            sdCtaInput = null;
+            SdImportLatency.stage(latency, SdImportLatency.Stage.SOURCE_VERIFIED);
+            requestSdStart(selected.withLatency(latency));
+          } else if (saved == null || mode != SdStartMode.ATTACH || request.picked()) {
+            sdCtaInput = null;
             confirmSdKinds(selected, location.summary());
+          }
           // A remembered USB attachment opens the screen. The user starts from its SD button.
         });
   }
@@ -2008,16 +2077,22 @@ public final class CameraImportActivity extends AppCompatActivity {
         || starting
         || migrating
         || sourceCheck.isPending()
-        || submittedSd != null) return;
+        || submittedSd != null) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
+      return;
+    }
     if (!CameraDocumentSource.isImportTree(request.tree(), !request.picked())) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       showSdFailure("取り込み元のSDカードのDCIMフォルダを選んでください。");
       return;
     }
     var reservation = CameraImportGate.tryReservePreparation();
     if (reservation == null) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       showSdFailure(registrationOnly ? SD_REGISTRATION_NOT_SAVED : IMPORT_NOT_STARTED);
       return;
     }
+    sdVerifyingLatency = request.latency();
     starting = true;
     cancelSdStatusLoad();
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
@@ -2029,11 +2104,14 @@ public final class CameraImportActivity extends AppCompatActivity {
                 ? probeSdSource(request, reselectMode, cancellation)
                 : new SdProbeResult(null, "カードの接続または保存先が変わりました。取り込み元を確認してください。", false),
         result -> {
+          sdVerifyingLatency = null;
           starting = false;
           if (isFinishing() || isDestroyed()) return;
           if (!stillSelected(request)) {
+            SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
             showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
           } else if (result.location() == null) {
+            SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
             showSdFailure(result.failure());
             if (result.chooseAgain())
               pickSdTree(request.target(), request.kinds(), false, reselectMode);
@@ -2042,12 +2120,16 @@ public final class CameraImportActivity extends AppCompatActivity {
           }
         },
         () -> {
+          sdVerifyingLatency = null;
           starting = false;
+          SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
           showSdFailure("取り込み元のフォルダを確認できません。接続とフォルダを確認してください。");
         },
         busy -> {
           DiagnosticLog.exception("camera.sd_verify", "busy", busy);
+          sdVerifyingLatency = null;
           starting = false;
+          SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
           showSdFailure(registrationOnly ? SD_REGISTRATION_NOT_SAVED : IMPORT_NOT_STARTED);
         });
   }
@@ -2113,7 +2195,13 @@ public final class CameraImportActivity extends AppCompatActivity {
       return;
     }
     verifySdSourceAsync(
-        request, null, registrationOnly, ignored -> submitSd(request, registrationOnly));
+        request,
+        null,
+        registrationOnly,
+        ignored -> {
+          SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SOURCE_VERIFIED);
+          submitSd(request, registrationOnly);
+        });
   }
 
   private void abandonSdSubmission() {
@@ -2173,29 +2261,51 @@ public final class CameraImportActivity extends AppCompatActivity {
                 if (jpeg.isChecked()) selected.add(MediaTypes.Kind.JPEG);
                 if (raw.isChecked()) selected.add(MediaTypes.Kind.RAW);
                 if (selected.isEmpty()) return;
+                var latency =
+                    SdImportLatency.accept(
+                        SdImportLatency.input(), SdImportLatency.Action.FORMAT_CONFIRMATION);
                 dialog.dismiss();
                 requestSdStart(
-                    request.withKinds(MediaTypes.INSTANCE.kindsToString(selected), true));
+                    request
+                        .withKinds(MediaTypes.INSTANCE.kindsToString(selected), true)
+                        .withLatency(latency));
               });
         });
     showSdConfirmation(dialog);
   }
 
+  private void cancelSdVerificationTrace() {
+    SdImportLatency.end(sdVerifyingLatency, SdImportLatency.End.CANCELLED, 0);
+    sdVerifyingLatency = null;
+  }
+
+  private void endSdCta(SdImportLatency.End end) {
+    var attempt = SdImportLatency.accept(sdCtaInput, SdImportLatency.Action.SD_BUTTON);
+    sdCtaInput = null;
+    SdImportLatency.end(attempt, end, 0);
+  }
+
   private void showSdFailure(String message) {
+    endSdCta(SdImportLatency.End.REJECTED);
     connectionFailure = message;
     showSdPermissionStatus(message);
     renderStatus();
   }
 
   private void requestSdStart(SdStart request) {
-    if (removeMountObserver == null || PROGRESS.getActive() || starting || migrating) return;
+    if (removeMountObserver == null || PROGRESS.getActive() || starting || migrating) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
+      return;
+    }
     if (!selectionContextMatches(request)) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       clearPendingSdStart();
       showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
       return;
     }
     if (!request.picked()
         && !CameraQuickImportSources.matchesRegisteredSelection(this, request.tree())) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       clearPendingSdStart();
       showSdFailure("取り込むSDカードのフォルダを選んでください。");
       pickSdTree(
@@ -2210,18 +2320,25 @@ public final class CameraImportActivity extends AppCompatActivity {
     if (!ensureSdPermissions()) return;
     clearPendingSdStart();
     if (request.picked()) confirmPickedSubmission(request, false);
-    else submitSd(request, false);
+    else {
+      SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SOURCE_VERIFIED);
+      submitSd(request, false);
+    }
   }
 
   void submitSd(SdStart request, boolean registrationOnly) {
-    if (removeMountObserver == null || submittedSd != null || isFinishing() || isDestroyed())
+    if (removeMountObserver == null || submittedSd != null || isFinishing() || isDestroyed()) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       return;
+    }
     if (!stillSelected(request)) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
       return;
     }
     var confirmation =
         new CameraDifferentialService.SdConfirmation(
+            request.latency(),
             (reply, failure) -> {
               if (submittedSd != reply || isFinishing() || isDestroyed()) return;
               submittedSd = null;
@@ -2238,8 +2355,10 @@ public final class CameraImportActivity extends AppCompatActivity {
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     renderStatus();
     try {
+      SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SUBMITTED);
       sdSubmission.submit(request, registrationOnly, confirmation);
     } catch (RuntimeException failure) {
+      SdImportLatency.end(request.latency(), SdImportLatency.End.FAILED, 0);
       abandonSdSubmission();
       showSdFailure("取り込み元の確認を開始できませんでした。接続を確認してください。");
     }

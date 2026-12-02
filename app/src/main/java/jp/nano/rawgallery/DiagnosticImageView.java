@@ -11,6 +11,7 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
   private long request;
   private boolean pending, scrolling;
   private DiagnosticLog.Recorder recorder;
+  private SdImportLatency.Publication sdPublication;
   private ViewTreeObserver observer;
   private ViewTreeObserver.OnPreDrawListener listener;
   private FrameAttempt frame;
@@ -20,7 +21,12 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
   }
 
   void loading(long nextRequest, boolean scrolling) {
+    loading(nextRequest, scrolling, null);
+  }
+
+  void loading(long nextRequest, boolean scrolling, SdImportLatency.Publication sdPublication) {
     release(1);
+    this.sdPublication = sdPublication;
     request = nextRequest;
     this.scrolling = scrolling;
     recorder = DiagnosticLog.currentRecorder();
@@ -37,6 +43,7 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
             clearPending();
           } else if (!isHardwareAccelerated()) {
             DiagnosticLog.event(recorder, "image.frame_unavailable", request);
+            SdImportLatency.frameUnavailable(sdPublication);
             clearPending();
           } else {
             if (frame != null) frame.unregister();
@@ -76,6 +83,7 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
       DiagnosticLog.event(recorder, "scroll.release", request, "reason_code", reason);
     clearPending();
     recorder = null;
+    sdPublication = null;
     request = 0;
   }
 
@@ -91,9 +99,13 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
     super.onDraw(canvas);
     if (!pending || frame == null || getDrawable() == null || !canvas.isHardwareAccelerated())
       return;
-    if (scrolling && !isVisible()) return;
+    if (scrolling && !isVisible()) {
+      SdImportLatency.notVisible(sdPublication);
+      return;
+    }
     pending = false;
     frame.drawn = true;
+    if (sdPublication != null) frame.sdDrawnNs = SystemClock.elapsedRealtimeNanos();
     removePreDraw();
     DiagnosticLog.event(recorder, "image.draw", request, "hardware", true);
   }
@@ -103,6 +115,7 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
     private final ViewTreeObserver observer;
     private final DiagnosticLog.Recorder recorder;
     private boolean drawn;
+    private long sdDrawnNs;
 
     FrameAttempt(long request, ViewTreeObserver observer, DiagnosticLog.Recorder recorder) {
       this.request = request;
@@ -120,8 +133,12 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
       frame = null;
       long committedNs = SystemClock.elapsedRealtimeNanos();
       DiagnosticLog.event(recorder, "image.frame_commit", request);
-      if (scrolling && isVisible())
+      if (scrolling && isVisible()) {
         DiagnosticLog.event(recorder, "scroll.frame_commit", request, "commit_ns", committedNs);
+        if (sdDrawnNs != 0) SdImportLatency.frame(sdPublication, sdDrawnNs, committedNs);
+      } else if (sdDrawnNs != 0) {
+        SdImportLatency.notVisible(sdPublication);
+      }
     }
   }
 }

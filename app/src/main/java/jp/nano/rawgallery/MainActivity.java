@@ -919,8 +919,11 @@ public final class MainActivity extends DiagnosticActivity {
     if (image.getTag() instanceof ImageLoad old) cancelImageLoad(old);
     ImageLoad load = new ImageLoad(request);
     image.setTag(load);
-    if (image instanceof DiagnosticImageView)
-      ((DiagnosticImageView) image).loading(request, scrollingThumbnail);
+    if (image instanceof DiagnosticImageView diagnosticImage) {
+      var sdPublication =
+          scrollingThumbnail && !albumHome && !detail ? SdImportLatency.match(photo) : null;
+      diagnosticImage.loading(request, scrollingThumbnail, sdPublication);
+    }
     image.setImageDrawable(null);
     int token = generation;
     java.util.function.BooleanSupplier cancelled = () -> load.cancelled || token != generation;
@@ -2464,7 +2467,8 @@ public final class MainActivity extends DiagnosticActivity {
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
-            GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
+            var sdObservations = SdImportLatency.indexObservations();
+            GalleryIndex.Snapshot snapshot = catalog.load(folder, selected, sdObservations);
             Set<String> restoredSelection =
                 restoreSelection(
                     restoreAtLoad == null
@@ -2490,6 +2494,7 @@ public final class MainActivity extends DiagnosticActivity {
                   indexedBurstGapMillis = snapshot.burstGapMillis;
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
                   DiagnosticLog.event("screen.index_applied", 0, "count", photos.size());
+                  if (sdObservations != null) sdObservations.applied();
                   burstMembers = null;
                   if (pendingRestore != null && indexedBurstGapMillis == savedBurstGapMillis()) {
                     Bundle restored = pendingRestore;

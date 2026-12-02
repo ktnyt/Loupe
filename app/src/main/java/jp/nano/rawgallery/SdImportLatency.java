@@ -1,0 +1,599 @@
+package jp.nano.rawgallery;
+
+import android.net.Uri;
+import android.os.SystemClock;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** The latest manual SD import, with exact item identity kept only in the active recorder. */
+public final class SdImportLatency {
+  static final String FILE = "sd-import-latency.json";
+  static final int LIMIT = 32 * 1024;
+  static final int PHOTO_LIMIT = 32;
+
+  public enum Action {
+    SD_BUTTON,
+    REMEMBERED_SD,
+    FORMAT_CONFIRMATION
+  }
+
+  public enum End {
+    COMPLETE,
+    NO_CANDIDATES,
+    INDEX_PENDING,
+    FAILED,
+    CANCELLED,
+    REJECTED
+  }
+
+  public enum Stage {
+    SOURCE_VERIFIED,
+    SUBMITTED,
+    CLAIMED,
+    WORKER_STARTED
+  }
+
+  public static final class Input {
+    private final DiagnosticLog.Recorder recorder;
+    private final long ns = now();
+
+    private Input(DiagnosticLog.Recorder recorder) {
+      this.recorder = recorder;
+    }
+  }
+
+  public static final class Attempt {
+    private final DiagnosticLog.Recorder recorder;
+    private final Action action;
+    private final long inputNs;
+    private final long id = DiagnosticLog.id();
+    private final long[] stages = new long[Stage.values().length];
+    private final List<Photo> photos = new ArrayList<>();
+    private final Map<Key, Publication> keys = new HashMap<>();
+    private final Map<String, Photo> staged = new HashMap<>();
+    private long listedNs, classifiedNs, endNs;
+    private long listingMs, historyMs;
+    private int listed, checked, known, candidates, saved, overflow;
+    private End end;
+
+    private Attempt(Input input, Action action) {
+      recorder = input.recorder;
+      inputNs = input.ns;
+      this.action = action;
+    }
+  }
+
+  private static final class Photo {
+    private final int token;
+    private final Publication intake;
+    private final String targetVolume, epoch;
+    private final long added;
+    private Publication destination;
+
+    private Photo(
+        int token, Attempt owner, long beganNs, String targetVolume, String epoch, long added) {
+      this.token = token;
+      this.targetVolume = targetVolume;
+      this.epoch = epoch;
+      this.added = added;
+      intake = new Publication(owner, beganNs);
+    }
+  }
+
+  /** Read at draw time only while this exact binding is in the active attempt. */
+  public static final class Publication {
+    private final Attempt attempt;
+    private final long beginNs;
+    private long returnedNs, verifiedNs, appliedNs, drawnNs, frameNs, unavailableNs, notVisibleNs;
+
+    private Publication(Attempt attempt, long beginNs) {
+      this.attempt = attempt;
+      this.beginNs = beginNs;
+    }
+  }
+
+  private record Key(String volume, long id) {}
+
+  private SdImportLatency() {}
+
+  private static long now() {
+    return SystemClock.elapsedRealtimeNanos();
+  }
+
+  public static Input input() {
+    var recorder = DiagnosticLog.currentRecorder();
+    return recorder == null ? null : new Input(recorder);
+  }
+
+  public static Attempt accept(Input input, Action action) {
+    if (input == null) return null;
+    synchronized (DiagnosticLog.class) {
+      if (input.recorder != DiagnosticLog.currentRecorder()) return null;
+      var old = input.recorder.sdImport;
+      if (old != null && old.inputNs >= input.ns) return null;
+      var attempt = new Attempt(input, action);
+      input.recorder.sdImport = attempt;
+      changed(attempt);
+      return attempt;
+    }
+  }
+
+  private static boolean active(Attempt attempt) {
+    return attempt != null
+        && attempt.recorder == DiagnosticLog.currentRecorder()
+        && attempt.recorder.sdImport == attempt;
+  }
+
+  private static void changed(Attempt attempt) {
+    attempt.recorder.sdImportDirty = true;
+    attempt.recorder.wakeRetention();
+  }
+
+  public static void stage(Attempt attempt, Stage stage) {
+    if (attempt == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null || attempt.stages[stage.ordinal()] != 0) return;
+      attempt.stages[stage.ordinal()] = now();
+      changed(attempt);
+    }
+  }
+
+  public static void listing(Attempt attempt, int listed, long durationMs) {
+    if (attempt == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null) return;
+      attempt.listedNs = now();
+      attempt.listed = listed;
+      attempt.listingMs = durationMs;
+      changed(attempt);
+    }
+  }
+
+  public static void classified(
+      Attempt attempt, int checked, int known, int candidates, long durationMs) {
+    if (attempt == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null) return;
+      attempt.classifiedNs = now();
+      attempt.checked = checked;
+      attempt.known = known;
+      attempt.candidates = candidates;
+      attempt.historyMs = durationMs;
+      changed(attempt);
+    }
+  }
+
+  public static void end(Attempt attempt, End end, int saved) {
+    if (attempt == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null) return;
+      attempt.end = end;
+      attempt.endNs = now();
+      attempt.saved = saved;
+      changed(attempt);
+    }
+  }
+
+  private static Key media(Uri uri, boolean gallery) {
+    if (uri == null || !"content".equals(uri.getScheme()) || !"media".equals(uri.getAuthority()))
+      return null;
+    List<String> parts = uri.getPathSegments();
+    boolean file = parts.size() == 3 && parts.get(1).equals("file");
+    boolean image =
+        parts.size() == 4 && parts.get(1).equals("images") && parts.get(2).equals("media");
+    if (gallery ? !file : !file && !image) return null;
+    String volume = parts.get(0).toLowerCase(Locale.ROOT);
+    if (volume.equals("external")) {
+      if (!gallery) return null;
+      volume = PhotoStorage.PRIMARY;
+    }
+    try {
+      long id = Long.parseLong(parts.get(parts.size() - 1));
+      return id > 0 ? new Key(volume, id) : null;
+    } catch (NumberFormatException invalid) {
+      return null;
+    }
+  }
+
+  private static Key galleryKey(PhotoRepository.Photo photo) {
+    return photo.mediaRevision == null
+        ? media(photo.uri, true)
+        : media(photo.mediaRevision.canonical(), false);
+  }
+
+  public static Publication intake(
+      Attempt attempt,
+      Uri published,
+      String stagedId,
+      String targetVolume,
+      String epoch,
+      long added) {
+    if (attempt == null) return null;
+    Key key = media(published, false);
+    if (key == null) return null;
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null || attempt.keys.containsKey(key)) return null;
+      if (attempt.photos.size() == PHOTO_LIMIT) {
+        if (attempt.overflow < Integer.MAX_VALUE) attempt.overflow++;
+        if (attempt.overflow == 1) changed(attempt);
+        return null;
+      }
+      var photo = new Photo(attempt.photos.size() + 1, attempt, now(), targetVolume, epoch, added);
+      attempt.photos.add(photo);
+      attempt.keys.put(key, photo.intake);
+      if (stagedId != null && targetVolume != null) attempt.staged.put(stagedId, photo);
+      changed(attempt);
+      return photo.intake;
+    }
+  }
+
+  public static void published(Publication publication) {
+    if (publication == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(publication.attempt) || publication.returnedNs != 0) return;
+      publication.returnedNs = now();
+      changed(publication.attempt);
+    }
+  }
+
+  public static void verified(Publication publication) {
+    if (publication == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!active(publication.attempt) || publication.verifiedNs != 0) return;
+      publication.verifiedNs = now();
+      changed(publication.attempt);
+    }
+  }
+
+  static Publication destination(
+      CameraImportLedger.StagedTransfer staged,
+      Uri target,
+      String targetVolume,
+      boolean publishing) {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null) return null;
+    Key from = media(Uri.parse(staged.sourceUri()), false), to = media(target, false);
+    if (from == null
+        || to == null
+        || from.equals(to)
+        || to.volume.equalsIgnoreCase(staged.sourceVolume())
+        || !to.volume.equalsIgnoreCase(staged.volume())
+        || !to.volume.equalsIgnoreCase(targetVolume)) return null;
+    synchronized (DiagnosticLog.class) {
+      Attempt attempt = recorder.sdImport;
+      if (!active(attempt)) return null;
+      Photo photo = attempt.staged.get(staged.id());
+      if (photo == null
+          || attempt.keys.get(from) != photo.intake
+          || photo.intake.verifiedNs == 0
+          || !to.volume.equalsIgnoreCase(photo.targetVolume)
+          || !staged.epoch().equals(photo.epoch)
+          || staged.added() != photo.added) return null;
+      Publication old = photo.destination;
+      if (old != null) {
+        if (attempt.keys.get(to) == old && !publishing) return old;
+        if (old.verifiedNs != 0) return null;
+        attempt.keys.values().remove(old);
+      }
+      if (attempt.keys.containsKey(to)) return null;
+      photo.destination = new Publication(attempt, publishing ? now() : 0);
+      attempt.keys.put(to, photo.destination);
+      changed(attempt);
+      return photo.destination;
+    }
+  }
+
+  static Publication match(PhotoRepository.Photo photo) {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null) return null;
+    synchronized (DiagnosticLog.class) {
+      Attempt attempt = recorder.sdImport;
+      return active(attempt) && !attempt.keys.isEmpty()
+          ? attempt.keys.get(galleryKey(photo))
+          : null;
+    }
+  }
+
+  /** Captures membership off-main, then records only a snapshot accepted by the gallery. */
+  static final class IndexObservations {
+    private final Map<Key, Publication> keys;
+    private final Set<Publication> loaded = new HashSet<>();
+
+    private IndexObservations(Map<Key, Publication> keys) {
+      this.keys = keys;
+    }
+
+    void read(PhotoRepository.Photo photo) {
+      Publication match = keys.get(galleryKey(photo));
+      if (match != null) loaded.add(match);
+    }
+
+    void applied() {
+      synchronized (DiagnosticLog.class) {
+        long timestamp = now();
+        for (Publication publication : loaded) {
+          if (stillBound(publication) && publication.appliedNs == 0) {
+            publication.appliedNs = timestamp;
+            changed(publication.attempt);
+          }
+        }
+      }
+    }
+  }
+
+  static IndexObservations indexObservations() {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null) return null;
+    synchronized (DiagnosticLog.class) {
+      Attempt attempt = recorder.sdImport;
+      return active(attempt) && !attempt.keys.isEmpty()
+          ? new IndexObservations(new HashMap<>(attempt.keys))
+          : null;
+    }
+  }
+
+  private static boolean stillBound(Publication publication) {
+    return active(publication.attempt) && publication.attempt.keys.containsValue(publication);
+  }
+
+  static void frame(Publication publication, long drawn, long committed) {
+    if (publication == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!stillBound(publication) || publication.frameNs != 0) return;
+      publication.drawnNs = drawn;
+      publication.frameNs = committed;
+      changed(publication.attempt);
+    }
+  }
+
+  static void frameUnavailable(Publication publication) {
+    if (publication == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!stillBound(publication) || publication.frameNs != 0 || publication.unavailableNs != 0)
+        return;
+      publication.unavailableNs = now();
+      changed(publication.attempt);
+    }
+  }
+
+  static void notVisible(Publication publication) {
+    if (publication == null) return;
+    synchronized (DiagnosticLog.class) {
+      if (!stillBound(publication) || publication.frameNs != 0 || publication.notVisibleNs != 0) return;
+      publication.notVisibleNs = now();
+      changed(publication.attempt);
+    }
+  }
+
+  // Called with the recorder producer lock, never from a camera or gallery I/O boundary.
+  static byte[] snapshot(Attempt attempt, String session, String consent) {
+    try {
+      var photos = new JSONArray();
+      for (Photo photo : attempt.photos) {
+        var row = new JSONObject().put("token", photo.token).put("intake", encode(photo.intake));
+        if (photo.destination != null) row.put("destination", encode(photo.destination));
+        photos.put(row);
+      }
+      var doc =
+          new JSONObject()
+              .put("schema", 1)
+              .put("session", session)
+              .put("consent", consent)
+              .put("attempt", attempt.id)
+              .put("action", attempt.action.name())
+              .put("input_ns", attempt.inputNs)
+              .put("observed_ns", now())
+              .put("source_verified_ns", attempt.stages[0])
+              .put("submitted_ns", attempt.stages[1])
+              .put("claimed_ns", attempt.stages[2])
+              .put("worker_ns", attempt.stages[3])
+              .put("listed_ns", attempt.listedNs)
+              .put("classified_ns", attempt.classifiedNs)
+              .put("listing_ms", attempt.listingMs)
+              .put("history_ms", attempt.historyMs)
+              .put("listed", attempt.listed)
+              .put("checked", attempt.checked)
+              .put("known", attempt.known)
+              .put("candidates", attempt.candidates)
+              .put("saved", attempt.saved)
+              .put("overflow", attempt.overflow)
+              .put("end", attempt.end == null ? "OPEN" : attempt.end.name())
+              .put("end_ns", attempt.endNs)
+              .put("photos", photos);
+      byte[] bytes = doc.toString().getBytes(StandardCharsets.UTF_8);
+      return bytes.length <= LIMIT ? bytes : null;
+    } catch (JSONException error) {
+      return null;
+    }
+  }
+
+  private static JSONObject encode(Publication publication) throws JSONException {
+    return new JSONObject()
+        .put("begin_ns", publication.beginNs)
+        .put("returned_ns", publication.returnedNs)
+        .put("verified_ns", publication.verifiedNs)
+        .put("applied_ns", publication.verifiedNs == 0 ? 0 : publication.appliedNs)
+        .put("drawn_ns", publication.verifiedNs == 0 ? 0 : publication.drawnNs)
+        .put("frame_ns", publication.verifiedNs == 0 ? 0 : publication.frameNs)
+        .put("frame_unavailable_ns", publication.verifiedNs == 0 ? 0 : publication.unavailableNs)
+        .put("not_visible_ns", publication.verifiedNs == 0 ? 0 : publication.notVisibleNs);
+  }
+
+  static void persist(File folder, byte[] bytes) throws IOException {
+    var directory = folder.toPath();
+    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS))
+      throw new IOException("SD retention directory");
+    var temporary = directory.resolve(FILE + ".tmp");
+    Files.deleteIfExists(temporary);
+    Files.createFile(temporary);
+    try {
+      Files.write(temporary, bytes, LinkOption.NOFOLLOW_LINKS);
+      Files.move(
+          temporary,
+          directory.resolve(FILE),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+    } finally {
+      Files.deleteIfExists(temporary);
+    }
+  }
+
+  static void purge(File folder) throws IOException {
+    var path = folder.toPath();
+    if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return;
+    Files.deleteIfExists(path.resolve(FILE + ".tmp"));
+    Files.deleteIfExists(path.resolve(FILE));
+  }
+
+  static JSONObject export(byte[] bytes, Map<String, Integer> sessions) {
+    if (bytes == null || bytes.length == 0 || bytes.length > LIMIT) return null;
+    try {
+      var raw = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+      String session = raw.getString("session");
+      if (!UUID.fromString(session).toString().equals(session)) return null;
+      if (integer(raw, "schema", 1, 1) != 1) return null;
+      long input = integer(raw, "input_ns", 1, Long.MAX_VALUE);
+      long observed = integer(raw, "observed_ns", input, Long.MAX_VALUE);
+      var result =
+          new JSONObject()
+              .put("schema", 1)
+              .put("attempt", integer(raw, "attempt", 1, Long.MAX_VALUE))
+              .put("action", Action.valueOf(raw.getString("action")).name())
+              .put("input_ns", input)
+              .put("observed_ns", observed);
+      long previous = input;
+      for (String name :
+          List.of(
+              "source_verified_ns",
+              "submitted_ns",
+              "claimed_ns",
+              "worker_ns",
+              "listed_ns",
+              "classified_ns",
+              "end_ns")) {
+        long value = time(raw, name, input, observed);
+        if (value != 0 && value < previous) return null;
+        if (value != 0) previous = value;
+        result.put(name, value);
+      }
+      String end = raw.getString("end");
+      if (!"OPEN".equals(end)) end = End.valueOf(end).name();
+      if ("OPEN".equals(end) != (result.getLong("end_ns") == 0)) return null;
+      result.put("end", end);
+      for (String name : List.of("listed", "checked", "known", "candidates", "saved", "overflow"))
+        result.put(name, integer(raw, name, 0, Integer.MAX_VALUE));
+      for (String name : List.of("listing_ms", "history_ms"))
+        result.put(name, integer(raw, name, 0, (observed - input) / 1_000_000 + 1));
+      JSONArray rows = raw.getJSONArray("photos");
+      if (rows.length() > PHOTO_LIMIT
+          || (result.getLong("overflow") > 0 && rows.length() != PHOTO_LIMIT)) return null;
+      var photos = new JSONArray();
+      for (int i = 0; i < rows.length(); i++) {
+        JSONObject row = rows.getJSONObject(i);
+        long token = integer(row, "token", i + 1, i + 1);
+        JSONObject intake = publication(row.getJSONObject("intake"), input, observed, true);
+        var resultRow = new JSONObject().put("token", token).put("intake", intake);
+        if (row.has("destination")) {
+          long intakeVerified = intake.getLong("verified_ns");
+          if (intakeVerified == 0) return null;
+          resultRow.put(
+              "destination",
+              publication(row.getJSONObject("destination"), intakeVerified, observed, false));
+        }
+        JSONObject destination = resultRow.optJSONObject("destination");
+        long first = intake.getLong("frame_ns");
+        long finalFrame = destination == null ? 0 : destination.getLong("frame_ns");
+        String origin = first == 0 ? "UNKNOWN" : "INTAKE";
+        if (finalFrame != 0 && (first == 0 || finalFrame < first)) {
+          first = finalFrame;
+          origin = "DESTINATION";
+        }
+        resultRow.put("first_observed_frame_ns", first).put("first_observed_origin", origin);
+        photos.put(resultRow);
+      }
+      result.put("photos", photos);
+      result.put("session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
+      return result;
+    } catch (JSONException | IllegalArgumentException | StackOverflowError invalid) {
+      return null;
+    }
+  }
+
+  static boolean sameConsent(byte[] bytes, String consent) {
+    if (bytes == null || bytes.length == 0 || bytes.length > LIMIT || consent == null) return false;
+    try {
+      return consent.equals(
+          new JSONObject(new String(bytes, StandardCharsets.UTF_8)).getString("consent"));
+    } catch (JSONException | StackOverflowError invalid) {
+      return false;
+    }
+  }
+
+  private static JSONObject publication(JSONObject raw, long input, long observed, boolean intake)
+      throws JSONException {
+    var result = new JSONObject();
+    for (String name :
+        List.of(
+            "begin_ns",
+            "returned_ns",
+            "verified_ns",
+            "applied_ns",
+            "drawn_ns",
+            "frame_ns",
+            "frame_unavailable_ns", "not_visible_ns")) result.put(name, time(raw, name, input, observed));
+    long begin = result.getLong("begin_ns"), returned = result.getLong("returned_ns");
+    long verified = result.getLong("verified_ns"), applied = result.getLong("applied_ns");
+    long draw = result.getLong("drawn_ns"), frame = result.getLong("frame_ns");
+    long unavailable = result.getLong("frame_unavailable_ns");
+    long notVisible = result.getLong("not_visible_ns");
+    if (intake && begin == 0
+        || returned != 0 && (begin == 0 || returned < begin)
+        || verified != 0 && begin != 0 && (returned == 0 || verified < returned)
+        || verified == 0 && (applied != 0 || frame != 0 || unavailable != 0 || notVisible != 0)
+        || applied != 0 && applied < begin
+        || (frame == 0) != (draw == 0)
+        || frame != 0 && (draw < begin || draw > frame)
+        || unavailable != 0 && unavailable < begin
+        || notVisible != 0 && notVisible < begin) throw new JSONException("SD publication order");
+    return result.put(
+        "frame_state",
+        frame != 0
+            ? applied == 0 || applied > draw ? "INDEX_UNKNOWN" : "OBSERVED"
+            : verified == 0
+                ? "UNVERIFIED"
+                : unavailable != 0
+                    ? "FRAME_UNAVAILABLE"
+                    : notVisible != 0 ? "NOT_VISIBLE_OBSERVED"
+                : applied != 0 ? "INDEXED_NOT_DRAWN" : "NOT_OBSERVED");
+  }
+
+  private static long time(JSONObject row, String key, long start, long end) throws JSONException {
+    long n = integer(row, key, 0, end);
+    if (n != 0 && n < start) throw new JSONException("SD time");
+    return n;
+  }
+
+  private static long integer(JSONObject row, String key, long min, long max) throws JSONException {
+    Object o = row.get(key);
+    if (!(o instanceof Integer || o instanceof Long)) throw new JSONException("SD integer");
+    long n = ((Number) o).longValue();
+    if (n < min || n > max) throw new JSONException("SD bounds");
+    return n;
+  }
+}
