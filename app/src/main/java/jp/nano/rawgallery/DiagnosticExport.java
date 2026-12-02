@@ -352,7 +352,6 @@ final class DiagnosticExport {
     if (!Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return new byte[0];
     Map<String, byte[]> snapshots = new HashMap<>();
     String sdConsent = DiagnosticLog.sdImportConsent(context);
-    byte[] sdImport = DiagnosticLog.activeSdImport(sdConsent);
     synchronized (DiagnosticLog.FILES) {
       for (String name : EVENT_FILES) snapshots.put(name, read(folder, name, EVENT_FILE_LIMIT));
       snapshots.put(CRASH_FILE, read(folder, CRASH_FILE, CRASH_FILE_LIMIT));
@@ -373,6 +372,7 @@ final class DiagnosticExport {
         // Retention is supplemental to the current and previous event files.
       }
     }
+    byte[] sdImport = DiagnosticLog.activeSdImport(sdConsent);
     if (!java.util.Objects.equals(sdConsent, DiagnosticLog.sdImportConsent(context)))
       snapshots.remove(SdImportLatency.FILE);
     else if (sdImport != null) snapshots.put(SdImportLatency.FILE, sdImport);

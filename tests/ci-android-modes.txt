@@ -115,6 +115,9 @@ diagnostics
 diagnostic-failures
 preparation-retention
 preparation-diagnostics
+sd-import-latency
+sd-import-latency-restart-seed
+sd-import-latency-restart-verify
 
 # Synthetic imports and interruption
 import-latency

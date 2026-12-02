@@ -1175,6 +1175,17 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if (SdImportLatencyChecks.MODE.equals(mode)) {
+        results.putString("stream", SdImportLatencyChecks.run(this));
+        finish(-1, results);
+        return;
+      }
+      if ("sd-import-latency-restart-seed".equals(mode)
+          || "sd-import-latency-restart-verify".equals(mode)) {
+        results.putString("stream", SdImportLatencyChecks.restart(this, mode.endsWith("-seed")));
+        finish(-1, results);
+        return;
+      }
       if ("preparation-retention".equals(mode)) {
         results.putString("stream", PreparationRetentionChecks.run(this));
         finish(-1, results);

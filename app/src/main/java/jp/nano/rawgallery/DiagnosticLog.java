@@ -58,6 +58,9 @@ final class DiagnosticLog {
       synchronized (DiagnosticLog.class) {
         if (recorder == requested) {
           recorder = null;
+          SdImportLatency.retire(requested.sdImport);
+          requested.sdImport = null;
+          requested.sdImportDirty = false;
           requested.queue.add(Recorder.STOP);
         }
       }
@@ -225,6 +228,9 @@ final class DiagnosticLog {
         failed = true;
         synchronized (DiagnosticLog.class) {
           if (recorder == this) recorder = null;
+          SdImportLatency.retire(sdImport);
+          sdImport = null;
+          sdImportDirty = false;
           queue.clear();
         }
         logFailure(error);

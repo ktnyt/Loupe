@@ -1014,7 +1014,7 @@ public final class CameraImportActivity extends AppCompatActivity {
               null);
       if (lookup.expectedTarget() == null
           && SdSourceRegistrations.volumeUuid(readyTree) == null
-          && mode == SdStartMode.MANUAL) requestSdStart(request);
+          && mode == SdStartMode.MANUAL) requestSdStart(acceptedSdButton(request));
       else confirmSdSource(request, false, mode);
     } else if (lookup.sdOnly() || chooseSd) {
       var state =
@@ -2055,10 +2055,7 @@ public final class CameraImportActivity extends AppCompatActivity {
           String saved = SdManualFormats.saved(this, request.tree(), request.destination());
           SdStart selected = saved == null ? request : request.withKinds(saved, false);
           if (saved != null && mode == SdStartMode.MANUAL && !request.picked()) {
-            var latency = SdImportLatency.accept(sdCtaInput, SdImportLatency.Action.REMEMBERED_SD);
-            sdCtaInput = null;
-            SdImportLatency.stage(latency, SdImportLatency.Stage.SOURCE_VERIFIED);
-            requestSdStart(selected.withLatency(latency));
+            requestSdStart(acceptedSdButton(selected));
           } else if (saved == null || mode != SdStartMode.ATTACH || request.picked()) {
             sdCtaInput = null;
             confirmSdKinds(selected, location.summary());
@@ -2272,6 +2269,13 @@ public final class CameraImportActivity extends AppCompatActivity {
               });
         });
     showSdConfirmation(dialog);
+  }
+
+  private SdStart acceptedSdButton(SdStart request) {
+    var latency = SdImportLatency.accept(sdCtaInput, SdImportLatency.Action.REMEMBERED_SD);
+    sdCtaInput = null;
+    SdImportLatency.stage(latency, SdImportLatency.Stage.SOURCE_VERIFIED);
+    return request.withLatency(latency);
   }
 
   private void cancelSdVerificationTrace() {

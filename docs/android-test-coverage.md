@@ -16,6 +16,8 @@ CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEの
 
 `import-latency`、`import-deferred`、`import-interruption`、`import-pause-interruption` は、合成RAWを使って新規入力の表示と中断を確認する。処理速度を比較する場合は、端末、画面、画像、診断の条件をそろえて測定する。[取り込みから一覧反映まで](diagnostics.md#新規取り込みから一覧反映まで)
 
+`sd-import-latency` は書き込み可能な副ストレージを備えた専用 AVD で、合成 JPEG の MediaStore 公開、一覧索引の適用、実際のハードウェアフレーム提出を検査する。通常ログの回転とキューの飽和を発生させ、保持記録の ZIP 出力、外部保存先の検証前後、記録を無効にした後の扱いも確かめる。`sd-import-latency-restart-seed` と `sd-import-latency-restart-verify` はこの順に別プロセスで実行し、保存済み観測を出力できることと、写真との対応付けが復元されないことを検査する。実際の SD カードの選択や取り込み時間は実機で別に測る。
+
 `camera-pilot-sd-usb-reprobe` はUSB機器を接続していない専用エミュレータで、手動で開く操作と長押し、再認識の表示、USB許可の保留・拒否、フォルダ選択、取り込みとの排他を検査する。実機やUSBパススルーでは実行を拒否する。実際のUSB許可、マウント中のリーダーの取得と解放、カードの再認識と転送は別途実機で確認する。[SD再認識の契約](sd-usb-reprobe.md)
 
 `thumbnail-cancellation` uses isolated synthetic MediaStore thumbnail reads to hold both image workers and check the gallery adapter. Rebinding removes obsolete queued work and cancels a running request without cancelling another cell. It checks the active FIFO, late result disposal, normal fallback, frame submission, memory-cache eviction, navigation and Activity destruction. Provider support for cancellation and flick-to-display latency are separate observations.

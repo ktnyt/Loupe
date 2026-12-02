@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -82,29 +83,29 @@ public final class SdImportLatency {
   private static final class Photo {
     private final int token;
     private final Publication intake;
-    private final String targetVolume, epoch;
-    private final long added;
+    private final String targetVolume;
     private Publication destination;
 
     private Photo(
         int token, Attempt owner, long beganNs, String targetVolume, String epoch, long added) {
       this.token = token;
       this.targetVolume = targetVolume;
-      this.epoch = epoch;
-      this.added = added;
-      intake = new Publication(owner, beganNs);
+      intake = new Publication(owner, beganNs, epoch, added);
     }
   }
 
   /** Read at draw time only while this exact binding is in the active attempt. */
   public static final class Publication {
     private final Attempt attempt;
-    private final long beginNs;
+    private final long beginNs, added;
+    private final String epoch;
     private long returnedNs, verifiedNs, appliedNs, drawnNs, frameNs, unavailableNs, notVisibleNs;
 
-    private Publication(Attempt attempt, long beginNs) {
+    private Publication(Attempt attempt, long beginNs, String epoch, long added) {
       this.attempt = attempt;
       this.beginNs = beginNs;
+      this.epoch = epoch;
+      this.added = added;
     }
   }
 
@@ -127,11 +128,20 @@ public final class SdImportLatency {
       if (input.recorder != DiagnosticLog.currentRecorder()) return null;
       var old = input.recorder.sdImport;
       if (old != null && old.inputNs >= input.ns) return null;
+      retire(old);
       var attempt = new Attempt(input, action);
       input.recorder.sdImport = attempt;
       changed(attempt);
       return attempt;
     }
+  }
+
+  // Release private lookup keys even when a stale worker or view still owns its handle.
+  static void retire(Attempt attempt) {
+    if (attempt == null) return;
+    attempt.keys.clear();
+    attempt.staged.clear();
+    attempt.photos.clear();
   }
 
   private static boolean active(Attempt attempt) {
@@ -211,10 +221,15 @@ public final class SdImportLatency {
     }
   }
 
-  private static Key galleryKey(PhotoRepository.Photo photo) {
-    return photo.mediaRevision == null
-        ? media(photo.uri, true)
-        : media(photo.mediaRevision.canonical(), false);
+  private static Publication matching(Map<Key, Publication> keys, PhotoRepository.Photo photo) {
+    var revision = photo.mediaRevision;
+    if (revision == null) return keys.get(media(photo.uri, true));
+    Publication found = keys.get(media(revision.canonical(), false));
+    return found != null
+            && Objects.equals(found.epoch, revision.epoch())
+            && found.added == revision.added()
+        ? found
+        : null;
   }
 
   public static Publication intake(
@@ -226,7 +241,7 @@ public final class SdImportLatency {
       long added) {
     if (attempt == null) return null;
     Key key = media(published, false);
-    if (key == null) return null;
+    if (key == null || epoch == null || epoch.isEmpty() || added < 0) return null;
     synchronized (DiagnosticLog.class) {
       if (!active(attempt) || attempt.end != null || attempt.keys.containsKey(key)) return null;
       if (attempt.photos.size() == PHOTO_LIMIT) {
@@ -265,9 +280,15 @@ public final class SdImportLatency {
       CameraImportLedger.StagedTransfer staged,
       Uri target,
       String targetVolume,
-      boolean publishing) {
+      boolean publishing,
+      String targetEpoch,
+      long targetAdded) {
     var recorder = DiagnosticLog.currentRecorder();
-    if (recorder == null) return null;
+    if (recorder == null
+        || staged.sourceUri() == null
+        || targetEpoch == null
+        || targetEpoch.isEmpty()
+        || targetAdded < 0) return null;
     Key from = media(Uri.parse(staged.sourceUri()), false), to = media(target, false);
     if (from == null
         || to == null
@@ -283,16 +304,20 @@ public final class SdImportLatency {
           || attempt.keys.get(from) != photo.intake
           || photo.intake.verifiedNs == 0
           || !to.volume.equalsIgnoreCase(photo.targetVolume)
-          || !staged.epoch().equals(photo.epoch)
-          || staged.added() != photo.added) return null;
+          || !Objects.equals(staged.epoch(), photo.intake.epoch)
+          || staged.added() != photo.intake.added) return null;
       Publication old = photo.destination;
       if (old != null) {
-        if (attempt.keys.get(to) == old && !publishing) return old;
+        if (attempt.keys.get(to) == old
+            && !publishing
+            && old.added == targetAdded
+            && old.epoch.equals(targetEpoch)) return old;
         if (old.verifiedNs != 0) return null;
         attempt.keys.values().remove(old);
       }
       if (attempt.keys.containsKey(to)) return null;
-      photo.destination = new Publication(attempt, publishing ? now() : 0);
+      photo.destination =
+          new Publication(attempt, publishing ? now() : 0, targetEpoch, targetAdded);
       attempt.keys.put(to, photo.destination);
       changed(attempt);
       return photo.destination;
@@ -304,9 +329,7 @@ public final class SdImportLatency {
     if (recorder == null) return null;
     synchronized (DiagnosticLog.class) {
       Attempt attempt = recorder.sdImport;
-      return active(attempt) && !attempt.keys.isEmpty()
-          ? attempt.keys.get(galleryKey(photo))
-          : null;
+      return active(attempt) && !attempt.keys.isEmpty() ? matching(attempt.keys, photo) : null;
     }
   }
 
@@ -320,7 +343,7 @@ public final class SdImportLatency {
     }
 
     void read(PhotoRepository.Photo photo) {
-      Publication match = keys.get(galleryKey(photo));
+      Publication match = matching(keys, photo);
       if (match != null) loaded.add(match);
     }
 
@@ -375,7 +398,8 @@ public final class SdImportLatency {
   static void notVisible(Publication publication) {
     if (publication == null) return;
     synchronized (DiagnosticLog.class) {
-      if (!stillBound(publication) || publication.frameNs != 0 || publication.notVisibleNs != 0) return;
+      if (!stillBound(publication) || publication.frameNs != 0 || publication.notVisibleNs != 0)
+        return;
       publication.notVisibleNs = now();
       changed(publication.attempt);
     }
@@ -556,7 +580,8 @@ public final class SdImportLatency {
             "applied_ns",
             "drawn_ns",
             "frame_ns",
-            "frame_unavailable_ns", "not_visible_ns")) result.put(name, time(raw, name, input, observed));
+            "frame_unavailable_ns",
+            "not_visible_ns")) result.put(name, time(raw, name, input, observed));
     long begin = result.getLong("begin_ns"), returned = result.getLong("returned_ns");
     long verified = result.getLong("verified_ns"), applied = result.getLong("applied_ns");
     long draw = result.getLong("drawn_ns"), frame = result.getLong("frame_ns");
@@ -579,8 +604,9 @@ public final class SdImportLatency {
                 ? "UNVERIFIED"
                 : unavailable != 0
                     ? "FRAME_UNAVAILABLE"
-                    : notVisible != 0 ? "NOT_VISIBLE_OBSERVED"
-                : applied != 0 ? "INDEXED_NOT_DRAWN" : "NOT_OBSERVED");
+                    : notVisible != 0
+                        ? "NOT_VISIBLE_OBSERVED"
+                        : applied != 0 ? "INDEXED_NOT_DRAWN" : "NOT_OBSERVED");
   }
 
   private static long time(JSONObject row, String key, long start, long end) throws JSONException {

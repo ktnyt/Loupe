@@ -1676,7 +1676,10 @@ final class PhotoMove implements AutoCloseable {
                       context.getPackageName()
                     });
             var observation =
-                staged == null ? null : SdImportLatency.destination(staged, target, volume, true);
+                staged == null
+                    ? null
+                    : SdImportLatency.destination(
+                        staged, target, volume, true, pin.epoch(), checked.generationAdded());
             changed = resolver.update(target, values, expected);
             if (changed == 1) SdImportLatency.published(observation);
           } else {
@@ -1770,7 +1773,14 @@ final class PhotoMove implements AutoCloseable {
       }
       store.remapped(item, published.photo(), item.identity(), oldReferences, staged, fileModified);
       if (staged != null)
-        SdImportLatency.verified(SdImportLatency.destination(staged, target, volume, false));
+        SdImportLatency.verified(
+            SdImportLatency.destination(
+                staged,
+                target,
+                volume,
+                false,
+                item.targetPin().epoch(),
+                published.generationAdded()));
       faults.after(Boundary.REMAPPED);
       item = store.next();
     }
