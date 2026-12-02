@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the CI runner's result gate without booting an emulator."""
+"""Exercise the CI runner's dispatch and result gates without booting an emulator."""
 
 import os
 from pathlib import Path
@@ -242,6 +242,157 @@ class InstrumentationResultTests(unittest.TestCase):
                     expected_status=7,
                     logcat_status=logcat_status,
                 )
+
+
+# ADB's date helper can read stdin before the instrumentation subprocess runs.
+DISPATCH_ADB = r"""#!/usr/bin/env bash
+set -eu
+if { : <&3; } 2>/dev/null; then
+  cat <&3 >> fd3.txt
+  exit 96
+fi
+if [[ "$3" == shell && "$4" == "date '+%Y-%m-%d %H:%M:%S.%N'" ]]; then
+  cat > date-stdin.txt
+  printf '2026-12-02 15:30:00.000000000\n'
+  exit 0
+fi
+[[ "$3 $4 $5 $6 $7" == 'shell am instrument -w -r' ]]
+shift 7
+printf '%s\n' "$*" >> dispatched.txt
+[[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
+printf 'INSTRUMENTATION_RESULT: stream=PASS host dispatch\nINSTRUMENTATION_CODE: -1\n'
+"""
+DISPATCH_MODES = """# This helper reads stdin in the middle of dispatch.
+camera-pilot-staged-transfer-ui
+  camera-pilot-usb-launch
+camera-pilot-usb-launch-choice  choice   on
+camera-pilot-usb-launch-choice\tchoice\tverify-on
+archive-scan
+"""
+DISPATCH_ROWS = [
+    "camera-pilot-staged-transfer-ui",
+    "camera-pilot-usb-launch",
+    "camera-pilot-usb-launch-choice choice on",
+    "camera-pilot-usb-launch-choice choice verify-on",
+    "archive-scan",
+]
+
+
+class InstrumentationDispatchTests(unittest.TestCase):
+    def run_dispatch(self, modes=DISPATCH_MODES, segment="all", change="", failing_mode=""):
+        with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-dispatch-") as directory:
+            work = Path(directory)
+            (work / "modes.txt").write_text(modes, encoding="utf-8")
+            (work / "adb").write_text(DISPATCH_ADB, encoding="utf-8")
+            (work / "adb").chmod(0o700)
+            runner = FUNCTION.search(RUNNER.read_text(encoding="utf-8")).group()
+            helper = RUNNER.with_name("ci-android-mode-dispatch.bash")
+            result = subprocess.run(
+                [
+                    "bash", "-c", INVOKE + runner + """
+source "$1"
+prepare_android_modes "$2" modes.txt expected.txt
+cp expected.txt dispatch.txt
+""" + change + '\nrun_android_modes "$2" expected.txt dispatch.txt completed.txt',
+                    "instrumentation-dispatch-test", str(helper), segment,
+                ],
+                cwd=work,
+                input="outer stdin must be hidden too\n",
+                text=True,
+                capture_output=True,
+                timeout=10,
+                env={**os.environ, "FAILING_MODE": failing_mode},
+            )
+            files = {
+                path.name: path.read_text(encoding="utf-8")
+                for path in work.glob("*.txt")
+            }
+        return result, files
+
+    def assert_complete(self, result, files, segment, rows):
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual(files["expected.txt"].splitlines(), rows)
+        self.assertEqual(files["completed.txt"].splitlines(), rows)
+        self.assertNotIn("fd3.txt", files)
+        self.assertEqual(
+            files["dispatched.txt"].splitlines(),
+            [
+                f"-e mode {fields[0]} -e width 400 -e font 1.0"
+                + (f" -e {fields[1]} {fields[2]}" if len(fields) == 3 else "")
+                + f" {COMPONENT}"
+                for fields in (row.split() for row in rows)
+            ],
+        )
+        self.assertIn(f"segment={segment} expected={len(rows)} completed={len(rows)}", result.stdout)
+
+    def test_fake_adb_reads_stdin_and_seed_verify_stay_in_order(self):
+        result, files = self.run_dispatch()
+        self.assert_complete(result, files, "all", DISPATCH_ROWS)
+        self.assertEqual(files["date-stdin.txt"], "")
+
+    def test_existing_segment_boundary(self):
+        for segment, rows in [
+            ("before-camera", DISPATCH_ROWS[:1]),
+            ("camera-onward", DISPATCH_ROWS[1:]),
+        ]:
+            with self.subTest(segment=segment):
+                result, files = self.run_dispatch(segment=segment)
+                self.assert_complete(result, files, segment, rows)
+
+    def test_empty_or_invalid_configuration_fails_before_any_mode(self):
+        for modes, segment in [
+            ("# comments only\n", "all"),
+            ("one extra\n", "all"),
+            ("one option value extra\n", "all"),
+            ("--invalid\n", "all"),
+            ("one mode other-mode\n", "all"),
+            ("one key a;bad\n", "all"),
+            ("one\n", "camera-onward"),
+            ("camera-pilot-usb-launch\n", "before-camera"),
+            ("one\ncamera-pilot-usb-launch extra\n", "before-camera"),
+        ]:
+            with self.subTest(modes=modes, segment=segment):
+                result, files = self.run_dispatch(modes=modes, segment=segment)
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertNotIn("dispatched.txt", files)
+                self.assertNotIn("completed.txt", files)
+
+    def test_early_eof_fails_after_one_pass(self):
+        result, files = self.run_dispatch(change='head -n 1 expected.txt > dispatch.txt')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(files["completed.txt"].splitlines(), DISPATCH_ROWS[:1])
+        self.assertIn("segment=all expected=5 completed=1", result.stdout)
+        self.assertIn("do not match the expected modes", result.stderr)
+
+    def test_invalid_dispatch_row_does_not_start_another_mode(self):
+        result, files = self.run_dispatch(
+            change="sed '2s/$/ key value extra/' expected.txt > dispatch.txt"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(files["dispatched.txt"].splitlines()), 1)
+        self.assertEqual(files["completed.txt"].splitlines(), DISPATCH_ROWS[:1])
+        self.assertIn("segment=all expected=5 completed=1", result.stdout)
+        self.assertIn("Invalid row in Android instrumentation dispatch list", result.stderr)
+
+    def test_equal_counts_with_wrong_order_or_arguments_fail(self):
+        for change in [
+            "{ sed -n '2p' expected.txt; head -n 1 expected.txt; tail -n +3 expected.txt; } > dispatch.txt",
+            "sed 's/verify-on/verify-off/' expected.txt > dispatch.txt",
+        ]:
+            with self.subTest(change=change):
+                result, files = self.run_dispatch(change=change)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(len(files["completed.txt"].splitlines()), 5)
+                self.assertIn("segment=all expected=5 completed=5", result.stdout)
+                self.assertIn("do not match the expected modes", result.stderr)
+
+    def test_failed_adb_invocation_cannot_be_recorded_as_completed(self):
+        result, files = self.run_dispatch(failing_mode=DISPATCH_ROWS[1])
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(len(files["dispatched.txt"].splitlines()), 2)
+        self.assertEqual(files["completed.txt"].splitlines(), DISPATCH_ROWS[:1])
+        self.assertIn("segment=all expected=5 completed=1", result.stdout)
+        self.assertIn("Instrumentation adb status: 7", result.stderr)
 
 
 if __name__ == "__main__":

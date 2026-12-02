@@ -28,15 +28,9 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-mode_list=tests/ci-android-modes.txt
-if [[ "$segment" != all ]]; then
-  awk -v segment="$segment" '
-    $1 == "camera-pilot-usb-launch" { camera_started = 1 }
-    (segment == "before-camera" && !camera_started) || (segment == "camera-onward" && camera_started) { print }
-    END { if (!camera_started) exit 1 }
-  ' "$mode_list" > "$work/modes.txt"
-  mode_list="$work/modes.txt"
-fi
+source tests/ci-android-mode-dispatch.bash
+prepare_android_modes "$segment" tests/ci-android-modes.txt "$work/expected-modes.txt"
+cp "$work/expected-modes.txt" "$work/dispatch-modes.txt"
 # Refuse to attach to a pre-existing emulator, even if it happens to use our port.
 devices=$("$adb" devices)
 if [[ "$devices" == *"$serial"$'\t'* ]]; then
@@ -205,32 +199,18 @@ run_instrumentation() {
             "$label" == 'tag-confidence (confidence_rebuild_delay_ms=12000)' ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true
     fi
-    if (( status != 0 )); then exit "$status"; fi
+    if (( status != 0 )); then return "$status"; fi
     echo "$label did not report PASS." >&2
-    exit 1
+    return 1
   fi
 }
 
-# Modes are ordered because seed/verify pairs must share the same disposable device.
-ran=false
-while read -r mode key value; do
-  case "$mode" in ''|\#*) continue ;; esac
-  ran=true
-  args=(-e width 400 -e font 1.0)
-  if [[ -n "$key" ]]; then
-    args+=(-e "$key" "$value")
-  fi
-  run_instrumentation "$mode${key:+ ($key=$value)}" -e mode "$mode" \
-    "${args[@]}" jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation
-done < "$mode_list"
-if ! "$ran"; then
-  echo 'No Android instrumentation modes were configured.' >&2
-  exit 1
-fi
+run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.txt" \
+  "$work/completed-modes.txt"
 
 if [[ "$segment" != before-camera ]]; then
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
   run_instrumentation 'raw-edit-full' -e full true \
-    jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation
+    jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation </dev/null
 fi
