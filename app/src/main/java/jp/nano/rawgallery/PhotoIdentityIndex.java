@@ -296,13 +296,20 @@ final class PhotoIdentityIndex {
     String location = location(file), version = mediaVersion(file);
     Existing match = existing(display, file, location, version);
     String birth = stagedBirth(file);
-    boolean unproved =
+    boolean verifyDocument =
         match != null
             && birth != null
             && match.binding() == byBirth.get(birth)
-            && PhotoRepository.cameraSyncDocumentPath(display.uri) != null
+            && PhotoRepository.cameraSyncDocumentPath(display.uri) != null;
+    boolean unproved =
+        verifyDocument
             && !PhotoRepository.matchesStagedDocument(
                 context, file.mediaRevision.canonical(), display);
+    if (verifyDocument) {
+      if (unproved) SdImportLatency.documentUnproved(display, file.mediaRevision);
+      else
+        SdImportLatency.documentVerified(display, file.mediaRevision, match.binding().identity());
+    }
     if (unproved) {
       version = UNPROVED_DOCUMENT + TagStore.locationSource(display);
       Binding observed = byLocation.getOrDefault(location, Map.of()).get(version);

@@ -9,13 +9,12 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import org.json.JSONArray;
@@ -27,6 +26,11 @@ public final class SdImportLatency {
   static final String FILE = "sd-import-latency.json";
   static final int LIMIT = 32 * 1024;
   static final int PHOTO_LIMIT = 32;
+
+  enum Storage {
+    PERSISTED,
+    LIVE_ONLY
+  }
 
   public enum Action {
     SD_BUTTON,
@@ -68,6 +72,7 @@ public final class SdImportLatency {
     private final List<Photo> photos = new ArrayList<>();
     private final Map<Key, Publication> keys = new HashMap<>();
     private final Map<String, Photo> staged = new HashMap<>();
+    private volatile boolean hasKeys;
     private long listedNs, classifiedNs, endNs;
     private long listingMs, historyMs;
     private int listed, checked, known, candidates, saved, overflow;
@@ -90,7 +95,7 @@ public final class SdImportLatency {
         int token, Attempt owner, long beganNs, String targetVolume, String epoch, long added) {
       this.token = token;
       this.targetVolume = targetVolume;
-      intake = new Publication(owner, beganNs, epoch, added);
+      intake = new Publication(owner, (token - 1) * 2, beganNs, epoch, added);
     }
   }
 
@@ -98,11 +103,14 @@ public final class SdImportLatency {
   public static final class Publication {
     private final Attempt attempt;
     private final long beginNs, added;
+    private final int slot;
     private final String epoch;
+    private DocumentProof documentProof;
     private long returnedNs, verifiedNs, appliedNs, drawnNs, frameNs, unavailableNs, notVisibleNs;
 
-    private Publication(Attempt attempt, long beginNs, String epoch, long added) {
+    private Publication(Attempt attempt, int slot, long beginNs, String epoch, long added) {
       this.attempt = attempt;
+      this.slot = slot;
       this.beginNs = beginNs;
       this.epoch = epoch;
       this.added = added;
@@ -110,6 +118,18 @@ public final class SdImportLatency {
   }
 
   private record Key(String volume, long id) {}
+
+  private record DocumentProof(Uri uri, PhotoMoveStore.Identity identity) {}
+
+  record ImageObservation(Publication publication, DocumentProof document) {
+    static ImageObservation direct(Publication publication) {
+      return publication == null ? null : new ImageObservation(publication, null);
+    }
+
+    boolean current() {
+      return stillBound(publication) && (document == null || document == publication.documentProof);
+    }
+  }
 
   private SdImportLatency() {}
 
@@ -139,6 +159,7 @@ public final class SdImportLatency {
   // Release private lookup keys even when a stale worker or view still owns its handle.
   static void retire(Attempt attempt) {
     if (attempt == null) return;
+    attempt.hasKeys = false;
     attempt.keys.clear();
     attempt.staged.clear();
     attempt.photos.clear();
@@ -151,7 +172,7 @@ public final class SdImportLatency {
   }
 
   private static void changed(Attempt attempt) {
-    attempt.recorder.sdImportDirty = true;
+    attempt.recorder.sdImportVersion++;
     attempt.recorder.wakeRetention();
   }
 
@@ -221,15 +242,66 @@ public final class SdImportLatency {
     }
   }
 
-  private static Publication matching(Map<Key, Publication> keys, PhotoRepository.Photo photo) {
-    var revision = photo.mediaRevision;
-    if (revision == null) return keys.get(media(photo.uri, true));
-    Publication found = keys.get(media(revision.canonical(), false));
+  private static Publication matchingRevision(
+      Attempt attempt, PhotoRepository.MediaRevision revision) {
+    if (revision == null) return null;
+    Publication found = attempt.keys.get(media(revision.canonical(), false));
     return found != null
             && Objects.equals(found.epoch, revision.epoch())
             && found.added == revision.added()
         ? found
         : null;
+  }
+
+  private static Publication matching(Attempt attempt, PhotoRepository.Photo photo) {
+    Key direct = media(photo.uri, true);
+    var revision = photo.mediaRevision;
+    if (direct != null) {
+      if (revision == null) return attempt.keys.get(direct);
+      if (!direct.equals(media(revision.canonical(), false))) return null;
+      return matchingRevision(attempt, revision);
+    }
+    Publication found = matchingRevision(attempt, revision);
+    DocumentProof proof = found == null ? null : found.documentProof;
+    return proof != null
+            && proof.uri.equals(photo.uri)
+            && proof.identity.equals(photo.movedIdentity)
+        ? found
+        : null;
+  }
+
+  /** Accept only the successful file-descriptor witness from the existing move identity check. */
+  static void documentVerified(
+      PhotoRepository.Photo display,
+      PhotoRepository.MediaRevision revision,
+      PhotoMoveStore.Identity identity) {
+    updateDocument(display, revision, identity);
+  }
+
+  static void documentUnproved(
+      PhotoRepository.Photo display, PhotoRepository.MediaRevision revision) {
+    updateDocument(display, revision, null);
+  }
+
+  private static void updateDocument(
+      PhotoRepository.Photo display,
+      PhotoRepository.MediaRevision revision,
+      PhotoMoveStore.Identity identity) {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null || PhotoRepository.cameraSyncDocumentPath(display.uri) == null) return;
+    synchronized (DiagnosticLog.class) {
+      Attempt attempt = recorder.sdImport;
+      if (!active(attempt)) return;
+      Publication found = matchingRevision(attempt, revision);
+      if (found == null) return;
+      if (identity == null) {
+        if (found.documentProof != null && found.documentProof.uri.equals(display.uri))
+          found.documentProof = null;
+        return;
+      }
+      var proof = new DocumentProof(display.uri, identity);
+      if (!proof.equals(found.documentProof)) found.documentProof = proof;
+    }
   }
 
   public static Publication intake(
@@ -245,13 +317,16 @@ public final class SdImportLatency {
     synchronized (DiagnosticLog.class) {
       if (!active(attempt) || attempt.end != null || attempt.keys.containsKey(key)) return null;
       if (attempt.photos.size() == PHOTO_LIMIT) {
-        if (attempt.overflow < Integer.MAX_VALUE) attempt.overflow++;
-        if (attempt.overflow == 1) changed(attempt);
+        if (attempt.overflow < Integer.MAX_VALUE) {
+          attempt.overflow++;
+          changed(attempt);
+        }
         return null;
       }
       var photo = new Photo(attempt.photos.size() + 1, attempt, now(), targetVolume, epoch, added);
       attempt.photos.add(photo);
       attempt.keys.put(key, photo.intake);
+      attempt.hasKeys = true;
       if (stagedId != null && targetVolume != null) attempt.staged.put(stagedId, photo);
       changed(attempt);
       return photo.intake;
@@ -317,7 +392,8 @@ public final class SdImportLatency {
       }
       if (attempt.keys.containsKey(to)) return null;
       photo.destination =
-          new Publication(attempt, publishing ? now() : 0, targetEpoch, targetAdded);
+          new Publication(
+              attempt, photo.intake.slot + 1, publishing ? now() : 0, targetEpoch, targetAdded);
       attempt.keys.put(to, photo.destination);
       changed(attempt);
       return photo.destination;
@@ -325,33 +401,60 @@ public final class SdImportLatency {
   }
 
   static Publication match(PhotoRepository.Photo photo) {
+    var observation = observe(photo);
+    return observation == null ? null : observation.publication;
+  }
+
+  static ImageObservation observe(PhotoRepository.Photo photo) {
     var recorder = DiagnosticLog.currentRecorder();
     if (recorder == null) return null;
     synchronized (DiagnosticLog.class) {
-      Attempt attempt = recorder.sdImport;
-      return active(attempt) && !attempt.keys.isEmpty() ? matching(attempt.keys, photo) : null;
+      return observation(recorder.sdImport, photo);
     }
   }
 
-  /** Captures membership off-main, then records only a snapshot accepted by the gallery. */
-  static final class IndexObservations {
-    private final Map<Key, Publication> keys;
-    private final Set<Publication> loaded = new HashSet<>();
+  private static ImageObservation observation(Attempt attempt, PhotoRepository.Photo photo) {
+    if (!active(attempt) || attempt.keys.isEmpty()) return null;
+    Publication found = matching(attempt, photo);
+    if (found == null) return null;
+    return new ImageObservation(
+        found, "media".equals(photo.uri.getAuthority()) ? null : found.documentProof);
+  }
 
-    private IndexObservations(Map<Key, Publication> keys) {
-      this.keys = keys;
+  /**
+   * Captures read rows for this attempt against live bindings, with two slots per tracked photo.
+   */
+  static final class IndexObservations {
+    private final DiagnosticLog.Recorder recorder;
+    private final ImageObservation[] loaded = new ImageObservation[PHOTO_LIMIT * 2];
+    private Attempt attempt;
+
+    private IndexObservations(DiagnosticLog.Recorder recorder) {
+      this.recorder = recorder;
     }
 
     void read(PhotoRepository.Photo photo) {
-      Publication match = matching(keys, photo);
-      if (match != null) loaded.add(match);
+      Attempt current = recorder.sdImport;
+      if (current == null || !current.hasKeys) return;
+      synchronized (DiagnosticLog.class) {
+        if (recorder != DiagnosticLog.currentRecorder()) return;
+        Attempt latest = recorder.sdImport;
+        if (attempt != latest) {
+          Arrays.fill(loaded, null);
+          attempt = latest;
+        }
+        var observation = observation(attempt, photo);
+        if (observation != null) loaded[observation.publication.slot] = observation;
+      }
     }
 
     void applied() {
       synchronized (DiagnosticLog.class) {
         long timestamp = now();
-        for (Publication publication : loaded) {
-          if (stillBound(publication) && publication.appliedNs == 0) {
+        for (ImageObservation observation : loaded) {
+          if (observation == null || !observation.current()) continue;
+          Publication publication = observation.publication;
+          if (publication.appliedNs == 0) {
             publication.appliedNs = timestamp;
             changed(publication.attempt);
           }
@@ -364,10 +467,7 @@ public final class SdImportLatency {
     var recorder = DiagnosticLog.currentRecorder();
     if (recorder == null) return null;
     synchronized (DiagnosticLog.class) {
-      Attempt attempt = recorder.sdImport;
-      return active(attempt) && !attempt.keys.isEmpty()
-          ? new IndexObservations(new HashMap<>(attempt.keys))
-          : null;
+      return recorder == DiagnosticLog.currentRecorder() ? new IndexObservations(recorder) : null;
     }
   }
 
@@ -376,29 +476,37 @@ public final class SdImportLatency {
   }
 
   static void frame(Publication publication, long drawn, long committed) {
-    if (publication == null) return;
+    if (publication != null)
+      frameObserved(new ImageObservation(publication, null), drawn, committed);
+  }
+
+  static void frameObserved(ImageObservation observation, long drawn, long committed) {
+    if (observation == null) return;
     synchronized (DiagnosticLog.class) {
-      if (!stillBound(publication) || publication.frameNs != 0) return;
+      Publication publication = observation.publication;
+      if (!observation.current() || publication.frameNs != 0) return;
       publication.drawnNs = drawn;
       publication.frameNs = committed;
       changed(publication.attempt);
     }
   }
 
-  static void frameUnavailable(Publication publication) {
-    if (publication == null) return;
+  static void frameUnavailable(ImageObservation observation) {
+    if (observation == null) return;
     synchronized (DiagnosticLog.class) {
-      if (!stillBound(publication) || publication.frameNs != 0 || publication.unavailableNs != 0)
+      Publication publication = observation.publication;
+      if (!observation.current() || publication.frameNs != 0 || publication.unavailableNs != 0)
         return;
       publication.unavailableNs = now();
       changed(publication.attempt);
     }
   }
 
-  static void notVisible(Publication publication) {
-    if (publication == null) return;
+  static void notVisible(ImageObservation observation) {
+    if (observation == null) return;
     synchronized (DiagnosticLog.class) {
-      if (!stillBound(publication) || publication.frameNs != 0 || publication.notVisibleNs != 0)
+      Publication publication = observation.publication;
+      if (!observation.current() || publication.frameNs != 0 || publication.notVisibleNs != 0)
         return;
       publication.notVisibleNs = now();
       changed(publication.attempt);
@@ -406,7 +514,7 @@ public final class SdImportLatency {
   }
 
   // Called with the recorder producer lock, never from a camera or gallery I/O boundary.
-  static byte[] snapshot(Attempt attempt, String session, String consent) {
+  static byte[] snapshot(Attempt attempt, String session, String consent, Storage storage) {
     try {
       var photos = new JSONArray();
       for (Photo photo : attempt.photos) {
@@ -419,6 +527,7 @@ public final class SdImportLatency {
               .put("schema", 1)
               .put("session", session)
               .put("consent", consent)
+              .put("storage", storage.name())
               .put("attempt", attempt.id)
               .put("action", attempt.action.name())
               .put("input_ns", attempt.inputNs)
@@ -498,6 +607,7 @@ public final class SdImportLatency {
           new JSONObject()
               .put("schema", 1)
               .put("attempt", integer(raw, "attempt", 1, Long.MAX_VALUE))
+              .put("storage", Storage.valueOf(raw.getString("storage")).name())
               .put("action", Action.valueOf(raw.getString("action")).name())
               .put("input_ns", input)
               .put("observed_ns", observed);

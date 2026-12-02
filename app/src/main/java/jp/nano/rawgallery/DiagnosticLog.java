@@ -8,6 +8,7 @@ import android.util.Log;
 import java.io.*;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
@@ -60,7 +61,6 @@ final class DiagnosticLog {
           recorder = null;
           SdImportLatency.retire(requested.sdImport);
           requested.sdImport = null;
-          requested.sdImportDirty = false;
           requested.queue.add(Recorder.STOP);
         }
       }
@@ -93,7 +93,13 @@ final class DiagnosticLog {
       Recorder current = recorder;
       return current == null || current.sdImport == null || !current.sdConsent.equals(consent)
           ? null
-          : SdImportLatency.snapshot(current.sdImport, SESSION, consent);
+          : SdImportLatency.snapshot(
+              current.sdImport,
+              SESSION,
+              consent,
+              current.sdImportVersion == current.sdPersistedVersion
+                  ? SdImportLatency.Storage.PERSISTED
+                  : SdImportLatency.Storage.LIVE_ONLY);
     }
   }
 
@@ -177,8 +183,9 @@ final class DiagnosticLog {
     private final PreparationRetention retention = new PreparationRetention();
     private boolean retentionWakeQueued;
     private final String sdConsent;
-    SdImportLatency.Attempt sdImport;
-    boolean sdImportDirty;
+    volatile SdImportLatency.Attempt sdImport;
+    long sdImportVersion;
+    private long sdPersistedVersion;
     private final Thread thread;
     private final Object token = new Object();
     private boolean failed;
@@ -190,19 +197,30 @@ final class DiagnosticLog {
     }
 
     private void write(DiagnosticWriter sink, File folder) {
+      long retryAfter = 0, retryDelay = 100;
       try (sink) {
         while (true) {
-          String line = queue.take();
+          String line =
+              retryAfter == 0
+                  ? queue.take()
+                  : queue.poll(
+                      Math.max(0, retryAfter - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
           PreparationRetention.Snapshot snapshot;
           byte[] sdSnapshot = null;
+          long sdVersion = 0;
           synchronized (DiagnosticLog.class) {
             if (line == RETAINED) retentionWakeQueued = false;
             snapshot = retention.take();
-            if (sdImportDirty) {
-              sdSnapshot = SdImportLatency.snapshot(sdImport, SESSION, sdConsent);
-              sdImportDirty = false;
+            if (sdImport != null
+                && sdImportVersion != sdPersistedVersion
+                && SystemClock.uptimeMillis() >= retryAfter) {
+              sdSnapshot =
+                  SdImportLatency.snapshot(
+                      sdImport, SESSION, sdConsent, SdImportLatency.Storage.PERSISTED);
+              sdVersion = sdImportVersion;
             }
           }
+          boolean saved = false;
           synchronized (FILES) {
             if (snapshot != null) {
               try {
@@ -214,14 +232,29 @@ final class DiagnosticLog {
             if (sdSnapshot != null) {
               try {
                 SdImportLatency.persist(folder, sdSnapshot);
+                saved = true;
               } catch (IOException | SecurityException error) {
                 Log.e("LoupeDiagnostic", "sd_import_retention_failed");
               }
             }
             if (line == STOP) return;
-            if (line == RETAINED) continue;
-            sink.write(line);
-            sink.flush();
+            if (line != null && line != RETAINED) {
+              sink.write(line);
+              sink.flush();
+            }
+          }
+          if (saved) {
+            synchronized (DiagnosticLog.class) {
+              sdPersistedVersion = sdVersion;
+            }
+            retryAfter = 0;
+            retryDelay = 100;
+          } else if (sdVersion != 0) {
+            // Keep the prior atomic file and retry the newest revision even without generic events.
+            retryAfter = SystemClock.uptimeMillis() + retryDelay;
+            retryDelay = Math.min(5000, retryDelay * 2);
+          } else if (line == null && SystemClock.uptimeMillis() >= retryAfter) {
+            retryAfter = 0;
           }
         }
       } catch (Exception error) {
@@ -230,7 +263,6 @@ final class DiagnosticLog {
           if (recorder == this) recorder = null;
           SdImportLatency.retire(sdImport);
           sdImport = null;
-          sdImportDirty = false;
           queue.clear();
         }
         logFailure(error);

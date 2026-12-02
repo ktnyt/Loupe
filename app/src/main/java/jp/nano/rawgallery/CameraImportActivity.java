@@ -303,7 +303,8 @@ public final class CameraImportActivity extends AppCompatActivity {
       if (state.getBoolean("quick_source_pending"))
         connectionFailure = "取り込み元の確認を中止しました。もう一度長押ししてください。";
       String pendingTree = state.getString("quick_sd_tree");
-      if (pendingTree != null)
+      if (pendingTree != null) {
+        Object retained = getLastCustomNonConfigurationInstance();
         pendingSdStart =
             new SdStart(
                 Uri.parse(pendingTree),
@@ -313,7 +314,9 @@ public final class CameraImportActivity extends AppCompatActivity {
                 state.getLong("quick_sd_generation"),
                 state.getBoolean("quick_sd_picked"),
                 state.getString("quick_sd_previous_registration"),
-                state.getBoolean("quick_sd_remember_formats"));
+                state.getBoolean("quick_sd_remember_formats"),
+                retained instanceof SdImportLatency.Attempt attempt ? attempt : null);
+      }
       String pickerDestination = state.getString("sd_picker_destination");
       if (pickerDestination != null)
         sdPicker =
@@ -657,7 +660,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     if (removeMountObserver != null) removeMountObserver.run();
     abandonSdSubmission();
     cancelSdStatusLoad();
-    if (pendingSdStart != null)
+    if (!isChangingConfigurations() && pendingSdStart != null)
       SdImportLatency.end(pendingSdStart.latency(), SdImportLatency.End.CANCELLED, 0);
     sdSettingsDialog.dismiss();
     if (permission != null) {
@@ -667,6 +670,11 @@ public final class CameraImportActivity extends AppCompatActivity {
       }
     }
     super.onDestroy();
+  }
+
+  @Override
+  public Object onRetainCustomNonConfigurationInstance() {
+    return pendingSdStart == null ? null : pendingSdStart.latency();
   }
 
   @Override
