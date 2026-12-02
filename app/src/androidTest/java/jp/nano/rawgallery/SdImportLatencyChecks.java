@@ -75,8 +75,8 @@ final class SdImportLatencyChecks {
       checkProofRetirement(logging);
       SdLatencyExportFixture.run(test, app, logging);
       return "PASS SD import latency: MediaStore publish, catalog rebuild and cached apply,"
-                 + " hardware frame, staged verification, >8 MiB rotation, saturation, bounded"
-                 + " export and opt-out";
+          + " hardware frame, staged verification, >8 MiB rotation, saturation, bounded"
+          + " export and opt-out";
     } finally {
       MainActivity closing = activity;
       if (closing != null) TagDetailChecks.ui(test, closing::finish);
