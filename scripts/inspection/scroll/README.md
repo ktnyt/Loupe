@@ -1,0 +1,34 @@
+# Owner-scoped scroll preflight
+
+This profile is for the dedicated API 35 emulator approved in Loupe issue #319. It checks MediaStore capability with four generated JPEGs. It does not perform a timed scroll comparison or authorize physical-device use.
+
+## Local build and verification
+
+Use the builder from this directory and a clean, separate checkout of
+`7cc3868a14fe966469dcf1413b12d2046eabb8c0`. The checkout must retain Git history and the canonical main ref for the version calculation. The Android SDK and offline Gradle cache must be available, and the local debug signer must match the pinned certificate. The build uses no release signing credentials.
+
+```sh
+scripts/inspection/scroll/build-apks.sh /path/to/pinned-checkout /path/to/new-output
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/inspection/scroll/test-verifier.py
+```
+
+The build produces `scroll-preflight.apk`, `scroll-preflight-test.apk`, their decoded binary manifests, and `verified-apks.json`. The receipt is written only after both APKs pass identity, manifest, source asset, signer, and hash checks. Install only a complete matching pair. The APKs use `jp.nano.rawgallery.scrollmeasure` and `jp.nano.rawgallery.scrollmeasure.test`. Neither requests Internet, media, or storage permissions. The target retains the normal boot permission for its persisted index job and its private signature permission. Its screens are private. The only exported components are job services protected by Android's system bind permission.
+
+## Emulator gate and steps
+
+Before installation, verify the dedicated emulator's ownership, API and selected serial. Compare both local APK hashes to the receipt. After installation, read back both APKs, verify their hashes and assigned UIDs, and check that media/storage/admin app-ops and incoming or outgoing URI grants are absent. Do not auto-grant permissions. Recheck before invoking a mode that writes.
+
+The runner is `jp.nano.rawgallery.scrollmeasure.test/jp.nano.rawgallery.ScrollMediaPreflight`. Each invocation takes exactly `-e mode MODE -e session NONCE`. Use the same 16-character lowercase hexadecimal nonce across all four modes, and run them serially. A successful operation reports `PASS` with Android result `-1`. A partial or failed operation reports a fixed reason and Android result `0`.
+
+| Mode | Writes | Acceptance |
+| --- | --- | --- |
+| `guard` | No fixture writes | Verified package, UIDs, private directories, permissions and grants. The product-shaped generic MediaStore Files query returns no visible photo or video. |
+| `seed` | Four synthetic JPEGs and a private ledger | The clone seeds under `Pictures/Loupe319-<nonce>/`. Each published owner, item URI, path, size and byte hash is read back. The generic Files query returns exactly the four rows. |
+| `probe` | Clone-private index and diagnostics only | Recheck the exact owned set. Call real `ContentResolver.loadThumbnail` for the four production-form Files URIs. Then attempt the normal Main screen and require a live owned-photo bitmap binding with a natural hardware draw and matching frame commit. |
+| `cleanup` | Exact fixture rows only | Recheck ledger provenance, owner, URI, path, size and synthetic bytes before deletion. Confirm row absence and retain the final private ledger. |
+
+Check both query sides before interpreting the results. The operator supplies a separately owned **synthetic** emulator sentinel outside the clone, confirms its owner and visibility independently, then leaves it present through the clone checks. The clone fails before reading bytes if its Files query returns the sentinel or any unexpected row. The operator independently proves the sentinel still exists and handles its cleanup separately. An empty emulator with no foreign sentinel demonstrates the own-row path only.
+
+Main starts its normal permission flow if the platform requires it. Keep the grants absent. A missing, replaced or unconfirmed binding yields `PARTIAL` even after Files and Provider success. The hardware proof uses the current clone's private, bounded diagnostics and checks the still-visible bitmap request against the exact indexed owned set. It does not copy private log files or identity tokens to the host. Direct Provider calls and the Main proof are separate observations.
+
+The ledger is synchronized before insertion and before deletion. An interrupted operation may leave an uncertain insertion or incomplete bytes. Preserve the clone, ledger and row evidence in that case. Cleanup refuses ambiguous rows. Do not broaden the delete, clear app data, or uninstall to hide the failure. After successful row cleanup, separately verify the sentinel and emulator state before removing the two known APKs. Physical installation, permissions, and shared MediaStore writes require a separate approved plan.
