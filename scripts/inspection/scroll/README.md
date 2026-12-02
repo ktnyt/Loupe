@@ -12,20 +12,22 @@ scripts/inspection/scroll/build-apks.sh /path/to/pinned-checkout /path/to/new-ou
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/inspection/scroll/test-verifier.py
 ```
 
+Commit the inspection profile before building. The builder checks the profile against its Git tree before and after Gradle, rejects modified, ignored and untracked files, and builds from a private snapshot of the committed regular blobs. The signed source asset and the receipt for each APK include the captured `profile_tree` alongside the pinned product source.
+
 The build produces `scroll-preflight.apk`, `scroll-preflight-test.apk`, their decoded binary manifests, and `verified-apks.json`. The receipt is written only after both APKs pass identity, manifest, source asset, signer, and hash checks. Install only a complete matching pair. The APKs use `jp.nano.rawgallery.scrollmeasure` and `jp.nano.rawgallery.scrollmeasure.test`. Neither requests Internet, media, or storage permissions. The target retains the normal boot permission for its persisted index job and its private signature permission. Its screens are private. The only exported components are job services protected by Android's system bind permission.
 
 ## Emulator gate and steps
 
 Before installation, verify the dedicated emulator's ownership, API and selected serial. Compare both local APK hashes to the receipt. After installation, read back both APKs, verify their hashes and assigned UIDs, and check that media/storage/admin app-ops and incoming or outgoing URI grants are absent. Do not auto-grant permissions. Recheck before invoking a mode that writes.
 
-The runner is `jp.nano.rawgallery.scrollmeasure.test/jp.nano.rawgallery.ScrollMediaPreflight`. Each invocation takes exactly `-e mode MODE -e session NONCE`. Use the same 16-character lowercase hexadecimal nonce across all four modes, and run them serially. A successful operation reports `PASS` with Android result `-1`. A partial or failed operation reports a fixed reason and Android result `0`.
+The runner is `jp.nano.rawgallery.scrollmeasure.test/jp.nano.rawgallery.ScrollMediaPreflight`. Each invocation takes exactly `-e mode MODE -e session NONCE -e profileTree OID`. Supply the `profile_tree` from the verified build receipt. The runner checks the source asset in each installed APK against that value before accessing MediaStore. Use the same 16-character lowercase hexadecimal nonce across all four modes and run them serially. A successful operation reports `PASS` with Android result `-1`. A partial or failed operation reports a fixed reason and Android result `0`.
 
 | Mode | Writes | Acceptance |
 | --- | --- | --- |
-| `guard` | No fixture writes | Verified package, UIDs, private directories, permissions and grants. The product-shaped generic MediaStore Files query returns no visible photo or video. |
+| `guard` | No fixture writes | Verified package, profile tree, UIDs, private directories, permissions and grants. The direct cleanup check rejects a surviving item in a synthetic query. The product-shaped generic MediaStore Files query returns no visible photo or video. |
 | `seed` | Four synthetic JPEGs and a private ledger | The clone seeds under `Pictures/Loupe319-<nonce>/`. Each published owner, item URI, path, size and byte hash is read back. The generic Files query returns exactly the four rows. |
 | `probe` | Clone-private index and diagnostics only | Recheck the exact owned set. Call real `ContentResolver.loadThumbnail` for the four production-form Files URIs. Then attempt the normal Main screen and require a live owned-photo bitmap binding with a natural hardware draw and matching frame commit. |
-| `cleanup` | Exact fixture rows only | Recheck ledger provenance, owner, URI, path, size and synthetic bytes before deletion. Confirm row absence and retain the final private ledger. |
+| `cleanup` | Exact fixture rows only | Recheck ledger provenance, owner, URI, path, size and synthetic bytes before deletion. Confirm absence through the Images URI and the direct primary Files ID including pending and trashed entries. Retain the final private ledger. |
 
 Check both query sides before interpreting the results. The operator supplies a separately owned **synthetic** emulator sentinel outside the clone, confirms its owner and visibility independently, then leaves it present through the clone checks. The clone fails before reading bytes if its Files query returns the sentinel or any unexpected row. The operator independently proves the sentinel still exists and handles its cleanup separately. An empty emulator with no foreign sentinel demonstrates the own-row path only.
 

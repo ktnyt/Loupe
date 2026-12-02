@@ -166,17 +166,19 @@ def verify_manifest(xml, package):
     }
 
 
-def verify_identity(apk, role):
+def verify_identity(apk, role, profile_tree):
+    require(re.fullmatch(r"[a-f0-9]{40}", profile_tree), "Invalid expected profile tree")
     with ZipFile(apk) as bundle:
         entries = [entry for entry in bundle.infolist() if entry.filename == IDENTITY]
         require(len(entries) == 1 and 0 < entries[0].file_size <= 256, "Unexpected source asset")
         data = json.loads(bundle.read(entries[0]))
-    require(data == {"profile": "owned-scroll-preflight", "source": SOURCE, "tree": TREE, "role": role},
+    require(data == {"profile": "owned-scroll-preflight", "profile_tree": profile_tree,
+                     "source": SOURCE, "tree": TREE, "role": role},
             "Source asset mismatch")
     return data
 
 
-def main(sdk, output):
+def main(sdk, output, profile_tree):
     analyzer = sdk / "cmdline-tools/latest/bin/apkanalyzer"
     signer = sdk / "build-tools/35.0.0/apksigner"
     results = {}
@@ -190,7 +192,7 @@ def main(sdk, output):
         shutil.copyfile(output / "build/app/outputs/apk" / target, apk)
         xml = run(analyzer, "manifest", "print", apk)
         receipt = verify_manifest(xml, package)
-        receipt.update(verify_identity(apk, role))
+        receipt.update(verify_identity(apk, role, profile_tree))
         certificates = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]+)$",
                                   run(signer, "verify", "--print-certs", apk), re.MULTILINE)
         require(certificates == [CERTIFICATE], "Wrong APK signature")
@@ -206,6 +208,7 @@ def main(sdk, output):
 
 if __name__ == "__main__":
     try:
-        main(*map(Path, sys.argv[1:]))
+        sdk, output, profile_tree = sys.argv[1:]
+        main(Path(sdk), Path(output), profile_tree)
     except (OSError, ValueError, BadZipFile, ElementTree.ParseError, subprocess.CalledProcessError) as error:
         sys.exit(f"Owned-media preflight APK verification failed: {error}")

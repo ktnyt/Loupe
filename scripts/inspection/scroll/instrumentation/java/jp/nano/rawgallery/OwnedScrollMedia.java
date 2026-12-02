@@ -5,6 +5,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
@@ -274,14 +275,17 @@ final class OwnedScrollMedia {
       check(item.state != State.PLANNED, "insert-outcome-unverified");
       if (item.state == State.REMOVED) {
         check(verify(item, false) == 0, "removed-row-reappeared");
+        requireFilesAbsent(item.id);
       } else {
         int state = verify(item, true);
         check(state != 0 || item.state == State.DELETING, "recorded-row-missing");
+        if (state == 0) requireFilesAbsent(item.id);
       }
     }
     for (Entry item : entries) {
       if (item.state == State.REMOVED) continue;
       int state = verify(item, true);
+      check(state != 0 || item.state == State.DELETING, "recorded-row-missing");
       if (state != 0) {
         item.state = State.DELETING;
         save();
@@ -289,10 +293,65 @@ final class OwnedScrollMedia {
         check(resolver.delete(item.uri(), null, null) == 1, "owned-delete-failed");
       }
       check(verify(item, false) == 0, "owned-row-still-visible");
+      requireFilesAbsent(item.id);
       item.state = State.REMOVED;
       save();
     }
     files(false, false);
+  }
+
+  @FunctionalInterface
+  private interface ItemQuery {
+    Cursor query(Uri uri, String[] projection, Bundle arguments);
+  }
+
+  private void requireFilesAbsent(long id) {
+    requireFilesAbsent(
+        id, (uri, projection, arguments) -> resolver.query(uri, projection, arguments, null));
+  }
+
+  private static void requireFilesAbsent(long id, ItemQuery query) {
+    // An image can survive deletion or interruption under a different name or media type.
+    Uri item = ContentUris.withAppendedId(MediaStore.Files.getContentUri(PhotoStorage.PRIMARY), id);
+    var arguments = new Bundle();
+    arguments.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+    arguments.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+    try (Cursor row = query.query(item, new String[] {MediaStore.MediaColumns._ID}, arguments)) {
+      check(row != null, "files-item-query-unavailable");
+      check(!row.moveToFirst(), "files-item-survives");
+    }
+  }
+
+  /** Calibration of the direct check for a survivor omitted by a filename/media-type filter. */
+  static void checkCleanupAbsence() {
+    long id = 731;
+    for (boolean survives : new boolean[] {false, true}) {
+      try {
+        requireFilesAbsent(
+            id,
+            (uri, projection, arguments) -> {
+              check(
+                  uri.equals(Uri.parse("content://media/external_primary/file/731")),
+                  "wrong-files-item");
+              check(
+                  arguments.size() == 2
+                      && arguments.getInt(MediaStore.QUERY_ARG_MATCH_PENDING)
+                          == MediaStore.MATCH_INCLUDE
+                      && arguments.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED)
+                          == MediaStore.MATCH_INCLUDE,
+                  "filtered-files-item");
+              check(
+                  Arrays.equals(projection, new String[] {MediaStore.MediaColumns._ID}),
+                  "wrong-item-projection");
+              var result = new MatrixCursor(projection);
+              if (survives) result.addRow(new Object[] {id});
+              return result;
+            });
+        check(!survives, "files-survivor-accepted");
+      } catch (Failure refusal) {
+        if (!survives || !"files-item-survives".equals(refusal.getMessage())) throw refusal;
+      }
+    }
   }
 
   /** 0 absent, 1 pending or 2 published. No content is opened until the exact row is proved. */

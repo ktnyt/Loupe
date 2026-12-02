@@ -29,12 +29,16 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.zip.ZipFile;
 import org.json.JSONObject;
 
 /** Owner-scoped MediaStore capability probe, with no performance assertions. */
 public final class ScrollMediaPreflight extends Instrumentation {
   private static final String APP = "jp.nano.rawgallery.scrollmeasure";
   private static final String TEST = APP + ".test";
+  private static final String SOURCE = "7cc3868a14fe966469dcf1413b12d2046eabb8c0";
+  private static final String TREE = "28064d50690f30d568d1879069657f8480485646";
+  private static final String SOURCE_ASSET = "assets/scroll-preflight-source.json";
   private static final Set<String> ALLOWED =
       Set.of(
           "android.permission.RECEIVE_BOOT_COMPLETED",
@@ -52,13 +56,15 @@ public final class ScrollMediaPreflight extends Instrumentation {
   };
   private String mode;
   private String session;
+  private String profileTree;
 
   @Override
   public void onCreate(Bundle arguments) {
     super.onCreate(arguments);
-    if (arguments != null && arguments.size() == 2) {
+    if (arguments != null && arguments.size() == 3) {
       mode = arguments.getString("mode");
       session = arguments.getString("session");
+      profileTree = arguments.getString("profileTree");
     }
     start();
   }
@@ -75,9 +81,10 @@ public final class ScrollMediaPreflight extends Instrumentation {
       var fixture = new OwnedScrollMedia(target, session);
       switch (mode) {
         case "guard" -> {
+          OwnedScrollMedia.checkCleanupAbsence();
           phase = "files";
           fixture.files(false, false);
-          respond(true, "PASS guard isolation=pass files=empty");
+          respond(true, "PASS guard isolation=pass files=empty cleanup_guard=pass");
         }
         case "seed" -> {
           phase = "seed";
@@ -159,6 +166,9 @@ public final class ScrollMediaPreflight extends Instrumentation {
     check(
         target.getPackageManager().checkSignatures(APP, TEST) == PackageManager.SIGNATURE_MATCH,
         "signer-mismatch");
+    check(profileTree != null && profileTree.matches("[a-f0-9]{40}"), "invalid-profile-tree");
+    checkSource(target, "app");
+    checkSource(test, "test");
     check(
         requests(target).equals(ALLOWED) && requests(test).isEmpty(),
         "unexpected-requested-permission");
@@ -175,6 +185,27 @@ public final class ScrollMediaPreflight extends Instrumentation {
             && target.getContentResolver().getPersistedUriPermissions().isEmpty()
             && target.getContentResolver().getOutgoingPersistedUriPermissions().isEmpty(),
         "unexpected-storage-access");
+  }
+
+  private void checkSource(Context context, String role) throws Exception {
+    // Read from each APK itself because instrumentation can combine the two asset managers.
+    try (var apk = new ZipFile(context.getApplicationInfo().sourceDir)) {
+      var assets = apk.stream().filter(entry -> SOURCE_ASSET.equals(entry.getName())).toList();
+      check(assets.size() == 1, "source-asset-missing-or-duplicated");
+      try (var input = apk.getInputStream(assets.get(0))) {
+        byte[] bytes = input.readNBytes(257);
+        check(bytes.length > 0 && bytes.length <= 256, "invalid-source-asset-size");
+        var asset = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+        check(
+            asset.length() == 5
+                && "owned-scroll-preflight".equals(asset.opt("profile"))
+                && profileTree.equals(asset.opt("profile_tree"))
+                && SOURCE.equals(asset.opt("source"))
+                && TREE.equals(asset.opt("tree"))
+                && role.equals(asset.opt("role")),
+            "apk-source-mismatch");
+      }
+    }
   }
 
   private static Set<String> requests(Context context) throws PackageManager.NameNotFoundException {

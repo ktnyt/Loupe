@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from xml.etree import ElementTree as ET
@@ -10,6 +11,10 @@ from zipfile import ZipFile
 spec = importlib.util.spec_from_file_location("scroll_verifier", Path(__file__).with_name("verify-apks.py"))
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
+profile_spec = importlib.util.spec_from_file_location(
+    "scroll_profile", Path(__file__).with_name("profile-source.py"))
+profile = importlib.util.module_from_spec(profile_spec)
+profile_spec.loader.exec_module(profile)
 A = verify.ANDROID
 
 
@@ -83,19 +88,70 @@ class ProfileVerifierChecks(unittest.TestCase):
             verify.verify_manifest(ET.tostring(root), verify.APP)
 
     def test_requires_exact_role_and_source_asset(self):
+        oid = "a" * 40
         original = {"profile": "owned-scroll-preflight", "source": verify.SOURCE,
-                    "tree": verify.TREE, "role": "app"}
+                    "tree": verify.TREE, "role": "app", "profile_tree": oid}
         with TemporaryDirectory() as directory:
             apk = Path(directory, "checked.apk")
             with ZipFile(apk, "w") as output:
                 output.writestr(verify.IDENTITY, json.dumps(original))
-            self.assertEqual(verify.verify_identity(apk, "app"), original)
+            self.assertEqual(verify.verify_identity(apk, "app", oid), original)
             with self.assertRaises(ValueError):
-                verify.verify_identity(apk, "test")
+                verify.verify_identity(apk, "test", oid)
+            with self.assertRaises(ValueError):
+                verify.verify_identity(apk, "app", "b" * 40)
             with ZipFile(apk, "w") as output:
                 output.writestr(verify.IDENTITY, json.dumps({**original, "source": "0" * 40}))
             with self.assertRaises(ValueError):
-                verify.verify_identity(apk, "app")
+                verify.verify_identity(apk, "app", oid)
+
+
+class ProfileTreeChecks(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.root = Path(directory).resolve()
+        self.profile = self.root / profile.PROFILE
+        self.profile.mkdir(parents=True)
+        self.assertions = self.profile / "Assertions.java"
+        self.assertions.write_text("class Assertions { boolean checked = true; }\n")
+        (self.root / ".gitignore").write_text("*.ignored.java\n")
+        self.git("init", "-q", "--template=")
+        self.commit_fixture()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), *args], stderr=subprocess.STDOUT)
+
+    def commit_fixture(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                 "commit", "-qm", "Test profile")
+
+    def test_captures_only_the_committed_profile(self):
+        oid, files = profile.check_profile(self.profile)
+        self.assertEqual(oid, self.git("rev-parse", f"HEAD:{profile.PROFILE}").decode().strip())
+        self.assertEqual(list(map(str, files)), [self.assertions.name])
+        self.assertEqual(next(iter(files.values()))[0], self.assertions.read_bytes())
+
+    def test_rejects_changed_assertion_even_assumed_unchanged(self):
+        self.git("update-index", "--assume-unchanged", str(self.assertions.relative_to(self.root)))
+        self.assertions.write_text("class Assertions { boolean checked = false; }\n")
+        with self.assertRaises(ValueError):
+            profile.check_profile(self.profile)
+
+    def test_rejects_untracked_and_ignored_java(self):
+        for name in ("Injected.java", "Injected.ignored.java"):
+            path = self.profile / name
+            path.write_text("class Injected {}\n")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                profile.check_profile(self.profile)
+            path.unlink()
+
+    def test_rejects_a_committed_symlink(self):
+        (self.profile / "Escape.java").symlink_to("../../../Outside.java")
+        self.commit_fixture()
+        with self.assertRaises(ValueError):
+            profile.check_profile(self.profile)
 
 
 if __name__ == "__main__":
