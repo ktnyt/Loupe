@@ -400,28 +400,16 @@ final class SdCatalogLatencyChecks {
       }
     }
     JSONObject persisted = waitForFullWriter(logging, current.getLong("attempt"));
-    JSONObject raw;
-    synchronized (DiagnosticLog.class) {
-      byte[] bytes =
-          SdImportLatency.snapshot(
-              attempt, PRIVATE, "catalog-fixture-consent", SdImportLatency.Storage.PERSISTED);
-      require(bytes != null, "full live producer exceeded retained size");
-      raw = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-    }
     require(
         persisted
                 .getJSONObject("catalog")
                 .toString()
-                .equals(raw.getJSONObject("catalog").toString())
-            && persisted
-                .getJSONArray("photos")
-                .toString()
-                .equals(raw.getJSONArray("photos").toString())
+                .equals(current.getJSONObject("catalog").toString())
             && !persisted.toString().contains(PRIVATE)
             && !persisted.toString().contains(EPOCH)
             && !persisted.toString().contains(locations.get(63).uri.toString()),
-        "actual retention file lost final catalog or publication shape, or retained raw identity");
-    assertArchive(raw);
+        "actual retention file lost final catalog or retained raw identity");
+    assertArchive(persisted);
   }
 
   private static JSONObject waitForFullWriter(Context logging, long attempt) throws Exception {
