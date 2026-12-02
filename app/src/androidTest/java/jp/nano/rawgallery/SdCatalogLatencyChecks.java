@@ -8,10 +8,19 @@ import static jp.nano.rawgallery.SdImportLatencyChecks.retained;
 import static jp.nano.rawgallery.SdImportLatencyChecks.showFolder;
 
 import android.app.Instrumentation;
+import android.content.ContentProvider;
+import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.pm.ProviderInfo;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.database.sqlite.SQLiteException;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
@@ -31,10 +40,137 @@ final class SdCatalogLatencyChecks {
 
   static void run(Instrumentation test, MainActivity activity, Context logging, String secondary)
       throws Exception {
+    unchangedIndex(activity, logging, secondary);
     realIndexAndMain(test, activity, logging, secondary);
     coverageAndProof(logging, secondary);
     interleavedBuildsAndConsent(logging, secondary);
     boundsAndArchive(logging, secondary);
+  }
+
+  private static void unchangedIndex(Context app, Context logging, String secondary)
+      throws Exception {
+    // The production signature uses live provider generations. Keep this control independent of
+    // unrelated MediaStore scans (including the synthetic JPGs published by the neighboring case).
+    try (var fixture = new PhotoStorageChecks.Fixture(app, secondary);
+        var ledger = fixture.ledger()) {
+      var provider = new EmptyCatalogProvider();
+      var info = new ProviderInfo();
+      info.authority = MediaStore.AUTHORITY;
+      provider.attachInfo(app, info);
+      var resolver = ContentResolver.wrap(provider);
+      Context context =
+          new ContextWrapper(fixture.isolatedContext()) {
+            @Override
+            public Context getApplicationContext() {
+              return this;
+            }
+
+            @Override
+            public ContentResolver getContentResolver() {
+              return resolver;
+            }
+          };
+      var attempt = begin();
+      try (var index = new GalleryIndex(context)) {
+        require(
+            GalleryIndex.rebuild(context, true, () -> false, ledger, () -> {}),
+            "isolated empty catalog did not commit");
+        var first = builds(logging).getJSONObject(0);
+        require(
+            provider.scans == 1
+                && provider.generationReads > 0
+                && first.getString("outcome").equals("PUBLISHED")
+                && first.getLong("commit_ns") > 0
+                && first.getInt("commit_count") == 0
+                && index.load(null, "すべて").photos.isEmpty(),
+            "isolated index did not publish the empty provider scan");
+        String committed = indexSignature(index);
+        int generationReads = provider.generationReads;
+        require(
+            !GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
+            "stable provider generation did not skip the scan");
+        var unchanged = builds(logging).getJSONObject(1);
+        require(
+            provider.generationReads > generationReads
+                && provider.scans == 1
+                && committed.equals(indexSignature(index))
+                && unchanged.getString("outcome").equals("UNCHANGED")
+                && unchanged.getLong("scan_start_ns") == 0
+                && unchanged.getLong("commit_ns") == 0
+                && unchanged.getLong("finish_ns") > 0,
+            "no-change path scanned the provider or altered the SQLite index");
+        provider.generation++;
+        require(
+            GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
+            "provider generation change did not invalidate the no-change path");
+        var changed = builds(logging);
+        require(
+            provider.scans == 2
+                && !committed.equals(indexSignature(index))
+                && changed.length() == 3
+                && changed.getJSONObject(2).getString("outcome").equals("PUBLISHED"),
+            "new generation did not scan and commit a new SQLite state");
+      }
+      SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 0);
+    }
+  }
+
+  private static String indexSignature(GalleryIndex index) {
+    try (var row =
+        index.getReadableDatabase().rawQuery("SELECT signature FROM state WHERE id=1", null)) {
+      require(row.moveToFirst(), "the isolated SQLite state was never published");
+      return row.getString(0);
+    }
+  }
+
+  private static final class EmptyCatalogProvider extends ContentProvider {
+    int scans, generationReads;
+    long generation = 1;
+
+    @Override
+    public boolean onCreate() {
+      return true;
+    }
+
+    @Override
+    public Bundle call(String method, String arg, Bundle extras) {
+      Bundle result = new Bundle();
+      switch (method) {
+        case "get_version" -> result.putString(Intent.EXTRA_TEXT, "catalog-fixture");
+        case "get_generation" -> {
+          generationReads++;
+          result.putLong(Intent.EXTRA_INDEX, generation);
+        }
+        default -> throw new AssertionError("unexpected MediaStore method " + method);
+      }
+      return result;
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
+      if (MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL).equals(uri)) scans++;
+      return new MatrixCursor(columns);
+    }
+
+    @Override
+    public String getType(Uri uri) {
+      throw new AssertionError("unexpected type lookup on the empty provider");
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+      throw new AssertionError("unexpected insert on the empty provider");
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] args) {
+      throw new AssertionError("unexpected update on the empty provider");
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] args) {
+      throw new AssertionError("unexpected delete on the empty provider");
+    }
   }
 
   private static void realIndexAndMain(
@@ -66,17 +202,6 @@ final class SdCatalogLatencyChecks {
               && published.getLong("commit_ns") <= published.getLong("finish_ns"),
           "committed milestone disagreed with the on-disk snapshot");
 
-      require(
-          !GalleryIndex.rebuild(activity, false, () -> false, ledger, () -> {}),
-          "unchanged catalog should skip the scan");
-      var unchanged = builds(logging).getJSONObject(1);
-      require(
-          unchanged.getString("outcome").equals("UNCHANGED")
-              && unchanged.getLong("scan_start_ns") == 0
-              && unchanged.getLong("commit_ns") == 0
-              && unchanged.getLong("finish_ns") > 0,
-          "no-change path claimed a scan or commit");
-
       var db = index.getWritableDatabase();
       db.execSQL(
           "CREATE TRIGGER catalog_fixture_rollback BEFORE INSERT ON photos "
@@ -90,7 +215,7 @@ final class SdCatalogLatencyChecks {
       } finally {
         db.execSQL("DROP TRIGGER catalog_fixture_rollback");
       }
-      var rolledBack = builds(logging).getJSONObject(2);
+      var rolledBack = builds(logging).getJSONObject(1);
       require(
           failed
               && rolledBack.getString("outcome").equals("UNPUBLISHED")
@@ -109,7 +234,7 @@ final class SdCatalogLatencyChecks {
       JSONObject empty = applyMain(test, activity, logging, mixed.path, "No such fixture camera");
       checkScope(empty, 0, "COMPLETE", 0, 0);
       require(empty.getBoolean("camera_filtered"), "empty camera filter was not reported");
-      require(builds(logging).length() == 3, "cached Main applications falsely started a rebuild");
+      require(builds(logging).length() == 2, "cached Main applications falsely started a rebuild");
       int beforeDiscard = applies(logging).length();
       TagDetailChecks.ui(
           test,
