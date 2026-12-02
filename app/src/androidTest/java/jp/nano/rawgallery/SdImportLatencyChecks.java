@@ -72,6 +72,7 @@ final class SdImportLatencyChecks {
       boundsAndOptOut(logging);
       checkWriteRetry(logging);
       checkProofRetirement(logging);
+      SdLatencyExportFixture.run(test, app, logging);
       return "PASS SD import latency: MediaStore publish, gallery index and hardware frame, staged verification, >8 MiB rotation, saturation, bounded export and opt-out";
     } finally {
       MainActivity closing = activity;
@@ -553,7 +554,8 @@ final class SdImportLatencyChecks {
             "failed staged target was attributed");
       } else {
         require(
-            observed > 0
+            target.getLong("begin_ns") >= captured.getLong("end_ns")
+                && observed > captured.getLong("end_ns")
                 && "DESTINATION".equals(photo(captured).getString("first_observed_origin"))
                 && intake(captured).getLong("frame_ns") == 0,
             "verified destination did not supply the first real frame");
@@ -939,6 +941,16 @@ final class SdImportLatencyChecks {
     require(
         !fixtureArchive("{bad".getBytes(StandardCharsets.UTF_8)).containsKey(SdImportLatency.FILE),
         "malformed file exported");
+    var afterEnd = new JSONObject(new String(valid, StandardCharsets.UTF_8));
+    long end = afterEnd.getLong("end_ns");
+    afterEnd.put("observed_ns", Math.max(end + 1, afterEnd.getLong("observed_ns")));
+    var unpublished = afterEnd.getJSONArray("photos").getJSONObject(31).getJSONObject("intake");
+    require(unpublished.getLong("verified_ns") == 0, "fixture row has no later validation");
+    unpublished.put("begin_ns", end + 1);
+    require(
+        !fixtureArchive(afterEnd.toString().getBytes(StandardCharsets.UTF_8))
+            .containsKey(SdImportLatency.FILE),
+        "intake start after terminal time exported");
     var sized = new JSONObject(new String(valid, StandardCharsets.UTF_8)).put("padding", "");
     int pad = 32 * 1024 - sized.toString().getBytes(StandardCharsets.UTF_8).length;
     require(pad > 0, "bounded data leaves fixture padding");
@@ -968,17 +980,50 @@ final class SdImportLatencyChecks {
     Path tmp = retained(logging).resolveSibling(SdImportLatency.FILE + ".tmp");
     Files.createDirectory(tmp);
     Path blocker = Files.write(tmp.resolve("fixture"), new byte[] {1});
+    try {
+      require(
+          !DiagnosticLog.stopRecording(logging, DiagnosticLog.currentRecorder()),
+          "forced temporary deletion failure not detected");
+      require(
+          Files.exists(blocker)
+              && !Files.exists(retained(logging))
+              && !archive(logging).containsKey(SdImportLatency.FILE),
+          "temporary deletion failure skipped regular main file cleanup");
+    } finally {
+      Files.deleteIfExists(blocker);
+      Files.deleteIfExists(tmp);
+    }
+
+    require(DiagnosticLog.startRecording(logging), "start owned main-file deletion control");
+    var protectedAttempt = begin();
+    SdImportLatency.end(protectedAttempt, SdImportLatency.End.FAILED, 0);
+    long protectedId = report(logging).getLong("attempt");
+    waitDisk(logging, protectedId, "FAILED");
+    var directory = retained(logging).getParent();
+    var ownerPermissions = Files.getPosixFilePermissions(directory);
+    var readOnly = new java.util.HashSet<>(ownerPermissions);
+    readOnly.remove(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+    readOnly.remove(java.nio.file.attribute.PosixFilePermission.GROUP_WRITE);
+    readOnly.remove(java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE);
+    byte[] protectedBytes = Files.readAllBytes(retained(logging));
+    try {
+      Files.setPosixFilePermissions(directory, readOnly);
+      require(
+          !DiagnosticLog.stopRecording(logging, DiagnosticLog.currentRecorder()),
+          "protected regular main file deletion did not fail");
+      require(
+          Arrays.equals(protectedBytes, Files.readAllBytes(retained(logging)))
+              && !archive(logging).containsKey(SdImportLatency.FILE),
+          "undeletable regular file escaped disabled export");
+    } finally {
+      Files.setPosixFilePermissions(directory, ownerPermissions);
+    }
+
+    require(DiagnosticLog.startRecording(logging), "re-enable after genuine main deletion failure");
     require(
-        !DiagnosticLog.stopRecording(logging, DiagnosticLog.currentRecorder()),
-        "forced retention purge failure not detected");
-    require(
-        Files.exists(retained(logging)) && !archive(logging).containsKey(SdImportLatency.FILE),
-        "failed purge escaped disabled export");
-    Files.delete(blocker);
-    Files.delete(tmp);
-    require(DiagnosticLog.startRecording(logging), "re-enable after purge failure");
-    require(
-        !archive(logging).containsKey(SdImportLatency.FILE), "old consent resurrected retention");
+        Files.isRegularFile(retained(logging))
+            && !archive(logging).containsKey(SdImportLatency.FILE),
+        "old consent resurrected retention");
     SdImportLatency.end(blocked, SdImportLatency.End.COMPLETE, 2);
     SdImportLatency.frame(
         last, SystemClock.elapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos());
