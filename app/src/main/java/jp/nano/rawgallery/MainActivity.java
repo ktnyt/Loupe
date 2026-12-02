@@ -2493,8 +2493,9 @@ public final class MainActivity extends DiagnosticActivity {
                   bundles = snapshot.bundles;
                   indexedBurstGapMillis = snapshot.burstGapMillis;
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
+                  if (sdObservations != null)
+                    sdObservations.applied(photos.size(), folder != null, !"すべて".equals(selected));
                   DiagnosticLog.event("screen.index_applied", 0, "count", photos.size());
-                  if (sdObservations != null) sdObservations.applied();
                   burstMembers = null;
                   if (pendingRestore != null && indexedBurstGapMillis == savedBurstGapMillis()) {
                     Bundle restored = pendingRestore;

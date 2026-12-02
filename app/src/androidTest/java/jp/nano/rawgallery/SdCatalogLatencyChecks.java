@@ -1,0 +1,637 @@
+package jp.nano.rawgallery;
+
+import static jp.nano.rawgallery.SdImportLatencyChecks.begin;
+import static jp.nano.rawgallery.SdImportLatencyChecks.call;
+import static jp.nano.rawgallery.SdImportLatencyChecks.fixtureArchive;
+import static jp.nano.rawgallery.SdImportLatencyChecks.require;
+import static jp.nano.rawgallery.SdImportLatencyChecks.retained;
+import static jp.nano.rawgallery.SdImportLatencyChecks.showFolder;
+
+import android.app.Instrumentation;
+import android.content.ContentUris;
+import android.content.Context;
+import android.database.sqlite.SQLiteException;
+import android.net.Uri;
+import android.os.SystemClock;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Retained catalog evidence checked at the observed boundaries and after ZIP export. */
+final class SdCatalogLatencyChecks {
+  private static final String PRIVATE = "private-catalog://fixture/never-export";
+  private static final String EPOCH = "catalog-birth-fixture";
+
+  static void run(Instrumentation test, MainActivity activity, Context logging, String secondary)
+      throws Exception {
+    realIndexAndMain(test, activity, logging, secondary);
+    coverageAndProof(logging, secondary);
+    interleavedBuildsAndConsent(logging, secondary);
+    boundsAndArchive(logging, secondary);
+  }
+
+  private static void realIndexAndMain(
+      Instrumentation test, MainActivity activity, Context logging, String secondary)
+      throws Exception {
+    byte[] jpg = PhotoStorageChecks.jpeg(0xff4874b1);
+    try (var mixed = new PhotoStorageChecks.Fixture(activity, secondary);
+        var other = new PhotoStorageChecks.Fixture(activity, secondary);
+        var ledger = mixed.ledger();
+        var index = new GalleryIndex(activity)) {
+      mixed.insert(PhotoStorage.PRIMARY, "CATALOG-PRIMARY.JPG", jpg);
+      mixed.insert(secondary, "CATALOG-OTHER-VOLUME.JPG", jpg);
+      other.insert(secondary, "CATALOG-TARGET-FREE.JPG", jpg);
+      var attempt = begin();
+      SdImportLatency.expectedDestination(attempt, "primary");
+      require(
+          GalleryIndex.rebuild(activity, true, () -> false, ledger, () -> {}),
+          "fixture catalog did not commit");
+      var published = builds(logging).getJSONObject(0);
+      int indexed = index.load(null, "すべて").photos.size();
+      require(
+          published.getString("outcome").equals("PUBLISHED")
+              && indexed >= 3
+              && published.getInt("scan_count") >= indexed
+              && published.getInt("commit_count") == indexed
+              && published.getLong("start_ns") <= published.getLong("scan_start_ns")
+              && published.getLong("scan_start_ns") <= published.getLong("scan_end_ns")
+              && published.getLong("scan_end_ns") <= published.getLong("commit_ns")
+              && published.getLong("commit_ns") <= published.getLong("finish_ns"),
+          "committed milestone disagreed with the on-disk snapshot");
+
+      require(
+          !GalleryIndex.rebuild(activity, false, () -> false, ledger, () -> {}),
+          "unchanged catalog should skip the scan");
+      var unchanged = builds(logging).getJSONObject(1);
+      require(
+          unchanged.getString("outcome").equals("UNCHANGED")
+              && unchanged.getLong("scan_start_ns") == 0
+              && unchanged.getLong("commit_ns") == 0
+              && unchanged.getLong("finish_ns") > 0,
+          "no-change path claimed a scan or commit");
+
+      var db = index.getWritableDatabase();
+      db.execSQL(
+          "CREATE TRIGGER catalog_fixture_rollback BEFORE INSERT ON photos "
+              + "BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END");
+      boolean failed = false;
+      try {
+        GalleryIndex.rebuild(activity, true, () -> false, ledger, () -> {});
+      } catch (SQLiteException expected) {
+        failed =
+            expected.getMessage() != null && expected.getMessage().contains("fixture rollback");
+      } finally {
+        db.execSQL("DROP TRIGGER catalog_fixture_rollback");
+      }
+      var rolledBack = builds(logging).getJSONObject(2);
+      require(
+          failed
+              && rolledBack.getString("outcome").equals("UNPUBLISHED")
+              && rolledBack.getLong("scan_end_ns") > 0
+              && rolledBack.getLong("commit_ns") == 0
+              && rolledBack.getLong("finish_ns") > 0
+              && index.load(mixed.path, "すべて").photos.size() == 2,
+          "rolled-back publication replaced the cache or claimed a commit");
+
+      SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 0);
+      long terminal = report(logging).getLong("end_ns");
+      JSONObject mixedApply = applyMain(test, activity, logging, mixed.path, "すべて");
+      checkScope(mixedApply, 2, "COMPLETE", 1, 0);
+      require(mixedApply.getLong("applied_ns") > terminal, "post-terminal cached apply was lost");
+      checkScope(applyMain(test, activity, logging, other.path, "すべて"), 1, "COMPLETE", 0, 0);
+      JSONObject empty = applyMain(test, activity, logging, mixed.path, "No such fixture camera");
+      checkScope(empty, 0, "COMPLETE", 0, 0);
+      require(empty.getBoolean("camera_filtered"), "empty camera filter was not reported");
+      require(builds(logging).length() == 3, "cached Main applications falsely started a rebuild");
+      int beforeDiscard = applies(logging).length();
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            call(activity, "loadIndexedPhotos", new Class<?>[0]);
+            call(activity, "gallery", new Class<?>[0]);
+            RankingResultChecks.set(activity, "filter", "すべて");
+          });
+      GalleryScreenChecks.settle(test, activity);
+      require(
+          applies(logging).length() == beforeDiscard,
+          "discarded Main load claimed an actual apply");
+    }
+  }
+
+  private static JSONObject applyMain(
+      Instrumentation test, MainActivity activity, Context logging, String folder, String camera)
+      throws Exception {
+    showFolder(test, activity, folder);
+    int before = applies(logging).length();
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          RankingResultChecks.set(activity, "filter", camera);
+          call(activity, "loadIndexedPhotos", new Class<?>[0]);
+        });
+    GalleryScreenChecks.settle(test, activity);
+    JSONArray applied = applies(logging);
+    var actual = (List<?>) RankingResultChecks.get(activity, "photos");
+    require(applied.length() == before + 1, "guarded Main list applied without one catalog row");
+    JSONObject row = applied.getJSONObject(before);
+    require(
+        row.getInt("rows") == actual.size()
+            && row.getBoolean("album_filtered")
+            && row.getBoolean("match_coverage")
+            && row.getInt("exact_intake") == 0
+            && row.getInt("exact_destination") == 0
+            && row.getInt("weak_unmatched") == 0
+            && row.getLong("read_ns") <= row.getLong("applied_ns"),
+        "retained cached Main list disagreed with actual applied scope");
+    return row;
+  }
+
+  private static void coverageAndProof(Context logging, String secondary) throws Exception {
+    var attempt = begin();
+    Uri canonical = item(PhotoStorage.PRIMARY, 901000);
+    var exact = photo(canonical, canonical, 1);
+    var reused = photo(canonical, canonical, 2);
+    var opaque = photo(Uri.parse(PRIVATE), null, 0);
+    var unproved = photo(document("primary"), canonical, 1);
+    bind(attempt, canonical, null, null, 1);
+
+    var early = SdImportLatency.indexObservations();
+    early.read(exact);
+    SdImportLatency.expectedDestination(attempt, "external_primary");
+    early.applied(1, false, false);
+    checkScope(applies(logging).getJSONObject(0), 1, "UNKNOWN", 0, 0);
+
+    // Keep the early valid photo from masking an erroneous apply due only to a weak sighting.
+    attempt = begin();
+    SdImportLatency.expectedDestination(attempt, "external_primary");
+    bind(attempt, canonical, null, null, 1);
+    observe(List.of(reused, opaque)).applied(2, false, false);
+    JSONObject wrongBirth = applies(logging).getJSONObject(0);
+    checkScope(wrongBirth, 2, "PARTIAL", 1, 1);
+    require(wrongBirth.getInt("weak_unmatched") == 1, "reused MediaStore locator was not weak");
+    observe(List.of(unproved)).applied(1, false, false);
+    JSONObject noProof = applies(logging).getJSONObject(1);
+    checkScope(noProof, 1, "COMPLETE", 1, 0);
+    require(
+        noProof.getInt("weak_unmatched") == 1
+            && noProof.getInt("exact_intake") == 0
+            && wrongBirth.getInt("exact_intake") == 0
+            && publication(report(logging), 0, "intake").getLong("applied_ns") == 0
+            && SdImportLatency.match(reused) == null
+            && SdImportLatency.match(unproved) == null,
+        "wrong birth or unproved SAF locator credited a positive match");
+
+    observe(List.of(reused, exact)).applied(2, false, false);
+    var both = applies(logging).getJSONObject(2);
+    require(
+        both.getInt("exact_intake") == 1 && both.getInt("weak_unmatched") == 0,
+        "a current exact match did not supersede a weak sighting for the same slot");
+    var changed = observe(List.of(exact));
+    SdImportLatency.expectedDestination(attempt, secondary);
+    changed.applied(1, false, false);
+    checkScope(applies(logging).getJSONObject(3), 1, "UNKNOWN", 0, 0);
+
+    // A weak reference to a provisional target cannot be inherited by its replacement.
+    attempt = begin();
+    SdImportLatency.expectedDestination(attempt, secondary);
+    var staged = staging(attempt, canonical, secondary, 1);
+    Uri target = item(secondary, 901001);
+    require(
+        SdImportLatency.destination(staged, target, secondary, true, EPOCH, 2) != null,
+        "provisional destination");
+    var weak = observe(List.of(photo(target, target, 3)));
+    var replacement = SdImportLatency.destination(staged, target, secondary, true, EPOCH, 3);
+    require(replacement != null, "replace provisional slot");
+    SdImportLatency.published(replacement);
+    SdImportLatency.verified(replacement);
+    weak.applied(1, false, false);
+    require(
+        applies(logging).getJSONObject(0).getInt("weak_unmatched") == 0
+            && publication(report(logging), 0, "destination").getLong("applied_ns") == 0,
+        "a replacement inherited the provisional weak sighting");
+  }
+
+  private static void interleavedBuildsAndConsent(Context logging, String secondary)
+      throws Exception {
+    var carry = SdImportLatency.rebuildStarted();
+    carry.scanStarted();
+    var alreadyScanned = SdImportLatency.rebuildStarted();
+    alreadyScanned.scanStarted();
+    alreadyScanned.scanReturned(4);
+    var first = begin();
+    SdImportLatency.expectedDestination(first, secondary);
+    var active = SdImportLatency.rebuildStarted();
+    active.scanStarted();
+    Uri row = item(secondary, 901100);
+    bind(first, row, null, null, 1);
+    var old = observe(List.of(photo(row, row, 1)));
+    active.scanReturned(6);
+    active.committed(6);
+    active.finished();
+    carry.scanReturned(5);
+    carry.committed(5);
+    carry.finished();
+
+    var firstRows = builds(logging);
+    var priorScan = firstRows.getJSONObject(0);
+    var returnedBefore = firstRows.getJSONObject(1);
+    var lastStart = firstRows.getJSONObject(2);
+    require(
+        firstRows.length() == 3
+            && priorScan.getBoolean("carry_in")
+            && priorScan.getBoolean("scan_started_before_input")
+            && !priorScan.getBoolean("scan_ended_before_input")
+            && priorScan.getLong("start_ns") == 0
+            && priorScan.getLong("scan_start_ns") == 0
+            && priorScan.getLong("scan_end_ns") > 0
+            && priorScan.getInt("scan_count") == 5
+            && returnedBefore.getBoolean("scan_ended_before_input")
+            && returnedBefore.getLong("scan_end_ns") == 0
+            && returnedBefore.getInt("scan_count") == 4
+            && !lastStart.getBoolean("carry_in")
+            && lastStart.getInt("commit_count") == 6
+            && lastStart.getLong("finish_ns") < priorScan.getLong("finish_ns"),
+        "interleaved builds lost their own stages or fabricated a carry-in time");
+
+    var second = begin();
+    SdImportLatency.expectedDestination(second, secondary);
+    bind(second, row, null, null, 1);
+    old.applied(1, true, false);
+    var across = applies(logging).getJSONObject(0);
+    checkScope(across, 1, "UNKNOWN", 0, 0);
+    require(
+        !across.getBoolean("match_coverage")
+            && across.getInt("exact_intake") == 0
+            && publication(report(logging), 0, "intake").getLong("applied_ns") == 0,
+        "same-recorder apply reused the retired attempt's proof");
+    require(
+        builds(logging).length() == 1
+            && builds(logging).getJSONObject(0).getBoolean("scan_ended_before_input"),
+        "only the still-live build should be re-enrolled");
+    SdImportLatency.end(second, SdImportLatency.End.COMPLETE, 1);
+    alreadyScanned.committed(4);
+    alreadyScanned.finished();
+    JSONObject reEnrolled = builds(logging).getJSONObject(0);
+    require(
+        reEnrolled.getInt("commit_count") == 4
+            && reEnrolled.getLong("commit_ns") > report(logging).getLong("end_ns"),
+        "explicit carry-in lost a legitimate post-terminal commit");
+    carry.finished();
+    require(builds(logging).length() == 1, "retired finished build created a new row");
+
+    var previousRecorder = DiagnosticLog.currentRecorder();
+    var staleBuild = SdImportLatency.rebuildStarted();
+    staleBuild.scanStarted();
+    var staleLoad = observe(List.of(photo(row, row, 1)));
+    require(
+        DiagnosticLog.stopRecording(logging, previousRecorder), "stop catalog fixture recorder");
+    require(DiagnosticLog.startRecording(logging), "restart catalog fixture recorder");
+    var fresh = begin();
+    SdImportLatency.expectedDestination(fresh, secondary);
+    bind(fresh, row, null, null, 1);
+    long before = DiagnosticLog.currentRecorder().sdImportVersion;
+    staleBuild.scanReturned(7);
+    staleBuild.committed(7);
+    staleBuild.finished();
+    staleLoad.applied(1, false, false);
+    require(
+        builds(logging).length() == 0
+            && applies(logging).length() == 0
+            && DiagnosticLog.currentRecorder().sdImportVersion == before
+            && publication(report(logging), 0, "intake").getLong("applied_ns") == 0,
+        "old consent callback enrolled in the new recorder");
+
+    List<SdImportLatency.RebuildObservation> running = new ArrayList<>();
+    for (int i = 0; i < 9; i++) running.add(SdImportLatency.rebuildStarted());
+    begin();
+    var capacity = report(logging).getJSONObject("catalog");
+    require(
+        capacity.getBoolean("carry_in_overflow") && capacity.getJSONArray("rebuilds").length() == 8,
+        "overlapping carry-in beyond registry capacity was not disclosed");
+    for (var build : running) build.finished();
+    begin();
+    require(
+        !report(logging).getJSONObject("catalog").getBoolean("carry_in_overflow")
+            && builds(logging).length() == 0,
+        "completed operations remained enrolled in the active registry");
+  }
+
+  private static void boundsAndArchive(Context logging, String secondary) throws Exception {
+    var attempt = begin();
+    SdImportLatency.expectedDestination(attempt, secondary);
+    SdImportLatency.listing(attempt, 32, 1);
+    SdImportLatency.classified(attempt, 32, 0, 32, 1);
+    List<PhotoRepository.Photo> locations = new ArrayList<>();
+    for (int i = 0; i < 32; i++) {
+      Uri intake = item(PhotoStorage.PRIMARY, 902000 + i);
+      Uri target = item(secondary, 902100 + i);
+      var staged = staging(attempt, intake, secondary, i);
+      var destination = SdImportLatency.destination(staged, target, secondary, true, EPOCH, i);
+      require(destination != null, "create staged destination at catalog size limit");
+      SdImportLatency.published(destination);
+      SdImportLatency.verified(destination);
+      locations.add(photo(intake, intake, i));
+      locations.add(photo(target, target, i));
+    }
+    SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 32);
+
+    var firstBuild = SdImportLatency.rebuildStarted();
+    firstBuild.scanStarted();
+    for (int i = 1; i < 8; i++) completeBuild(i);
+    for (int i = 0; i < 8; i++) observe(locations.subList(0, i)).applied(i, i > 0, false);
+
+    var recorder = DiagnosticLog.currentRecorder();
+    completeBuild(8);
+    observe(List.of()).applied(0, false, false);
+    long overflowVersion;
+    synchronized (DiagnosticLog.class) {
+      overflowVersion = recorder.sdImportVersion;
+    }
+    for (int i = 0; i < 3; i++) {
+      completeBuild(9);
+      observe(List.of()).applied(0, false, false);
+    }
+    synchronized (DiagnosticLog.class) {
+      require(
+          overflowVersion == recorder.sdImportVersion,
+          "saturated catalog generated further retained writes");
+    }
+    firstBuild.scanReturned(12);
+    firstBuild.committed(12);
+    firstBuild.finished();
+    observe(locations).applied(locations.size(), false, false);
+    for (var location : locations) {
+      var image = SdImportLatency.observe(location);
+      require(image != null, "full fixture location has no current proof");
+      SdImportLatency.frameUnavailable(image);
+      SdImportLatency.notVisible(image);
+      long frame = SystemClock.elapsedRealtimeNanos();
+      SdImportLatency.frameObserved(image, frame, frame);
+    }
+    JSONObject current = report(logging);
+    var catalog = current.getJSONObject("catalog");
+    var rebuilds = catalog.getJSONArray("rebuilds");
+    var applied = catalog.getJSONArray("applies");
+    require(
+        rebuilds.length() == 8
+            && applied.length() == 8
+            && catalog.getBoolean("rebuild_overflow")
+            && catalog.getBoolean("apply_overflow")
+            && rebuilds.getJSONObject(0).getInt("commit_count") == 12
+            && rebuilds.getJSONObject(7).getInt("commit_count") == 7
+            && applied.getJSONObject(0).getInt("rows") == 0
+            && applied.getJSONObject(7).getInt("rows") == 7,
+        "overflow displaced early rows or prevented an assigned rebuild from finishing");
+    long terminal = current.getLong("end_ns");
+    for (int i = 0; i < 32; i++) {
+      for (String branch : List.of("intake", "destination")) {
+        var location = publication(current, i, branch);
+        require(
+            location.getLong("applied_ns") > terminal
+                && location.getLong("frame_ns") >= location.getLong("applied_ns"),
+            "catalog overflow lost the exact per-photo apply/frame for " + i + "/" + branch);
+      }
+    }
+    JSONObject persisted = waitForFullWriter(logging, current.getLong("attempt"));
+    JSONObject raw;
+    synchronized (DiagnosticLog.class) {
+      byte[] bytes =
+          SdImportLatency.snapshot(
+              attempt, PRIVATE, "catalog-fixture-consent", SdImportLatency.Storage.PERSISTED);
+      require(bytes != null, "full live producer exceeded retained size");
+      raw = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+    }
+    require(
+        persisted
+                .getJSONObject("catalog")
+                .toString()
+                .equals(raw.getJSONObject("catalog").toString())
+            && persisted
+                .getJSONArray("photos")
+                .toString()
+                .equals(raw.getJSONArray("photos").toString())
+            && !persisted.toString().contains(PRIVATE)
+            && !persisted.toString().contains(EPOCH)
+            && !persisted.toString().contains(locations.get(63).uri.toString()),
+        "actual retention file lost final catalog or publication shape, or retained raw identity");
+    assertArchive(raw);
+  }
+
+  private static JSONObject waitForFullWriter(Context logging, long attempt) throws Exception {
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    do {
+      synchronized (DiagnosticLog.FILES) {
+        if (Files.isRegularFile(retained(logging))) {
+          var disk =
+              new JSONObject(
+                  new String(Files.readAllBytes(retained(logging)), StandardCharsets.UTF_8));
+          if (disk.getLong("attempt") == attempt
+              && disk.getJSONArray("photos").length() == 32
+              && disk.getJSONArray("photos").getJSONObject(31).has("destination")
+              && publication(disk, 31, "destination").getLong("frame_ns") > 0) return disk;
+        }
+      }
+      SystemClock.sleep(20);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("full retained attempt did not reach the writer");
+  }
+
+  private static void assertArchive(JSONObject raw) throws Exception {
+    // Retained *_ns fields are absolute times. Durations use *_ms and stay unchanged.
+    expandTimes(raw, false);
+    byte[] largest = encoded(raw);
+    String exported = fixtureArchive(largest).get(SdImportLatency.FILE);
+    require(
+        largest.length < 32 * 1024
+            && exported != null
+            && exported.getBytes(StandardCharsets.UTF_8).length < 32 * 1024,
+        "maximum populated catalog and both publication locations exceeded retained ZIP bounds");
+    var upperBound = copy(raw);
+    expandTimes(upperBound, true);
+    require(
+        encoded(upperBound).length < 32 * 1024,
+        "producer shape exceeds a conservative byte bound with 19 digits in every time field");
+
+    var injected = copy(raw);
+    injected.getJSONObject("catalog").put("volume", PRIVATE);
+    injected
+        .getJSONObject("catalog")
+        .getJSONArray("rebuilds")
+        .getJSONObject(0)
+        .put("signature", PRIVATE);
+    injected
+        .getJSONObject("catalog")
+        .getJSONArray("applies")
+        .getJSONObject(0)
+        .put("selection", PRIVATE)
+        .put("row_id", 987123456);
+    String safe = fixtureArchive(encoded(injected)).get(SdImportLatency.FILE);
+    require(
+        exported.equals(safe) && !safe.contains(PRIVATE) && !safe.contains(EPOCH),
+        "catalog export retained non-allowlisted input");
+
+    var legacy = copy(raw);
+    legacy.remove("catalog");
+    String prior = fixtureArchive(encoded(legacy)).get(SdImportLatency.FILE);
+    require(
+        prior != null && !new JSONObject(prior).has("catalog"),
+        "legacy retained record reported observed zero catalog milestones");
+
+    var bad = copy(raw);
+    bad.getJSONObject("catalog").put("version", "1");
+    rejects(bad, "coerced version");
+    bad = copy(raw);
+    var rebuilds = bad.getJSONObject("catalog").getJSONArray("rebuilds");
+    rebuilds.put(rebuilds.getJSONObject(0));
+    rejects(bad, "rebuild row cap");
+    bad = copy(raw);
+    var applied = bad.getJSONObject("catalog").getJSONArray("applies");
+    applied.put(applied.getJSONObject(0));
+    rejects(bad, "apply row cap");
+    bad = copy(raw);
+    bad.getJSONObject("catalog").put("apply_overflow", 1);
+    rejects(bad, "coerced overflow flag");
+    bad = copy(raw);
+    rebuilds = bad.getJSONObject("catalog").getJSONArray("rebuilds");
+    rebuilds.getJSONObject(0).put("scan_end_ns", raw.getLong("input_ns"));
+    rejects(bad, "scan phase order");
+    bad = copy(raw);
+    applied = bad.getJSONObject("catalog").getJSONArray("applies");
+    applied.getJSONObject(0).put("applied_ns", raw.getLong("observed_ns") + 1);
+    rejects(bad, "observation ceiling");
+    bad = copy(raw);
+    bad.getJSONObject("catalog").getJSONArray("applies").getJSONObject(0).put("rows", 0.25);
+    rejects(bad, "fractional count");
+  }
+
+  private static void expandTimes(Object value, boolean sizeBoundOnly) throws Exception {
+    if (value instanceof JSONObject object) {
+      for (var keys = object.keys(); keys.hasNext(); ) {
+        String key = keys.next();
+        Object child = object.get(key);
+        if (sizeBoundOnly && key.endsWith("_ns") && child instanceof Number)
+          object.put(key, Long.MAX_VALUE);
+        else if (key.endsWith("_ns") && child instanceof Number number && number.longValue() > 0)
+          object.put(key, 1_000_000_000_000_000_000L + number.longValue());
+        else expandTimes(child, sizeBoundOnly);
+      }
+    } else if (value instanceof JSONArray rows) {
+      for (int i = 0; i < rows.length(); i++) expandTimes(rows.get(i), sizeBoundOnly);
+    }
+  }
+
+  private static void rejects(JSONObject raw, String reason) throws Exception {
+    require(
+        !fixtureArchive(encoded(raw)).containsKey(SdImportLatency.FILE),
+        "invalid catalog export accepted " + reason);
+  }
+
+  private static byte[] encoded(JSONObject object) {
+    return object.toString().getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static JSONObject copy(JSONObject object) throws Exception {
+    return new JSONObject(object.toString());
+  }
+
+  private static void completeBuild(int count) {
+    var build = SdImportLatency.rebuildStarted();
+    build.scanStarted();
+    build.scanReturned(count);
+    build.committed(count);
+    build.finished();
+  }
+
+  private static SdImportLatency.IndexObservations observe(List<PhotoRepository.Photo> photos) {
+    var load = SdImportLatency.indexObservations();
+    require(load != null, "catalog observer requires fixture recorder");
+    for (var photo : photos) load.read(photo);
+    return load;
+  }
+
+  private static void checkScope(
+      JSONObject apply, int rows, String coverage, int target, int unclassified) throws Exception {
+    require(
+        apply.getInt("rows") == rows
+            && apply.getString("destination_coverage").equals(coverage)
+            && apply.getInt("destination_rows") == target
+            && apply.getInt("unknown_local_rows") == unclassified,
+        "wrong retained destination scope for " + coverage + ": " + apply);
+  }
+
+  private static PhotoRepository.Photo photo(Uri display, Uri canonical, long added) {
+    return new PhotoRepository.Photo(
+        display,
+        "FIXTURE.JPG",
+        "Pictures/CameraSync/catalog/",
+        1,
+        0,
+        0,
+        0,
+        0,
+        null,
+        canonical == null ? null : new PhotoRepository.MediaRevision(canonical, EPOCH, added, 8));
+  }
+
+  private static Uri document(String volume) {
+    return DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents",
+        volume + ":Pictures/CameraSync/catalog/FIXTURE.JPG");
+  }
+
+  private static Uri item(String volume, long row) {
+    return ContentUris.withAppendedId(MediaStore.Files.getContentUri(volume), row);
+  }
+
+  private static void bind(
+      SdImportLatency.Attempt attempt, Uri uri, String staged, String target, long birth) {
+    var binding = SdImportLatency.intake(attempt, uri, staged, target, EPOCH, birth);
+    require(binding != null, "create retained publication binding");
+    SdImportLatency.published(binding);
+    SdImportLatency.verified(binding);
+  }
+
+  private static CameraImportLedger.StagedTransfer staging(
+      SdImportLatency.Attempt attempt, Uri intake, String destination, int birth) {
+    String id = PRIVATE + birth;
+    bind(attempt, intake, id, destination, birth);
+    return new CameraImportLedger.StagedTransfer(
+        id,
+        PRIVATE,
+        PRIVATE,
+        intake.toString(),
+        PRIVATE,
+        1,
+        destination,
+        PhotoStorage.PRIMARY,
+        EPOCH,
+        birth,
+        birth);
+  }
+
+  private static JSONObject publication(JSONObject doc, int index, String branch) throws Exception {
+    return doc.getJSONArray("photos").getJSONObject(index).getJSONObject(branch);
+  }
+
+  private static JSONArray builds(Context logging) throws Exception {
+    return report(logging).getJSONObject("catalog").getJSONArray("rebuilds");
+  }
+
+  private static JSONArray applies(Context logging) throws Exception {
+    return report(logging).getJSONObject("catalog").getJSONArray("applies");
+  }
+
+  private static JSONObject report(Context logging) {
+    byte[] snapshot = DiagnosticLog.activeSdImport(DiagnosticLog.sdImportConsent(logging));
+    var report = SdImportLatency.export(snapshot, new HashMap<>());
+    require(report != null, "live retained catalog failed export validation");
+    return report;
+  }
+}

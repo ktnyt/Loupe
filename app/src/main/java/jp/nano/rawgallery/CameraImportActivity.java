@@ -2113,6 +2113,7 @@ public final class CameraImportActivity extends AppCompatActivity {
           starting = false;
           if (isFinishing() || isDestroyed()) return;
           if (!stillSelected(request)) {
+            SdImportLatency.expectedDestination(request.latency(), null);
             SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
             showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
           } else if (result.location() == null) {
@@ -2204,7 +2205,7 @@ public final class CameraImportActivity extends AppCompatActivity {
         null,
         registrationOnly,
         ignored -> {
-          SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SOURCE_VERIFIED);
+          markSdSourceVerified(request);
           submitSd(request, registrationOnly);
         });
   }
@@ -2282,8 +2283,14 @@ public final class CameraImportActivity extends AppCompatActivity {
   private SdStart acceptedSdButton(SdStart request) {
     var latency = SdImportLatency.accept(sdCtaInput, SdImportLatency.Action.REMEMBERED_SD);
     sdCtaInput = null;
-    SdImportLatency.stage(latency, SdImportLatency.Stage.SOURCE_VERIFIED);
-    return request.withLatency(latency);
+    SdStart accepted = request.withLatency(latency);
+    markSdSourceVerified(accepted);
+    return accepted;
+  }
+
+  private static void markSdSourceVerified(SdStart request) {
+    SdImportLatency.expectedDestination(request.latency(), request.destination());
+    SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SOURCE_VERIFIED);
   }
 
   private void cancelSdVerificationTrace() {
@@ -2310,6 +2317,7 @@ public final class CameraImportActivity extends AppCompatActivity {
       return;
     }
     if (!selectionContextMatches(request)) {
+      SdImportLatency.expectedDestination(request.latency(), null);
       SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       clearPendingSdStart();
       showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
@@ -2333,7 +2341,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     clearPendingSdStart();
     if (request.picked()) confirmPickedSubmission(request, false);
     else {
-      SdImportLatency.stage(request.latency(), SdImportLatency.Stage.SOURCE_VERIFIED);
+      markSdSourceVerified(request);
       submitSd(request, false);
     }
   }
@@ -2344,10 +2352,12 @@ public final class CameraImportActivity extends AppCompatActivity {
       return;
     }
     if (!stillSelected(request)) {
+      SdImportLatency.expectedDestination(request.latency(), null);
       SdImportLatency.end(request.latency(), SdImportLatency.End.REJECTED, 0);
       showSdFailure("カードの接続または保存先が変わりました。取り込み元を確認してください。");
       return;
     }
+    SdImportLatency.expectedDestination(request.latency(), request.destination());
     var confirmation =
         new CameraDifferentialService.SdConfirmation(
             request.latency(),

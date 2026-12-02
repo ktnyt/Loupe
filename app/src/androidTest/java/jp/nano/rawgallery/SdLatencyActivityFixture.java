@@ -47,7 +47,7 @@ final class SdLatencyActivityFixture {
                 button.isEnabled() && button.performClick(), "click actual format confirmation");
           });
       JSONObject rejected = await(read, -1, "REJECTED");
-      verifySubmission(test, original, rejected);
+      verifySubmission(test, original, rejected, read);
 
       // Seed exactly the state held while request 406 waits. The OS permission dialog is not
       // shown: the test APK already has the permissions needed to resume this boundary.
@@ -96,7 +96,7 @@ final class SdLatencyActivityFixture {
                     PackageManager.PERMISSION_GRANTED, PackageManager.PERMISSION_GRANTED
                   }));
       JSONObject resumed = await(read, id, "REJECTED");
-      verifySubmission(test, recreated, resumed);
+      verifySubmission(test, recreated, resumed, read);
 
       var cancelled =
           SdImportLatency.accept(
@@ -139,13 +139,25 @@ final class SdLatencyActivityFixture {
   }
 
   private static void verifySubmission(
-      Instrumentation test, CameraImportActivity activity, JSONObject result) throws Exception {
+      Instrumentation test,
+      CameraImportActivity activity,
+      JSONObject result,
+      Callable<JSONObject> read)
+      throws Exception {
     require(
         "FORMAT_CONFIRMATION".equals(result.getString("action"))
             && result.getLong("source_verified_ns") > 0
             && result.getLong("submitted_ns") >= result.getLong("source_verified_ns")
             && result.getLong("claimed_ns") == 0,
         "format confirmation did not reach real service rejection");
+    var load = SdImportLatency.indexObservations();
+    require(load != null, "submitted source fixture did not have a current recorder");
+    load.applied(0, true, false);
+    var applied = read.call().getJSONObject("catalog").getJSONArray("applies").getJSONObject(0);
+    require(
+        "COMPLETE".equals(applied.getString("destination_coverage"))
+            && applied.getInt("destination_rows") == 0,
+        "checked destination was not available before any publication");
     // The real service replies with its missing-volume reason, before it claims/copies anything.
     long until = SystemClock.uptimeMillis() + 5000;
     while (SystemClock.uptimeMillis() < until) {

@@ -61,6 +61,7 @@ final class DiagnosticLog {
           recorder = null;
           SdImportLatency.retire(requested.sdImport);
           requested.sdImport = null;
+          requested.sdRebuilds.clear();
           requested.queue.add(Recorder.STOP);
         }
       }
@@ -184,6 +185,7 @@ final class DiagnosticLog {
     private boolean retentionWakeQueued;
     private final String sdConsent;
     volatile SdImportLatency.Attempt sdImport;
+    final SdImportLatency.ActiveRebuilds sdRebuilds = new SdImportLatency.ActiveRebuilds();
     long sdImportVersion;
     private long sdPersistedVersion;
     private final Thread thread;
@@ -263,6 +265,7 @@ final class DiagnosticLog {
           if (recorder == this) recorder = null;
           SdImportLatency.retire(sdImport);
           sdImport = null;
+          sdRebuilds.clear();
           queue.clear();
         }
         logFailure(error);
