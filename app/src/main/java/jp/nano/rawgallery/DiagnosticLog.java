@@ -28,6 +28,8 @@ final class DiagnosticLog {
     synchronized (CONFIG) {
       if (initialized) return;
       initialized = true;
+      // Explicit recording can begin before this first initialization.
+      if (recorder != null) return;
       boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
       SharedPreferences prefs = settings(context);
       if (prefs.getBoolean("record", debug)
@@ -61,6 +63,7 @@ final class DiagnosticLog {
           recorder = null;
           SdImportLatency.retire(requested.sdImport);
           requested.sdImport = null;
+          requested.sdRebuilds.clear();
           requested.queue.add(Recorder.STOP);
         }
       }
@@ -184,6 +187,7 @@ final class DiagnosticLog {
     private boolean retentionWakeQueued;
     private final String sdConsent;
     volatile SdImportLatency.Attempt sdImport;
+    final SdImportLatency.ActiveRebuilds sdRebuilds = new SdImportLatency.ActiveRebuilds();
     long sdImportVersion;
     private long sdPersistedVersion;
     private final Thread thread;
@@ -263,6 +267,7 @@ final class DiagnosticLog {
           if (recorder == this) recorder = null;
           SdImportLatency.retire(sdImport);
           sdImport = null;
+          sdRebuilds.clear();
           queue.clear();
         }
         logFailure(error);

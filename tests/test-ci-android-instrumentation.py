@@ -4,12 +4,16 @@
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
 RUNNER = Path(__file__).resolve().with_name("ci-android-instrumentation.sh")
+MANIFEST = RUNNER.with_name("ci-android-modes.txt")
 COMPONENT = "jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation"
 HISTORY = "INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration\n"
 CONFIDENCE = "INSTRUMENTATION_RESULT: stream=PASS confidence SQLite: v1/v2 migration\n"
@@ -259,8 +263,20 @@ fi
 [[ "$3 $4 $5 $6 $7" == 'shell am instrument -w -r' ]]
 shift 7
 printf '%s\n' "$*" >> dispatched.txt
+if [[ "$3" == "${BLOCKING_MODE:-}" ]]; then
+  : > blocked.txt
+  exec sleep 30
+fi
 [[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
-printf 'INSTRUMENTATION_RESULT: stream=PASS host dispatch\nINSTRUMENTATION_CODE: -1\n'
+case "$3" in
+  camera-history-migration) stream='CameraSync history migration' ;;
+  confidence-store) stream='confidence SQLite: host dispatch' ;;
+  camera-ledger) stream='camera ledger: host dispatch' ;;
+  camera-ledger-teardown) stream='camera ledger teardown: host dispatch' ;;
+  foreground-preview-lanes) stream='foreground preview: host dispatch' ;;
+  *) stream='host dispatch' ;;
+esac
+printf 'INSTRUMENTATION_RESULT: stream=PASS %s\nINSTRUMENTATION_CODE: %s\n' "$stream" "${RESULT_CODE:--1}"
 """
 DISPATCH_MODES = """# This helper reads stdin in the middle of dispatch.
 camera-pilot-staged-transfer-ui
@@ -276,32 +292,121 @@ DISPATCH_ROWS = [
     "camera-pilot-usb-launch-choice choice verify-on",
     "archive-scan",
 ]
-
-
-class InstrumentationDispatchTests(unittest.TestCase):
-    def run_dispatch(self, modes=DISPATCH_MODES, segment="all", change="", failing_mode=""):
-        with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-dispatch-") as directory:
-            work = Path(directory)
-            (work / "modes.txt").write_text(modes, encoding="utf-8")
-            (work / "adb").write_text(DISPATCH_ADB, encoding="utf-8")
-            (work / "adb").chmod(0o700)
-            runner = FUNCTION.search(RUNNER.read_text(encoding="utf-8")).group()
-            helper = RUNNER.with_name("ci-android-mode-dispatch.bash")
-            result = subprocess.run(
-                [
-                    "bash", "-c", INVOKE + runner + """
+DISPATCH_SETUP = """
+segment=$2
 source "$1"
 prepare_android_modes "$2" modes.txt expected.txt
 cp expected.txt dispatch.txt
-""" + change + '\nrun_android_modes "$2" expected.txt dispatch.txt completed.txt',
-                    "instrumentation-dispatch-test", str(helper), segment,
-                ],
+"""
+DISPATCH_RUN = '\nrun_android_modes "$2" expected.txt dispatch.txt completed.txt'
+OBSERVATION = re.compile(
+    r"^observation_proc=/proc\n.*?(?=^work=\$\(mktemp -d\)\n)", re.MULTILINE | re.DOTALL
+)
+OBSERVATION_BOOT = """
+emulator_pid=42
+sdk="$work/sdk"
+export PATH="$work/bin:$PATH"
+observation_read_emulator_stat
+observation_starttime=$observation_stat_starttime
+ln -sf "$sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64" "$observation_proc/$emulator_pid/exe"
+observation_confirm_emulator
+observation_boundary SETUP
+"""
+BOUNDARY_PREFIX = "loupe_ci_boundary "
+FIXTURE_PRESSURE = "some avg10=0.00 avg60=1.23 avg300=4.56 total=9876\n"
+FIXTURE_UPTIME = "56.07 897.65\n"
+
+
+def write_dispatch_fixture(work, modes):
+    (work / "modes.txt").write_text(modes, encoding="utf-8")
+    (work / "adb").write_text(DISPATCH_ADB, encoding="utf-8")
+    (work / "adb").chmod(0o700)
+
+
+def emulator_stat(*, utime=120, stime=34, starttime=768):
+    fields = ["0"] * 50
+    fields[0] = "S"
+    fields[11] = str(utime)
+    fields[12] = str(stime)
+    fields[19] = str(starttime)
+    return "42 (private fake ) exe (\nwith spaces)) " + " ".join(fields) + "\n"
+
+
+def write_observation_fixture(work):
+    proc = work / "proc"
+    (proc / "pressure").mkdir(parents=True)
+    (proc / "42").mkdir()
+    (proc / "uptime").write_text(FIXTURE_UPTIME, encoding="utf-8")
+    (proc / "pressure/cpu").write_text(FIXTURE_PRESSURE, encoding="utf-8")
+    (proc / "42/stat").write_text(emulator_stat(), encoding="utf-8")
+    launcher = work / "sdk/emulator/emulator"
+    qemu = launcher.parent / "qemu/linux-x86_64/qemu-system-x86_64"
+    qemu.parent.mkdir(parents=True)
+    for path in (launcher, qemu):
+        path.touch(mode=0o700)
+    (proc / "42/exe").symlink_to(launcher)
+    (work / "bin").mkdir()
+    getconf = work / "bin/getconf"
+    getconf.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf "%s\\n" "$1" >> getconf.txt\n'
+        'case "$1" in _NPROCESSORS_ONLN) echo 4 ;; CLK_TCK) echo 100 ;; *) exit 1 ;; esac\n',
+        encoding="utf-8",
+    )
+    getconf.chmod(0o700)
+
+
+def boundary_lines(output):
+    return [line for line in output.splitlines() if line.startswith(BOUNDARY_PREFIX)]
+
+
+def mode_boundary(event, row, *, uptime="5607", ticks="154", pressure="9876"):
+    mode, *option = row.split()
+    key, value = option or ("none", "none")
+    return (
+        f"{BOUNDARY_PREFIX}event={event} segment=before-camera "
+        f"mode={mode} option_key={key} option_value={value} uptime_cs={uptime} "
+        f"emulator_cpu_ticks={ticks} host_cpu_pressure_some_us={pressure}"
+    )
+
+
+SETUP_BOUNDARY = (
+    f"{BOUNDARY_PREFIX}event=SETUP segment=before-camera setup_started_uptime_cs=5607 uptime_cs=5607 "
+    "emulator_cpu_ticks=154 host_cpu_pressure_some_us=9876 host_online_cpus=4 clock_ticks_per_second=100"
+)
+
+
+def dispatch_command(segment, change="", observation=False):
+    source = RUNNER.read_text(encoding="utf-8")
+    runner = FUNCTION.search(source).group()
+    setup = DISPATCH_SETUP
+    if observation:
+        observation_code = OBSERVATION.search(source).group()
+        setup += observation_code.replace("observation_proc=/proc", 'observation_proc="$work/proc"', 1)
+        setup += OBSERVATION_BOOT
+    return [
+        "bash", "-c", INVOKE + runner + "\n" + setup + change + DISPATCH_RUN,
+        "instrumentation-dispatch-test", str(RUNNER.with_name("ci-android-mode-dispatch.bash")), segment,
+    ]
+
+
+class InstrumentationDispatchTests(unittest.TestCase):
+    def run_dispatch(
+        self, modes=DISPATCH_MODES, segment="all", change="", failing_mode="", result_code="-1"
+    ):
+        with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-dispatch-") as directory:
+            work = Path(directory)
+            write_dispatch_fixture(work, modes)
+            if segment == "before-camera":
+                write_observation_fixture(work)
+            result = subprocess.run(
+                dispatch_command(segment, change, observation=segment == "before-camera"),
                 cwd=work,
                 input="outer stdin must be hidden too\n",
                 text=True,
                 capture_output=True,
                 timeout=10,
-                env={**os.environ, "FAILING_MODE": failing_mode},
+                env={**os.environ, "FAILING_MODE": failing_mode, "RESULT_CODE": result_code},
             )
             files = {
                 path.name: path.read_text(encoding="utf-8")
@@ -338,6 +443,140 @@ cp expected.txt dispatch.txt
             with self.subTest(segment=segment):
                 result, files = self.run_dispatch(segment=segment)
                 self.assert_complete(result, files, segment, rows)
+
+    def test_canonical_segments_keep_mode_order_options_and_boundary_scope(self):
+        modes = MANIFEST.read_text(encoding="utf-8")
+        rows = [" ".join(line.split()) for line in modes.splitlines() if line.strip() and not line.startswith("#")]
+        split = rows.index("camera-pilot-usb-launch")
+        result, files = self.run_dispatch(modes, segment="before-camera")
+        self.assert_complete(result, files, "before-camera", rows[:split])
+        self.assertEqual(files["getconf.txt"], "_NPROCESSORS_ONLN\nCLK_TCK\n")
+        self.assertEqual(
+            boundary_lines(result.stdout),
+            [SETUP_BOUNDARY]
+            + [mode_boundary(event, row) for row in rows[:split] for event in ("START", "END")],
+        )
+        for segment, selected in (("camera-onward", rows[split:]), ("all", rows)):
+            with self.subTest(segment=segment):
+                result, files = self.run_dispatch(modes, segment=segment)
+                self.assert_complete(result, files, segment, selected)
+                self.assertEqual(boundary_lines(result.stdout), [])
+                self.assertNotIn("getconf.txt", files)
+
+    def test_returned_failures_end_the_boundary_and_keep_the_original_gate(self):
+        for options, status, error in (
+            ({"failing_mode": DISPATCH_ROWS[0]}, 7, "Instrumentation adb status: 7"),
+            ({"result_code": "0"}, 1, f"{DISPATCH_ROWS[0]} did not report PASS."),
+        ):
+            with self.subTest(options=options):
+                result, files = self.run_dispatch(segment="before-camera", **options)
+                self.assertEqual(result.returncode, status)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(files["completed.txt"], "")
+                self.assertEqual(
+                    boundary_lines(result.stdout),
+                    [SETUP_BOUNDARY] + [mode_boundary(event, DISPATCH_ROWS[0]) for event in ("START", "END")],
+                )
+
+    def test_proc_gaps_replacements_invalid_fields_and_resets(self):
+        missing = "unavailable"
+        changes = (
+            ("rm proc/uptime proc/pressure/cpu proc/42/stat\n", missing, missing, missing),
+            (f"cat > proc/42/stat <<'STAT'\n{emulator_stat(starttime=769)}STAT\n", "5607", missing, "9876"),
+            ('ln -sf "$work/sdk/emulator/emulator" proc/42/exe\n', "5607", missing, "9876"),
+            ('ln -sf "$work/adb" proc/42/exe\n', "5607", missing, "9876"),
+            (
+                "printf 'private garbage\\n' > proc/uptime\n"
+                "printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=private\\n' > proc/pressure/cpu\n"
+                f"cat > proc/42/stat <<'STAT'\n{emulator_stat(utime='private')}STAT\n",
+                missing, missing, missing,
+            ),
+            (
+                "printf '56.08 0.00\\n' > proc/uptime\n"
+                "printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=9877\\n' > proc/pressure/cpu\n"
+                f"cat > proc/42/stat <<'STAT'\n{emulator_stat(utime=123)}STAT\n",
+                "5608", "157", "9877",
+            ),
+            (
+                "printf '0.00 0.00\\n' > proc/uptime\n"
+                "printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\\n' > proc/pressure/cpu\n"
+                f"cat > proc/42/stat <<'STAT'\n{emulator_stat(utime=0, stime=0)}STAT\n",
+                missing, missing, missing,
+            ),
+        )
+        for change, uptime, ticks, pressure in changes:
+            with self.subTest(change=change):
+                result, files = self.run_dispatch(segment="before-camera", change=change)
+                self.assert_complete(result, files, "before-camera", DISPATCH_ROWS[:1])
+                self.assertEqual(result.stderr, "")
+                self.assertNotIn("private", result.stdout)
+                self.assertEqual(
+                    boundary_lines(result.stdout),
+                    [SETUP_BOUNDARY] + [
+                        mode_boundary(event, DISPATCH_ROWS[0], uptime=uptime, ticks=ticks, pressure=pressure)
+                        for event in ("START", "END")
+                    ],
+                )
+
+    def test_initial_zero_is_distinct_from_unavailable(self):
+        with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-zero-") as directory:
+            work = Path(directory)
+            write_dispatch_fixture(work, DISPATCH_MODES)
+            write_observation_fixture(work)
+            (work / "proc/uptime").write_text("0.00 0.00\n", encoding="utf-8")
+            (work / "proc/pressure/cpu").write_text(FIXTURE_PRESSURE.replace("9876", "0"), encoding="utf-8")
+            (work / "proc/42/stat").write_text(emulator_stat(utime=0, stime=0), encoding="utf-8")
+            result = subprocess.run(
+                dispatch_command("before-camera", observation=True),
+                cwd=work, capture_output=True, text=True, timeout=10, check=True,
+            )
+            self.assertEqual(
+                boundary_lines(result.stdout),
+                [SETUP_BOUNDARY.replace("5607", "0").replace("154", "0").replace("9876", "0")]
+                + [mode_boundary(event, DISPATCH_ROWS[0], uptime="0", ticks="0", pressure="0")
+                   for event in ("START", "END")],
+            )
+
+    def test_interrupted_command_already_has_start_and_previous_end_on_stdout(self):
+        rows = ["first", "second delay 1000", "third"]
+        with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-interrupt-") as directory:
+            work = Path(directory)
+            write_dispatch_fixture(work, "\n".join(rows + ["camera-pilot-usb-launch"]) + "\n")
+            write_observation_fixture(work)
+            with subprocess.Popen(
+                dispatch_command("before-camera", observation=True),
+                cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                env={**os.environ, "BLOCKING_MODE": "second"},
+            ) as process, selectors.DefaultSelector() as log:
+                log.register(process.stdout, selectors.EVENT_READ)
+                captured = bytearray()
+                interrupted = mode_boundary("START", rows[1]).encode() + b"\n"
+                deadline = time.monotonic() + 5
+                try:
+                    while interrupted not in captured and time.monotonic() < deadline:
+                        if log.select(max(0, deadline - time.monotonic())):
+                            chunk = os.read(process.stdout.fileno(), 65536)
+                            if not chunk:
+                                break
+                            captured.extend(chunk)
+                    self.assertIn(interrupted, captured)
+                    while not (work / "blocked.txt").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue((work / "blocked.txt").exists())
+                    self.assertIsNone(process.poll())
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    remaining, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, -signal.SIGTERM)
+                self.assertEqual(stderr, b"")
+                self.assertEqual(
+                    boundary_lines((captured + remaining).decode()),
+                    [SETUP_BOUNDARY, mode_boundary("START", rows[0]), mode_boundary("END", rows[0]),
+                     mode_boundary("START", rows[1])],
+                )
+                self.assertEqual((work / "completed.txt").read_text(encoding="utf-8"), "first\n")
+                self.assertFalse((work / "fd3.txt").exists())
 
     def test_empty_or_invalid_configuration_fails_before_any_mode(self):
         for modes, segment in [

@@ -362,6 +362,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       throws Exception {
     Context c = context.getApplicationContext();
     DiagnosticLog.init(c);
+    var sdRebuild = SdImportLatency.rebuildStarted();
     long request = DiagnosticLog.id();
     DiagnosticLog.event("index.start", request, "force", force);
     try (GalleryIndex index = new GalleryIndex(c)) {
@@ -401,11 +402,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
           && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
         var priorCandidates =
             OriGalleryCapture.candidates(ledger, List.copyOf(previousOri.values()));
-        if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates()))
+        if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates())) {
+          if (sdRebuild != null) sdRebuild.unchanged();
           return false;
+        }
       }
       DiagnosticLog.event("index.scan_start", request);
+      if (sdRebuild != null) sdRebuild.scanStarted();
       List<PhotoRepository.Photo> photos = new PhotoRepository(c).scan("すべて");
+      if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
       DiagnosticLog.event("index.metadata_start", request);
       Map<String, ArchiveStore.RawMetadata> metadata;
@@ -602,9 +607,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
       } finally {
         db.endTransaction();
       }
+      if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
       return true;
     } finally {
+      if (sdRebuild != null) sdRebuild.finished();
       DiagnosticLog.event("index.end", request);
     }
   }

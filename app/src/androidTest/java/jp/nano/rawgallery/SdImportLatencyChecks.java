@@ -55,7 +55,7 @@ final class SdImportLatencyChecks {
       require(optionalReport(logging) == null, "fresh recorder already has a retained attempt");
       var beforeAcceptance = SdImportLatency.indexObservations();
       require(beforeAcceptance != null, "observer missing before first accepted attempt");
-      SdLatencyActivityFixture.run(test, app, () -> optionalReport(logging));
+      SdLatencyActivityFixture.run(test, app, secondary, () -> optionalReport(logging));
       activity =
           (MainActivity)
               test.startActivitySync(
@@ -65,6 +65,7 @@ final class SdImportLatencyChecks {
       rotate(logging);
       publicationOverlap(test, activity, logging, secondary);
       indexInterleave(test, activity, logging, secondary, beforeAcceptance);
+      SdCatalogLatencyChecks.run(test, activity, logging, secondary);
       stage(test, activity, logging, secondary, false, false);
       stage(test, activity, logging, secondary, true, false);
       stage(test, activity, logging, secondary, true, true);
@@ -73,7 +74,9 @@ final class SdImportLatencyChecks {
       checkWriteRetry(logging);
       checkProofRetirement(logging);
       SdLatencyExportFixture.run(test, app, logging);
-      return "PASS SD import latency: MediaStore publish, gallery index and hardware frame, staged verification, >8 MiB rotation, saturation, bounded export and opt-out";
+      return "PASS SD import latency: MediaStore publish, catalog rebuild and cached apply,"
+          + " hardware frame, staged verification, >8 MiB rotation, saturation, bounded"
+          + " export and opt-out";
     } finally {
       MainActivity closing = activity;
       if (closing != null) TagDetailChecks.ui(test, closing::finish);
@@ -113,8 +116,10 @@ final class SdImportLatencyChecks {
       SdImportLatency.published(photo);
       SdImportLatency.verified(photo);
       SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
+      var emptyList = SdImportLatency.indexObservations();
+      emptyList.applied(0, true, false);
       long id = report(logging).getLong("attempt");
-      waitDisk(logging, id, "COMPLETE");
+      waitDisk(logging, id, "COMPLETE", -1, true);
       Files.write(
           receipt,
           new JSONObject()
@@ -134,8 +139,14 @@ final class SdImportLatencyChecks {
       JSONObject persisted = report(logging);
       require(
           persisted.getLong("attempt") == seedResult.getLong("attempt")
-              && persisted.getJSONArray("photos").length() == 1,
-          "restart lost persisted observation");
+              && persisted.getJSONArray("photos").length() == 1
+              && persisted
+                      .getJSONObject("catalog")
+                      .getJSONArray("applies")
+                      .getJSONObject(0)
+                      .getInt("rows")
+                  == 0,
+          "restart lost persisted photo or empty-list observation");
       var old = new PhotoRepository.Photo(RESTART_ITEM, "fixture.jpg", "", 0, 0, 0);
       require(
           SdImportLatency.match(old) == null, "restart inferred a lost publication association");
@@ -151,6 +162,10 @@ final class SdImportLatencyChecks {
       require(
           handle == null
               && after.getLong("attempt") == persisted.getLong("attempt")
+              && after
+                  .getJSONObject("catalog")
+                  .toString()
+                  .equals(persisted.getJSONObject("catalog").toString())
               && intake(after).getLong("applied_ns") == 0
               && intake(after).getLong("frame_ns") == 0,
           "restart observer changed saved observation");
@@ -175,7 +190,7 @@ final class SdImportLatencyChecks {
     };
   }
 
-  private static SdImportLatency.Attempt begin() {
+  static SdImportLatency.Attempt begin() {
     var attempt =
         SdImportLatency.accept(SdImportLatency.input(), SdImportLatency.Action.REMEMBERED_SD);
     require(attempt != null, "recorded SD acceptance");
@@ -619,7 +634,7 @@ final class SdImportLatencyChecks {
     }
   }
 
-  private static void showFolder(Instrumentation test, MainActivity activity, String folder)
+  static void showFolder(Instrumentation test, MainActivity activity, String folder)
       throws Exception {
     Field album = MainActivity.class.getDeclaredField("albumFolder");
     album.setAccessible(true);
@@ -710,7 +725,7 @@ final class SdImportLatencyChecks {
         });
   }
 
-  private static void call(MainActivity activity, String name, Class<?>[] types, Object... args) {
+  static void call(MainActivity activity, String name, Class<?>[] types, Object... args) {
     try {
       Method method = MainActivity.class.getDeclaredMethod(name, types);
       method.setAccessible(true);
@@ -769,7 +784,7 @@ final class SdImportLatencyChecks {
     return photo(doc).getJSONObject("intake");
   }
 
-  private static Path retained(Context logging) {
+  static Path retained(Context logging) {
     return new File(logging.getFilesDir(), "diagnostics/" + SdImportLatency.FILE).toPath();
   }
 
@@ -779,6 +794,12 @@ final class SdImportLatencyChecks {
 
   private static JSONObject waitDisk(Context logging, long attempt, String end, int overflow)
       throws Exception {
+    return waitDisk(logging, attempt, end, overflow, false);
+  }
+
+  private static JSONObject waitDisk(
+      Context logging, long attempt, String end, int overflow, boolean emptyCatalogApply)
+      throws Exception {
     Path file = retained(logging);
     long deadline = SystemClock.uptimeMillis() + 5000;
     do {
@@ -787,12 +808,20 @@ final class SdImportLatencyChecks {
           var data = new JSONObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
           if (data.getLong("attempt") == attempt
               && end.equals(data.getString("end"))
-              && (overflow < 0 || data.getInt("overflow") == overflow)) return data;
+              && (overflow < 0 || data.getInt("overflow") == overflow)
+              && (!emptyCatalogApply || hasEmptyCatalogApply(data))) return data;
         }
       }
       SystemClock.sleep(20);
     } while (SystemClock.uptimeMillis() < deadline);
     throw new AssertionError("retained attempt not written to disk");
+  }
+
+  private static boolean hasEmptyCatalogApply(JSONObject data) {
+    var catalog = data.optJSONObject("catalog");
+    var applies = catalog == null ? null : catalog.optJSONArray("applies");
+    var first = applies == null ? null : applies.optJSONObject(0);
+    return first != null && first.optInt("rows", -1) == 0;
   }
 
   private static long marker() {
@@ -855,8 +884,14 @@ final class SdImportLatencyChecks {
         "generic attempt anchor did not leave both real ring segments");
     JSONObject after = report(logging);
     require(
-        after.getLong("attempt") == attempt && intake(after).getLong("frame_ns") == first,
-        "rotation lost retained photo or exact first frame");
+        after.getLong("attempt") == attempt
+            && intake(after).getLong("frame_ns") == first
+            && before.getJSONObject("catalog").getJSONArray("applies").length() > 0
+            && before
+                .getJSONObject("catalog")
+                .toString()
+                .equals(after.getJSONObject("catalog").toString()),
+        "rotation lost retained catalog or exact first frame");
   }
 
   private static void saturate(Context logging) throws Exception {
@@ -1160,7 +1195,7 @@ final class SdImportLatencyChecks {
         "retired proof changed the new same-photo attempt");
   }
 
-  private static Map<String, String> fixtureArchive(byte[] raw) throws Exception {
+  static Map<String, String> fixtureArchive(byte[] raw) throws Exception {
     return DiagnosticExportChecks.unzip(
         DiagnosticExport.archive(Map.of(SdImportLatency.FILE, raw)));
   }
@@ -1173,7 +1208,7 @@ final class SdImportLatencyChecks {
     }
   }
 
-  private static void require(boolean condition, String description) {
+  static void require(boolean condition, String description) {
     if (!condition) {
       android.util.Log.e("LoupeSdLatencyFixture", description);
       throw new AssertionError(description);

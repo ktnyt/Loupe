@@ -2,6 +2,7 @@ package jp.nano.rawgallery;
 
 import android.net.Uri;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -72,7 +74,10 @@ public final class SdImportLatency {
     private final List<Photo> photos = new ArrayList<>();
     private final Map<Key, Publication> keys = new HashMap<>();
     private final Map<String, Photo> staged = new HashMap<>();
+    private final SdImportCatalog catalog = new SdImportCatalog();
     private volatile boolean hasKeys;
+    private volatile String expectedDestination;
+    private boolean destinationAmbiguous;
     private long listedNs, classifiedNs, endNs;
     private long listingMs, historyMs;
     private int listed, checked, known, candidates, saved, overflow;
@@ -155,6 +160,7 @@ public final class SdImportLatency {
       retire(old);
       var attempt = new Attempt(input, action);
       input.recorder.sdImport = attempt;
+      input.recorder.sdRebuilds.enroll(attempt);
       changed(attempt);
       return attempt;
     }
@@ -168,6 +174,142 @@ public final class SdImportLatency {
     attempt.keys.clear();
     attempt.staged.clear();
     attempt.photos.clear();
+    attempt.expectedDestination = null;
+    attempt.catalog.clear();
+  }
+
+  static void expectedDestination(Attempt attempt, String volume) {
+    if (attempt == null) return;
+    String normalized = storageVolume(volume);
+    synchronized (DiagnosticLog.class) {
+      if (!active(attempt) || attempt.end != null || attempt.destinationAmbiguous) return;
+      if (normalized == null
+          || (attempt.expectedDestination != null
+              && !attempt.expectedDestination.equals(normalized))) {
+        attempt.expectedDestination = null;
+        attempt.destinationAmbiguous = true;
+      } else {
+        attempt.expectedDestination = normalized;
+      }
+    }
+  }
+
+  public static void destinationChanged(Attempt attempt) {
+    expectedDestination(attempt, null);
+  }
+
+  private static String storageVolume(String volume) {
+    if ("primary".equalsIgnoreCase(volume)
+        || "external".equalsIgnoreCase(volume)
+        || PhotoStorage.PRIMARY.equalsIgnoreCase(volume)) return PhotoStorage.PRIMARY;
+    return SdSourceRegistrations.normalizeVolumeUuid(volume);
+  }
+
+  /** Running rebuilds observed under one consent, including rebuilds before any import input. */
+  static final class ActiveRebuilds {
+    private final List<RebuildObservation> running = new ArrayList<>();
+    private int omitted;
+
+    void enroll(Attempt attempt) {
+      attempt.catalog.carryInOverflow = omitted != 0;
+      for (RebuildObservation observation : running) observation.enroll(attempt);
+    }
+
+    void clear() {
+      running.clear();
+      omitted = 0;
+    }
+  }
+
+  static RebuildObservation rebuildStarted() {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null) return null;
+    synchronized (DiagnosticLog.class) {
+      if (recorder != DiagnosticLog.currentRecorder()) return null;
+      var active = recorder.sdRebuilds;
+      var observation =
+          new RebuildObservation(recorder, active.running.size() < SdImportCatalog.ROW_LIMIT);
+      if (observation.registered) active.running.add(observation);
+      else active.omitted++;
+      Attempt attempt = recorder.sdImport;
+      if (attempt != null && observation.enroll(attempt)) changed(attempt);
+      return observation;
+    }
+  }
+
+  static final class RebuildObservation {
+    private final DiagnosticLog.Recorder recorder;
+    private final boolean registered;
+    private final SdImportCatalog.Rebuild row = new SdImportCatalog.Rebuild(now());
+    private Attempt attempt;
+
+    private RebuildObservation(DiagnosticLog.Recorder recorder, boolean registered) {
+      this.recorder = recorder;
+      this.registered = registered;
+    }
+
+    private boolean enroll(Attempt latest) {
+      attempt = null;
+      if (latest.catalog.rebuilds.size() < SdImportCatalog.ROW_LIMIT) {
+        attempt = latest;
+        latest.catalog.rebuilds.add(row);
+        return true;
+      }
+      if (latest.catalog.rebuildOverflow) return false;
+      latest.catalog.rebuildOverflow = true;
+      return true;
+    }
+
+    void scanStarted() {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.scanStart = now();
+        retain();
+      }
+    }
+
+    void scanReturned(int count) {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.scanEnd = now();
+        row.scanCount = count;
+        retain();
+      }
+    }
+
+    void committed(int count) {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.commit = now();
+        row.commitCount = count;
+        retain();
+      }
+    }
+
+    void unchanged() {
+      synchronized (DiagnosticLog.class) {
+        if (recording()) row.unchanged = true;
+      }
+    }
+
+    void finished() {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.finish = now();
+        if (registered) recorder.sdRebuilds.running.remove(this);
+        else recorder.sdRebuilds.omitted--;
+        retain();
+        attempt = null;
+      }
+    }
+
+    private boolean recording() {
+      return recorder == DiagnosticLog.currentRecorder() && row.finish == 0;
+    }
+
+    private void retain() {
+      if (active(attempt)) changed(attempt);
+    }
   }
 
   private static boolean active(Attempt attempt) {
@@ -435,40 +577,140 @@ public final class SdImportLatency {
    */
   static final class IndexObservations {
     private final DiagnosticLog.Recorder recorder;
+    private final long readNs = now();
+    private final Attempt readAttempt;
+    private final boolean aggregateAtRead, destinationAtRead;
     private final ImageObservation[] loaded = new ImageObservation[PHOTO_LIMIT * 2];
+    private final Publication[] weak;
     private Attempt attempt;
+    private int destinationRows, unknownLocalRows;
+    private boolean applied;
 
     private IndexObservations(DiagnosticLog.Recorder recorder) {
       this.recorder = recorder;
+      readAttempt = recorder.sdImport;
+      aggregateAtRead =
+          readAttempt != null && readAttempt.catalog.applies.size() < SdImportCatalog.ROW_LIMIT;
+      destinationAtRead = aggregateAtRead && readAttempt.expectedDestination != null;
+      weak = aggregateAtRead ? new Publication[PHOTO_LIMIT * 2] : null;
     }
 
     void read(PhotoRepository.Photo photo) {
       Attempt current = recorder.sdImport;
-      if (current == null || !current.hasKeys) return;
+      if (current == null) return;
+      if (destinationAtRead && current == readAttempt) {
+        String destination = current.expectedDestination;
+        if (destination != null && !photo.isArchived()) {
+          String volume = localVolume(photo.uri);
+          if (volume == null) unknownLocalRows++;
+          else if (volume.equals(destination)) destinationRows++;
+        }
+      }
+      if (!current.hasKeys) return;
       synchronized (DiagnosticLog.class) {
         if (recorder != DiagnosticLog.currentRecorder()) return;
         Attempt latest = recorder.sdImport;
         if (attempt != latest) {
           Arrays.fill(loaded, null);
+          if (weak != null) Arrays.fill(weak, null);
           attempt = latest;
         }
+        boolean aggregate = aggregateAtRead && latest == readAttempt;
         var observation = observation(attempt, photo);
         if (observation != null) loaded[observation.publication.slot] = observation;
+        else if (aggregate && latest.hasKeys) {
+          Key key = media(photo.uri, true);
+          if (key == null && photo.mediaRevision != null)
+            key = media(photo.mediaRevision.canonical(), false);
+          Publication candidate = latest.keys.get(key);
+          if (candidate != null) weak[candidate.slot] = candidate;
+        }
       }
     }
 
     void applied() {
+      applied(0, false, false, false);
+    }
+
+    void applied(int rows, boolean albumFiltered, boolean cameraFiltered) {
+      applied(rows, albumFiltered, cameraFiltered, true);
+    }
+
+    private void applied(int rows, boolean albumFiltered, boolean cameraFiltered, boolean catalog) {
       synchronized (DiagnosticLog.class) {
+        if (recorder != DiagnosticLog.currentRecorder() || applied) return;
+        applied = true;
+        Attempt latest = recorder.sdImport;
+        if (latest == null) return;
         long timestamp = now();
-        for (ImageObservation observation : loaded) {
-          if (observation == null || !observation.current()) continue;
-          Publication publication = observation.publication;
-          if (publication.appliedNs == 0) {
-            publication.appliedNs = timestamp;
-            changed(publication.attempt);
+        boolean saveCatalog = catalog && latest.catalog.applies.size() < SdImportCatalog.ROW_LIMIT;
+        boolean matchCoverage = saveCatalog && aggregateAtRead && latest == readAttempt;
+        boolean changed = false;
+        int exactIntake = 0, exactDestination = 0, weakUnmatched = 0;
+        for (int slot = 0; slot < loaded.length; slot++) {
+          ImageObservation observation = loaded[slot];
+          if (observation != null && observation.current()) {
+            Publication publication = observation.publication;
+            if (publication.appliedNs == 0) {
+              publication.appliedNs = timestamp;
+              changed = true;
+            }
+            if (matchCoverage) {
+              if (slot % 2 == 0) exactIntake++;
+              else exactDestination++;
+            }
+          } else if (matchCoverage
+              && ((observation != null && stillBound(observation.publication))
+                  || (weak[slot] != null && stillBound(weak[slot])))) {
+            // A withdrawn document proof still leaves a locator sighting for a live binding.
+            weakUnmatched++;
           }
         }
+        if (saveCatalog) {
+          boolean known = matchCoverage && destinationAtRead && latest.expectedDestination != null;
+          var coverage =
+              !known
+                  ? SdImportCatalog.Coverage.UNKNOWN
+                  : unknownLocalRows == 0
+                      ? SdImportCatalog.Coverage.COMPLETE
+                      : SdImportCatalog.Coverage.PARTIAL;
+          latest.catalog.applies.add(
+              new SdImportCatalog.Apply(
+                  readNs < latest.inputNs ? 0 : readNs,
+                  timestamp,
+                  rows,
+                  albumFiltered,
+                  cameraFiltered,
+                  coverage,
+                  known ? destinationRows : 0,
+                  known ? unknownLocalRows : 0,
+                  matchCoverage,
+                  exactIntake,
+                  exactDestination,
+                  weakUnmatched));
+          changed = true;
+        } else if (catalog && !latest.catalog.applyOverflow) {
+          latest.catalog.applyOverflow = true;
+          changed = true;
+        }
+        if (changed) changed(latest);
       }
+    }
+  }
+
+  private static String localVolume(Uri uri) {
+    if (uri == null || !"content".equals(uri.getScheme())) return null;
+    if ("media".equals(uri.getAuthority())) {
+      List<String> parts = uri.getPathSegments();
+      return parts.isEmpty() ? null : storageVolume(parts.get(0));
+    }
+    if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return null;
+    try {
+      String id = DocumentsContract.getDocumentId(uri);
+      int separator = id.indexOf(':');
+      return separator <= 0 ? null : storageVolume(id.substring(0, separator));
+    } catch (IllegalArgumentException invalid) {
+      return null;
     }
   }
 
@@ -556,7 +798,8 @@ public final class SdImportLatency {
               .put("overflow", attempt.overflow)
               .put("end", attempt.end == null ? "OPEN" : attempt.end.name())
               .put("end_ns", attempt.endNs)
-              .put("photos", photos);
+              .put("photos", photos)
+              .put("catalog", attempt.catalog.encode(attempt.inputNs));
       byte[] bytes = doc.toString().getBytes(StandardCharsets.UTF_8);
       return bytes.length <= LIMIT ? bytes : null;
     } catch (JSONException error) {
@@ -655,20 +898,24 @@ public final class SdImportLatency {
       if (rows.length() > PHOTO_LIMIT
           || (result.getLong("overflow") > 0 && rows.length() != PHOTO_LIMIT)) return null;
       var photos = new JSONArray();
+      var slots = new ArrayList<SdImportCatalog.SlotTimes>(rows.length());
       for (int i = 0; i < rows.length(); i++) {
         JSONObject row = rows.getJSONObject(i);
         long token = integer(row, "token", i + 1, i + 1);
         JSONObject intake = publication(row.getJSONObject("intake"), input, observed, true);
+        long intakeBegin = intake.getLong("begin_ns");
         long terminal = result.getLong("end_ns");
-        if (terminal != 0 && intake.getLong("begin_ns") > terminal) return null;
+        if (terminal != 0 && intakeBegin > terminal) return null;
         var resultRow = new JSONObject().put("token", token).put("intake", intake);
+        long destinationEarliest = 0;
         if (row.has("destination")) {
-          long intakeVerified = intake.getLong("verified_ns");
-          if (intakeVerified == 0) return null;
+          destinationEarliest = intake.getLong("verified_ns");
+          if (destinationEarliest == 0) return null;
           resultRow.put(
               "destination",
-              publication(row.getJSONObject("destination"), intakeVerified, observed, false));
+              publication(row.getJSONObject("destination"), destinationEarliest, observed, false));
         }
+        slots.add(new SdImportCatalog.SlotTimes(intakeBegin, destinationEarliest));
         JSONObject destination = resultRow.optJSONObject("destination");
         long first = intake.getLong("frame_ns");
         long finalFrame = destination == null ? 0 : destination.getLong("frame_ns");
@@ -681,6 +928,10 @@ public final class SdImportLatency {
         photos.put(resultRow);
       }
       result.put("photos", photos);
+      if (raw.has("catalog"))
+        result.put(
+            "catalog",
+            SdImportCatalog.sanitize(raw.getJSONObject("catalog"), input, observed, slots));
       result.put("session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
       return result;
     } catch (JSONException | IllegalArgumentException | StackOverflowError invalid) {
@@ -738,13 +989,13 @@ public final class SdImportLatency {
                         : applied != 0 ? "INDEXED_NOT_DRAWN" : "NOT_OBSERVED");
   }
 
-  private static long time(JSONObject row, String key, long start, long end) throws JSONException {
+  static long time(JSONObject row, String key, long start, long end) throws JSONException {
     long n = integer(row, key, 0, end);
     if (n != 0 && n < start) throw new JSONException("SD time");
     return n;
   }
 
-  private static long integer(JSONObject row, String key, long min, long max) throws JSONException {
+  static long integer(JSONObject row, String key, long min, long max) throws JSONException {
     Object o = row.get(key);
     if (!(o instanceof Integer || o instanceof Long)) throw new JSONException("SD integer");
     long n = ((Number) o).longValue();

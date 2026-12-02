@@ -262,6 +262,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    if (args != null && "true".equals(args.getString("gallery_key_cold_probe"))) {
+      runGalleryKeyColdControl("true".equals(args.getString("gallery_key_stop_controls")));
+      return;
+    }
     cameraPilotArguments = args == null ? new Bundle() : new Bundle(args);
     if (args != null) {
       String mode = args.getString("mode", "");
@@ -490,6 +494,27 @@ public final class ArchiveInstrumentation extends Instrumentation {
     start();
   }
 
+  private void runGalleryKeyColdControl(boolean stopControls) {
+    Bundle results = new Bundle();
+    var outcome = GalleryPhotoKeyCompatibilityChecks.ColdControl.CONTROL_INCONCLUSIVE;
+    String failure = "";
+    try {
+      outcome =
+          GalleryPhotoKeyCompatibilityChecks.runColdControl(
+              getTargetContext(), results, stopControls);
+    } catch (Throwable error) {
+      outcome =
+          GalleryPhotoKeyCompatibilityChecks.ColdControl.valueOf(
+              results.getString("gallery_key_cold_control", outcome.name()));
+      failure = failureReport(error);
+    }
+    results.putString("gallery_key_cold_control", outcome.name());
+    results.putString("stream", outcome.name() + "\n" + failure);
+    boolean controlsPassed =
+        !stopControls || "passed".equals(results.getString("gallery_key_stop_controls"));
+    finish(failure.isEmpty() && controlsPassed ? outcome.resultCode : 0, results);
+  }
+
   private void validateSortDimensions(Context context) {
     if (tagWidth <= 0 || !Float.isFinite(tagFont) || tagFont <= 0)
       throw new IllegalArgumentException("sort dimensions must be finite and positive");
@@ -506,6 +531,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
+      if ("library-empty-probe".equals(mode)) {
+        results.putString(
+            "stream", LibraryEmptyProbeChecks.run(this, context, cameraPilotArguments));
+        finish(-1, results);
+        return;
+      }
       if ("exif-parity".equals(mode)) {
         results.putString("stream", ExifParityChecks.run(context));
         finish(-1, results);
@@ -1161,7 +1192,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("gallery-photo-key-compat".equals(mode)) {
-        results.putString("stream", GalleryPhotoKeyCompatibilityChecks.run(this));
+        results.putString("stream", GalleryPhotoKeyCompatibilityChecks.run(this, results));
         finish(-1, results);
         return;
       }
@@ -1192,7 +1223,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("preparation-diagnostics".equals(mode)) {
-        results.putString("stream", PreparationDiagnosticsChecks.run(this));
+        results.putString(
+            "stream",
+            PreparationDiagnosticsChecks.run(
+                this, cameraPilotArguments.getString("preparation_recorder")));
         finish(-1, results);
         return;
       }
