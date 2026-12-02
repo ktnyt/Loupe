@@ -450,7 +450,8 @@ public final class CameraDifferentialService extends Service {
       String source = null;
       Set<MediaTypes.Kind> kinds = sdKinds(request.getStringExtra(SD_KINDS));
       if (sdRequest) {
-        requireSdDestination(queuedVolume, volume);
+        requireSdDestination(
+            queuedVolume, volume, confirmation == null ? null : confirmation.latency);
         if (picked) {
           source = preparePickedSource(request, volume, generation, preparing);
         } else {
@@ -884,8 +885,16 @@ public final class CameraDifferentialService extends Service {
 
   static void requireSdDestination(String requested, String current)
       throws MountedCameraCard.Unavailable {
-    if (requested == null || !requested.equals(current))
+    requireSdDestination(requested, current, null);
+  }
+
+  private static void requireSdDestination(
+      String requested, String current, SdImportLatency.Attempt latency)
+      throws MountedCameraCard.Unavailable {
+    if (requested == null || !requested.equals(current)) {
+      SdImportLatency.destinationChanged(latency);
       throw new MountedCameraCard.Unavailable("保存先が変わりました。取り込み元と保存先を確認してください。");
+    }
   }
 
   private void requirePhotoLibraryPermission() throws MountedCameraCard.Unavailable {

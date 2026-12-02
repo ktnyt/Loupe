@@ -194,6 +194,10 @@ public final class SdImportLatency {
     }
   }
 
+  public static void destinationChanged(Attempt attempt) {
+    expectedDestination(attempt, null);
+  }
+
   private static String storageVolume(String volume) {
     if ("primary".equalsIgnoreCase(volume)
         || "external".equalsIgnoreCase(volume)
@@ -655,7 +659,10 @@ public final class SdImportLatency {
               if (slot % 2 == 0) exactIntake++;
               else exactDestination++;
             }
-          } else if (matchCoverage && weak[slot] != null && stillBound(weak[slot])) {
+          } else if (matchCoverage
+              && ((observation != null && stillBound(observation.publication))
+                  || (weak[slot] != null && stillBound(weak[slot])))) {
+            // A withdrawn document proof still leaves a locator sighting for a live binding.
             weakUnmatched++;
           }
         }
@@ -891,6 +898,7 @@ public final class SdImportLatency {
       if (rows.length() > PHOTO_LIMIT
           || (result.getLong("overflow") > 0 && rows.length() != PHOTO_LIMIT)) return null;
       var photos = new JSONArray();
+      int destinationSlots = 0;
       for (int i = 0; i < rows.length(); i++) {
         JSONObject row = rows.getJSONObject(i);
         long token = integer(row, "token", i + 1, i + 1);
@@ -904,6 +912,7 @@ public final class SdImportLatency {
           resultRow.put(
               "destination",
               publication(row.getJSONObject("destination"), intakeVerified, observed, false));
+          destinationSlots++;
         }
         JSONObject destination = resultRow.optJSONObject("destination");
         long first = intake.getLong("frame_ns");
@@ -919,7 +928,9 @@ public final class SdImportLatency {
       result.put("photos", photos);
       if (raw.has("catalog"))
         result.put(
-            "catalog", SdImportCatalog.sanitize(raw.getJSONObject("catalog"), input, observed));
+            "catalog",
+            SdImportCatalog.sanitize(
+                raw.getJSONObject("catalog"), input, observed, photos.length(), destinationSlots));
       result.put("session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
       return result;
     } catch (JSONException | IllegalArgumentException | StackOverflowError invalid) {

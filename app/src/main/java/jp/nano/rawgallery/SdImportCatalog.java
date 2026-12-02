@@ -103,7 +103,9 @@ final class SdImportCatalog {
     return catalog(builds, lists, rebuildOverflow, applyOverflow, carryInOverflow);
   }
 
-  static JSONObject sanitize(JSONObject raw, long input, long observed) throws JSONException {
+  static JSONObject sanitize(
+      JSONObject raw, long input, long observed, int intakeSlots, int destinationSlots)
+      throws JSONException {
     integer(raw, "version", 1, 1);
     boolean rebuildOverflow = flag(raw, "rebuild_overflow");
     boolean applyOverflow = flag(raw, "apply_overflow");
@@ -121,7 +123,8 @@ final class SdImportCatalog {
       rebuilds.put(row);
     }
     for (int i = 0; i < lists.length(); i++) {
-      Apply row = sanitizeApply(lists.getJSONObject(i), input, observed);
+      Apply row =
+          sanitizeApply(lists.getJSONObject(i), input, observed, intakeSlots, destinationSlots);
       if (row.applied < previousApply) throw invalid();
       previousApply = row.applied;
       applies.put(row.encode());
@@ -189,7 +192,8 @@ final class SdImportCatalog {
         outcome);
   }
 
-  private static Apply sanitizeApply(JSONObject raw, long input, long observed)
+  private static Apply sanitizeApply(
+      JSONObject raw, long input, long observed, int intakeSlots, int destinationSlots)
       throws JSONException {
     long read = time(raw, "read_ns", input, observed);
     long applied = integer(raw, "applied_ns", input, observed);
@@ -199,13 +203,11 @@ final class SdImportCatalog {
     int destination = count(raw, "destination_rows", rows);
     int unknown = count(raw, "unknown_local_rows", rows - destination);
     boolean matchCoverage = flag(raw, "match_coverage");
-    int exactIntake = count(raw, "exact_intake", SdImportLatency.PHOTO_LIMIT);
-    int exactDestination = count(raw, "exact_destination", SdImportLatency.PHOTO_LIMIT);
+    int exactIntake = count(raw, "exact_intake", intakeSlots);
+    int exactDestination = count(raw, "exact_destination", destinationSlots);
     int weak =
         count(
-            raw,
-            "weak_unmatched",
-            SdImportLatency.PHOTO_LIMIT * 2 - exactIntake - exactDestination);
+            raw, "weak_unmatched", intakeSlots + destinationSlots - exactIntake - exactDestination);
     int matched = exactIntake + exactDestination + weak;
     if (read > applied
         || matched > rows
