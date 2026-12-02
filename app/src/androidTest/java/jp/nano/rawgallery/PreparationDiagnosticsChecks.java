@@ -12,13 +12,17 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import org.json.JSONObject;
 
 /** Runs the actual job on a dedicated emulator, using one synthetic derived cache file. */
@@ -30,6 +34,7 @@ final class PreparationDiagnosticsChecks {
     try (var recording = new FixtureRecording(test, context)) {
       recording.start(expectedRecorder);
       runJob(test, context, recording.exportContext);
+      recording.newPrep = "updated";
       require(
           DiagnosticLog.currentRecorder() == recording.recorder(),
           "preparation recorder detached during the job");
@@ -114,6 +119,14 @@ final class PreparationDiagnosticsChecks {
     Path root;
     DiagnosticLog.Recorder owned;
     String fixtureStart = "not_attempted";
+    String priorPrep = "not_checked";
+    String newPrep = "not_observed";
+    String sdPreserved = "not_checked";
+    String callerPrepPreserved = "not_checked";
+    byte[] callerSd;
+    byte[] callerPrep;
+    Path priorBackup;
+    byte[] backupBytes;
 
     FixtureRecording(Instrumentation test, Context caller) {
       this.test = test;
@@ -134,46 +147,95 @@ final class PreparationDiagnosticsChecks {
           require(
               debug
                   && !caller.getPackageName().equals("jp.nano.rawgallery")
-                  && (expected.equals("caller") || expected.equals("fixture")),
+                  && (expected.equals("caller")
+                      || expected.equals("fixture")
+                      || expected.equals("caller_with_prior")),
               "recorder calibration requires a dedicated clone and a valid source");
-          require(expected.equals(source()), "unexpected calibration recorder source");
+          String expectedSource = expected.equals("caller_with_prior") ? "caller" : expected;
+          require(expectedSource.equals(source()), "unexpected calibration recorder source");
         }
-        if (original != null) {
-          exportContext = caller;
-          fixtureStart = "not_needed";
-          return;
+        // startRecording also returns true for an existing recorder. Recheck and bind ownership
+        // while holding the same lock as the production start/stop operations.
+        var field = DiagnosticLog.class.getDeclaredField("CONFIG");
+        field.setAccessible(true);
+        synchronized (field.get(null)) {
+          require(
+              DiagnosticLog.currentRecorder() == original,
+              "caller recorder changed before preparation fixture acquisition");
+          if (original == null) startOwned();
+          else {
+            exportContext = caller;
+            fixtureStart = "not_needed";
+          }
         }
-        fixtureStart = "failed";
-        root = Files.createTempDirectory(caller.getCacheDir().toPath(), "preparation-job");
-        String preferences = root.getFileName().toString();
-        exportContext =
-            new ContextWrapper(caller) {
-              @Override
-              public File getFilesDir() {
-                return root.toFile();
-              }
-
-              @Override
-              public SharedPreferences getSharedPreferences(String name, int mode) {
-                return "diagnostics".equals(name)
-                    ? caller.getSharedPreferences(preferences, mode)
-                    : super.getSharedPreferences(name, mode);
-              }
-            };
-        require(
-            DiagnosticLog.startRecording(exportContext),
-            "could not start preparation fixture recorder");
-        require(
-            exportContext
-                .getSharedPreferences("diagnostics", Context.MODE_PRIVATE)
-                .getBoolean("record", false),
-            "an unrelated recorder started before the preparation fixture");
-        owned = DiagnosticLog.currentRecorder();
-        require(owned != null, "preparation fixture writer did not stay active");
-        fixtureStart = "started";
+        snapshotCaller();
+        if (original != null) backupPrior();
+        else priorPrep = "left_in_place";
+        if ("caller_with_prior".equals(expected))
+          require("backed_up".equals(priorPrep), "calibration requires prior preparation evidence");
       } finally {
         status("start", "not_checked");
       }
+    }
+
+    private void startOwned() throws Exception {
+      fixtureStart = "failed";
+      root = Files.createTempDirectory(caller.getCacheDir().toPath(), "preparation-job");
+      String preferences = root.getFileName().toString();
+      exportContext =
+          new ContextWrapper(caller) {
+            @Override
+            public File getFilesDir() {
+              return root.toFile();
+            }
+
+            @Override
+            public SharedPreferences getSharedPreferences(String name, int mode) {
+              return "diagnostics".equals(name)
+                  ? caller.getSharedPreferences(preferences, mode)
+                  : super.getSharedPreferences(name, mode);
+            }
+          };
+      boolean started;
+      try {
+        started = DiagnosticLog.startRecording(exportContext);
+      } finally {
+        owned = DiagnosticLog.currentRecorder();
+      }
+      require(started && owned != null, "preparation fixture writer did not stay active");
+      fixtureStart = "started";
+    }
+
+    private void snapshotCaller() throws Exception {
+      var directory = new File(caller.getFilesDir(), "diagnostics");
+      synchronized (DiagnosticLog.FILES) {
+        callerSd = DiagnosticExport.read(directory, SdImportLatency.FILE, SdImportLatency.LIMIT);
+        callerPrep =
+            DiagnosticExport.read(directory, PreparationRetention.FILE, PreparationRetention.LIMIT);
+      }
+    }
+
+    private void backupPrior() throws Exception {
+      priorPrep = "backup_failed";
+      JSONObject prior = DiagnosticExport.retainedPreparation(callerPrep, new HashMap<>());
+      if (prior.length() == 0) {
+        priorPrep = "absent";
+        return;
+      }
+      // Keep the sanitized prior snapshot in a separate durable, app-private test directory.
+      // Do not restore it into the caller's live slot or remove it during fixture teardown.
+      backupBytes = prior.toString().getBytes(StandardCharsets.UTF_8);
+      priorBackup =
+          Files.createTempDirectory(caller.getFilesDir().toPath(), "preparation-prior-")
+              .resolve(PreparationRetention.FILE);
+      try (var out = new FileOutputStream(priorBackup.toFile())) {
+        out.write(backupBytes);
+        out.getFD().sync();
+      }
+      require(
+          Arrays.equals(backupBytes, Files.readAllBytes(priorBackup)),
+          "prior snapshot backup did not verify");
+      priorPrep = "backed_up";
     }
 
     DiagnosticLog.Recorder recorder() {
@@ -200,8 +262,16 @@ final class PreparationDiagnosticsChecks {
               + source()
               + " fixtureStart="
               + fixtureStart
-              + " finalPreserved="
-              + preserved);
+              + " callerIdentityPrefsPreserved="
+              + preserved
+              + " sdRetainedPreserved="
+              + sdPreserved
+              + " callerPrepPreserved="
+              + callerPrepPreserved
+              + " priorPrep="
+              + priorPrep
+              + " newPrep="
+              + newPrep);
       test.sendStatus(0, values);
     }
 
@@ -218,9 +288,11 @@ final class PreparationDiagnosticsChecks {
               caller.deleteSharedPreferences(root.getFileName().toString()),
               "could not remove the preparation fixture preferences");
           try (var paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList()))
+              Files.delete(path);
           }
         }
+        verifyRetainedState();
       } finally {
         preserved =
             DiagnosticLog.currentRecorder() == original
@@ -228,6 +300,36 @@ final class PreparationDiagnosticsChecks {
         status("finish", preserved ? "true" : "false");
       }
       require(preserved, "preparation fixture changed the caller recorder or preferences");
+    }
+
+    private void verifyRetainedState() throws Exception {
+      var directory = new File(caller.getFilesDir(), "diagnostics");
+      synchronized (DiagnosticLog.FILES) {
+        if (callerSd != null) {
+          boolean same =
+              Arrays.equals(
+                  callerSd,
+                  DiagnosticExport.read(directory, SdImportLatency.FILE, SdImportLatency.LIMIT));
+          sdPreserved = Boolean.toString(same);
+          require(same, "preparation fixture changed the caller's retained SD record");
+        }
+        if (callerPrep != null && original == null) {
+          boolean same =
+              Arrays.equals(
+                  callerPrep,
+                  DiagnosticExport.read(
+                      directory, PreparationRetention.FILE, PreparationRetention.LIMIT));
+          callerPrepPreserved = Boolean.toString(same);
+          require(same, "owned preparation fixture changed caller preparation evidence");
+        }
+      }
+      if ("backed_up".equals(priorPrep)) {
+        priorPrep = "backup_failed";
+        require(
+            Arrays.equals(backupBytes, Files.readAllBytes(priorBackup)),
+            "previous preparation backup did not survive the fixture");
+        priorPrep = "backed_up";
+      }
     }
   }
 
