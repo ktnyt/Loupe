@@ -920,9 +920,9 @@ public final class MainActivity extends DiagnosticActivity {
     ImageLoad load = new ImageLoad(request);
     image.setTag(load);
     if (image instanceof DiagnosticImageView diagnosticImage) {
-      var sdPublication =
-          scrollingThumbnail && !albumHome && !detail ? SdImportLatency.match(photo) : null;
-      diagnosticImage.loading(request, scrollingThumbnail, sdPublication);
+      var sdObservation =
+          scrollingThumbnail && !albumHome && !detail ? SdImportLatency.observe(photo) : null;
+      diagnosticImage.loadingObserved(request, scrollingThumbnail, sdObservation);
     }
     image.setImageDrawable(null);
     int token = generation;
