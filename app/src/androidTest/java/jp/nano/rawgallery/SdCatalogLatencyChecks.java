@@ -49,8 +49,7 @@ final class SdCatalogLatencyChecks {
 
   private static void unchangedIndex(Context app, Context logging, String secondary)
       throws Exception {
-    // The production signature uses live provider generations. Keep this control independent of
-    // unrelated MediaStore scans (including the synthetic JPGs published by the neighboring case).
+    // Keep the no-change control independent of the live provider and archive databases.
     try (var fixture = new PhotoStorageChecks.Fixture(app, secondary);
         var ledger = fixture.ledger()) {
       var provider = new EmptyCatalogProvider();
@@ -71,45 +70,64 @@ final class SdCatalogLatencyChecks {
             }
           };
       var attempt = begin();
-      try (var index = new GalleryIndex(context)) {
+      try (var index = new GalleryIndex(context);
+          var archive = new ArchiveStore(context)) {
         require(
             GalleryIndex.rebuild(context, true, () -> false, ledger, () -> {}),
             "isolated empty catalog did not commit");
         var first = builds(logging).getJSONObject(0);
+        String committed = indexSignature(index);
+        int rows = index.load(null, "すべて").photos.size();
+        android.util.Log.i(
+            "LoupeSdLatencyFixture",
+            "catalog_fixture scans="
+                + provider.scans
+                + " generation_reads="
+                + provider.generationReads
+                + " media_signature_unavailable="
+                + committed.contains(":saf-pending-v1:unavailable:move-v1:")
+                + " outcome="
+                + first.getString("outcome")
+                + " committed_rows="
+                + first.getInt("commit_count")
+                + " sqlite_rows="
+                + rows);
         require(
             provider.scans == 1
-                && provider.generationReads > 0
                 && first.getString("outcome").equals("PUBLISHED")
                 && first.getLong("commit_ns") > 0
                 && first.getInt("commit_count") == 0
-                && index.load(null, "すべて").photos.isEmpty(),
+                && rows == 0,
             "isolated index did not publish the empty provider scan");
-        String committed = indexSignature(index);
-        int generationReads = provider.generationReads;
         require(
             !GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
-            "stable provider generation did not skip the scan");
+            "stable index signature did not skip the scan");
         var unchanged = builds(logging).getJSONObject(1);
         require(
-            provider.generationReads > generationReads
-                && provider.scans == 1
+            provider.scans == 1
                 && committed.equals(indexSignature(index))
                 && unchanged.getString("outcome").equals("UNCHANGED")
                 && unchanged.getLong("scan_start_ns") == 0
                 && unchanged.getLong("commit_ns") == 0
                 && unchanged.getLong("finish_ns") > 0,
             "no-change path scanned the provider or altered the SQLite index");
-        provider.generation++;
+        // The wrapped resolver cannot acquire a MediaStore provider client on all Android builds.
+        // Change the isolated archive revision through a pending receipt with no visible photo.
+        long priorRevision = archive.indexRevision();
+        archive.put(new JSONObject().put("key", "catalog-fixture-pending"), "pending");
+        require(
+            archive.indexRevision() > priorRevision, "isolated archive revision did not change");
         require(
             GalleryIndex.rebuild(context, false, () -> false, ledger, () -> {}),
-            "provider generation change did not invalidate the no-change path");
+            "archive revision change did not invalidate the no-change path");
         var changed = builds(logging);
         require(
             provider.scans == 2
                 && !committed.equals(indexSignature(index))
                 && changed.length() == 3
-                && changed.getJSONObject(2).getString("outcome").equals("PUBLISHED"),
-            "new generation did not scan and commit a new SQLite state");
+                && changed.getJSONObject(2).getString("outcome").equals("PUBLISHED")
+                && changed.getJSONObject(2).getInt("commit_count") == 0,
+            "new signature did not scan and commit a new SQLite state");
       }
       SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 0);
     }
@@ -125,7 +143,6 @@ final class SdCatalogLatencyChecks {
 
   private static final class EmptyCatalogProvider extends ContentProvider {
     int scans, generationReads;
-    long generation = 1;
 
     @Override
     public boolean onCreate() {
@@ -139,7 +156,7 @@ final class SdCatalogLatencyChecks {
         case "get_version" -> result.putString(Intent.EXTRA_TEXT, "catalog-fixture");
         case "get_generation" -> {
           generationReads++;
-          result.putLong(Intent.EXTRA_INDEX, generation);
+          result.putLong(Intent.EXTRA_INDEX, 1);
         }
         default -> throw new AssertionError("unexpected MediaStore method " + method);
       }
