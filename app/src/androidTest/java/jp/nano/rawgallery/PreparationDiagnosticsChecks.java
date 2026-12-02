@@ -4,23 +4,41 @@ import android.app.Instrumentation;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import org.json.JSONObject;
 
 /** Runs the actual job on a dedicated emulator, using one synthetic derived cache file. */
 final class PreparationDiagnosticsChecks {
-  static String run(Instrumentation test) throws Exception {
+  static String run(Instrumentation test, String expectedRecorder) throws Exception {
     require("ranchu".equals(Build.HARDWARE) && Build.VERSION.SDK_INT >= 31, "API 31+ emulator");
     DiagnosticExportChecks.checkPreparationTelemetry();
     Context context = test.getTargetContext();
-    require(DiagnosticLog.currentRecorder() != null, "diagnostic recording is active");
+    try (var recording = new FixtureRecording(test, context)) {
+      recording.start(expectedRecorder);
+      runJob(test, context, recording.exportContext);
+      require(
+          DiagnosticLog.currentRecorder() == recording.recorder(),
+          "preparation recorder detached during the job");
+    }
+    return "PASS preparation diagnostics: exported phases, OS timeout during prune, retained worker exit and recorder state";
+  }
+
+  private static void runJob(Instrumentation test, Context context, Context logging)
+      throws Exception {
     JobScheduler scheduler = context.getSystemService(JobScheduler.class);
     String target = " -u current " + context.getPackageName() + " 7013";
     var field = PhotoRepository.class.getDeclaredField("PUBLISH_LOCK");
@@ -32,7 +50,7 @@ final class PreparationDiagnosticsChecks {
     try {
       long marker = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
       DiagnosticLog.event("input.back", marker);
-      JSONObject boundary = await(context, null, "input.back", marker, null);
+      JSONObject boundary = await(logging, null, "input.back", marker, null);
       Window current = new Window(marker, boundary.getLong("seq"), boundary.getLong("ns"));
       long request;
       JSONObject stop;
@@ -40,25 +58,25 @@ final class PreparationDiagnosticsChecks {
         PreviewPreparationJob.schedule(context);
         String start = shell(test, "cmd jobscheduler run -f" + target);
         require(start.contains("Running job"), "start 7013: " + start);
-        JSONObject prune = await(context, current, "preparation.phase", 0, "PRUNE");
+        JSONObject prune = await(logging, current, "preparation.phase", 0, "PRUNE");
         request = prune.getLong("request");
         long deadline = SystemClock.elapsedRealtime() + 5_000;
         while (!pruneWaiting() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
         require(pruneWaiting(), "worker is waiting at the prune lock");
         String timeout = shell(test, "cmd jobscheduler timeout" + target);
         require(!timeout.contains("Error") && !timeout.contains("Exception"), timeout);
-        stop = await(context, current, "preparation.stop", request, "PRUNE");
+        stop = await(logging, current, "preparation.stop", request, "PRUNE");
         require(stop.getInt("stop_reason") == JobParameters.STOP_REASON_TIMEOUT, "OS timeout");
         require(
-            find(context, current, row("preparation.exit", request, null)) == null,
+            find(logging, current, row("preparation.exit", request, null)) == null,
             "stop arrives while worker is still blocked");
       }
-      JSONObject exit = await(context, current, "preparation.exit", request, null);
+      JSONObject exit = await(logging, current, "preparation.exit", request, null);
       require(exit.getLong("ns") >= stop.getLong("ns"), "worker exits after OS timeout");
       require(orphan.isFile(), "cancellation preserves the derived fixture");
       JSONObject enqueued =
           find(
-              context,
+              logging,
               current,
               candidate ->
                   row("task.enqueue", 0, null).test(candidate)
@@ -66,8 +84,8 @@ final class PreparationDiagnosticsChecks {
                       && "PreviewPreparation.worker".equals(candidate.optString("pool")));
       require(enqueued != null, "export contains correlated queue boundary");
       long task = enqueued.getLong("request");
-      JSONObject started = await(context, current, "task.start", task, null);
-      JSONObject ended = await(context, current, "task.end", task, null);
+      JSONObject started = await(logging, current, "task.start", task, null);
+      JSONObject ended = await(logging, current, "task.end", task, null);
       require(
           enqueued.getLong("dropped") == stop.getLong("dropped")
               && stop.getLong("dropped") == exit.getLong("dropped"),
@@ -77,11 +95,164 @@ final class PreparationDiagnosticsChecks {
               && started.getLong("ns") <= stop.getLong("ns")
               && exit.getLong("ns") <= ended.getLong("ns"),
           "actual worker boundaries");
-      return "PASS preparation diagnostics: exported phases, OS timeout during prune, worker exit";
+      awaitRetainedExit(logging, request, stop, exit);
     } finally {
       scheduler.cancel(7013);
       Files.deleteIfExists(orphan.toPath());
     }
+  }
+
+  private static final class FixtureRecording implements AutoCloseable {
+    final Instrumentation test;
+    final Context caller;
+    final DiagnosticLog.Recorder original;
+    final SharedPreferences settings;
+    final Map<String, ?> initialSettings;
+    final String preferenceState;
+    final boolean debug;
+    Context exportContext;
+    Path root;
+    DiagnosticLog.Recorder owned;
+    String fixtureStart = "not_attempted";
+
+    FixtureRecording(Instrumentation test, Context caller) {
+      this.test = test;
+      this.caller = caller;
+      original = DiagnosticLog.currentRecorder();
+      settings = caller.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+      initialSettings = Map.copyOf(settings.getAll());
+      preferenceState =
+          !settings.contains("record")
+              ? "unset"
+              : settings.getBoolean("record", false) ? "on" : "off";
+      debug = (caller.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    void start(String expected) throws Exception {
+      try {
+        if (expected != null) {
+          require(
+              debug
+                  && !caller.getPackageName().equals("jp.nano.rawgallery")
+                  && (expected.equals("caller") || expected.equals("fixture")),
+              "recorder calibration requires a dedicated clone and a valid source");
+          require(expected.equals(source()), "unexpected calibration recorder source");
+        }
+        if (original != null) {
+          exportContext = caller;
+          fixtureStart = "not_needed";
+          return;
+        }
+        fixtureStart = "failed";
+        root = Files.createTempDirectory(caller.getCacheDir().toPath(), "preparation-job");
+        String preferences = root.getFileName().toString();
+        exportContext =
+            new ContextWrapper(caller) {
+              @Override
+              public File getFilesDir() {
+                return root.toFile();
+              }
+
+              @Override
+              public SharedPreferences getSharedPreferences(String name, int mode) {
+                return "diagnostics".equals(name)
+                    ? caller.getSharedPreferences(preferences, mode)
+                    : super.getSharedPreferences(name, mode);
+              }
+            };
+        require(
+            DiagnosticLog.startRecording(exportContext),
+            "could not start preparation fixture recorder");
+        require(
+            exportContext
+                .getSharedPreferences("diagnostics", Context.MODE_PRIVATE)
+                .getBoolean("record", false),
+            "an unrelated recorder started before the preparation fixture");
+        owned = DiagnosticLog.currentRecorder();
+        require(owned != null, "preparation fixture writer did not stay active");
+        fixtureStart = "started";
+      } finally {
+        status("start", "not_checked");
+      }
+    }
+
+    DiagnosticLog.Recorder recorder() {
+      return original == null ? owned : original;
+    }
+
+    private String source() {
+      return original == null ? "fixture" : "caller";
+    }
+
+    private void status(String phase, String preserved) {
+      var values = new Bundle();
+      values.putString(
+          "loupePreparationRecorder",
+          "phase="
+              + phase
+              + " initialActive="
+              + (original != null)
+              + " prefState="
+              + preferenceState
+              + " debug="
+              + debug
+              + " recorderSource="
+              + source()
+              + " fixtureStart="
+              + fixtureStart
+              + " finalPreserved="
+              + preserved);
+      test.sendStatus(0, values);
+    }
+
+    @Override
+    public void close() throws Exception {
+      boolean preserved;
+      try {
+        if (owned != null)
+          require(
+              DiagnosticLog.stopRecording(exportContext, owned),
+              "preparation fixture writer did not stop cleanly");
+        if (root != null) {
+          require(
+              caller.deleteSharedPreferences(root.getFileName().toString()),
+              "could not remove the preparation fixture preferences");
+          try (var paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+          }
+        }
+      } finally {
+        preserved =
+            DiagnosticLog.currentRecorder() == original
+                && initialSettings.equals(settings.getAll());
+        status("finish", preserved ? "true" : "false");
+      }
+      require(preserved, "preparation fixture changed the caller recorder or preferences");
+    }
+  }
+
+  private static void awaitRetainedExit(
+      Context logging, long request, JSONObject stop, JSONObject exit) throws Exception {
+    long deadline = SystemClock.elapsedRealtime() + 5_000;
+    do {
+      String retained =
+          DiagnosticExportChecks.unzip(DiagnosticExport.capture(logging))
+              .get(PreparationRetention.FILE);
+      if (retained != null) {
+        var stopped = new JSONObject(retained).optJSONObject("stopped");
+        if (stopped != null
+            && stopped.getJSONObject("accepted").getLong("request") == request
+            && "observed".equals(stopped.getString("exit_state"))) {
+          require(
+              stopped.getJSONObject("stop").getLong("ns") == stop.getLong("ns")
+                  && stopped.getJSONObject("exit").getLong("ns") == exit.getLong("ns"),
+              "retained preparation boundaries differ from the exported job events");
+          return;
+        }
+      }
+      SystemClock.sleep(40);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    throw new AssertionError("missing durable preparation stop and worker exit");
   }
 
   private static boolean pruneWaiting() {

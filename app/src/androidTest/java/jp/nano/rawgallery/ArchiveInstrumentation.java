@@ -1192,7 +1192,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("preparation-diagnostics".equals(mode)) {
-        results.putString("stream", PreparationDiagnosticsChecks.run(this));
+        results.putString(
+            "stream",
+            PreparationDiagnosticsChecks.run(
+                this, cameraPilotArguments.getString("preparation_recorder")));
         finish(-1, results);
         return;
       }
