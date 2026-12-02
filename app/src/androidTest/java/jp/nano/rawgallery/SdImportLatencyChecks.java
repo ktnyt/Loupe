@@ -8,7 +8,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
-import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.view.View;
@@ -53,6 +52,7 @@ final class SdImportLatencyChecks {
       if (original != null)
         require(DiagnosticLog.stopRecording(logging, original), "stop original recorder");
       require(DiagnosticLog.startRecording(logging), "start fixture recorder");
+      SdLatencyActivityFixture.run(test, app, () -> optionalReport(logging));
       activity =
           (MainActivity)
               test.startActivitySync(
@@ -60,10 +60,14 @@ final class SdImportLatencyChecks {
       GalleryScreenChecks.finishInitialIndex(test, activity);
       normal(test, activity, logging, secondary);
       rotate(logging);
-      stage(test, activity, logging, secondary, false);
-      stage(test, activity, logging, secondary, true);
+      publicationOverlap(test, activity, logging, secondary);
+      indexInterleave(test, activity, logging, secondary);
+      stage(test, activity, logging, secondary, false, false);
+      stage(test, activity, logging, secondary, true, false);
+      stage(test, activity, logging, secondary, true, true);
       saturate(logging);
       boundsAndOptOut(logging);
+      checkWriteRetry(logging);
       return "PASS SD import latency: MediaStore publish, gallery index and hardware frame, staged verification, >8 MiB rotation, saturation, bounded export and opt-out";
     } finally {
       MainActivity closing = activity;
@@ -129,8 +133,22 @@ final class SdImportLatencyChecks {
           "restart lost persisted observation");
       var old = new PhotoRepository.Photo(RESTART_ITEM, "fixture.jpg", "", 0, 0, 0);
       require(
-          SdImportLatency.match(old) == null && SdImportLatency.indexObservations() == null,
-          "restart inferred a lost publication association");
+          SdImportLatency.match(old) == null, "restart inferred a lost publication association");
+      var observer = SdImportLatency.indexObservations();
+      if (observer != null) {
+        observer.read(old);
+        observer.applied();
+      }
+      var handle = SdImportLatency.observe(old);
+      long now = SystemClock.elapsedRealtimeNanos();
+      SdImportLatency.frameObserved(handle, now, now);
+      var after = report(logging);
+      require(
+          handle == null
+              && after.getLong("attempt") == persisted.getLong("attempt")
+              && intake(after).getLong("applied_ns") == 0
+              && intake(after).getLong("frame_ns") == 0,
+          "restart observer changed saved observation");
       return "PASS SD import latency restart: persisted ZIP report and no live photo association";
     } finally {
       app.deleteSharedPreferences(RESTART);
@@ -184,6 +202,7 @@ final class SdImportLatencyChecks {
           before > 0 && intake(report(logging)).getLong("frame_ns") == 0,
           "publication without draw");
       verifyNonMatching(test, activity, logging, photo, secondary);
+      checkSafIdentity(logging, publishedTarget(fixture, result.uri));
       applyIndex(test, activity, ledger, fixture.path);
       JSONObject shown = awaitFrame(logging, "intake");
       JSONObject publication = intake(shown);
@@ -200,6 +219,140 @@ final class SdImportLatencyChecks {
       SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
       require(report(logging).getInt("saved") == 1, "normal completion saved count");
     }
+  }
+
+  private static void publicationOverlap(
+      Instrumentation test, MainActivity activity, Context logging, String secondary)
+      throws Exception {
+    byte[] image = PhotoStorageChecks.jpeg(COLOR);
+    try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
+        var ledger = fixture.ledger()) {
+      showFolder(test, activity, fixture.path + "empty/");
+      var attempt = begin();
+      var source = fixture.source("sd-usb:", "OVERLAP.JPG", image);
+      long[] hardware = {0};
+      var gated =
+          SdLatencyPublicationGate.wrap(
+              fixture.isolatedContext(),
+              uri -> {
+                try {
+                  require(!fixture.row(uri).pending(), "delegate really published the owned row");
+                  var photo = fixture.photo(uri);
+                  applyIndex(test, activity, ledger, fixture.path);
+                  hardware[0] = draw(test, activity, logging, photo, true);
+                  JSONObject provisional = intake(report(logging));
+                  require(
+                      provisional.getLong("begin_ns") > 0
+                          && provisional.getLong("returned_ns") == 0
+                          && provisional.getLong("verified_ns") == 0
+                          && provisional.getLong("frame_ns") == 0,
+                      "pre-return frame escaped unverified publication");
+                } catch (Exception failure) {
+                  throw new AssertionError(
+                      "capture frame during real publisher update call", failure);
+                }
+              });
+      var result =
+          SdLatencyImportFixture.publish(
+              fixture.isolatedContext(), ledger, attempt, source, fixture.id, image, null, gated);
+      require(
+          result.imported && hardware[0] > 0,
+          "publisher update was not held through hardware submission");
+      var retained = intake(report(logging));
+      long frame = retained.getLong("frame_ns");
+      require(
+          retained.getLong("begin_ns") <= frame
+              && frame > 0
+              && frame <= hardware[0]
+              && hardware[0] < retained.getLong("returned_ns")
+              && retained.getLong("returned_ns") <= retained.getLong("verified_ns"),
+          "overlap was overwritten or incorrectly ordered after publication return");
+      SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
+    }
+  }
+
+  private static void indexInterleave(
+      Instrumentation test, MainActivity activity, Context logging, String secondary)
+      throws Exception {
+    try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
+        var ledger = fixture.ledger()) {
+      showFolder(test, activity, fixture.path + "empty/");
+      var attempt = begin();
+      for (int i = 0; i < 2; i++) {
+        // First reserve with no keys. Next reserve with the first publication already present.
+        var observations = SdImportLatency.indexObservations();
+        require(observations != null, "index observer excluded an active recorder");
+        byte[] image = PhotoStorageChecks.jpeg(i == 0 ? COLOR : 0xff36634a);
+        var source = fixture.source("sd-usb:", "LATE-" + i + ".JPG", image);
+        var imported =
+            SdLatencyImportFixture.publish(
+                fixture.isolatedContext(), ledger, attempt, source, fixture.id, image, null);
+        require(imported.imported, "publish after reserving index observer");
+        require(
+            GalleryIndex.rebuild(activity, true, () -> false, ledger, () -> {}),
+            "rebuild cursor after the new publication");
+        try (var index = new GalleryIndex(activity)) {
+          var snapshot = index.load(fixture.path, "すべて", observations);
+          require(
+              snapshot.photos.stream()
+                  .anyMatch(
+                      photo -> ContentUris.parseId(photo.uri) == ContentUris.parseId(imported.uri)),
+              "real snapshot did not include late publication");
+        }
+        observations.applied();
+        JSONObject late =
+            report(logging).getJSONArray("photos").getJSONObject(i).getJSONObject("intake");
+        require(
+            late.getLong("applied_ns") > 0 && late.getLong("frame_ns") == 0,
+            "publication between observer creation and index query was not applied");
+      }
+      SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 2);
+    }
+  }
+
+  private static void checkSafIdentity(Context logging, PhotoRepository.Photo media)
+      throws Exception {
+    Uri document =
+        android.provider.DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents", "primary:" + media.folder + media.name);
+    var correct = new PhotoMoveStore.Identity("fixture-archive", "fixture-identity");
+    var wrong = new PhotoMoveStore.Identity("different-archive", "different-identity");
+    var same = documentPhoto(media, document, correct);
+    var replacement = documentPhoto(media, document, wrong);
+    require(
+        SdImportLatency.match(media) != null
+            && SdImportLatency.match(same) == null
+            && SdImportLatency.match(replacement) == null,
+        "inherited media data was mistaken for physical SAF proof");
+
+    // Models the already-existing descriptor witness result, not an actual SAF grant.
+    SdImportLatency.documentVerified(same, media.mediaRevision, correct);
+    require(
+        SdImportLatency.match(same) != null && SdImportLatency.match(replacement) == null,
+        "verified SAF identity was applied to a reused document path");
+    var captured = SdImportLatency.observe(same);
+    require(captured != null, "proved SAF handle cannot be observed");
+    SdImportLatency.documentUnproved(replacement, media.mediaRevision);
+    long ns = SystemClock.elapsedRealtimeNanos();
+    SdImportLatency.frameObserved(captured, ns, ns);
+    require(
+        SdImportLatency.match(same) == null && intake(report(logging)).getLong("frame_ns") == 0,
+        "revoked SAF observation accepted a late callback");
+  }
+
+  private static PhotoRepository.Photo documentPhoto(
+      PhotoRepository.Photo media, Uri document, PhotoMoveStore.Identity identity) {
+    return new PhotoRepository.Photo(
+        document,
+        media.name,
+        media.folder,
+        media.size,
+        media.modified,
+        media.taken,
+        media.added,
+        media.created,
+        identity,
+        media.mediaRevision);
   }
 
   private static void verifyNonMatching(
@@ -291,7 +444,12 @@ final class SdImportLatencyChecks {
   }
 
   private static void stage(
-      Instrumentation test, MainActivity activity, Context logging, String secondary, boolean fail)
+      Instrumentation test,
+      MainActivity activity,
+      Context logging,
+      String secondary,
+      boolean drawBeforeVerify,
+      boolean fail)
       throws Exception {
     byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
@@ -317,6 +475,7 @@ final class SdImportLatencyChecks {
       Files.write(corrupt.toPath(), changed);
       boolean[] provisional = {false};
       long[] frame = {0};
+      Uri[] exactTarget = {null};
       try (var mover =
           new PhotoMove(
               fixture.isolatedContext(),
@@ -324,11 +483,15 @@ final class SdImportLatencyChecks {
               history,
               new PhotoMoveStore(fixture.isolatedContext(), true),
               boundary -> {
-                if (boundary != PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) return;
+                if (!drawBeforeVerify || boundary != PhotoMove.Boundary.BEFORE_HISTORY_VERIFY)
+                  return;
                 try {
                   Uri uri = Uri.parse(journal.next().target());
                   require(!fixture.row(uri).pending(), "actual staged target published");
-                  frame[0] = draw(test, activity, logging, fixture.photo(uri), true);
+                  exactTarget[0] = uri;
+                  // The ordinary scan hides this in-flight row. This controlled display uses the
+                  // actual owned MediaStore row and the real thumbnail/hardware frame path.
+                  frame[0] = draw(test, activity, logging, publishedTarget(fixture, uri), true);
                   JSONObject captured = report(logging);
                   JSONObject pending = photo(captured).getJSONObject("destination");
                   require(
@@ -342,26 +505,29 @@ final class SdImportLatencyChecks {
                   throw new AssertionError("staged provisional frame", error);
                 }
               },
-              fixture.resolver::openInputStream,
-              (uri, mode) ->
-                  fail && provisional[0]
-                      ? ParcelFileDescriptor.open(corrupt, ParcelFileDescriptor.MODE_READ_ONLY)
-                      : fixture.resolver.openFileDescriptor(uri, mode))) {
+              uri ->
+                  fail
+                          && provisional[0]
+                          && exactTarget[0].equals(uri.buildUpon().clearQuery().build())
+                      ? Files.newInputStream(corrupt.toPath())
+                      : fixture.resolver.openInputStream(uri))) {
         mover.prepareStaged(transfer, () -> true);
         try {
           require(
               mover.run(() -> false, batch -> {}).done() == 1 && !fail,
               "verified staged move result");
         } catch (PhotoMove.Failure failure) {
-          if (!fail) throw failure;
+          if (!fail || !PhotoMove.FailureReason.SHA_MISMATCH.code().equals(failure.reason))
+            throw failure;
           require(
               fixture.rows(PhotoStorage.PRIMARY).size() == 1, "failed verification removed intake");
         }
       } finally {
         Files.deleteIfExists(corrupt.toPath());
       }
-      require(provisional[0], "staged PhotoMove did not reach post-publication verification");
-      JSONObject captured = report(logging);
+      require(provisional[0] == drawBeforeVerify, "staged provisional boundary not reached");
+      if (!drawBeforeVerify) applyIndex(test, activity, ledger, fixture.path);
+      JSONObject captured = drawBeforeVerify ? report(logging) : awaitFrame(logging, "destination");
       JSONObject target = photo(captured).getJSONObject("destination");
       long observed = target.getLong("frame_ns");
       if (fail) {
@@ -370,12 +536,21 @@ final class SdImportLatencyChecks {
             "failed staged target was attributed");
       } else {
         require(
-            target.getLong("verified_ns") >= observed
-                && observed > 0
-                && observed <= frame[0]
+            observed > 0
                 && "DESTINATION".equals(photo(captured).getString("first_observed_origin"))
                 && intake(captured).getLong("frame_ns") == 0,
-            "verified destination did not keep early real frame");
+            "verified destination did not supply the first real frame");
+        if (drawBeforeVerify) {
+          require(
+              target.getLong("verified_ns") >= observed && observed <= frame[0],
+              "verification did not promote the earlier hardware frame");
+        } else {
+          require(
+              "OBSERVED".equals(target.getString("frame_state"))
+                  && target.getLong("verified_ns") <= target.getLong("applied_ns")
+                  && target.getLong("applied_ns") <= target.getLong("drawn_ns"),
+              "normal gallery applied the verified destination before its first frame");
+        }
         Uri moved = Uri.parse(ledger.known(source).uri);
         require(
             secondary.equals(PhotoStorage.volumeOf(moved))
@@ -384,6 +559,44 @@ final class SdImportLatencyChecks {
         ledger.acknowledgeStaged(transfer);
         journal.finish();
       }
+    }
+  }
+
+  private static PhotoRepository.Photo publishedTarget(
+      PhotoStorageChecks.Fixture fixture, Uri uri) {
+    String volume = PhotoStorage.volumeOf(uri);
+    String[] columns = {
+      MediaStore.MediaColumns.DISPLAY_NAME,
+      MediaStore.MediaColumns.RELATIVE_PATH,
+      MediaStore.MediaColumns.SIZE,
+      MediaStore.MediaColumns.DATE_MODIFIED,
+      MediaStore.MediaColumns.DATE_TAKEN,
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED
+    };
+    try (var row = fixture.resolver.query(uri, columns, null, null, null)) {
+      require(
+          row != null
+              && row.moveToFirst()
+              && row.getCount() == 1
+              && fixture.path.equals(row.getString(1)),
+          "exact owned published target metadata");
+      return new PhotoRepository.Photo(
+          ContentUris.withAppendedId(
+              MediaStore.Files.getContentUri(volume), ContentUris.parseId(uri)),
+          row.getString(0),
+          row.getString(1),
+          row.getLong(2),
+          row.getLong(3),
+          row.getLong(4),
+          0,
+          0,
+          null,
+          new PhotoRepository.MediaRevision(
+              uri,
+              MediaStore.getVersion(fixture.isolatedContext(), volume),
+              row.getLong(5),
+              row.getLong(6)));
     }
   }
 
@@ -456,6 +669,14 @@ final class SdImportLatencyChecks {
           });
       if (visible) return awaitGenericFrame(logging, id[0]);
       GalleryScreenChecks.settle(test, activity);
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            require(
+                display.getDrawable() != null
+                    && !display.getGlobalVisibleRect(new android.graphics.Rect()),
+                "offscreen control did not load an actual offscreen image");
+          });
       return 0;
     } finally {
       remove(test, host);
@@ -511,9 +732,14 @@ final class SdImportLatencyChecks {
   }
 
   private static JSONObject report(Context logging) throws Exception {
+    JSONObject result = optionalReport(logging);
+    require(result != null, "retained SD ZIP entry");
+    return result;
+  }
+
+  private static JSONObject optionalReport(Context logging) throws Exception {
     String json = archive(logging).get(SdImportLatency.FILE);
-    require(json != null, "retained SD ZIP entry");
-    return new JSONObject(json);
+    return json == null ? null : new JSONObject(json);
   }
 
   private static JSONObject photo(JSONObject doc) throws Exception {
@@ -529,13 +755,20 @@ final class SdImportLatencyChecks {
   }
 
   private static JSONObject waitDisk(Context logging, long attempt, String end) throws Exception {
+    return waitDisk(logging, attempt, end, -1);
+  }
+
+  private static JSONObject waitDisk(Context logging, long attempt, String end, int overflow)
+      throws Exception {
     Path file = retained(logging);
     long deadline = SystemClock.uptimeMillis() + 5000;
     do {
       synchronized (DiagnosticLog.FILES) {
         if (Files.isRegularFile(file)) {
           var data = new JSONObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
-          if (data.getLong("attempt") == attempt && end.equals(data.getString("end"))) return data;
+          if (data.getLong("attempt") == attempt
+              && end.equals(data.getString("end"))
+              && (overflow < 0 || data.getInt("overflow") == overflow)) return data;
         }
       }
       SystemClock.sleep(20);
@@ -636,6 +869,7 @@ final class SdImportLatencyChecks {
 
   private static void boundsAndOptOut(Context logging) throws Exception {
     var attempt = begin();
+    long attemptId = report(logging).getLong("attempt");
     SdImportLatency.Publication last = null;
     Uri original = null;
     for (int i = 0; i < 35; i++) {
@@ -647,7 +881,9 @@ final class SdImportLatencyChecks {
         original = candidate;
         last = publication;
       }
+      if (i == 32) waitDisk(logging, attemptId, "OPEN", 1);
     }
+    waitDisk(logging, attemptId, "OPEN", 3);
     SdImportLatency.published(last);
     SdImportLatency.verified(last);
     SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 35);
@@ -684,9 +920,21 @@ final class SdImportLatencyChecks {
             .containsKey(SdImportLatency.FILE),
         "over-cap export");
     require(
-        !fixtureArchive("{bad".getBytes(StandardCharsets.UTF_8)).containsKey(SdImportLatency.FILE)
-            && !fixtureArchive(new byte[32 * 1024 + 1]).containsKey(SdImportLatency.FILE),
-        "corrupt or oversized file exported");
+        !fixtureArchive("{bad".getBytes(StandardCharsets.UTF_8)).containsKey(SdImportLatency.FILE),
+        "malformed file exported");
+    var sized = new JSONObject(new String(valid, StandardCharsets.UTF_8)).put("padding", "");
+    int pad = 32 * 1024 - sized.toString().getBytes(StandardCharsets.UTF_8).length;
+    require(pad > 0, "bounded data leaves fixture padding");
+    byte[] atLimit =
+        sized.put("padding", "x".repeat(pad)).toString().getBytes(StandardCharsets.UTF_8);
+    byte[] overLimit =
+        sized.put("padding", "x".repeat(pad + 1)).toString().getBytes(StandardCharsets.UTF_8);
+    require(
+        atLimit.length == 32 * 1024
+            && fixtureArchive(atLimit).containsKey(SdImportLatency.FILE)
+            && overLimit.length == atLimit.length + 1
+            && !fixtureArchive(overLimit).containsKey(SdImportLatency.FILE),
+        "well-formed JSON did not obey exact byte cap");
 
     var prior = DiagnosticLog.currentRecorder();
     require(DiagnosticLog.stopRecording(logging, prior), "stop retained fixture");
@@ -727,6 +975,45 @@ final class SdImportLatencyChecks {
         "new recording reused stale photo associations");
   }
 
+  private static void checkWriteRetry(Context logging) throws Exception {
+    var first = begin();
+    SdImportLatency.end(first, SdImportLatency.End.COMPLETE, 0);
+    long firstId = report(logging).getLong("attempt");
+    waitDisk(logging, firstId, "COMPLETE");
+
+    Path tmp =
+        Files.createDirectory(retained(logging).resolveSibling(SdImportLatency.FILE + ".tmp"));
+    Path blocker = Files.write(tmp.resolve("fixture"), new byte[] {1});
+    long secondId;
+    try {
+      var second = begin();
+      SdImportLatency.end(second, SdImportLatency.End.COMPLETE, 0);
+      secondId = report(logging).getLong("attempt");
+      long marker = marker();
+      DiagnosticLog.event("input.back", marker);
+      waitMarker(logging, marker);
+      waitDisk(logging, firstId, "COMPLETE");
+      JSONObject live = report(logging);
+      require(
+          live.getLong("attempt") == secondId && "LIVE_ONLY".equals(live.getString("storage")),
+          "latest in-memory ZIP or failed durability state missing");
+    } finally {
+      Files.delete(blocker);
+      Files.delete(tmp);
+    }
+    // No new SD event is allowed to turn the retry into a new write opportunity.
+    long ordinary = marker();
+    DiagnosticLog.event("input.back", ordinary);
+    waitMarker(logging, ordinary);
+    waitDisk(logging, secondId, "COMPLETE");
+    long until = SystemClock.uptimeMillis() + 1000;
+    while (SystemClock.uptimeMillis() < until) {
+      if ("PERSISTED".equals(report(logging).getString("storage"))) return;
+      SystemClock.sleep(20);
+    }
+    throw new AssertionError("durable retry not reflected in ZIP");
+  }
+
   private static Map<String, String> fixtureArchive(byte[] raw) throws Exception {
     return DiagnosticExportChecks.unzip(
         DiagnosticExport.archive(Map.of(SdImportLatency.FILE, raw)));
@@ -741,6 +1028,9 @@ final class SdImportLatencyChecks {
   }
 
   private static void require(boolean condition, String description) {
-    if (!condition) throw new AssertionError(description);
+    if (!condition) {
+      android.util.Log.e("LoupeSdLatencyFixture", description);
+      throw new AssertionError(description);
+    }
   }
 }
