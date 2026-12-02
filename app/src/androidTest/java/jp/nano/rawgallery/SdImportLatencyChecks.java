@@ -52,6 +52,9 @@ final class SdImportLatencyChecks {
       if (original != null)
         require(DiagnosticLog.stopRecording(logging, original), "stop original recorder");
       require(DiagnosticLog.startRecording(logging), "start fixture recorder");
+      require(optionalReport(logging) == null, "fresh recorder already has a retained attempt");
+      var beforeAcceptance = SdImportLatency.indexObservations();
+      require(beforeAcceptance != null, "observer missing before first accepted attempt");
       SdLatencyActivityFixture.run(test, app, () -> optionalReport(logging));
       activity =
           (MainActivity)
@@ -61,13 +64,14 @@ final class SdImportLatencyChecks {
       normal(test, activity, logging, secondary);
       rotate(logging);
       publicationOverlap(test, activity, logging, secondary);
-      indexInterleave(test, activity, logging, secondary);
+      indexInterleave(test, activity, logging, secondary, beforeAcceptance);
       stage(test, activity, logging, secondary, false, false);
       stage(test, activity, logging, secondary, true, false);
       stage(test, activity, logging, secondary, true, true);
       saturate(logging);
       boundsAndOptOut(logging);
       checkWriteRetry(logging);
+      checkProofRetirement(logging);
       return "PASS SD import latency: MediaStore publish, gallery index and hardware frame, staged verification, >8 MiB rotation, saturation, bounded export and opt-out";
     } finally {
       MainActivity closing = activity;
@@ -272,17 +276,26 @@ final class SdImportLatencyChecks {
   }
 
   private static void indexInterleave(
-      Instrumentation test, MainActivity activity, Context logging, String secondary)
+      Instrumentation test,
+      MainActivity activity,
+      Context logging,
+      String secondary,
+      SdImportLatency.IndexObservations beforeAcceptance)
       throws Exception {
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
       showFolder(test, activity, fixture.path + "empty/");
       var attempt = begin();
-      for (int i = 0; i < 2; i++) {
-        // First reserve with no keys. Next reserve with the first publication already present.
-        var observations = SdImportLatency.indexObservations();
+      int[] colors = {COLOR, 0xff36634a, 0xff65482f};
+      for (int i = 0; i < colors.length; i++) {
+        // Reserve before acceptance, after acceptance with empty keys, and with one key present.
+        if (i == 1) {
+          SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
+          attempt = begin();
+        }
+        var observations = i == 0 ? beforeAcceptance : SdImportLatency.indexObservations();
         require(observations != null, "index observer excluded an active recorder");
-        byte[] image = PhotoStorageChecks.jpeg(i == 0 ? COLOR : 0xff36634a);
+        byte[] image = PhotoStorageChecks.jpeg(colors[i]);
         var source = fixture.source("sd-usb:", "LATE-" + i + ".JPG", image);
         var imported =
             SdLatencyImportFixture.publish(
@@ -300,8 +313,12 @@ final class SdImportLatencyChecks {
               "real snapshot did not include late publication");
         }
         observations.applied();
+        int photoIndex = i == 2 ? 1 : 0;
         JSONObject late =
-            report(logging).getJSONArray("photos").getJSONObject(i).getJSONObject("intake");
+            report(logging)
+                .getJSONArray("photos")
+                .getJSONObject(photoIndex)
+                .getJSONObject("intake");
         require(
             late.getLong("applied_ns") > 0 && late.getLong("frame_ns") == 0,
             "publication between observer creation and index query was not applied");
@@ -1012,6 +1029,90 @@ final class SdImportLatencyChecks {
       SystemClock.sleep(20);
     }
     throw new AssertionError("durable retry not reflected in ZIP");
+  }
+
+  private record HeldProof(
+      SdImportLatency.Publication publication,
+      SdImportLatency.ImageObservation image,
+      SdImportLatency.IndexObservations index) {}
+
+  private static void checkProofRetirement(Context logging) throws Exception {
+    Field proof = SdImportLatency.Publication.class.getDeclaredField("documentProof");
+    proof.setAccessible(true);
+    HeldProof superseded = heldProof();
+    require(proof.get(superseded.publication) != null, "first active publication has no proof");
+    HeldProof stopped = heldProof();
+    require(
+        proof.get(superseded.publication) == null && proof.get(stopped.publication) != null,
+        "replacing the attempt retained its old private document proof");
+    rejectLateProof(superseded, logging);
+
+    require(
+        DiagnosticLog.stopRecording(logging, DiagnosticLog.currentRecorder()),
+        "stop proof recorder");
+    require(proof.get(stopped.publication) == null, "opt-out retained a private document proof");
+    require(!archive(logging).containsKey(SdImportLatency.FILE), "opt-out exported document proof");
+    require(DiagnosticLog.startRecording(logging), "restart proof recorder");
+    heldProof();
+    rejectLateProof(stopped, logging);
+  }
+
+  private static HeldProof heldProof() {
+    var attempt = begin();
+    Uri canonical =
+        ContentUris.withAppendedId(
+            MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY), 980000);
+    var publication = SdImportLatency.intake(attempt, canonical, null, null, "proof-epoch", 7);
+    require(publication != null, "create exact proof binding");
+    SdImportLatency.published(publication);
+    SdImportLatency.verified(publication);
+    var revision = new PhotoRepository.MediaRevision(canonical, "proof-epoch", 7, 8);
+    var identity = new PhotoMoveStore.Identity("proof-archive", "proof-tags");
+    Uri document =
+        android.provider.DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:Pictures/CameraSync/proof-fixture/LATENCY.JPG");
+    var photo =
+        new PhotoRepository.Photo(
+            document,
+            "LATENCY.JPG",
+            "Pictures/CameraSync/proof-fixture/",
+            1,
+            0,
+            0,
+            0,
+            0,
+            identity,
+            revision);
+    SdImportLatency.documentVerified(photo, revision, identity);
+    var image = SdImportLatency.observe(photo);
+    var index = SdImportLatency.indexObservations();
+    require(
+        image != null
+            && image.publication() == publication
+            && image.proofGeneration() > 0
+            && index != null,
+        "capture active verified image and index handles");
+    require(
+        Arrays.stream(image.getClass().getDeclaredFields())
+            .filter(field -> !java.lang.reflect.Modifier.isStatic(field.getModifiers()))
+            .allMatch(
+                field ->
+                    field.getType() == SdImportLatency.Publication.class
+                        || field.getType() == long.class),
+        "view/index handle owns a private proof reference");
+    index.read(photo);
+    return new HeldProof(publication, image, index);
+  }
+
+  private static void rejectLateProof(HeldProof stale, Context logging) throws Exception {
+    long now = SystemClock.elapsedRealtimeNanos();
+    stale.index.applied();
+    SdImportLatency.frameObserved(stale.image, now, now);
+    var active = intake(report(logging));
+    require(
+        active.getLong("applied_ns") == 0 && active.getLong("frame_ns") == 0,
+        "retired proof changed the new same-photo attempt");
   }
 
   private static Map<String, String> fixtureArchive(byte[] raw) throws Exception {
