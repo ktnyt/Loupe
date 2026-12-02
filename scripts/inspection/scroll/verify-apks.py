@@ -16,6 +16,7 @@ NAMESPACE = "jp.nano.rawgallery"
 APP = NAMESPACE + ".scrollmeasure"
 TEST = APP + ".test"
 RUNNER = NAMESPACE + ".ScrollMediaPreflight"
+FOREIGN_RUNNER = TEST.removesuffix(".test") + ".sentinel.ForeignMediaSentinel"
 DYNAMIC_PERMISSION = APP + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 BOOT_PERMISSION = "android.permission.RECEIVE_BOOT_COMPLETED"
 SOURCE = "7cc3868a14fe966469dcf1413b12d2046eabb8c0"
@@ -154,8 +155,9 @@ def verify_manifest(xml, package):
                 "Unexpected profile components")
     else:
         require(attr(app, "name") in (None, "android.app.Application"), "Wrong test application")
-        require(len(instrumentation) == 1 and attr(instrumentation[0], "name") == RUNNER
-                and attr(instrumentation[0], "targetPackage") == APP, "Wrong instrumentation")
+        require(not root.findall("queries"), "Unexpected test package visibility")
+        require([(attr(node, "name"), attr(node, "targetPackage")) for node in instrumentation]
+                == [(RUNNER, APP), (FOREIGN_RUNNER, TEST)], "Wrong instrumentation")
     return {
         "package": package,
         "requested_permissions": sorted(expected_permissions),
@@ -163,6 +165,7 @@ def verify_manifest(xml, package):
         "version_code": attr(root, "versionCode"),
         "version_name": attr(root, "versionName"),
         "runner": RUNNER if package == TEST else None,
+        "foreign_runner": FOREIGN_RUNNER if package == TEST else None,
     }
 
 

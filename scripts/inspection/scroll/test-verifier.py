@@ -16,6 +16,7 @@ profile_spec = importlib.util.spec_from_file_location(
 profile = importlib.util.module_from_spec(profile_spec)
 profile_spec.loader.exec_module(profile)
 A = verify.ANDROID
+PROFILE_DIR = Path(__file__).resolve().parent
 
 
 def app_manifest():
@@ -45,6 +46,8 @@ def test_manifest():
     ET.SubElement(root, "application", {A + "allowBackup": "false", A + "debuggable": "true"})
     ET.SubElement(root, "instrumentation", {A + "name": verify.RUNNER,
                                            A + "targetPackage": verify.APP})
+    ET.SubElement(root, "instrumentation", {A + "name": verify.FOREIGN_RUNNER,
+                                           A + "targetPackage": verify.TEST})
     return root
 
 
@@ -63,6 +66,35 @@ class ProfileVerifierChecks(unittest.TestCase):
         test.find("instrumentation").set(A + "targetPackage", "jp.nano.rawgallery")
         with self.assertRaises(ValueError):
             verify.verify_manifest(ET.tostring(test), verify.TEST)
+
+    def test_requires_exact_foreign_runner_and_target(self):
+        for attribute, value in (("name", verify.RUNNER), ("targetPackage", verify.APP)):
+            root = test_manifest()
+            root.findall("instrumentation")[1].set(A + attribute, value)
+            with self.subTest(attribute=attribute), self.assertRaises(ValueError):
+                verify.verify_manifest(ET.tostring(root), verify.TEST)
+        root = test_manifest()
+        first = root.find("instrumentation")
+        root.remove(first)
+        root.append(first)
+        with self.assertRaises(ValueError):
+            verify.verify_manifest(ET.tostring(root), verify.TEST)
+        root = test_manifest()
+        ET.SubElement(root, "instrumentation", {A + "name": "other.Runner", A + "targetPackage": verify.TEST})
+        with self.assertRaises(ValueError):
+            verify.verify_manifest(ET.tostring(root), verify.TEST)
+        root = test_manifest()
+        ET.SubElement(ET.SubElement(root, "queries"), "package", {A + "name": verify.APP})
+        with self.assertRaises(ValueError):
+            verify.verify_manifest(ET.tostring(root), verify.TEST)
+
+    def test_foreign_sentinel_transitions(self):
+        sources = PROFILE_DIR / "instrumentation/java/jp/nano/rawgallery/scrollmeasure/sentinel"
+        with TemporaryDirectory() as classes:
+            subprocess.run(["javac", "-d", classes, str(sources / "ForeignSentinelTransitions.java"),
+                            str(PROFILE_DIR / "ForeignSentinelHostChecks.java")], check=True)
+            subprocess.run(["java", "-cp", classes,
+                            "jp.nano.rawgallery.scrollmeasure.sentinel.ForeignSentinelHostChecks"], check=True)
 
     def test_rejects_permissions_and_exposure(self):
         for permission in ("INTERNET", "READ_MEDIA_IMAGES", "ACCESS_MEDIA_LOCATION",
