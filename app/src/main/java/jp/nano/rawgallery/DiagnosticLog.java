@@ -103,12 +103,6 @@ final class DiagnosticLog {
       return false;
     }
 
-    Recorder started = new Recorder(sink);
-    started.thread.start();
-    latestRecorderToken = started.token;
-    synchronized (DiagnosticLog.class) {
-      recorder = started;
-    }
     long version = 0;
     try {
       version =
@@ -118,7 +112,23 @@ final class DiagnosticLog {
               .getLongVersionCode();
     } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
     }
-    event("session", 0, "version", version, "wall_ms", System.currentTimeMillis());
+    Recorder started = new Recorder(sink);
+    started.thread.start();
+    latestRecorderToken = started.token;
+    synchronized (DiagnosticLog.class) {
+      long startedNs = SystemClock.elapsedRealtimeNanos();
+      recorder = started;
+      event(
+          started,
+          "session",
+          0,
+          "version",
+          version,
+          "wall_ms",
+          System.currentTimeMillis(),
+          "started_ns",
+          startedNs);
+    }
     return true;
   }
 

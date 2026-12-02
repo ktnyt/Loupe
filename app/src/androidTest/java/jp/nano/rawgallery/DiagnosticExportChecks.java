@@ -179,6 +179,33 @@ final class DiagnosticExportChecks {
     require(retainedStop.getLong("ns") - retainedStop.getLong("worker_started_ns") == 600);
   }
 
+  static void checkScrollTelemetry() throws Exception {
+    JSONObject raw =
+        event("thumbnail.call", 10)
+            .put("request", 2)
+            .put("task", 1)
+            .put("started_ns", 200)
+            .put("ended_ns", 500)
+            .put("outcome", 3)
+            .put("dropped", 0)
+            .put("private_number", 79124);
+    JSONObject invalidTime = new JSONObject(raw.toString()).put("ended_ns", 100);
+    JSONObject stringTask = new JSONObject(raw.toString()).put("task", "1");
+    JSONObject invalidOutcome = new JSONObject(raw.toString()).put("outcome", 5);
+    String source = raw + "\n" + invalidTime + "\n" + stringTask + "\n" + invalidOutcome;
+    String safe =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", source.getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    String[] rows = safe.split("\n");
+    require(rows.length == 1);
+    JSONObject output = new JSONObject(rows[0]);
+    require(output.getLong("task") == 1 && output.getLong("request") == 2);
+    require(output.getInt("outcome") == 3 && output.getLong("ended_ns") == 500);
+    require(!safe.contains(SECRET) && !safe.contains(PATH) && !output.has("private_number"));
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));

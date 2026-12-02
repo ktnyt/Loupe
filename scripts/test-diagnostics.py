@@ -361,4 +361,244 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(viewer['original']['admission']['wait_ms'], 3)
         self.assertTrue(any(span['request'] == 40 for span in result['spans']))
 
+
+    def test_scroll_stop_requires_visible_matching_hardware_commit(self):
+        def e(seq, ms, event, request, **fields):
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
+
+        rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
+                e(2, 11, 'image.request', 2, size=320, scrolling=1),
+                e(3, 12, 'image.request', 3, size=320, scrolling=1),
+                e(4, 13, 'image.request', 4, size=320, scrolling=1),
+                e(5, 14, 'image.draw', 1, hardware=True),
+                e(6, 15, 'image.frame_commit', 1),
+                e(7, 16, 'scroll.frame_commit', 1, commit_ns=15_000_000),
+                e(8, 19, 'scroll.stop', 5, surface=1, generation=9, grid=90, count=5, stop_ns=18_000_000),
+                *[e(9+i, 20, 'scroll.cell', 5, position=i, image_request=request)
+                  for i, request in enumerate((1, 2, 3, 0, 4))],
+                e(14, 21, 'image.draw', 2, hardware=True),
+                e(15, 23, 'image.frame_commit', 2),
+                e(16, 24, 'scroll.frame_commit', 2, commit_ns=22_000_000),
+                e(17, 25, 'image.draw', 3, hardware=False),
+                e(18, 26, 'image.frame_commit', 3),
+                e(19, 27, 'scroll.frame_commit', 3, commit_ns=26_000_000),
+                e(20, 28, 'scroll.end', 5, reason_code=1, end_ns=28_000_000),
+                e(21, 29, 'image.draw', 4, hardware=True),
+                e(22, 30, 'image.frame_commit', 4),
+                e(23, 31, 'scroll.frame_commit', 4, commit_ns=30_000_000)]
+        stop, = self.run_timeline(rows)['scroll_stops']
+        self.assertTrue(stop['snapshot_complete'])
+        self.assertFalse(stop['observation_truncated'])
+        self.assertEqual(stop['dropped'], 0)
+        self.assertEqual([(c['state'], c['stop_to_frame_commit_ms']) for c in stop['cells']],
+                         [('already_committed', None), ('committed_after_stop', 4),
+                          ('no_matching_commit', None), ('unobserved_request', None),
+                          ('no_matching_commit', None)])
+        for changed in ([row for row in rows if row['seq'] != 9],
+                        [{**row, 'image_request': []} if row['seq'] == 9 else row for row in rows]):
+            invalid, = self.run_timeline(changed)['scroll_stops']
+            self.assertFalse(invalid['snapshot_complete'])
+            self.assertEqual(invalid['cells'], [])
+        omitted = [row for row in rows if row['seq'] not in (15, 20)]
+        open_stop, = self.run_timeline(omitted)['scroll_stops']
+        self.assertTrue(open_stop['observation_truncated'])
+        self.assertEqual(open_stop['cells'][1]['state'], 'no_matching_commit')
+
+    def test_scroll_provider_calls_and_cancellation_are_independent(self):
+        def e(seq, ms, event, request, **fields):
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
+
+        pool = 'MainActivity.images'
+        rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
+                e(2, 11, 'task.enqueue', 2, pool=pool, parent=1),
+                e(3, 12, 'task.start', 2, pool=pool),
+                e(4, 13, 'thumbnail.provider.start', 3, parent=2),
+                e(5, 18, 'scroll.cancel', 1, signal_ns=16_000_000, queue_removed=0),
+                e(6, 18, 'thumbnail.call', 3, task=2, started_ns=14_000_000,
+                  ended_ns=17_000_000, outcome=3),
+                e(7, 25, 'thumbnail.provider.end', 3),
+                e(8, 26, 'task.end', 2, pool=pool),
+                e(9, 27, 'image.discard', 1),
+                e(10, 30, 'image.request', 4, size=320, scrolling=1),
+                e(11, 31, 'task.enqueue', 5, pool=pool, parent=4),
+                e(12, 32, 'scroll.cancel', 4, signal_ns=32_000_000, queue_removed=1),
+                e(13, 33, 'task.cancel', 5),
+                e(14, 34, 'image.request', 6, size=320, scrolling=1),
+                e(15, 35, 'scroll.discard', 6, reason_code=2)]
+        running, removed, late = self.run_timeline(rows)['scroll_requests']
+        self.assertEqual(running['queue_ms'], 1)
+        self.assertEqual(running['load_thumbnail_call_count'], 1)
+        call, = running['load_thumbnail_calls']
+        self.assertEqual(call['duration_ms'], 3)
+        self.assertEqual(call['outcome'], 3)
+        self.assertTrue(call['cancellation_requested_during_call'])
+        self.assertEqual(running['observed_late_discards'], [])
+        self.assertEqual(removed['queue_removed'], 1)
+        self.assertEqual(removed['load_thumbnail_call_count'], 0)
+        self.assertEqual(removed['load_thumbnail_calls'], [])
+        self.assertIsNone(removed['queue_ms'])
+        self.assertEqual(late['observed_late_discards'], [2])
+        self.assertIsNone(late['load_thumbnail_call_count'])
+        self.assertIsNone(late['queue_removed'])
+        duplicate = e(16, 11, 'task.enqueue', 2, pool=pool, parent=1)
+        ambiguous, _, _ = self.run_timeline([*rows, duplicate])['scroll_requests']
+        self.assertIsNone(ambiguous['task'])
+        self.assertEqual(ambiguous['load_thumbnail_calls'], [])
+
+
+    def test_scroll_bounds_cancelled_snapshot_and_recorder_epochs(self):
+        def e(seq, ms, event, request, **fields):
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
+
+        rows = [e(1, 1, 'session', 0),
+                e(2, 10, 'image.request', 1, size=320, scrolling=1),
+                e(3, 18, 'scroll.stop', 5, stop_ns=17_000_000, surface=2, grid=21, count=1),
+                e(4, 19, 'scroll.cell', 5, position=0, image_request=1),
+                e(5, 21, 'image.draw', 1, hardware=True),
+                e(6, 22, 'image.frame_commit', 1),
+                e(7, 23, 'scroll.frame_commit', 1, commit_ns=22_000_000)]
+        found, = self.run_timeline(rows)['scroll_stops']
+        self.assertEqual(found['cells'][0]['stop_to_frame_commit_ms'], 5)
+        for kind, changed in {
+                'lost end': [*rows, e(8, 21, 'scroll.motion', 21, motion_ns=20_000_000)],
+                'malformed end reason': [*rows, e(8, 21, 'scroll.end', 5,
+                                                 end_ns=20_000_000, reason_code=True)],
+                'next stop': [*rows, e(8, 21, 'scroll.stop', 6, stop_ns=20_000_000,
+                                      surface=2, grid=21, count=0)],
+                'restart': [*rows, e(8, 20, 'session', 0, started_ns=19_500_000)],
+                'dropped': [{**row, 'dropped': 1} if row['ns'] >= 21_000_000 else row for row in rows],
+                'rebind': [*rows, e(8, 20, 'scroll.release', 1, reason_code=1)],
+                'detach': [*rows, e(8, 20, 'scroll.release', 1, reason_code=2)]}.items():
+            with self.subTest(kind=kind):
+                stop = self.run_timeline(changed)['scroll_stops'][0]
+                self.assertIsNone(stop['cells'][0]['stop_to_frame_commit_ms'])
+                if kind == 'dropped':
+                    self.assertTrue(stop['observation_gap'])
+                elif kind in ('rebind', 'detach'):
+                    self.assertEqual(stop['cells'][0]['state'],
+                                     'replaced' if kind == 'rebind' else 'detached')
+
+    def test_scroll_missing_calls_are_unknown_and_repository_recycle_is_observed(self):
+        def e(seq, ms, event, request, **fields):
+            return dict(self.event(seq, ms, event, request, **{'dropped': 0, **fields}), session=1)
+
+        pool = 'MainActivity.images'
+        rows = [e(1, 10, 'image.request', 1, size=320, scrolling=1),
+                e(2, 11, 'task.enqueue', 2, pool=pool, parent=1),
+                e(3, 12, 'task.start', 2, pool=pool),
+                e(4, 17, 'thumbnail.call', 3, task=2, started_ns=13_000_000,
+                  ended_ns=16_000_000, outcome=1),
+                e(5, 18, 'thumbnail.discard', 3, task=2),
+                e(6, 19, 'task.end', 2, pool=pool, dropped=1),
+                e(7, 20, 'image.request', 6, size=320, scrolling=1, dropped=1),
+                e(8, 21, 'image.memory', 6, hit=True, dropped=1)]
+        lost, memory = self.run_timeline([row for row in rows if row['seq'] != 4])['scroll_requests']
+        self.assertIsNone(lost['load_thumbnail_call_count'])
+        self.assertEqual(lost['load_thumbnail_calls'], [])
+        self.assertEqual(lost['observed_late_discards'], [4])
+        self.assertEqual(memory['load_thumbnail_call_count'], 0)
+        trace, _ = self.run_timeline(rows)['scroll_requests']
+        self.assertIsNone(trace['load_thumbnail_call_count'])
+        self.assertIsNone(trace['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
+        new_recorder = [*rows, e(9, 14, 'session', 0)]
+        split, _ = self.run_timeline(new_recorder)['scroll_requests']
+        self.assertIsNone(split['load_thumbnail_call_count'])
+        self.assertEqual(split['load_thumbnail_calls'], [])
+        self.assertEqual(split['observed_late_discards'], [])
+        # A provider task can finish while CancellationSignal.cancel() is still returning.
+        # No cancellation row at this capture boundary is not proof of no overlap.
+        interrupted_capture = [{**row, 'dropped': 0} for row in rows[:6]]
+        undropped, = self.run_timeline(interrupted_capture)['scroll_requests']
+        self.assertTrue(undropped['task_ended'])
+        self.assertEqual(undropped['load_thumbnail_call_count'], 1)
+        self.assertIsNone(undropped['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
+        before_call = e(10, 11, 'scroll.cancel', 1, signal_ns=11_000_000, queue_removed=0)
+        observed, = self.run_timeline([*interrupted_capture, before_call])['scroll_requests']
+        self.assertFalse(observed['load_thumbnail_calls'][0]['cancellation_requested_during_call'])
+
+
+    def test_scroll_report_does_not_republish_untyped_input(self):
+        raw_session = '1234abcd-a123-bb0b-c000-dd0011223344'
+        secret = 'content://synthetic/private'
+        path = '/storage/synthetic-private.jpg'
+
+        def e(seq, name, request, **fields):
+            return dict(self.event(seq, seq, name, request, **{'dropped': 0, **fields}),
+                        session=raw_session)
+
+        base = [
+            e(1, 'scroll.stop', 10, surface=secret, generation={'path': path}, dropped=True,
+              grid=21, count=0, stop_ns=100_000),
+            e(2, 'image.request', 1, size=320, scrolling=1),
+            e(3, 'task.enqueue', 2, pool='MainActivity.images', parent=1),
+            e(4, 'scroll.cancel', 1, signal_ns=3_900_000, queue_removed=True),
+            e(5, 'scroll.discard', 1, reason_code=2.0),
+            e(6, 'image.request', 6, size=320, scrolling=True),
+            e(7, 'image.request', 7, size=320, scrolling=1),
+            e(8, 'task.enqueue', 8, pool='MainActivity.images', parent=7),
+            e(9, 'task.start', 8, pool='MainActivity.images'),
+            e(10, 'thumbnail.call', 9, task=8, started_ns=9_000_000,
+              ended_ns=9_500_000, outcome=True),
+            e(11, 'task.end', 8, pool='MainActivity.images'),
+            {**e(12, 'scroll.stop', 15, surface=1, generation=0, grid=2, count=0, stop_ns=10_000),
+             'session': path},
+            {**e(13, 'scroll.stop', 16, surface=1, generation=0, grid=2, count=0, stop_ns=10_000),
+             'request': {'uri': secret}},
+        ]
+        for value in (True, 1.0, secret, {'path': path}, -1, 2**64):
+            with self.subTest(value=value):
+                rows = [{**row, 'outcome': value} if row['seq'] == 10
+                        else {**row, 'queue_removed': value} if row['seq'] == 4
+                        else {**row, 'generation': value, 'dropped': value} if row['seq'] == 1
+                        else row for row in base]
+                result = self.run_timeline(rows)
+                self.assertEqual(result['malformed_lines'], 2)
+                stop, = result['scroll_stops']
+                self.assertEqual(stop['session'], raw_session)
+                self.assertEqual(stop['stop'], 10)
+                self.assertIsNone(stop['surface'])
+                self.assertIsNone(stop['generation'])
+                self.assertIsNone(stop['dropped'])
+                self.assertFalse(stop['snapshot_complete'])
+                removed, called = result['scroll_requests']
+                self.assertEqual((removed['request'], called['request']), (1, 7))
+                self.assertIsNone(removed['queue_removed'])
+                self.assertIsNone(removed['load_thumbnail_call_count'])
+                self.assertIsNone(called['load_thumbnail_call_count'])
+                self.assertEqual(called['load_thumbnail_calls'], [])
+                self.assertEqual(removed['observed_late_discards'], [])
+                new_report = json.dumps((result['scroll_stops'], result['scroll_requests']))
+                self.assertNotIn(secret, new_report)
+                self.assertNotIn(path, new_report)
+
+        anonymous = [dict(row, session=1) for row in base if row['seq'] < 12]
+        mixed = self.run_timeline([*base, *anonymous])
+        self.assertEqual({row['session'] for row in mixed['scroll_requests']}, {1, raw_session})
+
+
+
+    def test_scroll_task_without_identity_and_missing_drops_stay_unknown(self):
+        def e(seq, name, request, **fields):
+            return dict(self.event(seq, seq, name, request, **fields), session=1)
+
+        pool = 'MainActivity.images'
+        clean = [e(1, 'session', 0), e(2, 'image.request', 1, size=320, scrolling=1),
+                 e(3, 'task.enqueue', 2, pool=pool, parent=1),
+                 e(4, 'task.start', 2, pool=pool),
+                 e(5, 'task.end', 2, pool=pool)]
+        linked, = self.run_timeline(clean)['scroll_requests']
+        self.assertEqual(linked['task'], 2)
+        self.assertEqual(linked['queue_ms'], 1)
+        zero_task = [{**row, 'request': 0} if row['request'] == 2 else row for row in clean]
+        result = self.run_timeline(zero_task)
+        request, = result['scroll_requests']
+        self.assertIsNone(request['task'])
+        self.assertIsNone(request['queue_ms'])
+        self.assertFalse(request['task_ended'])
+        self.assertIsNone(result['dropped'])
+        malformed = [{**row, 'dropped': True} for row in clean]
+        self.assertIsNone(self.run_timeline(malformed)['dropped'])
+        self.assertEqual(self.run_timeline([*malformed, e(6, 'activity.pause', 0, dropped=0)])['dropped'], 0)
+
+
 if __name__ == '__main__': unittest.main()

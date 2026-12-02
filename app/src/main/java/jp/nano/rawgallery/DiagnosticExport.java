@@ -47,6 +47,18 @@ final class DiagnosticExport {
   private static final Set<String> ADMISSION_EVENTS =
       Set.of(
           "repository.admission_start", "repository.admission_end", "repository.admission_bypass");
+  private static final Set<String> SCROLL_EVENTS =
+      Set.of(
+          "scroll.motion",
+          "scroll.stop",
+          "scroll.cell",
+          "scroll.end",
+          "scroll.frame_commit",
+          "scroll.release",
+          "scroll.cancel",
+          "scroll.discard",
+          "thumbnail.call",
+          "thumbnail.discard");
   private static final Set<String> PREPARATION_EVENTS =
       Set.of("preparation.phase", "preparation.sample", "preparation.stop", "preparation.exit");
   private static final String[] PREPARATION_METRICS = {
@@ -408,7 +420,8 @@ final class DiagnosticExport {
           boolean viewer = VIEWER_EVENTS.contains(event);
           boolean admission = ADMISSION_EVENTS.contains(event);
           boolean preparation = PREPARATION_EVENTS.contains(event);
-          if ((!viewer && !admission && !preparation && !EVENTS.contains(event))
+          boolean scroll = SCROLL_EVENTS.contains(event);
+          if ((!viewer && !admission && !preparation && !scroll && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -419,13 +432,15 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
-          if (viewer || admission || preparation) {
+          if (viewer || admission || preparation || scroll) {
             boolean valid =
                 viewer
                     ? viewerFields(event, data, output)
                     : admission
                         ? admissionFields(event, data, output)
-                        : preparationFields(event, data, output);
+                        : preparation
+                            ? preparationFields(event, data, output)
+                            : scrollFields(event, data, output);
             if (!valid) continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
@@ -452,7 +467,12 @@ final class DiagnosticExport {
             if ("MainActivity.actions".equals(pool)
                 || "MainActivity.images".equals(pool)
                 || "PreviewPreparation.worker".equals(pool)) output.put("pool", pool);
+            if (event.equals("task.enqueue") && "MainActivity.images".equals(pool))
+              scrollNumber(data, output, "parent", 1, Long.MAX_VALUE);
           }
+          if ("image.request".equals(event)) scrollNumber(data, output, "scrolling", 1, 1);
+          if ("session".equals(event))
+            scrollNumber(data, output, "started_ns", 1, data.getLong("ns"));
           if ("operation.exception".equals(event)) {
             Class<?> exception = exceptionClass(data.optString("exception"));
             if (exception != null) output.put("exception", exception.getName());
@@ -468,6 +488,51 @@ final class DiagnosticExport {
       }
     }
     return safe.toString();
+  }
+
+  private static boolean scrollFields(String event, JSONObject data, JSONObject output)
+      throws JSONException {
+    long ns = data.getLong("ns");
+    if (ns < 0
+        || data.getLong("request") <= 0
+        || data.getLong("seq") <= 0
+        || !scrollNumber(data, output, "dropped", 0, Long.MAX_VALUE)) return false;
+    return switch (event) {
+      case "scroll.motion" -> scrollNumber(data, output, "motion_ns", 1, ns);
+      case "scroll.stop" ->
+          scrollNumber(data, output, "stop_ns", 1, ns)
+              && scrollNumber(data, output, "grid", 1, Long.MAX_VALUE)
+              && scrollNumber(data, output, "surface", 1, 2)
+              && scrollNumber(data, output, "generation", 0, Integer.MAX_VALUE)
+              && scrollNumber(data, output, "count", 0, Integer.MAX_VALUE);
+      case "scroll.cell" ->
+          scrollNumber(data, output, "position", 0, Integer.MAX_VALUE)
+              && scrollNumber(data, output, "image_request", 0, Long.MAX_VALUE);
+      case "scroll.end" ->
+          scrollNumber(data, output, "end_ns", 1, ns)
+              && scrollNumber(data, output, "reason_code", 1, 2);
+      case "scroll.release" -> scrollNumber(data, output, "reason_code", 1, 2);
+      case "scroll.frame_commit" -> scrollNumber(data, output, "commit_ns", 1, ns);
+      case "scroll.cancel" ->
+          scrollNumber(data, output, "signal_ns", 1, ns)
+              && scrollNumber(data, output, "queue_removed", 0, 1);
+      case "scroll.discard" -> scrollNumber(data, output, "reason_code", 1, 3);
+      case "thumbnail.call" ->
+          scrollNumber(data, output, "task", 1, Long.MAX_VALUE)
+              && scrollNumber(data, output, "started_ns", 1, ns)
+              && scrollNumber(data, output, "ended_ns", output.getLong("started_ns"), ns)
+              && scrollNumber(data, output, "outcome", 1, 4);
+      case "thumbnail.discard" -> scrollNumber(data, output, "task", 1, Long.MAX_VALUE);
+      default -> false;
+    };
+  }
+
+  private static boolean scrollNumber(
+      JSONObject data, JSONObject output, String key, long min, long max) throws JSONException {
+    Number value = number(data.opt(key));
+    if (value == null || value.longValue() < min || value.longValue() > max) return false;
+    output.put(key, value);
+    return true;
   }
 
   private static boolean preparationFields(String event, JSONObject data, JSONObject output)

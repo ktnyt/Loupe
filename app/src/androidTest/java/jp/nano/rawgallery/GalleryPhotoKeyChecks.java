@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
@@ -13,8 +14,10 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.LruCache;
+import android.view.ViewTreeObserver;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import java.lang.reflect.Field;
 import java.security.MessageDigest;
 import java.security.MessageDigestSpi;
@@ -145,8 +148,6 @@ final class GalleryPhotoKeyChecks {
     private final FrameLayout root;
     private final ThumbnailCell cell;
     private final Bitmap bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
-    private final Field request = field(DiagnosticImageView.class, "request");
-    private final Field drawn = field(DiagnosticImageView.class, "drawn");
     private int size;
 
     @SuppressWarnings("unchecked")
@@ -228,7 +229,7 @@ final class GalleryPhotoKeyChecks {
     String pass(boolean count, Runnable beforeCountedBatch) throws Exception {
       int[] counts = new int[3];
       long[] elapsed = new long[1];
-      CompletableFuture<Long> frame = new CompletableFuture<>();
+      LastFrame[] frame = new LastFrame[1];
       int hits = thumbs.hitCount();
       for (int offset = 0; offset < size; offset += BATCH) {
         int start = offset;
@@ -255,47 +256,89 @@ final class GalleryPhotoKeyChecks {
                   CountingDigest.counts[i] = 0;
                 }
               }
-              if (lastBind != 0) observeLastFrame(frame, lastBind);
+              if (lastBind != 0) frame[0] = new LastFrame(cell.image, lastBind);
             });
       }
-      require(thumbs.hitCount() - hits == size, "Preview did not get a memory hit for every bind");
-      long frameNanos = frame.get(5, TimeUnit.SECONDS);
+      long frameNanos;
+      try {
+        require(
+            thumbs.hitCount() - hits == size, "Preview did not get a memory hit for every bind");
+        frameNanos = frame[0].committed.get(5, TimeUnit.SECONDS);
+      } finally {
+        if (frame[0] != null) TagDetailChecks.ui(test, frame[0]::close);
+      }
       String digests =
           count
               ? "archive=" + counts[0] + " diagnostic=" + counts[1] + " ranking=" + counts[2]
               : "digest_counts=disabled";
       return digests + " ui_nanos=" + elapsed[0] + " last_bind_to_frame_commit_nanos=" + frameNanos;
     }
+  }
 
-    private void observeLastFrame(CompletableFuture<Long> frame, long lastBind) {
-      require(cell.image.isHardwareAccelerated(), "Fixture requires hardware frame commits");
-      try {
-        long finalRequest = request.getLong(cell.image);
-        root.getViewTreeObserver()
-            .registerFrameCommitCallback(
-                () -> {
-                  try {
-                    require(
-                        finalRequest != 0 && drawn.getLong(cell.image) == finalRequest,
-                        "Final gallery bitmap was not drawn in the committed frame");
-                    frame.complete(SystemClock.elapsedRealtimeNanos() - lastBind);
-                  } catch (IllegalAccessException | AssertionError failure) {
-                    frame.completeExceptionally(failure);
-                  }
-                });
-        cell.image.invalidate();
-      } catch (IllegalAccessException e) {
-        throw new AssertionError(e);
+  /** Observes the final bound bitmap while the app's recorder may be disabled. */
+  private static final class LastFrame extends BitmapDrawable implements AutoCloseable {
+    final CompletableFuture<Long> committed = new CompletableFuture<>();
+    private final ImageView image;
+    private final ViewTreeObserver observer;
+    private final ViewTreeObserver.OnPreDrawListener listener = this::arm;
+    private final long lastBind;
+    private Attempt attempt;
+
+    LastFrame(ImageView image, long lastBind) {
+      super(image.getResources(), ((BitmapDrawable) image.getDrawable()).getBitmap());
+      require(image.isHardwareAccelerated(), "Fixture requires hardware frame commits");
+      this.image = image;
+      this.lastBind = lastBind;
+      observer = image.getViewTreeObserver();
+      image.setImageDrawable(this);
+      observer.addOnPreDrawListener(listener);
+    }
+
+    private boolean arm() {
+      if (attempt != null) observer.unregisterFrameCommitCallback(attempt);
+      attempt = new Attempt();
+      observer.registerFrameCommitCallback(attempt);
+      return true;
+    }
+
+    @Override
+    public void draw(Canvas canvas) {
+      super.draw(canvas);
+      if (attempt == null || !canvas.isHardwareAccelerated() || image.getDrawable() != this) return;
+      attempt.drawn = true;
+      observer.removeOnPreDrawListener(listener);
+    }
+
+    @Override
+    public void close() {
+      if (observer.isAlive()) {
+        observer.removeOnPreDrawListener(listener);
+        if (attempt != null) observer.unregisterFrameCommitCallback(attempt);
+      }
+      attempt = null;
+      if (image.getDrawable() == this) image.setImageBitmap(getBitmap());
+    }
+
+    private final class Attempt implements Runnable {
+      private boolean drawn;
+
+      @Override
+      public void run() {
+        if (attempt != this || !drawn) return;
+        if (!image.isAttachedToWindow()
+            || !image.isShown()
+            || image.getDrawable() != LastFrame.this) {
+          committed.completeExceptionally(
+              new AssertionError("Final gallery bitmap was replaced before the frame commit"));
+          return;
+        }
+        committed.complete(SystemClock.elapsedRealtimeNanos() - lastBind);
       }
     }
   }
 
   private static Field field(String name) throws NoSuchFieldException {
-    return field(MainActivity.class, name);
-  }
-
-  private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
-    Field field = owner.getDeclaredField(name);
+    Field field = MainActivity.class.getDeclaredField(name);
     field.setAccessible(true);
     return field;
   }

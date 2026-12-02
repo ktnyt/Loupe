@@ -104,7 +104,7 @@ workerの開始前に停止通知を受けた場合は `worker_started_ns=0` と
 指の移動も記録するが座標・入力文字は保持しない。IME内部や他アプリの共有先の操作は対象外。
 非同期タスク内部で独自に例外を握り潰す場合、task.endだけでは成功を意味しない。個別のimage/repositoryの結果を読む。
 shutdownNowで未実行のキューが除去された場合やクラッシュ時は終了が欠け得る。終了なしを成功扱いしない。
-連写hero以外の画像はrepositoryまでのログであり、個別のframe_commitは今回の範囲外。
+画面ごとのフレーム提出の記録範囲は、連写heroと各画面の計測契約を参照する。
 診断I/O・JSON生成による負荷はゼロではない。性能比較は同じログ設定で行う。絶対時間の無負荷保証はしていない。
 
 ## 再検証
@@ -143,6 +143,18 @@ frame commitの意味: [Android公式API](https://developer.android.com/referenc
 `dialog.show`（window attach）、`dialog.first_draw`（実際のMaterial surfaceに寸法が付いた最初のpreDraw）、`dialog.frame_commit`を同じrequestで記録する。再表示は新しいrequest。first_drawには画面上のx/y/width/heightのみ記録し、項目名・入力内容は含めない。frame_commitはGPUへの提出であり画面録画と併用する。非hardware描画はframe_unavailable。入力からの区間は直前の対応するinput/actionと照合する。
 
 `am instrument -w -e mode sheets jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation`はダミーの短い/長い/入力Sheetの初回・同一Dialog再表示を検査する。onShowを置換した経路でも診断を保持する。入場アニメーション後のsurfaceの位置・寸法の安定性、bottom sheet本体の利用可能幅/640dp上限、メニューcontentの高さ48%上限、項目選択を確認する。MaterialAlertDialogはnative中央配置を使い、非ゼロの寸法を確認する。scrimを含むwindow decorの寸法をsheet本体の寸法として扱わない。長いリストはfontScale 1.3倍の条件でも検査し、端末の文字サイズ設定は変更しない。実際のTalkBack、IME、OSアニメーションは録画・操作で別途確認する。
+
+## 一覧のスクロール停止後に写真が描画されるまで（#319）
+
+写真一覧とアルバム一覧では、`ListView` の状態が `TOUCH_SCROLL` または `FLING` から `IDLE` になった通知を停止時点とします。通知を受けた時刻（`stop_ns`）と一覧の種類（写真は1、アルバムは2）を `scroll.stop` に記録します。その時点で一覧の表示領域と写真表示領域が重なるセルを `scroll.cell` に記録します。ヘッダーは除き、写真要求がなければ要求IDを0とします。スクロール開始時には `scroll.motion` を記録し、次のスクロール開始または一覧の切り離しで `scroll.end` を記録します。
+
+停止時のセルと同じ要求IDについて、可視のハードウェアCanvasで描画したパスの提出通知を確認できたときに `scroll.frame_commit` を記録します。提出通知の時点でもセルは可視で、同じ描画が有効である必要があります。解析結果の `scroll_stops` には、停止前に提出を確認できたセルと、停止後に提出を確認できたセルが出ます。時間の単位はmsで、停止後に同じ要求の提出を確認できた場合だけ値が入ります。観測は次のスクロール開始、一覧を離れた時点、記録の末尾、指定した観測時間（既定2,000ms）のうち最も早い時点までです。提出通知が計測の終点です。ディスプレイの走査完了は計測対象外です。必要なイベントが欠けたセルは未観測とし、要求の置換や切り離しは区別します。セル件数の不一致、記録の打ち切り、行の破棄も結果に残します。記録の再開やログの欠落をまたぐ停止後の提出は計測値に含めません。
+
+`scroll_requests` では、同じセッションの画像要求から画像タスクをたどり、キュー待ちと `ContentResolver.loadThumbnail` の呼出回数・時間を確認できます。`thumbnail.call` の区間はメソッド呼出直前から返却または例外捕捉直後までです。結果コードは1が成功、2がnull、3が `OperationCanceledException`、4がその他の捕捉した例外です。従来の `thumbnail.provider` は参照の照合、取消確認、縮小も含みます。Provider内部のDB開閉や照会回数は取得できません。`load_thumbnail_calls` は観測した呼出の一覧です。メモリキャッシュの命中や開始前の除去を確認した場合、`load_thumbnail_call_count` は0です。呼出の総数を確定できない場合はnullです。
+
+キューからの除去に成功したか、取消シグナルをいつ要求したか、要求時刻が呼出区間内か、呼出が取消例外を返したかは別々に確認できます。取消行が記録されていなければ、呼出区間との重なりは未観測です。`scroll.discard` はデコード済み画像を破棄した時点を記録します。`observed_late_discards` の理由コードは、1がワーカー側での無効化、2がUI配送時の無効化、3がUI配送の失敗、4がProvider返却後の取消による破棄です。空の一覧は観測された破棄がなかったことを示します。追加のイベント項目は数値のみで、共有用ZIPにも写真名、URI、パスは含めません。
+
+専用エミュレータでは、`scroll-measurement` のinstrumentationモードで合成JPEGを使い、写真一覧とアルバム一覧にタッチ入力を送り、共有用診断ZIPを取得できます。性能を比較する場合は同じベースと計測コードを使い、#300の製品差分だけを戻した対照ビルドを用意します。端末、MediaStoreの入力、開始位置、表示枠、ジェスチャー、キャッシュ条件、記録設定をそろえ、実行順を入れ替えて繰り返します。エミュレータでの計測経路の確認と、実機での変更前後の比較は、それぞれの条件と結果を記録します。
 
 ## 通常ビューアの実画像フレーム
 
