@@ -2,18 +2,25 @@ package jp.nano.rawgallery;
 
 import android.Manifest;
 import android.app.Instrumentation;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import androidx.appcompat.app.AlertDialog;
 import java.lang.reflect.Field;
+import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import jp.nano.rawgallery.camera.CameraDifferentialService;
 import jp.nano.rawgallery.camera.MountedCameraCard;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.JSONObject;
@@ -160,11 +167,127 @@ final class SdLatencyActivityFixture {
             recreated.finish();
           });
       await(read, id, "CANCELLED");
+      checkLateWorkerScopes(test, app, secondary, read);
     } finally {
       CameraImportActivity closing = activity;
       TagDetailChecks.ui(test, closing::finish);
       test.waitForIdleSync();
     }
+  }
+
+  private static void checkLateWorkerScopes(
+      Instrumentation test, Context app, String secondary, Callable<JSONObject> read)
+      throws Exception {
+    String names = "sd-worker-target-fixture-" + UUID.randomUUID();
+    var selectedA = app.getSharedPreferences(names + "-a", Context.MODE_PRIVATE);
+    var selectedB = app.getSharedPreferences(names + "-b", Context.MODE_PRIVATE);
+    var attach = ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
+    var run =
+        CameraDifferentialService.class.getDeclaredMethod(
+            "runOwnedRequest",
+            Intent.class,
+            CameraDifferentialService.SdConfirmation.class,
+            boolean.class,
+            boolean.class,
+            String.class,
+            String.class,
+            long.class);
+    attach.setAccessible(true);
+    run.setAccessible(true);
+    try {
+      require(
+          PhotoStorage.select(workerPreferences(app, () -> selectedA), PhotoStorage.PRIMARY),
+          "seed queued worker destination");
+      require(
+          PhotoStorage.select(workerPreferences(app, () -> selectedB), secondary),
+          "seed changed worker destination");
+      // Registration-only takes the real picked worker path before any source I/O.
+      var request =
+          new Intent()
+              .setData(
+                  DocumentsContract.buildTreeDocumentUri(
+                      "com.android.externalstorage.documents", "0D43-E001:DCIM"))
+              .putExtra("sd_picked_tree", true)
+              .putExtra("sd_register_only", true);
+      for (boolean replaceAttempt : new boolean[] {false, true}) {
+        var owned = SdImportLatencyChecks.begin();
+        SdImportLatency.expectedDestination(owned, PhotoStorage.PRIMARY);
+        long ownedId = read.call().getLong("attempt");
+        var uri =
+            ContentUris.withAppendedId(
+                MediaStore.Files.getContentUri(PhotoStorage.PRIMARY), 912002);
+        var row = new PhotoRepository.Photo(uri, "SYNTHETIC.JPG", "", 0, 0, 0);
+        var held = SdImportLatency.indexObservations();
+        require(held != null, "late worker fixture has no recorder");
+        held.read(row);
+
+        var reads = new AtomicInteger();
+        Context controlled =
+            workerPreferences(
+                app,
+                () -> {
+                  int number = reads.incrementAndGet();
+                  if (number == 2 && replaceAttempt) {
+                    var replacement = SdImportLatencyChecks.begin();
+                    SdImportLatency.expectedDestination(replacement, PhotoStorage.PRIMARY);
+                  }
+                  return number == 1 ? selectedA : selectedB;
+                });
+        var worker = new CameraDifferentialService();
+        attach.invoke(worker, controlled);
+        var response = new AtomicReference<String>();
+        var confirmation =
+            new CameraDifferentialService.SdConfirmation(
+                owned, (ignored, failure) -> response.set(failure));
+        run.invoke(
+            worker,
+            request,
+            confirmation,
+            false,
+            true,
+            PhotoStorage.PRIMARY,
+            null,
+            MountedCameraCard.detachGeneration());
+        test.waitForIdleSync();
+        require(
+            reads.get() == 2 && DESTINATION_REJECTION.equals(response.get()),
+            "worker did not reject at its second destination read");
+        if (replaceAttempt) {
+          var current = SdImportLatency.indexObservations();
+          require(current != null, "replacement attempt has no recorder");
+          current.read(row);
+          current.applied(1, true, false);
+        } else held.applied(1, true, false);
+        var result = read.call();
+        var applied = result.getJSONObject("catalog").getJSONArray("applies").getJSONObject(0);
+        require(
+            (replaceAttempt
+                    ? result.getLong("attempt") != ownedId
+                    : result.getLong("attempt") == ownedId)
+                && (replaceAttempt ? "OPEN" : "REJECTED").equals(result.getString("end"))
+                && (replaceAttempt ? "COMPLETE" : "UNKNOWN")
+                    .equals(applied.getString("destination_coverage"))
+                && applied.getInt("destination_rows") == (replaceAttempt ? 1 : 0),
+            "late worker mismatch did not invalidate only its own attempt");
+      }
+    } finally {
+      app.deleteSharedPreferences(names + "-a");
+      app.deleteSharedPreferences(names + "-b");
+    }
+  }
+
+  private static Context workerPreferences(Context app, Supplier<SharedPreferences> prefs) {
+    return new ContextWrapper(app) {
+      @Override
+      public SharedPreferences getSharedPreferences(String name, int mode) {
+        return prefs.get();
+      }
+
+      @Override
+      public ContentResolver getContentResolver() {
+        throw new AssertionError("mismatched late fixture reached source access");
+      }
+    };
   }
 
   private static CameraImportActivity.SdStart request(CameraImportActivity activity) {
