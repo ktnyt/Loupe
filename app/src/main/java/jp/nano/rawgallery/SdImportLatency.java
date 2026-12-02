@@ -598,8 +598,17 @@ public final class SdImportLatency {
   static void purge(File folder) throws IOException {
     var path = folder.toPath();
     if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return;
-    Files.deleteIfExists(path.resolve(FILE + ".tmp"));
-    Files.deleteIfExists(path.resolve(FILE));
+    Exception first = null;
+    for (String name : List.of(FILE + ".tmp", FILE)) {
+      try {
+        Files.deleteIfExists(path.resolve(name));
+      } catch (IOException | SecurityException error) {
+        if (first == null) first = error;
+        else first.addSuppressed(error);
+      }
+    }
+    if (first instanceof IOException error) throw error;
+    if (first instanceof SecurityException error) throw error;
   }
 
   static JSONObject export(byte[] bytes, Map<String, Integer> sessions) {
@@ -650,6 +659,8 @@ public final class SdImportLatency {
         JSONObject row = rows.getJSONObject(i);
         long token = integer(row, "token", i + 1, i + 1);
         JSONObject intake = publication(row.getJSONObject("intake"), input, observed, true);
+        long terminal = result.getLong("end_ns");
+        if (terminal != 0 && intake.getLong("begin_ns") > terminal) return null;
         var resultRow = new JSONObject().put("token", token).put("intake", intake);
         if (row.has("destination")) {
           long intakeVerified = intake.getLong("verified_ns");

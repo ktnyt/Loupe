@@ -11,9 +11,12 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -347,9 +350,37 @@ final class DiagnosticExport {
 
   private DiagnosticExport() {}
 
+  private record Entry(String name, String text) {}
+
+  /** A one-time sanitized capture that carries only the SD consent generation until save. */
+  static final class Prepared {
+    private final List<Entry> entries;
+    private final String sdConsent;
+
+    private Prepared(List<Entry> entries, String sdConsent) {
+      this.entries = List.copyOf(entries);
+      this.sdConsent = sdConsent;
+    }
+
+    boolean isEmpty() {
+      return entries.isEmpty();
+    }
+
+    byte[] bytesForSave(Context context) throws IOException {
+      boolean includeSd =
+          sdConsent != null && sdConsent.equals(DiagnosticLog.sdImportConsent(context));
+      return zip(entries, includeSd);
+    }
+  }
+
   static byte[] capture(Context context) throws IOException {
+    return prepare(context).bytesForSave(context);
+  }
+
+  static Prepared prepare(Context context) throws IOException {
     File folder = new File(context.getFilesDir(), "diagnostics");
-    if (!Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) return new byte[0];
+    if (!Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS))
+      return new Prepared(List.of(), null);
     Map<String, byte[]> snapshots = new HashMap<>();
     String sdConsent = DiagnosticLog.sdImportConsent(context);
     synchronized (DiagnosticLog.FILES) {
@@ -373,10 +404,13 @@ final class DiagnosticExport {
       }
     }
     byte[] sdImport = DiagnosticLog.activeSdImport(sdConsent);
-    if (!java.util.Objects.equals(sdConsent, DiagnosticLog.sdImportConsent(context)))
+    if (!Objects.equals(sdConsent, DiagnosticLog.sdImportConsent(context))) {
       snapshots.remove(SdImportLatency.FILE);
-    else if (sdImport != null) snapshots.put(SdImportLatency.FILE, sdImport);
-    return archive(snapshots);
+      sdConsent = null;
+    } else if (sdImport != null) {
+      snapshots.put(SdImportLatency.FILE, sdImport);
+    }
+    return new Prepared(entries(snapshots), sdConsent);
   }
 
   static byte[] read(File folder, String name, int limit) throws IOException {
@@ -395,39 +429,42 @@ final class DiagnosticExport {
   }
 
   static byte[] archive(Map<String, byte[]> snapshots) throws IOException {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    return zip(entries(snapshots), true);
+  }
+
+  private static List<Entry> entries(Map<String, byte[]> snapshots) throws IOException {
+    List<Entry> entries = new ArrayList<>();
     Map<String, Integer> sessions = new HashMap<>();
-    int entries = 0;
+    for (String name : EVENT_FILES) {
+      byte[] source = snapshots.get(name);
+      if (source == null || source.length > EVENT_FILE_LIMIT) continue;
+      String events = events(new String(source, StandardCharsets.UTF_8), sessions);
+      if (!events.isEmpty()) entries.add(new Entry(name, events));
+    }
+    JSONObject retained = retainedPreparation(snapshots.get(PreparationRetention.FILE), sessions);
+    if (retained.length() != 0)
+      entries.add(new Entry(PreparationRetention.FILE, retained.toString() + "\n"));
+    JSONObject sdImport = SdImportLatency.export(snapshots.get(SdImportLatency.FILE), sessions);
+    if (sdImport != null) entries.add(new Entry(SdImportLatency.FILE, sdImport.toString() + "\n"));
+    byte[] crash = snapshots.get(CRASH_FILE);
+    if (crash != null && crash.length <= CRASH_FILE_LIMIT) {
+      JSONObject sanitized = crash(new String(crash, StandardCharsets.UTF_8));
+      if (sanitized != null) entries.add(new Entry(CRASH_FILE, sanitized.toString() + "\n"));
+    }
+    return entries;
+  }
+
+  private static byte[] zip(List<Entry> entries, boolean includeSd) throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    boolean hasEntries = false;
     try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-      for (String name : EVENT_FILES) {
-        byte[] source = snapshots.get(name);
-        if (source == null || source.length > EVENT_FILE_LIMIT) continue;
-        String events = events(new String(source, StandardCharsets.UTF_8), sessions);
-        if (!events.isEmpty()) {
-          add(zip, name, events);
-          entries++;
-        }
-      }
-      JSONObject retained = retainedPreparation(snapshots.get(PreparationRetention.FILE), sessions);
-      if (retained.length() != 0) {
-        add(zip, PreparationRetention.FILE, retained.toString() + "\n");
-        entries++;
-      }
-      JSONObject sdImport = SdImportLatency.export(snapshots.get(SdImportLatency.FILE), sessions);
-      if (sdImport != null) {
-        add(zip, SdImportLatency.FILE, sdImport.toString() + "\n");
-        entries++;
-      }
-      byte[] crash = snapshots.get(CRASH_FILE);
-      if (crash != null && crash.length <= CRASH_FILE_LIMIT) {
-        JSONObject sanitized = crash(new String(crash, StandardCharsets.UTF_8));
-        if (sanitized != null) {
-          add(zip, CRASH_FILE, sanitized.toString() + "\n");
-          entries++;
-        }
+      for (Entry entry : entries) {
+        if (!includeSd && SdImportLatency.FILE.equals(entry.name())) continue;
+        add(zip, entry.name(), entry.text());
+        hasEntries = true;
       }
     }
-    return entries != 0 ? bytes.toByteArray() : new byte[0];
+    return hasEntries ? bytes.toByteArray() : new byte[0];
   }
 
   private static void add(ZipOutputStream zip, String name, String value) throws IOException {

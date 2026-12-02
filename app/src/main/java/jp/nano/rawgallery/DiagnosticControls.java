@@ -45,7 +45,7 @@ final class DiagnosticControls {
   }
 
   public static final class ExportState extends ViewModel {
-    private byte[] pending;
+    private DiagnosticExport.Prepared pending;
     private boolean exporting;
 
     public ExportState() {}
@@ -161,14 +161,14 @@ final class DiagnosticControls {
     Context app = activity.getApplicationContext();
     WORKER.execute(
         () -> {
-          byte[] archive;
+          DiagnosticExport.Prepared archive;
           try {
-            archive = DiagnosticExport.capture(app);
+            archive = DiagnosticExport.prepare(app);
           } catch (IOException | SecurityException error) {
             exportFailed(export, "診断記録を読み込めませんでした");
             return;
           }
-          if (archive.length == 0) {
+          if (archive.isEmpty()) {
             exportFailed(export, "保存できる診断記録がありません");
           } else if (selectFolder) {
             activity.runOnUiThread(() -> openFolderPicker(export, archive));
@@ -178,7 +178,7 @@ final class DiagnosticControls {
         });
   }
 
-  private void openFolderPicker(ExportState export, byte[] archive) {
+  private void openFolderPicker(ExportState export, DiagnosticExport.Prepared archive) {
     if (activity.isDestroyed() || activity.isFinishing()) {
       exportFailed(export, "保存先を選び直してください");
       return;
@@ -196,7 +196,7 @@ final class DiagnosticControls {
     offerDownloads(export, archive);
   }
 
-  private void offerDownloads(ExportState export, byte[] archive) {
+  private void offerDownloads(ExportState export, DiagnosticExport.Prepared archive) {
     export.pending = null;
     export.exporting = false;
     lastFailure = "フォルダの選択画面を開けませんでした";
@@ -217,7 +217,7 @@ final class DiagnosticControls {
 
   private void onFolder(ActivityResult result) {
     ExportState export = state();
-    byte[] selected = export.pending;
+    DiagnosticExport.Prepared selected = export.pending;
     export.pending = null;
     Uri uri =
         result.getResultCode() == Activity.RESULT_OK && result.getData() != null
@@ -235,8 +235,14 @@ final class DiagnosticControls {
     WORKER.execute(() -> save(export, app, uri, selected));
   }
 
-  private void save(ExportState export, Context app, Uri folder, byte[] archive) {
+  private void save(
+      ExportState export, Context app, Uri folder, DiagnosticExport.Prepared prepared) {
     try {
+      byte[] archive = prepared.bytesForSave(app);
+      if (archive.length == 0) {
+        exportFailed(export, "保存できる診断記録がありません");
+        return;
+      }
       String location =
           folder == null
               ? DiagnosticDestination.downloads(app, archive)
