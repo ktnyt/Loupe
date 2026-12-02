@@ -262,6 +262,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    if (args != null && "true".equals(args.getString("gallery_key_cold_probe"))) {
+      runGalleryKeyColdControl();
+      return;
+    }
     cameraPilotArguments = args == null ? new Bundle() : new Bundle(args);
     if (args != null) {
       String mode = args.getString("mode", "");
@@ -488,6 +492,23 @@ public final class ArchiveInstrumentation extends Instrumentation {
       tagFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     start();
+  }
+
+  private void runGalleryKeyColdControl() {
+    Bundle results = new Bundle();
+    var outcome = GalleryPhotoKeyCompatibilityChecks.ColdControl.CONTROL_INCONCLUSIVE;
+    String failure = "";
+    try {
+      outcome = GalleryPhotoKeyCompatibilityChecks.runColdControl(getTargetContext(), results);
+    } catch (Throwable error) {
+      outcome =
+          GalleryPhotoKeyCompatibilityChecks.ColdControl.valueOf(
+              results.getString("gallery_key_cold_control", outcome.name()));
+      failure = failureReport(error);
+    }
+    results.putString("gallery_key_cold_control", outcome.name());
+    results.putString("stream", outcome.name() + "\n" + failure);
+    finish(outcome.resultCode, results);
   }
 
   private void validateSortDimensions(Context context) {
@@ -1167,7 +1188,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("gallery-photo-key-compat".equals(mode)) {
-        results.putString("stream", GalleryPhotoKeyCompatibilityChecks.run(this));
+        results.putString("stream", GalleryPhotoKeyCompatibilityChecks.run(this, results));
         finish(-1, results);
         return;
       }
