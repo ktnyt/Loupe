@@ -3,6 +3,8 @@
 import argparse
 import datetime as dt
 import json
+import os
+import signal
 import subprocess
 import sys
 import uuid
@@ -105,7 +107,12 @@ def main():
         raise ValueError('投稿後の再取得で本文が一致しません。issueを確認してください。')
     print(verified['html_url'], flush=True)
     if args.after is not None:
-        return subprocess.run(args.after).returncode
+        # Keep the recorded PID so cancellation reaches the operation's cleanup handler.
+        # Restore the signals Python ignores, as subprocess.run did before the handoff.
+        for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        os.execvp(args.after[0], args.after)
     return 0
 
 

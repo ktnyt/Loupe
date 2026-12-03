@@ -8,6 +8,9 @@ import android.os.Bundle;
 /** Entry point for Loupe instrumentation checks. */
 public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemInsetsTest, singleBestTest, expressiveUiTest, selectedTagsTest;
+  private boolean foregroundStartupProbe, foregroundStartupSettled;
+  private SdImportLatencyChecks.StartupControl sdRestartStartup;
+  private Bundle sdRestartStartupResults;
   private boolean videoTest,
       nanoBananaTest,
       nanoBackgroundTest,
@@ -262,6 +265,31 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    if (args != null && args.containsKey(SdImportLatencyChecks.STARTUP_CONTROL)) {
+      sdRestartStartupResults = new Bundle();
+      try {
+        sdRestartStartup =
+            SdImportLatencyChecks.prepareStartupControl(
+                getTargetContext(), args, sdRestartStartupResults);
+        start();
+      } catch (Throwable failure) {
+        if (sdRestartStartup != null) {
+          try {
+            sdRestartStartup.close();
+          } catch (Throwable cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+          }
+        }
+        finishSdRestartStartup("FAILED", 0);
+      }
+      return;
+    }
+    if (args != null && "true".equals(args.getString("foreground_startup_probe"))) {
+      foregroundStartupProbe = true;
+      foregroundStartupSettled = "true".equals(args.getString("foreground_startup_settled"));
+      start();
+      return;
+    }
     if (args != null && "true".equals(args.getString("gallery_key_cold_probe"))) {
       runGalleryKeyColdControl("true".equals(args.getString("gallery_key_stop_controls")));
       return;
@@ -522,8 +550,37 @@ public final class ArchiveInstrumentation extends Instrumentation {
       throw new IllegalArgumentException("sort width exceeds device");
   }
 
+  private void finishSdRestartStartup(String outcome, int code) {
+    sdRestartStartupResults.putString(SdImportLatencyChecks.STARTUP_CONTROL, outcome);
+    sdRestartStartupResults.putString(
+        "stream", SdImportLatencyChecks.STARTUP_CONTROL + "=" + outcome + "\n");
+    finish(code, sdRestartStartupResults);
+  }
+
   public void onStart() {
+    if (sdRestartStartup != null) {
+      try {
+        finishSdRestartStartup(sdRestartStartup.run(this, sdRestartStartupResults), -1);
+      } catch (Throwable failure) {
+        finishSdRestartStartup("FAILED", 0);
+      }
+      return;
+    }
     Bundle results = new Bundle();
+    if (foregroundStartupProbe) {
+      try {
+        String outcome = ForegroundPreviewChecks.runStartupControl(this, foregroundStartupSettled);
+        results.putString("foreground_startup_control", outcome);
+        results.putString("stream", "foreground_startup_control=" + outcome + "\n");
+        finish(-1, results);
+      } catch (Throwable failure) {
+        String phase =
+            failure instanceof ForegroundPreviewChecks.Failure ? ": " + failure.getMessage() : "";
+        results.putString("stream", "foreground_startup_error" + phase + "\n");
+        finish(0, results);
+      }
+      return;
+    }
     try {
       String report = failureReport(new AssertionError(new java.io.IOException("PRIVATE_VALUE")));
       if (report.contains("PRIVATE_VALUE")
@@ -1181,8 +1238,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
         String expectedSerial = cameraPilotArguments.getString("expectedSerial", "false");
         if (!"true".equals(expectedSerial) && !"false".equals(expectedSerial))
           throw new IllegalArgumentException("Invalid expectedSerial");
-        results.putString(
-            "stream", ForegroundPreviewChecks.run(this, Boolean.parseBoolean(expectedSerial)));
+        boolean serial = Boolean.parseBoolean(expectedSerial);
+        if ("true".equals(cameraPilotArguments.getString("foreground_held_failure"))) {
+          ForegroundPreviewChecks.requireDebugClone(this);
+          results.putString("stream", ForegroundPreviewChecks.run(this, serial, true));
+        } else {
+          results.putString("stream", ForegroundPreviewChecks.run(this, serial));
+        }
         finish(-1, results);
         return;
       }
@@ -1211,7 +1273,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if ("sd-import-latency-restart-seed".equals(mode)
+      if (SdImportLatencyChecks.RESTART_SEED_MODE.equals(mode)
           || "sd-import-latency-restart-verify".equals(mode)) {
         results.putString("stream", SdImportLatencyChecks.restart(this, mode.endsWith("-seed")));
         finish(-1, results);
@@ -1318,6 +1380,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(":").append(diagnostic.detail);
     if (failure instanceof ForegroundPreviewChecks.Failure)
       result.append(": ").append(failure.getMessage());
+    if (failure instanceof SdImportLatencyChecks.OwnerFailure diagnostic)
+      result.append(": ").append(diagnostic.detail);
     if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof StagedTransferBackgroundChecks.OfflineJobTimeout diagnostic)
