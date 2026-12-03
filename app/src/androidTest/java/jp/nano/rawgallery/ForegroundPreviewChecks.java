@@ -315,7 +315,7 @@ public final class ForegroundPreviewChecks {
             fence(GalleryIndex.WORKER, "startup refresh reached the main queue");
             fence(scans, "old scans fence completed before the main handoff");
             scans.execute(scanHold);
-            before.set(startupSnapshot(started, sources, selected, tile, false));
+            before.set(startupSnapshot(started, sources, selected, tile));
           });
       require(workerHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup worker hold expired");
       require(scansHeld.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold entered");
@@ -323,12 +323,7 @@ public final class ForegroundPreviewChecks {
       reportStartup(test, "before_handoff", pre);
       require(running(pre) && !pending(pre), "startup completion still queued on main");
 
-      boolean inCatalog;
-      try (GalleryIndex catalog = new GalleryIndex(started)) {
-        inCatalog =
-            catalog.load(null, "すべて").photos.stream().anyMatch(p -> p.uri.equals(selected.uri));
-      }
-      Bundle handoff = captureStartup(test, started, sources, selected, tile, inCatalog);
+      Bundle handoff = captureStartup(test, started, sources, selected, tile);
       reportStartup(test, "after_handoff", handoff);
       require(
           !running(handoff)
@@ -345,7 +340,7 @@ public final class ForegroundPreviewChecks {
 
       ui(test, () -> seedGallery(started, repository, held, selected, seedKey, tile));
       awaitGalleryDraw(test, started);
-      Bundle seeded = captureStartup(test, started, sources, selected, tile, inCatalog);
+      Bundle seeded = captureStartup(test, started, sources, selected, tile);
       reportStartup(test, "fixture_seeded", seeded);
       require(
           pending(seeded)
@@ -366,7 +361,7 @@ public final class ForegroundPreviewChecks {
       require(scanHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold expired");
       fence(scans, "late catalog reads completed");
       awaitGalleryDraw(test, started);
-      Bundle applied = captureStartup(test, started, sources, selected, tile, inCatalog);
+      Bundle applied = captureStartup(test, started, sources, selected, tile);
       reportStartup(test, "after_scan", applied);
       require(
           !running(applied)
@@ -377,7 +372,7 @@ public final class ForegroundPreviewChecks {
                   == seeded.getInt("foreground_startup_generation")
               && applied.getBoolean("foreground_startup_grid_attached"),
           "authoritative read applied to the seeded gallery generation");
-      return !inCatalog
+      return !applied.getBoolean("foreground_startup_catalog_selected")
               && !applied.getBoolean("foreground_startup_photos_selected")
               && !applied.getBoolean("foreground_startup_displayed_selected")
               && !applied.getBoolean("foreground_startup_cell_selected")
@@ -439,20 +434,15 @@ public final class ForegroundPreviewChecks {
       MainActivity activity,
       Sources sources,
       PhotoRepository.Photo selected,
-      Bitmap tile,
-      boolean inCatalog) {
+      Bitmap tile) {
     var snapshot = new AtomicReference<Bundle>();
-    ui(test, () -> snapshot.set(startupSnapshot(activity, sources, selected, tile, inCatalog)));
+    ui(test, () -> snapshot.set(startupSnapshot(activity, sources, selected, tile)));
     return snapshot.get();
   }
 
   @SuppressWarnings("unchecked")
   private static Bundle startupSnapshot(
-      MainActivity activity,
-      Sources sources,
-      PhotoRepository.Photo selected,
-      Bitmap tile,
-      boolean inCatalog) {
+      MainActivity activity, Sources sources, PhotoRepository.Photo selected, Bitmap tile) {
     var photos = (List<PhotoRepository.Photo>) field(activity, "photos");
     var displayed = (List<List<Integer>>) field(activity, "displayed");
     int selectedIndex = -1;
@@ -480,7 +470,11 @@ public final class ForegroundPreviewChecks {
         "foreground_startup_displayed_selected",
         position >= 0 && displayed.stream().anyMatch(group -> group.contains(position)));
     result.putBoolean("foreground_startup_cell_selected", findCell(grid, selected.name) != null);
-    result.putBoolean("foreground_startup_catalog_selected", inCatalog);
+    try (GalleryIndex catalog = new GalleryIndex(activity)) {
+      result.putBoolean(
+          "foreground_startup_catalog_selected",
+          catalog.load(null, "すべて").photos.stream().anyMatch(p -> p.uri.equals(selected.uri)));
+    }
     result.putBoolean(
         "foreground_startup_cache_seeded",
         thumbnailCache(activity).get(imageKey(activity, selected)) == tile);
