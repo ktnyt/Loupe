@@ -8,7 +8,7 @@ import android.os.Bundle;
 /** Entry point for Loupe instrumentation checks. */
 public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemInsetsTest, singleBestTest, expressiveUiTest, selectedTagsTest;
-  private boolean foregroundStartupProbe;
+  private boolean foregroundStartupProbe, foregroundStartupSettled;
   private boolean videoTest,
       nanoBananaTest,
       nanoBackgroundTest,
@@ -265,6 +265,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     super.onCreate(args);
     if (args != null && "true".equals(args.getString("foreground_startup_probe"))) {
       foregroundStartupProbe = true;
+      foregroundStartupSettled = "true".equals(args.getString("foreground_startup_settled"));
       start();
       return;
     }
@@ -532,7 +533,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     Bundle results = new Bundle();
     if (foregroundStartupProbe) {
       try {
-        String outcome = ForegroundPreviewChecks.runStartupControl(this);
+        String outcome = ForegroundPreviewChecks.runStartupControl(this, foregroundStartupSettled);
         results.putString("foreground_startup_control", outcome);
         results.putString("stream", "foreground_startup_control=" + outcome + "\n");
         finish(-1, results);
@@ -1201,8 +1202,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
         String expectedSerial = cameraPilotArguments.getString("expectedSerial", "false");
         if (!"true".equals(expectedSerial) && !"false".equals(expectedSerial))
           throw new IllegalArgumentException("Invalid expectedSerial");
-        results.putString(
-            "stream", ForegroundPreviewChecks.run(this, Boolean.parseBoolean(expectedSerial)));
+        boolean serial = Boolean.parseBoolean(expectedSerial);
+        if ("true".equals(cameraPilotArguments.getString("foreground_held_failure"))) {
+          ForegroundPreviewChecks.requireDebugClone(this);
+          results.putString("stream", ForegroundPreviewChecks.run(this, serial, true));
+        } else {
+          results.putString("stream", ForegroundPreviewChecks.run(this, serial));
+        }
         finish(-1, results);
         return;
       }

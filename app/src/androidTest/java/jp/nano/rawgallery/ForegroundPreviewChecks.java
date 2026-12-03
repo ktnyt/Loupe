@@ -66,22 +66,26 @@ public final class ForegroundPreviewChecks {
 
   public static String run(Instrumentation test, boolean expectedSerial, boolean failHeldOpen)
       throws Exception {
-    return run(test, expectedSerial, failHeldOpen, false);
+    return run(test, expectedSerial, failHeldOpen, StartupProbe.NONE);
   }
 
-  static String runStartupControl(Instrumentation test) throws Exception {
+  static String runStartupControl(Instrumentation test, boolean settled) throws Exception {
+    requireDebugClone(test);
+    return run(test, false, false, settled ? StartupProbe.SETTLED : StartupProbe.LEGACY);
+  }
+
+  static void requireDebugClone(Instrumentation test) {
     Context target = test.getTargetContext();
     require(
         "jp.nano.rawgallery.foreground339".equals(target.getPackageName())
             && (target.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
             && "ranchu".equals(Build.HARDWARE)
             && target.getSystemService(UserManager.class).isSystemUser(),
-        "startup control requires the debug clone on an emulator in user 0");
-    return run(test, false, false, true);
+        "foreground control requires the debug clone on an emulator in user 0");
   }
 
   private static String run(
-      Instrumentation test, boolean expectedSerial, boolean failHeldOpen, boolean startupControl)
+      Instrumentation test, boolean expectedSerial, boolean failHeldOpen, StartupProbe startupProbe)
       throws Exception {
     require("ranchu".equals(Build.HARDWARE), "synthetic viewer requires a dedicated AVD");
     Context target = test.getTargetContext();
@@ -138,7 +142,8 @@ public final class ForegroundPreviewChecks {
             }
           };
       var repository = new PhotoRepository(fixture);
-      if (startupControl) return controlStartup(test, repository, sources, held, selected).name();
+      if (startupProbe != StartupProbe.NONE)
+        return controlStartup(test, repository, sources, held, selected, startupProbe).name();
       try (Recording recording = new Recording(target, fixture)) {
         recording.start();
         return compare(
@@ -179,6 +184,7 @@ public final class ForegroundPreviewChecks {
     String seedKey = PreviewPlaceholders.key(selected) + ":400";
     long[] seedEpoch = {-1};
     try {
+      ui(test, () -> stopObservingMedia(activity));
       settleInitialIndex(test, activity);
       recording.requireCold(repository, held);
       recording.requireCold(repository, selected);
@@ -186,7 +192,9 @@ public final class ForegroundPreviewChecks {
       long startNs = SystemClock.elapsedRealtimeNanos();
       ui(
           test,
-          () -> seedEpoch[0] = seedGallery(activity, repository, held, selected, seedKey, tile));
+          () ->
+              seedEpoch[0] =
+                  seedSettledGallery(activity, repository, held, selected, seedKey, tile));
       require(
           sources.aEntered.await(TIMEOUT_SECONDS, TimeUnit.SECONDS),
           "gallery RAW reached provider");
@@ -267,6 +275,12 @@ public final class ForegroundPreviewChecks {
     }
   }
 
+  private enum StartupProbe {
+    NONE,
+    LEGACY,
+    SETTLED
+  }
+
   private enum StartupControl {
     CONTROL_REPRODUCED,
     CONTROL_NOT_REPRODUCED
@@ -277,8 +291,10 @@ public final class ForegroundPreviewChecks {
       PhotoRepository repository,
       Sources sources,
       PhotoRepository.Photo held,
-      PhotoRepository.Photo selected)
+      PhotoRepository.Photo selected,
+      StartupProbe startupProbe)
       throws Exception {
+    boolean settled = startupProbe == StartupProbe.SETTLED;
     CountDownLatch releaseWorker = new CountDownLatch(1);
     CountDownLatch releaseScans = new CountDownLatch(1);
     CountDownLatch scansHeld = new CountDownLatch(1);
@@ -338,12 +354,19 @@ public final class ForegroundPreviewChecks {
               && images.getActiveCount() == 0,
           "startup main handoff enqueued a late catalog read");
 
-      ui(test, () -> seedGallery(started, repository, held, selected, seedKey, tile));
+      if (settled) {
+        releaseScans.countDown();
+        require(scanHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold expired");
+        settleInitialIndex(test, started);
+        ui(test, () -> seedSettledGallery(started, repository, held, selected, seedKey, tile));
+      } else {
+        ui(test, () -> seedGallery(started, repository, held, selected, seedKey, tile));
+      }
       awaitGalleryDraw(test, started);
       Bundle seeded = captureStartup(test, started, sources, selected, tile);
       reportStartup(test, "fixture_seeded", seeded);
       require(
-          pending(seeded)
+          pending(seeded) != settled
               && seeded.getLong("foreground_startup_version")
                   == handoff.getLong("foreground_startup_version")
               && seeded.getInt("foreground_startup_generation")
@@ -354,11 +377,13 @@ public final class ForegroundPreviewChecks {
               && seeded.getBoolean("foreground_startup_cell_selected")
               && seeded.getBoolean("foreground_startup_cache_seeded")
               && seeded.getBoolean("foreground_startup_source_unopened")
-              && !scanHold.isDone(),
-          "selected tile was seeded before scan release");
+              && scanHold.isDone() == settled,
+          "selected tile was seeded at the intended startup phase");
 
-      releaseScans.countDown();
-      require(scanHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold expired");
+      if (!settled) {
+        releaseScans.countDown();
+        require(scanHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold expired");
+      }
       fence(scans, "late catalog reads completed");
       awaitGalleryDraw(test, started);
       Bundle applied = captureStartup(test, started, sources, selected, tile);
@@ -496,6 +521,17 @@ public final class ForegroundPreviewChecks {
     test.sendStatus(0, snapshot);
   }
 
+  private static long seedSettledGallery(
+      MainActivity activity,
+      PhotoRepository repository,
+      PhotoRepository.Photo held,
+      PhotoRepository.Photo selected,
+      String seedKey,
+      Bitmap tile) {
+    require(initialIndexReady(activity), "initial index still active at gallery seed");
+    return seedGallery(activity, repository, held, selected, seedKey, tile);
+  }
+
   private static long seedGallery(
       MainActivity activity,
       PhotoRepository repository,
@@ -543,24 +579,25 @@ public final class ForegroundPreviewChecks {
     ((Handler) field(activity, "main")).removeCallbacks((Runnable) field(activity, "mediaChanged"));
   }
 
-  private static void settleInitialIndex(Instrumentation test, MainActivity activity)
-      throws Exception {
-    ui(test, () -> stopObservingMedia(activity));
+  private static boolean initialIndexReady(MainActivity activity) {
+    return !((boolean) field(field(activity, "refreshRequests"), "running"))
+        && !((boolean) field(activity, "pendingIndexUpdate"));
+  }
+
+  private static void settleInitialIndex(Instrumentation test, MainActivity activity) {
     ExecutorService scans = (ExecutorService) field(activity, "scans");
     ThreadPoolExecutor images = (ThreadPoolExecutor) field(activity, "images");
-    await(
-        "initial index and images settled",
-        () -> {
-          GalleryIndex.WORKER.submit(() -> {}).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-          scans.submit(() -> {}).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-          test.waitForIdleSync();
-          boolean[] idleIndex = {false};
-          ui(
-              test,
-              () ->
-                  idleIndex[0] = !((Boolean) field(field(activity, "refreshRequests"), "running")));
-          return idleIndex[0] && images.getQueue().isEmpty() && images.getActiveCount() == 0;
-        });
+    long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+    do {
+      fence(GalleryIndex.WORKER, "initial index worker drained");
+      // A refresh completion on Main can enqueue a catalog read after a scans fence.
+      test.waitForIdleSync();
+      fence(scans, "initial catalog reads drained");
+      boolean[] ready = {false};
+      ui(test, () -> ready[0] = initialIndexReady(activity));
+      if (ready[0] && images.getQueue().isEmpty() && images.getActiveCount() == 0) return;
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new Failure("initial index and images did not settle");
   }
 
   private static boolean waitingInRepository(Thread thread) {
