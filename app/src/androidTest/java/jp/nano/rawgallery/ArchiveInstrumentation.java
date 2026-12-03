@@ -273,6 +273,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
                 getTargetContext(), args, sdRestartStartupResults);
         start();
       } catch (Throwable failure) {
+        if (sdRestartStartup != null) {
+          try {
+            sdRestartStartup.close();
+          } catch (Throwable cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+          }
+        }
         finishSdRestartStartup("FAILED", 0);
       }
       return;
