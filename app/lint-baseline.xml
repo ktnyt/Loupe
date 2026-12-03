@@ -30,28 +30,6 @@
 
 
     <issue
-        id="InlinedApi"
-        message="Field requires API level 33 (current min is 30): `android.Manifest.permission#READ_MEDIA_VIDEO`"
-        errorLine1="        + c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)"
-        errorLine2="                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/GalleryIndex.java"
-            line="177"
-            column="33"/>
-    </issue>
-
-    <issue
-        id="InlinedApi"
-        message="Field requires API level 33 (current min is 30): `android.Manifest.permission#READ_MEDIA_IMAGES`"
-        errorLine1="        + c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)"
-        errorLine2="                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/GalleryIndex.java"
-            line="179"
-            column="33"/>
-    </issue>
-
-    <issue
         id="UnusedAttribute"
         message="Attribute `usesPermissionFlags` is only used in API level 31 and higher (current min is 30)"
         errorLine1="    &lt;uses-permission android:name=&quot;android.permission.NEARBY_WIFI_DEVICES&quot; android:usesPermissionFlags=&quot;neverForLocation&quot; />"
