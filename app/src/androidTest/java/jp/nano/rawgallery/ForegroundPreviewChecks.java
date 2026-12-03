@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
 import android.database.ContentObserver;
 import android.database.Cursor;
@@ -17,12 +18,15 @@ import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.os.UserManager;
 import android.util.LruCache;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -37,6 +41,7 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +65,23 @@ public final class ForegroundPreviewChecks {
   }
 
   public static String run(Instrumentation test, boolean expectedSerial, boolean failHeldOpen)
+      throws Exception {
+    return run(test, expectedSerial, failHeldOpen, false);
+  }
+
+  static String runStartupControl(Instrumentation test) throws Exception {
+    Context target = test.getTargetContext();
+    require(
+        "jp.nano.rawgallery.foreground339".equals(target.getPackageName())
+            && (target.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && "ranchu".equals(Build.HARDWARE)
+            && target.getSystemService(UserManager.class).isSystemUser(),
+        "startup control requires the debug clone on an emulator in user 0");
+    return run(test, false, false, true);
+  }
+
+  private static String run(
+      Instrumentation test, boolean expectedSerial, boolean failHeldOpen, boolean startupControl)
       throws Exception {
     require("ranchu".equals(Build.HARDWARE), "synthetic viewer requires a dedicated AVD");
     Context target = test.getTargetContext();
@@ -116,6 +138,7 @@ public final class ForegroundPreviewChecks {
             }
           };
       var repository = new PhotoRepository(fixture);
+      if (startupControl) return controlStartup(test, repository, sources, held, selected).name();
       try (Recording recording = new Recording(target, fixture)) {
         recording.start();
         return compare(
@@ -163,28 +186,7 @@ public final class ForegroundPreviewChecks {
       long startNs = SystemClock.elapsedRealtimeNanos();
       ui(
           test,
-          () -> {
-            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            set(activity, "repository", repository);
-            set(activity, "photos", List.of(held, selected));
-            set(activity, "bundles", List.of(List.of(0), List.of(1)));
-            set(activity, "albumFolder", null);
-            set(activity, "filter", "すべて");
-            set(activity, "rankFilter", 0);
-            set(activity, "burstMembers", null);
-            set(activity, "selecting", false);
-            set(activity, "pendingRestore", null);
-            set(
-                activity,
-                "indexedBurstGapMillis",
-                BurstGapSettings.readMillis(SettingsRepository.open(activity)));
-            require(
-                seedKey.equals(imageKey(activity, selected)),
-                "fixture tile uses the real 400px key");
-            seedEpoch[0] = (Long) field(activity, "thumbCacheEpoch");
-            thumbnailCache(activity).put(seedKey, tile);
-            call(activity, "gallery");
-          });
+          () -> seedEpoch[0] = seedGallery(activity, repository, held, selected, seedKey, tile));
       require(
           sources.aEntered.await(TIMEOUT_SECONDS, TimeUnit.SECONDS),
           "gallery RAW reached provider");
@@ -256,14 +258,7 @@ public final class ForegroundPreviewChecks {
       sources.releaseA.countDown();
       normalWorker.interrupt();
       try {
-        ui(test, activity::finish);
-        test.waitForIdleSync();
-        for (String pool : List.of("images", "scans", "actions")) {
-          require(
-              ((ExecutorService) field(activity, pool))
-                  .awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS),
-              "activity workers stopped");
-        }
+        stopActivity(test, activity);
       } finally {
         normalWorker.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
         tile.recycle();
@@ -272,17 +267,291 @@ public final class ForegroundPreviewChecks {
     }
   }
 
-  private static void settleInitialIndex(Instrumentation test, MainActivity activity)
+  private enum StartupControl {
+    CONTROL_REPRODUCED,
+    CONTROL_NOT_REPRODUCED
+  }
+
+  private static StartupControl controlStartup(
+      Instrumentation test,
+      PhotoRepository repository,
+      Sources sources,
+      PhotoRepository.Photo held,
+      PhotoRepository.Photo selected)
       throws Exception {
+    CountDownLatch releaseWorker = new CountDownLatch(1);
+    CountDownLatch releaseScans = new CountDownLatch(1);
+    CountDownLatch scansHeld = new CountDownLatch(1);
+    Future<Boolean> workerHold =
+        GalleryIndex.WORKER.submit(() -> releaseWorker.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    MainActivity activity = null;
+    FutureTask<Boolean> scanHold =
+        new FutureTask<>(
+            () -> {
+              scansHeld.countDown();
+              return releaseScans.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            });
+    Bitmap tile = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+    tile.eraseColor(Color.GREEN);
+    String seedKey = PreviewPlaceholders.key(selected) + ":400";
+    try {
+      MainActivity started =
+          (MainActivity)
+              test.startActivitySync(
+                  new Intent(test.getTargetContext(), MainActivity.class)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      activity = started;
+      var scans = (ThreadPoolExecutor) field(started, "scans");
+      var images = (ThreadPoolExecutor) field(started, "images");
+      var before = new AtomicReference<Bundle>();
+      ui(
+          test,
+          () -> {
+            stopObservingMedia(started);
+            require((boolean) field(started, "albumHome"), "startup reached the albums screen");
+            // Keep Main in this turn as WORKER posts its real refresh completion. The old
+            // fixture's scans fence then runs ahead of the completion's catalog read.
+            releaseWorker.countDown();
+            fence(GalleryIndex.WORKER, "startup refresh reached the main queue");
+            fence(scans, "old scans fence completed before the main handoff");
+            scans.execute(scanHold);
+            before.set(startupSnapshot(started, sources, selected, tile, false));
+          });
+      require(workerHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup worker hold expired");
+      require(scansHeld.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold entered");
+      Bundle pre = before.get();
+      reportStartup(test, "before_handoff", pre);
+      require(running(pre) && !pending(pre), "startup completion still queued on main");
+
+      boolean inCatalog;
+      try (GalleryIndex catalog = new GalleryIndex(started)) {
+        inCatalog =
+            catalog.load(null, "すべて").photos.stream().anyMatch(p -> p.uri.equals(selected.uri));
+      }
+      Bundle handoff = captureStartup(test, started, sources, selected, tile, inCatalog);
+      reportStartup(test, "after_handoff", handoff);
+      require(
+          !running(handoff)
+              && pending(handoff)
+              && handoff.getLong("foreground_startup_version")
+                  == pre.getLong("foreground_startup_version") + 1
+              && handoff.getInt("foreground_startup_generation")
+                  == pre.getInt("foreground_startup_generation")
+              && !scans.getQueue().isEmpty()
+              && !scanHold.isDone()
+              && images.getQueue().isEmpty()
+              && images.getActiveCount() == 0,
+          "startup main handoff enqueued a late catalog read");
+
+      ui(test, () -> seedGallery(started, repository, held, selected, seedKey, tile));
+      awaitGalleryDraw(test, started);
+      Bundle seeded = captureStartup(test, started, sources, selected, tile, inCatalog);
+      reportStartup(test, "fixture_seeded", seeded);
+      require(
+          pending(seeded)
+              && seeded.getLong("foreground_startup_version")
+                  == handoff.getLong("foreground_startup_version")
+              && seeded.getInt("foreground_startup_generation")
+                  == handoff.getInt("foreground_startup_generation") + 1
+              && seeded.getBoolean("foreground_startup_grid_attached")
+              && seeded.getBoolean("foreground_startup_photos_selected")
+              && seeded.getBoolean("foreground_startup_displayed_selected")
+              && seeded.getBoolean("foreground_startup_cell_selected")
+              && seeded.getBoolean("foreground_startup_cache_seeded")
+              && seeded.getBoolean("foreground_startup_source_unopened")
+              && !scanHold.isDone(),
+          "selected tile was seeded before scan release");
+
+      releaseScans.countDown();
+      require(scanHold.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup scans hold expired");
+      fence(scans, "late catalog reads completed");
+      awaitGalleryDraw(test, started);
+      Bundle applied = captureStartup(test, started, sources, selected, tile, inCatalog);
+      reportStartup(test, "after_scan", applied);
+      require(
+          !running(applied)
+              && !pending(applied)
+              && applied.getLong("foreground_startup_version")
+                  == seeded.getLong("foreground_startup_version")
+              && applied.getInt("foreground_startup_generation")
+                  == seeded.getInt("foreground_startup_generation")
+              && applied.getBoolean("foreground_startup_grid_attached"),
+          "authoritative read applied to the seeded gallery generation");
+      return !inCatalog
+              && !applied.getBoolean("foreground_startup_photos_selected")
+              && !applied.getBoolean("foreground_startup_displayed_selected")
+              && !applied.getBoolean("foreground_startup_cell_selected")
+              && applied.getBoolean("foreground_startup_cache_seeded")
+              && applied.getBoolean("foreground_startup_source_unopened")
+          ? StartupControl.CONTROL_REPRODUCED
+          : StartupControl.CONTROL_NOT_REPRODUCED;
+    } finally {
+      releaseWorker.countDown();
+      releaseScans.countDown();
+      sources.releaseA.countDown();
+      try {
+        if (activity != null) stopActivity(test, activity);
+        fence(GalleryIndex.WORKER, "startup worker drained during cleanup");
+      } finally {
+        tile.recycle();
+      }
+    }
+  }
+
+  private static void fence(ExecutorService pool, String phase) {
+    try {
+      pool.submit(() -> {}).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new Failure(phase);
+    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+      throw new Failure(phase);
+    }
+  }
+
+  private static void awaitGalleryDraw(Instrumentation test, MainActivity activity)
+      throws InterruptedException {
+    CountDownLatch preDraw = new CountDownLatch(1);
     ui(
         test,
         () -> {
-          activity
-              .getContentResolver()
-              .unregisterContentObserver((ContentObserver) field(activity, "mediaObserver"));
-          ((Handler) field(activity, "main"))
-              .removeCallbacks((Runnable) field(activity, "mediaChanged"));
+          View grid = (View) field(activity, "grid");
+          require(grid != null && grid.isAttachedToWindow(), "startup control grid attached");
+          View decor = activity.getWindow().getDecorView();
+          decor
+              .getViewTreeObserver()
+              .addOnPreDrawListener(
+                  new ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                      decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                      preDraw.countDown();
+                      return true;
+                    }
+                  });
+          decor.postInvalidateOnAnimation();
         });
+    require(preDraw.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "startup control grid laid out");
+  }
+
+  private static Bundle captureStartup(
+      Instrumentation test,
+      MainActivity activity,
+      Sources sources,
+      PhotoRepository.Photo selected,
+      Bitmap tile,
+      boolean inCatalog) {
+    var snapshot = new AtomicReference<Bundle>();
+    ui(test, () -> snapshot.set(startupSnapshot(activity, sources, selected, tile, inCatalog)));
+    return snapshot.get();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Bundle startupSnapshot(
+      MainActivity activity,
+      Sources sources,
+      PhotoRepository.Photo selected,
+      Bitmap tile,
+      boolean inCatalog) {
+    var photos = (List<PhotoRepository.Photo>) field(activity, "photos");
+    var displayed = (List<List<Integer>>) field(activity, "displayed");
+    int selectedIndex = -1;
+    for (int i = 0; i < photos.size(); i++) {
+      if (photos.get(i).uri.equals(selected.uri)) {
+        selectedIndex = i;
+        break;
+      }
+    }
+    int position = selectedIndex;
+    ViewGroup grid = (ViewGroup) field(activity, "grid");
+    Bundle result = new Bundle();
+    result.putBoolean(
+        "foreground_startup_running",
+        (boolean) field(field(activity, "refreshRequests"), "running"));
+    result.putBoolean(
+        "foreground_startup_pending", (boolean) field(activity, "pendingIndexUpdate"));
+    result.putLong("foreground_startup_version", (long) field(activity, "indexUpdateVersion"));
+    result.putInt("foreground_startup_generation", (int) field(activity, "generation"));
+    result.putBoolean(
+        "foreground_startup_grid_attached", grid != null && grid.isAttachedToWindow());
+    result.putInt("foreground_startup_grid_children", grid == null ? 0 : grid.getChildCount());
+    result.putBoolean("foreground_startup_photos_selected", position >= 0);
+    result.putBoolean(
+        "foreground_startup_displayed_selected",
+        position >= 0 && displayed.stream().anyMatch(group -> group.contains(position)));
+    result.putBoolean("foreground_startup_cell_selected", findCell(grid, selected.name) != null);
+    result.putBoolean("foreground_startup_catalog_selected", inCatalog);
+    result.putBoolean(
+        "foreground_startup_cache_seeded",
+        thumbnailCache(activity).get(imageKey(activity, selected)) == tile);
+    result.putBoolean(
+        "foreground_startup_source_unopened", sources.selectedEntered.getCount() == 1);
+    return result;
+  }
+
+  private static boolean running(Bundle state) {
+    return state.getBoolean("foreground_startup_running");
+  }
+
+  private static boolean pending(Bundle state) {
+    return state.getBoolean("foreground_startup_pending");
+  }
+
+  private static void reportStartup(Instrumentation test, String phase, Bundle snapshot) {
+    snapshot.putString("foreground_startup_phase", phase);
+    test.sendStatus(0, snapshot);
+  }
+
+  private static long seedGallery(
+      MainActivity activity,
+      PhotoRepository repository,
+      PhotoRepository.Photo held,
+      PhotoRepository.Photo selected,
+      String seedKey,
+      Bitmap tile) {
+    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    set(activity, "repository", repository);
+    set(activity, "photos", List.of(held, selected));
+    set(activity, "bundles", List.of(List.of(0), List.of(1)));
+    set(activity, "albumFolder", null);
+    set(activity, "filter", "すべて");
+    set(activity, "rankFilter", 0);
+    set(activity, "burstMembers", null);
+    set(activity, "selecting", false);
+    set(activity, "pendingRestore", null);
+    set(
+        activity,
+        "indexedBurstGapMillis",
+        BurstGapSettings.readMillis(SettingsRepository.open(activity)));
+    require(seedKey.equals(imageKey(activity, selected)), "fixture tile uses the real 400px key");
+    long seedEpoch = (Long) field(activity, "thumbCacheEpoch");
+    thumbnailCache(activity).put(seedKey, tile);
+    call(activity, "gallery");
+    return seedEpoch;
+  }
+
+  private static void stopActivity(Instrumentation test, MainActivity activity)
+      throws InterruptedException {
+    ui(test, activity::finish);
+    test.waitForIdleSync();
+    for (String pool : List.of("images", "scans", "actions")) {
+      require(
+          ((ExecutorService) field(activity, pool))
+              .awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS),
+          "activity workers stopped");
+    }
+  }
+
+  private static void stopObservingMedia(MainActivity activity) {
+    activity
+        .getContentResolver()
+        .unregisterContentObserver((ContentObserver) field(activity, "mediaObserver"));
+    ((Handler) field(activity, "main")).removeCallbacks((Runnable) field(activity, "mediaChanged"));
+  }
+
+  private static void settleInitialIndex(Instrumentation test, MainActivity activity)
+      throws Exception {
+    ui(test, () -> stopObservingMedia(activity));
     ExecutorService scans = (ExecutorService) field(activity, "scans");
     ThreadPoolExecutor images = (ThreadPoolExecutor) field(activity, "images");
     await(

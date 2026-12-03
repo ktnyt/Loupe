@@ -8,6 +8,7 @@ import android.os.Bundle;
 /** Entry point for Loupe instrumentation checks. */
 public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemInsetsTest, singleBestTest, expressiveUiTest, selectedTagsTest;
+  private boolean foregroundStartupProbe;
   private boolean videoTest,
       nanoBananaTest,
       nanoBackgroundTest,
@@ -262,6 +263,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    if (args != null && "true".equals(args.getString("foreground_startup_probe"))) {
+      foregroundStartupProbe = true;
+      start();
+      return;
+    }
     if (args != null && "true".equals(args.getString("gallery_key_cold_probe"))) {
       runGalleryKeyColdControl("true".equals(args.getString("gallery_key_stop_controls")));
       return;
@@ -524,6 +530,20 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onStart() {
     Bundle results = new Bundle();
+    if (foregroundStartupProbe) {
+      try {
+        String outcome = ForegroundPreviewChecks.runStartupControl(this);
+        results.putString("foreground_startup_control", outcome);
+        results.putString("stream", "foreground_startup_control=" + outcome + "\n");
+        finish(-1, results);
+      } catch (Throwable failure) {
+        String phase =
+            failure instanceof ForegroundPreviewChecks.Failure ? ": " + failure.getMessage() : "";
+        results.putString("stream", "foreground_startup_error" + phase + "\n");
+        finish(0, results);
+      }
+      return;
+    }
     try {
       String report = failureReport(new AssertionError(new java.io.IOException("PRIVATE_VALUE")));
       if (report.contains("PRIVATE_VALUE")
