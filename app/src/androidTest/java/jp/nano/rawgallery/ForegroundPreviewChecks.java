@@ -397,6 +397,17 @@ public final class ForegroundPreviewChecks {
                   == seeded.getInt("foreground_startup_generation")
               && applied.getBoolean("foreground_startup_grid_attached"),
           "authoritative read applied to the seeded gallery generation");
+      if (settled) {
+        require(
+            !applied.getBoolean("foreground_startup_catalog_selected")
+                && applied.getBoolean("foreground_startup_photos_selected")
+                && applied.getBoolean("foreground_startup_displayed_selected")
+                && applied.getBoolean("foreground_startup_cell_selected")
+                && applied.getBoolean("foreground_startup_cache_seeded")
+                && applied.getBoolean("foreground_startup_source_unopened"),
+            "settled startup preserves the seeded tile and leaves the selected source unopened");
+        return StartupControl.CONTROL_NOT_REPRODUCED;
+      }
       return !applied.getBoolean("foreground_startup_catalog_selected")
               && !applied.getBoolean("foreground_startup_photos_selected")
               && !applied.getBoolean("foreground_startup_displayed_selected")
