@@ -6,9 +6,12 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.UserManager;
 import android.provider.MediaStore;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,6 +37,8 @@ import org.json.JSONObject;
 /** Platform publication, rendering and retained-ZIP checks with owned synthetic media only. */
 final class SdImportLatencyChecks {
   static final String MODE = "sd-import-latency";
+  static final String RESTART_SEED_MODE = "sd-import-latency-restart-seed";
+  static final String STARTUP_CONTROL = "sd_restart_startup_control";
   private static final String PRIVATE = "fixture-private:content://media/secret/photo.jpg";
   private static final String FILL = "f".repeat(48 * 1024);
   private static final int BATCHES = 11, LINES = 16;
@@ -46,12 +51,10 @@ final class SdImportLatencyChecks {
     Path root = Files.createTempDirectory(app.getCacheDir().toPath(), "sd-latency-check");
     String prefsName = root.getFileName().toString();
     Context logging = scoped(app, root.toFile(), prefsName);
-    var original = DiagnosticLog.currentRecorder();
+    var fixtureRecorder = new FixtureRecorder();
     MainActivity activity = null;
     try {
-      if (original != null)
-        require(DiagnosticLog.stopRecording(logging, original), "stop original recorder");
-      require(DiagnosticLog.startRecording(logging), "start fixture recorder");
+      fixtureRecorder.acquire(logging);
       require(optionalReport(logging) == null, "fresh recorder already has a retained attempt");
       var beforeAcceptance = SdImportLatency.indexObservations();
       require(beforeAcceptance != null, "observer missing before first accepted attempt");
@@ -80,6 +83,7 @@ final class SdImportLatencyChecks {
     } finally {
       MainActivity closing = activity;
       if (closing != null) TagDetailChecks.ui(test, closing::finish);
+      var original = fixtureRecorder.original;
       var active = DiagnosticLog.currentRecorder();
       boolean stopped =
           active == null || active == original || DiagnosticLog.stopRecording(logging, active);
@@ -106,20 +110,9 @@ final class SdImportLatencyChecks {
     Path receipt = root.resolve("fixture.json");
     if (seed) {
       Files.createDirectory(root);
-      var original = DiagnosticLog.currentRecorder();
-      if (original != null)
-        require(
-            DiagnosticLog.stopRecording(logging, original), "stop original recorder before seed");
-      require(DiagnosticLog.startRecording(logging), "start restart fixture recorder");
-      var attempt = begin();
-      var photo = SdImportLatency.intake(attempt, RESTART_ITEM, null, null, "fixture-epoch", 1);
-      SdImportLatency.published(photo);
-      SdImportLatency.verified(photo);
-      SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
-      var emptyList = SdImportLatency.indexObservations();
-      emptyList.applied(0, true, false);
-      long id = report(logging).getLong("attempt");
-      waitDisk(logging, id, "COMPLETE", -1, true);
+      var fixtureRecorder = new FixtureRecorder();
+      fixtureRecorder.acquire(logging);
+      long id = checkedRestartPayload(logging, fixtureRecorder.owner);
       Files.write(
           receipt,
           new JSONObject()
@@ -173,6 +166,277 @@ final class SdImportLatencyChecks {
     } finally {
       app.deleteSharedPreferences(RESTART);
       deleteTree(root);
+    }
+  }
+
+  private static final class FixtureRecorder {
+    DiagnosticLog.Recorder original;
+    DiagnosticLog.Recorder owner;
+
+    void acquire(Context logging) throws Exception {
+      // startRecording also succeeds for an existing recorder. Take the caller snapshot and
+      // install our recorder without allowing default initialization between those operations.
+      synchronized (recorderConfig()) {
+        original = DiagnosticLog.currentRecorder();
+        if (original != null) {
+          require(DiagnosticLog.stopRecording(logging, original), "stop caller for SD fixture");
+        }
+        require(DiagnosticLog.startRecording(logging), "start SD fixture recorder");
+        owner = DiagnosticLog.currentRecorder();
+        requireFixtureOwner(logging, owner, OwnerPhase.ACQUIRE);
+      }
+    }
+
+    void stopOwned(Context logging) {
+      if (owner != null && owner == DiagnosticLog.currentRecorder()) {
+        require(DiagnosticLog.stopRecording(logging, owner), "stop owned startup fixture");
+      }
+    }
+  }
+
+  private static Object recorderConfig() throws ReflectiveOperationException {
+    return recorderField(DiagnosticLog.class, "CONFIG").get(null);
+  }
+
+  private static Field recorderField(Class<?> type, String name)
+      throws ReflectiveOperationException {
+    Field field = type.getDeclaredField(name);
+    field.setAccessible(true);
+    return field;
+  }
+
+  private static boolean recorderConsentMatches(DiagnosticLog.Recorder owner, String consent)
+      throws ReflectiveOperationException {
+    return owner != null
+        && consent != null
+        && consent.equals(recorderField(DiagnosticLog.Recorder.class, "sdConsent").get(owner));
+  }
+
+  private enum OwnerPhase {
+    ACQUIRE,
+    BEFORE_BEGIN,
+    PAYLOAD_OWNER_CHANGED,
+    ZIP_MISSING
+  }
+
+  private record OwnerState(
+      boolean current, boolean folder, boolean consent, boolean consentMatches) {
+    boolean ownsFixture() {
+      return current && folder && consentMatches;
+    }
+  }
+
+  private static OwnerState ownerState(Context logging, DiagnosticLog.Recorder owner)
+      throws Exception {
+    String consent = DiagnosticLog.sdImportConsent(logging);
+    return new OwnerState(
+        owner != null && owner == DiagnosticLog.currentRecorder(),
+        new File(logging.getFilesDir(), "diagnostics").isDirectory(),
+        consent != null,
+        recorderConsentMatches(owner, consent));
+  }
+
+  private static void requireFixtureOwner(
+      Context logging, DiagnosticLog.Recorder owner, OwnerPhase phase) throws Exception {
+    var state = ownerState(logging, owner);
+    if (!state.ownsFixture()) throw new OwnerFailure(phase, state);
+  }
+
+  static final class OwnerFailure extends AssertionError {
+    final String detail;
+
+    private OwnerFailure(OwnerPhase phase, OwnerState state) {
+      detail =
+          phase
+              + " owner_is_fixture="
+              + state.ownsFixture()
+              + " fixture_diagnostics_exists="
+              + state.folder
+              + " scope_consent_present="
+              + state.consent
+              + " scope_consent_matches="
+              + state.consentMatches;
+    }
+  }
+
+  private static SdImportLatency.Attempt restartPayload() {
+    var attempt = begin();
+    var photo = SdImportLatency.intake(attempt, RESTART_ITEM, null, null, "fixture-epoch", 1);
+    SdImportLatency.published(photo);
+    SdImportLatency.verified(photo);
+    SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
+    var emptyList = SdImportLatency.indexObservations();
+    emptyList.applied(0, true, false);
+    return attempt;
+  }
+
+  private static long checkedRestartPayload(Context logging, DiagnosticLog.Recorder owner)
+      throws Exception {
+    requireFixtureOwner(logging, owner, OwnerPhase.BEFORE_BEGIN);
+    var attempt = restartPayload();
+    if (owner.sdImport != attempt || owner != DiagnosticLog.currentRecorder()) {
+      throw new OwnerFailure(OwnerPhase.PAYLOAD_OWNER_CHANGED, ownerState(logging, owner));
+    }
+    JSONObject zip = optionalReport(logging);
+    if (zip == null) throw new OwnerFailure(OwnerPhase.ZIP_MISSING, ownerState(logging, owner));
+    require(
+        zip.getJSONArray("photos").length() == 1 && hasEmptyCatalogApply(zip),
+        "restart ZIP includes one photo and an empty-list observation");
+    long id = zip.getLong("attempt");
+    JSONObject disk = waitDisk(logging, id, "COMPLETE", -1, true);
+    require(disk.getJSONArray("photos").length() == 1, "restart disk includes one photo");
+    return id;
+  }
+
+  private enum StartupOrder {
+    LEGACY,
+    DEFAULT_FIRST,
+    FIXTURE_FIRST
+  }
+
+  static StartupControl prepareStartupControl(Context app, Bundle args, Bundle results)
+      throws Exception {
+    results.putString("sd_restart_startup_stage", "CONTEXT");
+    require(
+        RESTART_SEED_MODE.equals(args.getString("mode"))
+            && "jp.nano.rawgallery.sd339".equals(app.getPackageName())
+            && (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            && "ranchu".equals(Build.HARDWARE)
+            && app.getSystemService(UserManager.class).isSystemUser(),
+        "SD restart startup control requires its seed mode and debug emulator clone in user 0");
+    StartupOrder order =
+        switch (args.getString(STARTUP_CONTROL, "")) {
+          case "legacy" -> StartupOrder.LEGACY;
+          case "default_first" -> StartupOrder.DEFAULT_FIRST;
+          case "fixture_first" -> StartupOrder.FIXTURE_FIRST;
+          default -> throw new AssertionError("unsupported SD restart startup control");
+        };
+    // Instrumentation.onCreate runs before the real Application.onCreate on the same thread.
+    results.putString("sd_restart_startup_stage", "COLD_SAMPLE");
+    synchronized (recorderConfig()) {
+      boolean cold = !diagnosticsInitialized() && DiagnosticLog.currentRecorder() == null;
+      results.putBoolean("sd_restart_initially_cold", cold);
+      require(cold, "SD restart control requires an uninitialized process");
+      return new StartupControl(app, order);
+    }
+  }
+
+  private static boolean diagnosticsInitialized() throws ReflectiveOperationException {
+    return recorderField(DiagnosticLog.class, "initialized").getBoolean(null);
+  }
+
+  static final class StartupControl {
+    private static final byte[] SENTINEL = {0x53, 0x44};
+    private final Context app, logging;
+    private final StartupOrder order;
+    private final Path root, sentinel;
+    private final String prefsName;
+    private final SharedPreferences defaultPrefs;
+    private final FixtureRecorder fixture = new FixtureRecorder();
+    private Map<String, ?> beforePrefs;
+    private byte[] beforeReport;
+
+    private StartupControl(Context app, StartupOrder order) throws Exception {
+      this.app = app;
+      this.order = order;
+      root = Files.createTempDirectory(app.getCacheDir().toPath(), "sd339-startup-");
+      prefsName = root.getFileName().toString();
+      logging = scoped(app, root.toFile(), prefsName);
+      sentinel = Files.createTempFile(app.getFilesDir().toPath(), "sd339-sentinel-", ".tmp");
+      Files.write(sentinel, SENTINEL);
+      defaultPrefs = app.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+      if (order == StartupOrder.FIXTURE_FIRST) {
+        snapshotDefault();
+        fixture.acquire(logging);
+        require(fixture.original == null, "cold fixture acquired before default startup");
+      }
+    }
+
+    String run(Instrumentation test, Bundle results) throws Exception {
+      results.putString("sd_restart_startup_stage", "AFTER_APPLICATION");
+      // The main thread must finish the application bind, including DiagnosticLog.init, before
+      // servicing this runnable. The null sample above is therefore stale in the legacy control.
+      String outcome;
+      try {
+        test.runOnMainSync(() -> {});
+        require(diagnosticsInitialized(), "real Application diagnostic init was not observed");
+        results.putBoolean("sd_restart_application_initialized", true);
+        var defaultOwner = DiagnosticLog.currentRecorder();
+        if (order != StartupOrder.FIXTURE_FIRST) {
+          require(
+              recorderConsentMatches(defaultOwner, DiagnosticLog.sdImportConsent(app))
+                  && new File(app.getFilesDir(), "diagnostics").isDirectory(),
+              "expected real default recorder after application startup");
+          snapshotDefault();
+        }
+
+        results.putString("sd_restart_startup_stage", "PAYLOAD");
+        if (order == StartupOrder.LEGACY) {
+          require(beforeReport == null, "legacy control requires a fresh default SD report slot");
+          require(DiagnosticLog.startRecording(logging), "legacy start returns true");
+          require(
+              DiagnosticLog.currentRecorder() == defaultOwner && defaultOwner.sdImport == null,
+              "legacy start borrowed the existing default recorder");
+          var attempt = restartPayload();
+          require(
+              DiagnosticLog.currentRecorder() == defaultOwner && defaultOwner.sdImport == attempt,
+              "legacy payload ran on the borrowed default recorder");
+          boolean noFixtureFolder = Files.notExists(root.resolve("diagnostics"));
+          boolean noFixtureZip = optionalReport(logging) == null;
+          results.putBoolean("sd_restart_default_borrowed", true);
+          results.putBoolean("sd_restart_fixture_folder_absent", noFixtureFolder);
+          results.putBoolean("sd_restart_fixture_zip_absent", noFixtureZip);
+          require(noFixtureFolder && noFixtureZip, "legacy fixture has no SD ZIP entry");
+          outcome = "LEGACY_BORROWED";
+        } else {
+          if (order == StartupOrder.DEFAULT_FIRST) {
+            fixture.acquire(logging);
+            require(fixture.original == defaultOwner, "fixture acquired from actual default owner");
+          }
+          checkedRestartPayload(logging, fixture.owner);
+          results.putBoolean("sd_restart_fixture_owner_and_consent", true);
+          results.putBoolean("sd_restart_fixture_zip_and_disk", true);
+          outcome =
+              order == StartupOrder.DEFAULT_FIRST ? "DEFAULT_FIRST_OWNED" : "FIXTURE_FIRST_OWNED";
+        }
+
+        results.putString("sd_restart_startup_stage", "PRESERVATION");
+        fixture.stopOwned(logging);
+        boolean defaultPreserved =
+            beforePrefs.equals(defaultPrefs.getAll())
+                && Arrays.equals(Files.readAllBytes(sentinel), SENTINEL)
+                && (order == StartupOrder.LEGACY || Arrays.equals(beforeReport, defaultReport()));
+        results.putBoolean("sd_restart_default_preserved", defaultPreserved);
+        require(defaultPreserved, "default diagnostics settings and sentinel are preserved");
+      } finally {
+        // Drain only the recorder owned by this control and purge only its scoped cache.
+        // The legacy recorder and its synthetic report belong to the disposable default clone.
+        try {
+          fixture.stopOwned(logging);
+        } finally {
+          app.deleteSharedPreferences(prefsName);
+          deleteTree(root);
+          Files.deleteIfExists(sentinel);
+        }
+      }
+      results.putString("sd_restart_startup_stage", "COMPLETE");
+      return outcome;
+    }
+
+    private void snapshotDefault() throws Exception {
+      beforePrefs = defaultPrefs.getAll();
+      beforeReport = defaultReport();
+    }
+
+    private byte[] defaultReport() throws Exception {
+      Path path = retained(app);
+      synchronized (DiagnosticLog.FILES) {
+        if (Files.notExists(path)) return null;
+        require(
+            Files.isRegularFile(path) && Files.size(path) <= SdImportLatency.LIMIT,
+            "unexpected default SD report file");
+        return Files.readAllBytes(path);
+      }
     }
   }
 

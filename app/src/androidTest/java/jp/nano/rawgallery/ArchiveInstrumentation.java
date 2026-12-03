@@ -9,6 +9,8 @@ import android.os.Bundle;
 public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemInsetsTest, singleBestTest, expressiveUiTest, selectedTagsTest;
   private boolean foregroundStartupProbe, foregroundStartupSettled;
+  private SdImportLatencyChecks.StartupControl sdRestartStartup;
+  private Bundle sdRestartStartupResults;
   private boolean videoTest,
       nanoBananaTest,
       nanoBackgroundTest,
@@ -263,6 +265,18 @@ public final class ArchiveInstrumentation extends Instrumentation {
 
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    if (args != null && args.containsKey(SdImportLatencyChecks.STARTUP_CONTROL)) {
+      sdRestartStartupResults = new Bundle();
+      try {
+        sdRestartStartup =
+            SdImportLatencyChecks.prepareStartupControl(
+                getTargetContext(), args, sdRestartStartupResults);
+        start();
+      } catch (Throwable failure) {
+        finishSdRestartStartup("FAILED", 0);
+      }
+      return;
+    }
     if (args != null && "true".equals(args.getString("foreground_startup_probe"))) {
       foregroundStartupProbe = true;
       foregroundStartupSettled = "true".equals(args.getString("foreground_startup_settled"));
@@ -529,7 +543,22 @@ public final class ArchiveInstrumentation extends Instrumentation {
       throw new IllegalArgumentException("sort width exceeds device");
   }
 
+  private void finishSdRestartStartup(String outcome, int code) {
+    sdRestartStartupResults.putString(SdImportLatencyChecks.STARTUP_CONTROL, outcome);
+    sdRestartStartupResults.putString(
+        "stream", SdImportLatencyChecks.STARTUP_CONTROL + "=" + outcome + "\n");
+    finish(code, sdRestartStartupResults);
+  }
+
   public void onStart() {
+    if (sdRestartStartup != null) {
+      try {
+        finishSdRestartStartup(sdRestartStartup.run(this, sdRestartStartupResults), -1);
+      } catch (Throwable failure) {
+        finishSdRestartStartup("FAILED", 0);
+      }
+      return;
+    }
     Bundle results = new Bundle();
     if (foregroundStartupProbe) {
       try {
@@ -1237,7 +1266,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if ("sd-import-latency-restart-seed".equals(mode)
+      if (SdImportLatencyChecks.RESTART_SEED_MODE.equals(mode)
           || "sd-import-latency-restart-verify".equals(mode)) {
         results.putString("stream", SdImportLatencyChecks.restart(this, mode.endsWith("-seed")));
         finish(-1, results);
@@ -1344,6 +1373,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(":").append(diagnostic.detail);
     if (failure instanceof ForegroundPreviewChecks.Failure)
       result.append(": ").append(failure.getMessage());
+    if (failure instanceof SdImportLatencyChecks.OwnerFailure diagnostic)
+      result.append(": ").append(diagnostic.detail);
     if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof StagedTransferBackgroundChecks.OfflineJobTimeout diagnostic)
