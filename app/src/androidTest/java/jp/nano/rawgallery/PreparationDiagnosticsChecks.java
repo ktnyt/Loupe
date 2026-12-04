@@ -37,6 +37,8 @@ final class PreparationDiagnosticsChecks {
     DiagnosticExportChecks.checkPreparationTelemetry();
     Context context = test.getTargetContext();
     checkSavedState(context);
+    // The instrumentation thread can reach this check before Application.onCreate finishes.
+    test.waitForIdleSync();
     try (var recording = new FixtureRecording(test, context)) {
       recording.start(expectedRecorder);
       runJob(test, context, recording.exportContext);
@@ -116,11 +118,12 @@ final class PreparationDiagnosticsChecks {
   private static final class FixtureRecording implements AutoCloseable {
     final Instrumentation test;
     final Context caller;
-    final DiagnosticLog.Recorder original;
+    final Object config;
     final SharedPreferences settings;
-    final Map<String, ?> initialSettings;
-    final String preferenceState;
     final boolean debug;
+    DiagnosticLog.Recorder original;
+    Map<String, ?> initialSettings;
+    String preferenceState = "not_checked";
     Context exportContext;
     Path root;
     DiagnosticLog.Recorder owned;
@@ -134,40 +137,36 @@ final class PreparationDiagnosticsChecks {
     Path priorBackup;
     byte[] backupBytes;
 
-    FixtureRecording(Instrumentation test, Context caller) {
+    FixtureRecording(Instrumentation test, Context caller) throws ReflectiveOperationException {
       this.test = test;
       this.caller = caller;
-      original = DiagnosticLog.currentRecorder();
+      var field = DiagnosticLog.class.getDeclaredField("CONFIG");
+      field.setAccessible(true);
+      config = field.get(null);
       settings = caller.getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
-      initialSettings = Map.copyOf(settings.getAll());
-      preferenceState =
-          !settings.contains("record")
-              ? "unset"
-              : settings.getBoolean("record", false) ? "on" : "off";
       debug = (caller.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     void start(String expected) throws Exception {
       try {
-        if (expected != null) {
-          require(
-              debug
-                  && !caller.getPackageName().equals("jp.nano.rawgallery")
-                  && (expected.equals("caller")
-                      || expected.equals("fixture")
-                      || expected.equals("caller_with_prior")),
-              "recorder calibration requires a dedicated clone and a valid source");
-          String expectedSource = expected.equals("caller_with_prior") ? "caller" : expected;
-          require(expectedSource.equals(source()), "unexpected calibration recorder source");
-        }
-        // startRecording also returns true for an existing recorder. Recheck and bind ownership
-        // while holding the same lock as the production start/stop operations.
-        var field = DiagnosticLog.class.getDeclaredField("CONFIG");
-        field.setAccessible(true);
-        synchronized (field.get(null)) {
-          require(
-              DiagnosticLog.currentRecorder() == original,
-              "caller recorder changed before preparation fixture acquisition");
+        // startRecording also returns true for an existing recorder. Take the baseline and bind
+        // ownership while holding the same lock as the production start/stop operations.
+        synchronized (config) {
+          original = DiagnosticLog.currentRecorder();
+          initialSettings = Map.copyOf(settings.getAll());
+          Boolean record = (Boolean) initialSettings.get("record");
+          preferenceState = record == null ? "unset" : record ? "on" : "off";
+          if (expected != null) {
+            require(
+                debug
+                    && !caller.getPackageName().equals("jp.nano.rawgallery")
+                    && (expected.equals("caller")
+                        || expected.equals("fixture")
+                        || expected.equals("caller_with_prior")),
+                "recorder calibration requires a dedicated clone and a valid source");
+            String expectedSource = expected.equals("caller_with_prior") ? "caller" : expected;
+            require(expectedSource.equals(source()), "unexpected calibration recorder source");
+          }
           if (original == null) startOwned();
           else {
             exportContext = caller;
@@ -296,12 +295,16 @@ final class PreparationDiagnosticsChecks {
         }
         verifyRetainedState();
       } finally {
-        preserved =
-            DiagnosticLog.currentRecorder() == original
-                && initialSettings.equals(settings.getAll());
-        status("finish", preserved ? "true" : "false");
+        synchronized (config) {
+          preserved =
+              initialSettings != null
+                  && DiagnosticLog.currentRecorder() == original
+                  && initialSettings.equals(settings.getAll());
+        }
+        status("finish", initialSettings == null ? "not_checked" : Boolean.toString(preserved));
       }
-      require(preserved, "preparation fixture changed the caller recorder or preferences");
+      if (initialSettings != null)
+        require(preserved, "preparation fixture changed the caller recorder or preferences");
     }
 
     private void verifyRetainedState() throws Exception {

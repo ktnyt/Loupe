@@ -4,13 +4,20 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** Isolated local fixture. Never uses production credentials or makes an API call. */
 final class NanoBananaChecks {
@@ -23,6 +30,7 @@ final class NanoBananaChecks {
     NanoBananaSettingsActivity activity = null;
     try {
       testOutput(context, store, prefs);
+      testPromptTransactions(prefs, store, new NanoBananaStore(context, namespace));
       store.setKey("synthetic-credential-only");
       TagDetailChecks.require(
           store.hasKey() && store.apiKey().equals("synthetic-credential-only"),
@@ -119,7 +127,7 @@ final class NanoBananaChecks {
       TagDetailChecks.require(store.prompts().size() == 1, "delete one prompt");
       store.deleteKey();
       TagDetailChecks.require(!store.hasKey(), "delete credential");
-      return "PASS Nano Banana isolated encrypted credential roundtrip, input validation, prompt CRUD/duplicate labels, output allowlists/atomic save rollback/defaults/request body, choice dialogs Save/Cancel/restored selection, corrupt non-String preference recovery, scrolled 21:9 selection/save/reopen, settings layout and 48dp controls. 4K 4800x3584 save/readback and 20MP rejection verified. Durable job recovery, ambiguous POST suppression, result save and cleanup retry verified with fake network. No service request or real credentials; physical touch, IME and spoken output unverified.\n";
+      return "PASS Nano Banana isolated encrypted credential roundtrip, input validation, prompt CRUD/duplicate labels/concurrent updates/failed commit rollback, output allowlists/atomic save rollback/defaults/request body, choice dialogs Save/Cancel/restored selection, corrupt non-String preference recovery, scrolled 21:9 selection/save/reopen, settings layout and 48dp controls. 4K 4800x3584 save/readback and 20MP rejection verified. Durable job recovery, ambiguous POST suppression, result save and cleanup retry verified with fake network. No service request or real credentials; physical touch, IME and spoken output unverified.\n";
     } finally {
       if (activity != null) {
         final NanoBananaSettingsActivity screen = activity;
@@ -175,28 +183,9 @@ final class NanoBananaChecks {
       rejected = true;
     }
     TagDetailChecks.require(rejected, "invalid job output rejected before request");
-    // SharedPreferences updates memory even when commit fails; simulate that exact failure.
-    SharedPreferences failing =
-        (SharedPreferences)
-            java.lang.reflect.Proxy.newProxyInstance(
-                SharedPreferences.class.getClassLoader(),
-                new Class[] {SharedPreferences.class},
-                (proxy, method, args) -> {
-                  Object result = method.invoke(prefs, args);
-                  if (!method.getName().equals("edit")) return result;
-                  SharedPreferences.Editor editor = (SharedPreferences.Editor) result;
-                  return java.lang.reflect.Proxy.newProxyInstance(
-                      SharedPreferences.Editor.class.getClassLoader(),
-                      new Class[] {SharedPreferences.Editor.class},
-                      (p, m, a) -> {
-                        Object edited = m.invoke(editor, a);
-                        if (m.getName().equals("commit")) return false;
-                        return edited == editor ? p : edited;
-                      });
-                });
     rejected = false;
     try {
-      new NanoBananaStore(failing).setOutput("16:9", "4K");
+      new NanoBananaStore(failingPreferences(prefs)).setOutput("16:9", "4K");
     } catch (java.io.IOException expected) {
       rejected = true;
     }
@@ -214,6 +203,147 @@ final class NanoBananaChecks {
     }
     TagDetailChecks.require(rejected, "corrupt stored output rejected");
     store.setOutput("auto", "1K");
+  }
+
+  private static void testPromptTransactions(
+      SharedPreferences prefs, NanoBananaStore store, NanoBananaStore other) throws Exception {
+    try {
+      overlapPromptUpdates(
+          prefs,
+          paused -> paused.savePrompt(null, "First", "First text"),
+          () -> other.savePrompt(null, "Second", "Second text"));
+      List<NanoBananaStore.Prompt> added = store.prompts();
+      TagDetailChecks.require(
+          added.size() == 2
+              && added.get(0).name.equals("First")
+              && added.get(1).name.equals("Second"),
+          "concurrent saves from separate stores preserve both prompts");
+      String firstId = added.get(0).id;
+      overlapPromptUpdates(
+          prefs,
+          paused -> paused.deletePrompt(firstId),
+          () -> other.savePrompt(null, "Third", "Third text"));
+      List<NanoBananaStore.Prompt> remaining = other.prompts();
+      TagDetailChecks.require(
+          remaining.size() == 2
+              && remaining.get(0).id.equals(added.get(1).id)
+              && remaining.get(1).name.equals("Third"),
+          "concurrent delete and save preserve the removal and addition");
+
+      NanoBananaStore failing = new NanoBananaStore(failingPreferences(prefs));
+      String previous = prefs.getString("prompts", "");
+      String secondId = remaining.get(0).id;
+      assertPromptCommitFailure(
+          prefs, previous, () -> failing.savePrompt(secondId, "Edited", "Edited text"));
+      assertPromptCommitFailure(prefs, previous, () -> failing.deletePrompt(secondId));
+    } finally {
+      prefs.edit().remove("prompts").commit();
+    }
+  }
+
+  private static void assertPromptCommitFailure(
+      SharedPreferences prefs, String previous, PromptUpdate update) throws IOException {
+    boolean rejected = false;
+    try {
+      update.run();
+    } catch (IOException expected) {
+      rejected = true;
+    }
+    TagDetailChecks.require(
+        rejected && previous.equals(prefs.getString("prompts", null)),
+        "failed prompt commit throws IOException and restores original contents");
+  }
+
+  private interface PromptUpdate {
+    void run() throws IOException;
+  }
+
+  private interface PausedPromptUpdate {
+    void run(NanoBananaStore store) throws IOException;
+  }
+
+  private static void overlapPromptUpdates(
+      SharedPreferences prefs, PausedPromptUpdate first, PromptUpdate second) throws Exception {
+    var editing = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    SharedPreferences paused =
+        (SharedPreferences)
+            Proxy.newProxyInstance(
+                SharedPreferences.class.getClassLoader(),
+                new Class<?>[] {SharedPreferences.class},
+                (proxy, method, args) -> {
+                  if (method.getName().equals("edit")) {
+                    editing.countDown();
+                    TagDetailChecks.require(
+                        release.await(10, TimeUnit.SECONDS), "release first write");
+                  }
+                  return method.invoke(prefs, args);
+                });
+    FutureTask<Void> firstWrite =
+        new FutureTask<>(
+            () -> {
+              first.run(new NanoBananaStore(paused));
+              return null;
+            });
+    FutureTask<Void> secondWrite =
+        new FutureTask<>(
+            () -> {
+              second.run();
+              return null;
+            });
+    Thread firstThread = new Thread(firstWrite, "first-prompt-write");
+    Thread secondThread = new Thread(secondWrite, "second-prompt-write");
+    firstThread.setDaemon(true);
+    secondThread.setDaemon(true);
+    try {
+      firstThread.start();
+      TagDetailChecks.require(editing.await(3, TimeUnit.SECONDS), "first writer has read prompts");
+      secondThread.start();
+      // Let the second writer reach the store lock or finish before the first can commit.
+      long deadline = SystemClock.elapsedRealtime() + 3000;
+      while (!secondWrite.isDone()
+          && !blockedInPromptStore(secondThread)
+          && SystemClock.elapsedRealtime() < deadline) {
+        SystemClock.sleep(10);
+      }
+      TagDetailChecks.require(
+          secondWrite.isDone() || blockedInPromptStore(secondThread),
+          "second writer reached the prompt store");
+      release.countDown();
+      firstWrite.get(3, TimeUnit.SECONDS);
+      secondWrite.get(3, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      firstThread.join(3000);
+      secondThread.join(3000);
+    }
+  }
+
+  private static boolean blockedInPromptStore(Thread thread) {
+    if (thread.getState() != Thread.State.BLOCKED) return false;
+    StackTraceElement[] frames = thread.getStackTrace();
+    return frames.length > 0 && frames[0].getClassName().equals(NanoBananaStore.class.getName());
+  }
+
+  private static SharedPreferences failingPreferences(SharedPreferences prefs) {
+    // SharedPreferences updates memory even when commit fails; simulate that exact failure.
+    return (SharedPreferences)
+        Proxy.newProxyInstance(
+            SharedPreferences.class.getClassLoader(),
+            new Class<?>[] {SharedPreferences.class},
+            (proxy, method, args) -> {
+              Object result = method.invoke(prefs, args);
+              if (!method.getName().equals("edit")) return result;
+              SharedPreferences.Editor editor = (SharedPreferences.Editor) result;
+              return Proxy.newProxyInstance(
+                  SharedPreferences.Editor.class.getClassLoader(),
+                  new Class<?>[] {SharedPreferences.Editor.class},
+                  (p, m, a) -> {
+                    Object edited = m.invoke(editor, a);
+                    if (m.getName().equals("commit")) return false;
+                    return edited == editor ? p : edited;
+                  });
+            });
   }
 
   private static final class LinearLayoutSearch {
