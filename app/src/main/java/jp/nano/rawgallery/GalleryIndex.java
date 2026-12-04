@@ -1,6 +1,7 @@
 package jp.nano.rawgallery;
 
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.*;
 import android.net.Uri;
@@ -320,9 +321,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
         + ":"
         + e2Revision
         + ":"
-        + c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+        + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+            : PackageManager.PERMISSION_DENIED)
         + ":"
-        + c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+        + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ? c.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+            : PackageManager.PERMISSION_DENIED)
         + ":"
         + c.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
         + ":"
