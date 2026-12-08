@@ -10,8 +10,11 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 /** Uses the real recorder and ZIP exporter in an isolated private directory. */
@@ -38,7 +41,8 @@ final class PreparationRetentionChecks {
                 fixtureContext(context, new File(root, "caller"), callerPrefs), isolated);
             checkRetention(isolated, root.toPath().resolve("diagnostics"));
           });
-      return "PASS retained preparation: rotation, saturated queue, late exit, opt-out preferences, ZIP validation and isolated write failure";
+      return "PASS retained preparation: rotation, saturated queue, late exit, opt-out preferences,"
+          + " ZIP validation and isolated write failure";
     } finally {
       context.deleteSharedPreferences(checkPrefs);
       context.deleteSharedPreferences(callerPrefs);
@@ -169,20 +173,53 @@ final class PreparationRetentionChecks {
         "exit-before-stop ordering");
     require(stopped.getJSONObject("stop").getInt("stop_reason") == 3, "new stop reason");
 
-    // More than three complete file fills. Old preparation rows must leave both generic files.
+    awaitGenericPreparation(isolated, first.request, second.request);
+
+    // More than three complete file fills. Rotate out the fixture attempts from both files.
     for (int i = 0; i < ROTATION_LINES; i++) {
       DiagnosticLog.event("video.prepared", MARKER, "fixture", FILL);
     }
-    DiagnosticLog.event("video.prepared", MARKER, "elapsed_ms", 1);
+    // A newer generic preparation event can survive without changing the retained attempts.
+    long unrelated = DiagnosticLog.id();
+    DiagnosticLog.event(
+        recording,
+        "preparation.stop",
+        unrelated,
+        "stage",
+        "QUEUED",
+        "queued_ns",
+        SystemClock.elapsedRealtimeNanos(),
+        "worker_started_ns",
+        0,
+        "stop_reason",
+        -1);
+    long lastMarker = DiagnosticLog.id();
+    DiagnosticLog.event(recording, "video.prepared", lastMarker, "elapsed_ms", 1);
     require(DiagnosticLog.stopRecording(isolated, recording), "drain isolated writer");
+    Path previous = folder.resolve("previous.jsonl");
+    require(Files.isRegularFile(previous) && Files.size(previous) > 0, "writer did not rotate");
     Map<String, String> rotated = DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+    Set<Long> fixtureRequests = Set.of(first.request, second.request, third.request);
+    List<JSONObject> current = genericRows(rotated, "events.jsonl");
+    List<JSONObject> previousRows = genericRows(rotated, "previous.jsonl");
+    for (String name : new String[] {"previous.jsonl", "events.jsonl"}) {
+      require(
+          Files.size(folder.resolve(name)) <= DiagnosticExport.EVENT_FILE_LIMIT,
+          "rotated event file exceeds export limit: " + name);
+      for (String line : Files.readAllLines(folder.resolve(name), StandardCharsets.UTF_8)) {
+        JSONObject row = new JSONObject(line);
+        require(
+            !row.getString("event").startsWith("preparation.")
+                || !fixtureRequests.contains(row.getLong("request")),
+            "old fixture preparation row survived rotation in " + name);
+      }
+    }
     require(
-        !rotated.getOrDefault("previous.jsonl", "").contains("preparation."),
-        "previous not rotated");
-    require(
-        !rotated.getOrDefault("events.jsonl", "").contains("preparation."), "current not rotated");
-    JSONObject marker = new JSONObject(rotated.get("events.jsonl").trim());
-    require(marker.getLong("request") == MARKER, "last generic marker missing");
+        findEvent(current, "preparation.stop", unrelated) != null
+            || findEvent(previousRows, "preparation.stop", unrelated) != null,
+        "unrelated generic preparation row missing after rotation");
+    JSONObject marker = findEvent(current, "video.prepared", lastMarker);
+    require(marker != null && marker.getInt("elapsed_ms") == 1, "last generic marker missing");
     JSONObject persisted = new JSONObject(rotated.get(PreparationRetention.FILE));
     require(request(persisted.getJSONObject("latest")) == third.request, "latest lost to rotation");
     JSONObject persistedStop = persisted.getJSONObject("stopped");
@@ -216,6 +253,40 @@ final class PreparationRetentionChecks {
     checkWriterFailure(isolated, folder);
     checkQueueSaturation(isolated);
     checkDuplicateRoleCorruption(isolated, file);
+  }
+
+  private static void awaitGenericPreparation(Context isolated, long first, long second)
+      throws Exception {
+    long deadline = SystemClock.elapsedRealtime() + 5000;
+    do {
+      Map<String, String> archive =
+          DiagnosticExportChecks.unzip(DiagnosticExport.capture(isolated));
+      List<JSONObject> rows = genericRows(archive, "previous.jsonl");
+      rows.addAll(genericRows(archive, "events.jsonl"));
+      if (findEvent(rows, "preparation.stop", first) != null
+          && findEvent(rows, "preparation.exit", first) != null
+          && findEvent(rows, "preparation.stop", second) != null
+          && findEvent(rows, "preparation.exit", second) != null) return;
+      SystemClock.sleep(10);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    throw new AssertionError("fixture stop and exit rows missing before rotation");
+  }
+
+  private static List<JSONObject> genericRows(Map<String, String> archive, String name)
+      throws Exception {
+    List<JSONObject> rows = new ArrayList<>();
+    for (String line : archive.getOrDefault(name, "").split("\n")) {
+      if (!line.isEmpty()) rows.add(new JSONObject(line));
+    }
+    return rows;
+  }
+
+  private static JSONObject findEvent(List<JSONObject> rows, String event, long request)
+      throws Exception {
+    for (JSONObject row : rows) {
+      if (event.equals(row.getString("event")) && request == row.getLong("request")) return row;
+    }
+    return null;
   }
 
   private static void checkCorruptInput(Context isolated, Path file) throws Exception {
