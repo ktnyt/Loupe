@@ -30,6 +30,7 @@ public final class SdUsbReprobeTest {
     mountCycleAttribution();
     stagedMountCycleExpiresAfterAmbiguousDetach();
     unavailableObservation();
+    phoneCompatibility();
     topology();
     System.out.println("SdUsbReprobeTest passed");
   }
@@ -439,17 +440,35 @@ public final class SdUsbReprobeTest {
         "A known replacement reader retires attribution despite an unavailable permission query");
   }
 
-  private static void topology() {
-    String tested =
+  private static void phoneCompatibility() {
+    String android16 =
         "Xiaomi/dada_global/dada:16/BP2A.250605.031.A3/OS3.0.304.0.WOCMIXM:user/release-keys";
+    String android17 =
+        "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys";
     require(
-        SdUsbReprobe.supportedPhone("dada", 36, tested),
-        "Only the tested stock configuration is allowed");
+        SdUsbReprobe.supportedPhone("dada", 36, android16)
+            && SdUsbReprobe.supportsForegroundRefresh("dada", 36, android16),
+        "The existing Android 16 build remains eligible for both refresh paths");
     require(
-        !SdUsbReprobe.supportedPhone("other", 36, tested)
-            && !SdUsbReprobe.supportedPhone("dada", 35, tested)
-            && !SdUsbReprobe.supportedPhone("dada", 36, tested.replace("304", "305")),
-        "A different phone, Android version or release is rejected");
+        SdUsbReprobe.supportsForegroundRefresh("dada", 37, android17)
+            && !SdUsbReprobe.supportedPhone("dada", 37, android17),
+        "The exact Android 17 build is eligible only for foreground refresh");
+    require(
+        !SdUsbReprobe.supportedPhone("other", 36, android16)
+            && !SdUsbReprobe.supportedPhone("dada", 35, android16)
+            && !SdUsbReprobe.supportedPhone("dada", 36, android16.replace("304", "305")),
+        "A different phone, Android version or release is rejected for background destination"
+            + " refresh");
+    require(
+        !SdUsbReprobe.supportsForegroundRefresh("other", 37, android17)
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 36, android17)
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 37, android16)
+            && !SdUsbReprobe.supportsForegroundRefresh(
+                "dada", 37, android17.replace("4.0.1.0", "4.0.2.0")),
+        "Foreground refresh requires the exact device, SDK and firmware together");
+  }
+
+  private static void topology() {
     var primary = new SdUsbReprobe.VisibleVolume(null, "mounted", true, true, false);
     var target = new SdUsbReprobe.VisibleVolume(TARGET, "mounted", false, false, true);
     var source = new SdUsbReprobe.VisibleVolume(SOURCE, "mounted", false, false, true);

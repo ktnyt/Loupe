@@ -613,7 +613,8 @@ public final class SdUsbReprobeController {
     }
 
     private Snapshot observeDestination() {
-      if (!SdUsbReprobe.supportedPhone(Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT))
+      if (!SdUsbReprobe.supportsForegroundRefresh(
+          Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT))
         return new Snapshot(null, null, List.of(), false);
       String destination = SdSourceRegistrations.normalizeVolumeUuid(PhotoStorage.selected(app));
       if (destination == null) return new Snapshot(null, null, List.of(), false);

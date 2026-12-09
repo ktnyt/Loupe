@@ -14,11 +14,19 @@ import java.util.function.Supplier;
 final class SdUsbReprobe {
   static final int VENDOR = 8644;
   static final int PRODUCT = 45152;
-  private static final String FINGERPRINT =
+  private static final String ANDROID_16_FINGERPRINT =
       "Xiaomi/dada_global/dada:16/BP2A.250605.031.A3/OS3.0.304.0.WOCMIXM:user/release-keys";
+  private static final String ANDROID_17_FINGERPRINT =
+      "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys";
 
+  /** The firmware allowlist for background destination refresh. */
   static boolean supportedPhone(String device, int sdk, String fingerprint) {
-    return "dada".equals(device) && sdk == 36 && FINGERPRINT.equals(fingerprint);
+    return "dada".equals(device) && sdk == 36 && ANDROID_16_FINGERPRINT.equals(fingerprint);
+  }
+
+  static boolean supportsForegroundRefresh(String device, int sdk, String fingerprint) {
+    return supportedPhone(device, sdk, fingerprint)
+        || ("dada".equals(device) && sdk == 37 && ANDROID_17_FINGERPRINT.equals(fingerprint));
   }
 
   record VisibleVolume(
