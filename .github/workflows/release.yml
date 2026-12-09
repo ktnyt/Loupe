@@ -94,6 +94,7 @@ jobs:
         timeout-minutes: 30
         env:
           LOUPE_INSTRUMENTATION_PORT: '5582'
+          LOUPE_VERIFY_RELEASE_RAW: 'true'
         run: bash tests/ci-android-instrumentation.sh camera-onward
 
   release:

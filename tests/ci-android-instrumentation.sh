@@ -290,6 +290,7 @@ run_instrumentation() {
   fi
   case "$label" in
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
+    raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
     confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
@@ -343,4 +344,11 @@ if [[ "$segment" != before-camera ]]; then
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
   run_instrumentation 'raw-edit-full' -e full true \
     jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation </dev/null
+  if [[ "${LOUPE_VERIFY_RELEASE_RAW:-false}" == true ]]; then
+    # The verify job signs Release and the already installed instrumentation APK with the same key.
+    "$adb" -s "$serial" install -r app/build/outputs/apk/release/app-release.apk
+    [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
+    run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
+      jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
+  fi
 fi

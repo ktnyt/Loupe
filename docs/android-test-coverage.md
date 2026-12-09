@@ -50,6 +50,8 @@ CIは各モードを空の標準入力で実行し、モード一覧の読み取
 | `photo-storage`、`photo-storage-{archive,archive-snapshot,archive-ui,inventory,inventory-ui,performance,ui,ui-run,ui-run-skipped}`、`photo-storage-{detach,abandon-detach}-{seed,absent,restored}`、`photo-storage-saf-{seed,verify}` | 書き込み可能な副ストレージを持つ専用エミュレータまたは検査用カードを使う。付け外し・SAF権限・別アプリ所有・移動性能はトリガーと順序をそろえる。[保存先と移動の検証](photo-storage-contract.md#検証)、[移動時間の計測](diagnostics.md#取り込み済み写真の保存先移動issue-162) |
 | `RawEditInstrumentation` の `real`、`viewportUri`、個別の編集UIと開発用キャプチャ | 実素材を使う `real` または `viewportUri` には承認済みのRAWが必要。画面・入力状態まで確認する専用検査は、対象の実験APKと計測APKを用い、目的に応じた引数と画面条件を指定する。[RAW実験アプリの検証](cnt-look-poc.md#開発と確認)、[原寸表示と保存状態](raw-full-resolution-contract.md) |
 
+CIは後半の最後に、使い捨てAVDで検証用の鍵で署名したRelease APKへ切り替え、合成テストのアプリデータを初期化して `raw-edit-diagnostics` を実行する。既存の本体計測APKを使い、対象が非デバッグで診断設定が未変更であることを確認する。有効・無効で合成DNGの表示と読取エラーを試し、キューで待つ入力の中止、読み込み途中での記録開始とレコーダーの切り替え、ZIPの項目制限を検査する。実機上の待ち時間はこの検査の対象外。
+
 本体の専用モードは、対象の入力を準備したあと、該当手順で `adb -s SERIAL shell am instrument -w -e mode MODE jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` に必要な引数を渡す。端末の選定、実施記録、利用者データの取り扱いは[開発手順](development-workflow.md)に従う。
 
 ## 診断ログの書き込み時間を測る手動モード

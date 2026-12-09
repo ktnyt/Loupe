@@ -487,7 +487,14 @@ final class DiagnosticExport {
           boolean admission = ADMISSION_EVENTS.contains(event);
           boolean preparation = PREPARATION_EVENTS.contains(event);
           boolean scroll = SCROLL_EVENTS.contains(event);
-          if ((!viewer && !admission && !preparation && !scroll && !EVENTS.contains(event))
+          boolean rawLoad =
+              RawEditLoadTrace.START.equals(event) || RawEditLoadTrace.END.equals(event);
+          if ((!viewer
+                  && !admission
+                  && !preparation
+                  && !scroll
+                  && !rawLoad
+                  && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -498,6 +505,13 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
+          if (rawLoad) {
+            if (!rawLoadFields(event, data, output)) continue;
+            output.put(
+                "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
+            safe.append(output).append('\n');
+            continue;
+          }
           if (viewer || admission || preparation || scroll) {
             boolean valid =
                 viewer
@@ -554,6 +568,20 @@ final class DiagnosticExport {
       }
     }
     return safe.toString();
+  }
+
+  private static boolean rawLoadFields(String event, JSONObject data, JSONObject output)
+      throws JSONException {
+    if (data.getLong("request") <= 0 || data.getLong("seq") <= 0 || data.getLong("ns") <= 0)
+      return false;
+    if (RawEditLoadTrace.START.equals(event)) return true;
+    if (!(data.opt("outcome") instanceof String outcome)) return false;
+    try {
+      output.put("outcome", RawEditLoadTrace.Outcome.valueOf(outcome).name());
+      return true;
+    } catch (IllegalArgumentException ignored) {
+      return false;
+    }
   }
 
   private static boolean scrollFields(String event, JSONObject data, JSONObject output)
