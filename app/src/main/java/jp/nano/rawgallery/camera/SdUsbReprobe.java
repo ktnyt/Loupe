@@ -93,6 +93,10 @@ final class SdUsbReprobe {
       phase.set(Phase.CANCELLED);
     }
 
+    boolean wasInvalidated() {
+      return phase.get() == Phase.INVALIDATED;
+    }
+
     boolean cancelled() {
       Phase current = phase.get();
       return current == Phase.CANCELLED || current == Phase.INVALIDATED;
