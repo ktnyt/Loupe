@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  verify-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -82,20 +82,57 @@ jobs:
           fingerprint=$(keytool -exportcert -keystore "$LOUPE_SIGNING_KEYSTORE" -alias androiddebugkey -storepass android | sha256sum | cut -d ' ' -f 1)
           python3 scripts/deploy-apk.py --sdk "$ANDROID_HOME" inspect \
             --apk app/build/outputs/apk/debug/app-debug.apk --certificate "$fingerprint" --require-no-shizuku
-
-      - name: Android instrumentation before camera on a disposable emulator
-        timeout-minutes: 35
+      - name: Record verification APK provenance
         run: |
-          sudo chmod a+rw /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator' 'system-images;android-35;google_apis;x86_64'
-          bash tests/ci-android-instrumentation.sh before-camera
+          git rev-parse HEAD > verification-source.sha
+          sha256sum \
+            app/build/outputs/apk/debug/app-debug.apk \
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk \
+            raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk \
+            app/build/outputs/apk/release/app-release.apk > verification-apks.sha256
+      - name: Upload verification APKs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loupe-verification-apks-${{ github.run_id }}
+          path: |
+            verification-source.sha
+            verification-apks.sha256
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
+            raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
+            app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
-      - name: Android instrumentation from camera through RAW on a disposable emulator
-        timeout-minutes: 35
+  verify-android-before:
+    needs: verify-build
+    uses: ./.github/workflows/verify-android.yml
+    with:
+      segment: before-camera
+
+  verify-android-after:
+    needs: verify-build
+    uses: ./.github/workflows/verify-android.yml
+    with:
+      segment: camera-onward
+
+  verify:
+    needs: [verify-build, verify-android-before, verify-android-after]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the build and all Android instrumentation to pass
         env:
-          LOUPE_INSTRUMENTATION_PORT: '5582'
-          LOUPE_VERIFY_RELEASE_RAW: 'true'
-        run: bash tests/ci-android-instrumentation.sh camera-onward
+          BUILD_RESULT: ${{ needs.verify-build.result }}
+          ANDROID_BEFORE_RESULT: ${{ needs.verify-android-before.result }}
+          ANDROID_AFTER_RESULT: ${{ needs.verify-android-after.result }}
+        run: |
+          test "$BUILD_RESULT" = success
+          test "$ANDROID_BEFORE_RESULT" = success
+          test "$ANDROID_AFTER_RESULT" = success
 
   release:
     needs: verify

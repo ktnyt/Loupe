@@ -1,0 +1,55 @@
+name: Verify Android instrumentation
+on:
+  workflow_call:
+    inputs:
+      segment:
+        required: true
+        type: string
+permissions:
+  contents: read
+
+jobs:
+  instrumentation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Reject an unsupported instrumentation segment
+        if: inputs.segment != 'before-camera' && inputs.segment != 'camera-onward'
+        run: |
+          echo 'Choose before-camera or camera-onward.' >&2
+          exit 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download verification APKs from this run
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: loupe-verification-apks-${{ github.run_id }}
+      - name: Verify APK provenance and checksums
+        run: |
+          test "$(cat verification-source.sha)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sha256sum --check --strict verification-apks.sha256
+      - name: Set up the camera instrumentation emulator
+        if: inputs.segment == 'camera-onward'
+        run: |
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator' 'system-images;android-35;google_apis;x86_64'
+      - name: Android instrumentation before camera on a disposable emulator
+        if: inputs.segment == 'before-camera'
+        timeout-minutes: 35
+        run: |
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator' 'system-images;android-35;google_apis;x86_64'
+          bash tests/ci-android-instrumentation.sh before-camera
+      - name: Android instrumentation from camera through RAW on a disposable emulator
+        if: inputs.segment == 'camera-onward'
+        timeout-minutes: 35
+        env:
+          LOUPE_INSTRUMENTATION_PORT: '5582'
+          LOUPE_VERIFY_RELEASE_RAW: 'true'
+        run: bash tests/ci-android-instrumentation.sh camera-onward
