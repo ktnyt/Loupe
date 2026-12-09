@@ -32,6 +32,10 @@ final class CameraRegisteredQueue {
     pending = new Request(profileId, verify);
   }
 
+  boolean hasPending() {
+    return pending != null;
+  }
+
   Request finished(boolean cancelledOrDestroyed) {
     Request next = cancelledOrDestroyed ? null : pending;
     clear();

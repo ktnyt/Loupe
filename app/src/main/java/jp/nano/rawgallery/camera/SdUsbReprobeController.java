@@ -61,6 +61,7 @@ public final class SdUsbReprobeController {
   }
 
   static boolean suppressAutomaticMount(String uuid, String target) {
+    if (CameraAutomaticSdRecovery.suppressesMount(uuid)) return true;
     var mounts = ownMounts.get();
     if (mounts == null) return false;
     if (!mounts.pinned()
@@ -77,6 +78,7 @@ public final class SdUsbReprobeController {
   }
 
   static void observeMountCycle(MountedCameraCard.MountChange change) {
+    CameraAutomaticSdRecovery.observeMountChange(change);
     var mounts = ownMounts.get();
     if (mounts == null) return;
     if (mounts.cycle().expired(mounts.snapshot().get(), change.detached(), change.volumeUuid()))
@@ -618,6 +620,10 @@ public final class SdUsbReprobeController {
         return new Snapshot(null, null, List.of(), false);
       String destination = SdSourceRegistrations.normalizeVolumeUuid(PhotoStorage.selected(app));
       if (destination == null) return new Snapshot(null, null, List.of(), false);
+      return snapshotForDestination(destination);
+    }
+
+    Snapshot snapshotForDestination(String destination) {
       return Snapshot.observe(() -> observeReader(destination), Snapshot.unobserved(destination));
     }
 

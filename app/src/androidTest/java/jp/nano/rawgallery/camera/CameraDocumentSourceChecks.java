@@ -34,6 +34,81 @@ public final class CameraDocumentSourceChecks {
   private static final Uri SOURCE_DOCUMENT =
       DocumentsContract.buildDocumentUriUsingTree(SOURCE_TREE, SOURCE_DOCUMENT_ID);
 
+  private static void assertAutomaticSdListingRecovery(
+      CameraDocumentSource.Listing empty, CameraDocumentSource.Listing full) throws Exception {
+    var inconsistent =
+        new CameraDocumentSource.ListingException(
+            CameraDocumentSource.ListingException.Reason.INCONSISTENT);
+    var loading =
+        new CameraDocumentSource.ListingException(
+            CameraDocumentSource.ListingException.Reason.LOADING);
+    var generations = new ArrayList<Long>();
+    var healthy =
+        CameraDifferentialService.listWithAutomaticSdRecovery(
+            10,
+            generation -> empty,
+            () -> {
+              throw new AssertionError("Empty listing cannot claim USB");
+            });
+    require(healthy.generation() == 10 && healthy.listing() == empty, "Healthy empty is unchanged");
+    try {
+      CameraDifferentialService.listWithAutomaticSdRecovery(
+          10,
+          generation -> {
+            throw loading;
+          },
+          () -> {
+            throw new AssertionError("Loading cannot claim USB");
+          });
+      throw new AssertionError("Expected the original loading failure");
+    } catch (CameraDocumentSource.ListingException failure) {
+      require(failure == loading, "Unrelated listing failures are preserved");
+    }
+    var called = new java.util.concurrent.atomic.AtomicInteger();
+    var recovered =
+        CameraDifferentialService.listWithAutomaticSdRecovery(
+            10,
+            generation -> {
+              generations.add(generation);
+              if (generation == 10) throw inconsistent;
+              return full;
+            },
+            () -> {
+              called.incrementAndGet();
+              return 20;
+            });
+    require(
+        generations.equals(List.of(10L, 20L))
+            && called.get() == 1
+            && recovered.generation() == 20
+            && recovered.listing() == full,
+        "Only the rebound generation supplies the recovered listing");
+    for (int outcome : new int[] {-1, 10, 20, 21}) {
+      called.set(0);
+      generations.clear();
+      try {
+        CameraDifferentialService.listWithAutomaticSdRecovery(
+            10,
+            generation -> {
+              generations.add(generation);
+              if (generation == 20) return empty;
+              throw inconsistent;
+            },
+            () -> {
+              called.incrementAndGet();
+              return outcome;
+            });
+        throw new AssertionError("Failed recovery cannot be reported as empty or success");
+      } catch (CameraDocumentSource.ListingException failure) {
+        require(
+            failure == inconsistent
+                && called.get() == 1
+                && generations.equals(outcome < 20 ? List.of(10L) : List.of(10L, (long) outcome)),
+            "Missing remount evidence or a second failure remains terminal");
+      }
+    }
+  }
+
   /** Runs the source list against a local provider, never the device card. */
   public static void assertSdSwapListing(Context context) throws Exception {
     var provider =
@@ -673,6 +748,9 @@ public final class CameraDocumentSourceChecks {
 
   public static String run(Instrumentation instrumentation) throws Exception {
     SdMetadataHandoffChecks.run();
+    assertAutomaticSdListingRecovery(
+        new CameraDocumentSource.Listing(List.of(), false, false),
+        new CameraDocumentSource.Listing(List.of(entry()), true, false));
     Fake denied = new Fake();
     denied.permitted = false;
     expect(denied, CameraDocumentSource.OriginalAccessException.Reason.PERMISSION);

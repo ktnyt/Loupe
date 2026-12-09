@@ -28,6 +28,8 @@ public final class SdUsbReprobeTest {
     runPaths();
     transitionalInventoryKeepsPermission();
     mountCycleAttribution();
+    automaticMountCycleAttribution();
+    automaticMountLossDuringGrace();
     stagedMountCycleExpiresAfterAmbiguousDetach();
     unavailableObservation();
     phoneCompatibility();
@@ -451,8 +453,11 @@ public final class SdUsbReprobeTest {
         "The existing Android 16 build remains eligible for both refresh paths");
     require(
         SdUsbReprobe.supportsForegroundRefresh("dada", 37, android17)
+            && SdUsbReprobe.supportsAndroid17Refresh("dada", 37, android17)
+            && !SdUsbReprobe.supportsAndroid17Refresh("dada", 36, android16)
             && !SdUsbReprobe.supportedPhone("dada", 37, android17),
-        "The exact Android 17 build is eligible only for foreground refresh");
+        "The exact Android 17 build allows foreground and automatic source refresh, with staged"
+            + " destination refresh limited to Android 16");
     require(
         !SdUsbReprobe.supportedPhone("other", 36, android16)
             && !SdUsbReprobe.supportedPhone("dada", 35, android16)
@@ -466,6 +471,92 @@ public final class SdUsbReprobeTest {
             && !SdUsbReprobe.supportsForegroundRefresh(
                 "dada", 37, android17.replace("4.0.1.0", "4.0.2.0")),
         "Foreground refresh requires the exact device, SDK and firmware together");
+    require(
+        !SdUsbReprobe.supportsAndroid17Refresh("other", 37, android17)
+            && !SdUsbReprobe.supportsAndroid17Refresh("dada", 36, android17)
+            && !SdUsbReprobe.supportsAndroid17Refresh("dada", 37, android16)
+            && !SdUsbReprobe.supportsAndroid17Refresh(
+                "dada", 37, android17.replace("4.0.1.0", "4.0.2.0")),
+        "Automatic source refresh requires the exact Android 17 device, SDK and firmware");
+  }
+
+  private static void automaticMountCycleAttribution() {
+    var cycle = new SdUsbReprobe.AutomaticMountCycle(MOUNTED, SOURCE);
+    String newTarget = "9234-5678";
+    var changedDestination =
+        new Snapshot(
+            READER,
+            newTarget,
+            List.of(new Volume(newTarget, "mounted"), new Volume(SOURCE, "mounted")),
+            true);
+    require(cycle.echoActive(10_000), "An in-flight claim keeps its mount echo suppressed");
+    cycle.finish(10_000, false);
+    require(
+        cycle.echoActive(11_999) && cycle.blocksClaim(changedDestination, SOURCE, 11_999),
+        "Changing the destination keeps the old mount echo suppressed");
+    require(
+        !cycle.echoActive(12_000) && !cycle.blocksClaim(changedDestination, SOURCE, 12_000),
+        "Ordinary mount events and a genuinely different destination are allowed after grace");
+    require(
+        cycle.blocksClaim(MOUNTED, SOURCE, 12_000),
+        "A delayed mount cannot authorize a new claim on the same failed source");
+    var replacement = new Reader(READER.name(), 99, 8644, 45152, 0);
+    var newConnection = new Snapshot(replacement, TARGET, MOUNTED.volumes(), true);
+    require(
+        !cycle.blocksClaim(newConnection, SOURCE, 11_999),
+        "A verified replacement reader starts a distinct episode");
+    require(
+        !cycle.observeLoss(TARGET_ONLY, 12_001), "Loss without a stable mount remains ambiguous");
+    cycle.observeMounted(MOUNTED, 13_000);
+    require(!cycle.observeLoss(TARGET_ONLY, 14_999), "A short transient is not a new episode");
+    cycle.observeMounted(MOUNTED, 15_000);
+    require(cycle.observeLoss(TARGET_ONLY, 17_000), "A later removal after a stable mount is new");
+
+    var successful = new SdUsbReprobe.AutomaticMountCycle(MOUNTED, SOURCE);
+    successful.finish(10_000, true);
+    require(
+        successful.echoActive(20_000) && successful.blocksClaim(changedDestination, SOURCE, 20_000),
+        "A late notification after verified recovery stays suppressed across destination changes");
+    require(
+        !successful.blocksClaim(MOUNTED, "2345-6789", 20_000),
+        "Verified recovery does not block a different source on the reader");
+    require(
+        !successful.observeLoss(changedDestination, 20_000),
+        "Changing the selected destination cannot prove a physical source loss");
+    require(
+        successful.observeLoss(TARGET_ONLY, 20_001),
+        "A later verified source loss ends successful attribution and permits a new episode");
+  }
+
+  private static void automaticMountLossDuringGrace() {
+    var attempt = new SdUsbReprobe.AutomaticMountCycle(MOUNTED, SOURCE);
+    require(
+        attempt.scheduleGraceLossCheck(TARGET_ONLY, 9_000) < 0,
+        "A still-running claim cannot schedule a grace check");
+    attempt.finish(10_000, true);
+    require(
+        attempt.scheduleGraceLossCheck(MOUNTED, 10_500) < 0,
+        "A detach notification while the source is mounted cannot schedule a check");
+    require(
+        attempt.scheduleGraceLossCheck(TARGET_ONLY, 10_500) == 12_000
+            && attempt.scheduleGraceLossCheck(TARGET_ONLY, 10_600) < 0,
+        "Verified source loss schedules one check at the end of grace");
+    require(
+        !attempt.confirmGraceLoss(TARGET_ONLY, 11_999),
+        "Absence still within grace cannot expire the attribution");
+    require(
+        !attempt.confirmGraceLoss(MOUNTED, 12_000),
+        "Removal and remount entirely within grace leave attribution intact");
+    require(
+        attempt.confirmGraceLoss(TARGET_ONLY, 12_000),
+        "Source still absent at the end of grace allows a new episode");
+
+    var failed = new SdUsbReprobe.AutomaticMountCycle(MOUNTED, SOURCE);
+    failed.finish(10_000, false);
+    require(
+        failed.scheduleGraceLossCheck(TARGET_ONLY, 10_500) < 0
+            && !failed.confirmGraceLoss(TARGET_ONLY, 12_000),
+        "A failed claim cannot use a grace check to authorize a repeat claim");
   }
 
   private static void topology() {
