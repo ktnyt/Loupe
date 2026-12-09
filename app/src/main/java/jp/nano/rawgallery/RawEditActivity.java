@@ -55,6 +55,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
   private int tab, width, height, padSize = 180;
   private RawEditRenderer renderer; // Worker-owned EGL resources.
   private Future<?> loadFuture;
+  private RawEditLoadTrace loadTrace;
   private final java.util.Set<RawEditSource> pendingSources = ConcurrentHashMap.newKeySet();
   private RawEditFullSession fullSession;
   private RawEditFullSource.Preview pendingFullPreview;
@@ -1120,6 +1121,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
 
   private void load() {
     if (dead || loading) return;
+    if (getApplication() instanceof RawEditLoadTrace.Host host) loadTrace = host.beginRawEditLoad();
     if (fullSession != null) {
       fullSession.close();
       fullSession = null;
@@ -1224,6 +1226,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
                       SystemClock.elapsedRealtime() - started,
                       source.width,
                       source.height);
+                  if (loadTrace != null) finishLoadTrace(RawEditLoadTrace.Outcome.PREVIEW_APPLIED);
                 } catch (RuntimeException | OutOfMemoryError failure) {
                   if (fullSession != null) {
                     fullSession.close();
@@ -1261,15 +1264,13 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
   }
 
   private void loadFailed(int token, long started, Throwable failure) {
-    RawEditLog.event(
+    String debugOutcome =
         failure instanceof OutOfMemoryError
             ? "load.failed.memory"
             : failure instanceof LinkageError
                 ? "load.failed.native"
-                : failure instanceof IOException ? "load.failed.io" : "load.failed.runtime",
-        SystemClock.elapsedRealtime() - started,
-        0,
-        0);
+                : failure instanceof IOException ? "load.failed.io" : "load.failed.runtime";
+    RawEditLog.event(debugOutcome, SystemClock.elapsedRealtime() - started, 0, 0);
     main.post(
         () -> {
           if (!current(token)) return;
@@ -1279,7 +1280,22 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
           status.setText("読み込めませんでした\nタップで再試行");
           status.setClickable(true);
           status.setOnClickListener(v -> load());
+          if (loadTrace != null) {
+            finishLoadTrace(
+                switch (debugOutcome) {
+                  case "load.failed.memory" -> RawEditLoadTrace.Outcome.MEMORY;
+                  case "load.failed.native" -> RawEditLoadTrace.Outcome.NATIVE;
+                  case "load.failed.io" -> RawEditLoadTrace.Outcome.IO;
+                  default -> RawEditLoadTrace.Outcome.RUNTIME;
+                });
+          }
         });
+  }
+
+  private void finishLoadTrace(RawEditLoadTrace.Outcome outcome) {
+    RawEditLoadTrace trace = loadTrace;
+    loadTrace = null;
+    if (trace != null) trace.finish(outcome);
   }
 
   private void attachFullSession(RawEditSource source, int token) {
@@ -1725,6 +1741,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
     if (pad != null) pad.cancelGuides();
     visible = false;
     ++epoch;
+    if (loadTrace != null) finishLoadTrace(RawEditLoadTrace.Outcome.CANCELLED);
     maxSaturation = false;
     before = false;
     saveWaiting = false;
@@ -1764,6 +1781,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
   protected void onDestroy() {
     if (pad != null) pad.cancelGuides();
     dead = true;
+    if (loadTrace != null) finishLoadTrace(RawEditLoadTrace.Outcome.CANCELLED);
     ready = false;
     main.removeCallbacksAndMessages(null);
     if (loadFuture != null) loadFuture.cancel(true);

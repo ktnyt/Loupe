@@ -599,6 +599,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("raw-edit-diagnostics".equals(mode)) {
+        results.putString(
+            "stream",
+            RawEditDiagnosticsChecks.run(
+                this, "true".equals(cameraPilotArguments.getString("disposable-avd"))));
+        finish(-1, results);
+        return;
+      }
       if ("diagnostic-log-write-cost".equals(mode)) {
         results.putString("stream", LogWriteCostChecks.run(this, cameraPilotArguments));
         finish(-1, results);

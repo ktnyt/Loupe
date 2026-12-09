@@ -5,7 +5,19 @@ import android.app.Application;
 import android.os.Build;
 import android.os.Bundle;
 
-public final class DiagnosticApplication extends Application {
+public final class DiagnosticApplication extends Application implements RawEditLoadTrace.Host {
+  @Override
+  public RawEditLoadTrace beginRawEditLoad() {
+    var recorder = DiagnosticLog.currentRecorder();
+    if (recorder == null) return null;
+    long request = DiagnosticLog.id();
+    DiagnosticLog.event(recorder, RawEditLoadTrace.START, request);
+    return outcome -> {
+      if (DiagnosticLog.currentRecorder() == recorder)
+        DiagnosticLog.event(recorder, RawEditLoadTrace.END, request, "outcome", outcome.name());
+    };
+  }
+
   @SuppressWarnings("deprecation")
   static boolean shouldTrimBitmaps(int level) {
     // Android 14 stopped delivering foreground memory pressure levels.

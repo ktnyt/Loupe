@@ -113,15 +113,15 @@ observation_boundary() {
     clock_ticks=$(getconf CLK_TCK 2>/dev/null) || clock_ticks=
     [[ "$cpus" =~ $observation_uint && "$cpus" != 0 ]] || cpus=unavailable
     [[ "$clock_ticks" =~ $observation_uint && "$clock_ticks" != 0 ]] || clock_ticks=unavailable
-    printf 'loupe_ci_boundary event=SETUP segment=before-camera setup_started_uptime_cs=%s uptime_cs=%s emulator_cpu_ticks=%s host_cpu_pressure_some_us=%s host_online_cpus=%s clock_ticks_per_second=%s\n' \
-      "$observation_started_uptime" "$observation_uptime" "$ticks" "$observation_pressure" "$cpus" "$clock_ticks"
+    printf 'loupe_ci_boundary event=SETUP segment=%s setup_started_uptime_cs=%s uptime_cs=%s emulator_cpu_ticks=%s host_cpu_pressure_some_us=%s host_online_cpus=%s clock_ticks_per_second=%s\n' \
+      "$segment" "$observation_started_uptime" "$observation_uptime" "$ticks" "$observation_pressure" "$cpus" "$clock_ticks"
   else
-    printf 'loupe_ci_boundary event=%s segment=before-camera mode=%s option_key=%s option_value=%s uptime_cs=%s emulator_cpu_ticks=%s host_cpu_pressure_some_us=%s\n' \
-      "$event" "$mode" "${key:-none}" "${value:-none}" "$observation_uptime" "$ticks" "$observation_pressure"
+    printf 'loupe_ci_boundary event=%s segment=%s mode=%s option_key=%s option_value=%s uptime_cs=%s emulator_cpu_ticks=%s host_cpu_pressure_some_us=%s\n' \
+      "$event" "$segment" "$mode" "${key:-none}" "${value:-none}" "$observation_uptime" "$ticks" "$observation_pressure"
   fi
 }
 
-if [[ "$segment" == before-camera ]]; then
+if [[ "$segment" != all ]]; then
   observation_read_uptime
   observation_started_uptime=$observation_uptime
   if [[ "$observation_uptime" != unavailable ]]; then
@@ -154,7 +154,7 @@ fi
 "$sdk/emulator/emulator" -avd "$avd" -port "$port" \
   -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle >"$work/emulator.log" 2>&1 &
 emulator_pid=$!
-if [[ "$segment" == before-camera ]] && observation_read_emulator_stat 2>/dev/null; then
+if [[ "$segment" != all ]] && observation_read_emulator_stat 2>/dev/null; then
   observation_starttime=$observation_stat_starttime
 fi
 deadline=$((SECONDS + 240))
@@ -172,7 +172,7 @@ if [[ "$running_avd" != "$avd" ]]; then
   echo "The selected serial does not belong to the disposable AVD ($running_avd)." >&2
   exit 1
 fi
-if [[ "$segment" == before-camera ]]; then
+if [[ "$segment" != all ]]; then
   observation_confirm_emulator
 fi
 abi=$("$adb" -s "$serial" shell getprop ro.product.cpu.abilist | tr -d '\r')
@@ -218,7 +218,7 @@ fi
 "$adb" -s "$serial" shell wm dismiss-keyguard
 "$adb" -s "$serial" install -g app/build/outputs/apk/debug/app-debug.apk
 "$adb" -s "$serial" install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-if [[ "$segment" == before-camera ]]; then
+if [[ "$segment" != all ]]; then
   observation_boundary SETUP
 fi
 
@@ -276,12 +276,20 @@ run_instrumentation() {
   esac
   # Write directly to stdout, outside the command substitution, so a timeout
   # leaves the interrupted START and all previous END records in the CI log.
-  if [[ "${segment:-}" == before-camera ]]; then
-    observation_boundary START "$3" "${11:-}" "${12:-}"
+  local timing_mode=${label%% *} timing_key= timing_value=
+  if [[ "${segment:-all}" != all ]]; then
+    if [[ "${2:-}" == mode ]]; then
+      timing_key=${11:-}
+      timing_value=${12:-}
+    else
+      timing_key=${2:-}
+      timing_value=${3:-}
+    fi
+    observation_boundary START "$timing_mode" "$timing_key" "$timing_value"
   fi
   result=$("$adb" -s "$serial" shell am instrument -w -r "$@" < /dev/null 2>"$stderr_file") || status=$?
-  if [[ "${segment:-}" == before-camera ]]; then
-    observation_boundary END "$3" "${11:-}" "${12:-}"
+  if [[ "${segment:-all}" != all ]]; then
+    observation_boundary END "$timing_mode" "$timing_key" "$timing_value"
   fi
   printf '%s\n' "$result"
   if [[ -s "$stderr_file" ]]; then cat "$stderr_file" >&2; fi
@@ -290,6 +298,7 @@ run_instrumentation() {
   fi
   case "$label" in
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
+    raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
     confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
@@ -343,4 +352,11 @@ if [[ "$segment" != before-camera ]]; then
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
   run_instrumentation 'raw-edit-full' -e full true \
     jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation </dev/null
+  if [[ "${LOUPE_VERIFY_RELEASE_RAW:-false}" == true ]]; then
+    # The verify job signs Release and the already installed instrumentation APK with the same key.
+    "$adb" -s "$serial" install -r app/build/outputs/apk/release/app-release.apk
+    [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
+    run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
+      jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
+  fi
 fi
