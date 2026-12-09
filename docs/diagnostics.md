@@ -194,6 +194,8 @@ E2の取消判定が共有公開ロック内で行う同期ネットワーク照
 
 `media.changed`はMediaStoreの変更通知。`index.start/end`を同じrequestで結び、`index.scan_start/end`、`index.metadata_start/end`、`index.publish_start/published`で走査・メタデータ解析・連写判定後の索引公開を区別する。`index.end`は終了境界であり、成功・変更ありの証拠には`index.published`を使う。変更なし・中断・例外ではpublishedを記録しない。
 
+`index.scan_mediastore`はMediaStoreのクエリからカーソルを閉じるまで、`index.scan_saf`は保存されたフォルダ権限の取得から対象ツリーの走査終了までを、同じ索引requestの`elapsed_ns`で示す。対象フォルダがなくても権限の確認時間を記録する。各値は試行が終了するまでの経過時間で、読み込み成功を表さない。移動履歴の照合、アーカイブの追加、並べ替えは索引走査全体の時間に含まれ、これら2区間には含まれない。
+
 `screen.index_applied`は一覧データの適用であり、写真描画完了ではない。新写真の匿名photo IDから`image.request`を結び、`image.frame_commit`を別の終点として扱う。解析時はsession内でns順に並べ、別セッション・端末再起動後の時刻やrequestを混ぜない。
 
 `am instrument -w -e mode import-latency jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation`は、一意の試験フォルダへ合成RAW6枚（各24MiBのパディングと640×480の合成JPEG）を新規に作り、MediaStore公開開始→一覧への全件反映と初回実画像frame_commitを測る。毎回新しいURIを使い、既存写真やキャッシュを削除しない。終了時はこの試験でinsertが返したURIだけを削除し、再構築可能な索引を更新する。プロセス強制終了時にはfinallyの実行は保証できない。写真形式・枚数・ファイルサイズ・端末内の総枚数・ログ設定・電池温度・サンプル数を比較条件に残す。
