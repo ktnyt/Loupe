@@ -449,17 +449,6 @@
 
 
     <issue
-        id="ObsoleteSdkInt"
-        message="Unnecessary; `SDK_INT` is always >= 30"
-        errorLine1="        &amp;&amp; getWindowVisibility() == View.VISIBLE &amp;&amp; Build.VERSION.SDK_INT >= Build.VERSION_CODES.O"
-        errorLine2="                                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/LibraryTabs.java"
-            line="140"
-            column="53"/>
-    </issue>
-
-    <issue
         id="StaticFieldLeak"
         message="Do not place Android context classes in static fields (static reference to `GenerationIndicator` which has field `resumed` pointing to `Activity`); this is a memory leak"
         errorLine1="  private static GenerationIndicator instance;"
@@ -468,39 +457,6 @@
             file="src/main/java/jp/nano/rawgallery/GenerationIndicator.java"
             line="28"
             column="11"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.layout.ep7_photo_item` appears to be unused"
-        errorLine1="&lt;TextView xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
-        errorLine2="^">
-        <location
-            file="src/main/res/layout/ep7_photo_item.xml"
-            line="2"
-            column="1"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.drawable.ic_gallery` appears to be unused"
-        errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;108dp&quot; android:height=&quot;108dp&quot; android:viewportWidth=&quot;108&quot; android:viewportHeight=&quot;108&quot;>"
-        errorLine2="^">
-        <location
-            file="src/main/res/drawable/ic_gallery.xml"
-            line="1"
-            column="1"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.drawable.ic_video_play` appears to be unused"
-        errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
-        errorLine2="^">
-        <location
-            file="src/main/res/drawable/ic_video_play.xml"
-            line="1"
-            column="1"/>
     </issue>
 
     <issue

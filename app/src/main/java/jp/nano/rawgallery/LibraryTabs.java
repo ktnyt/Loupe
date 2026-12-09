@@ -2,7 +2,6 @@ package jp.nano.rawgallery;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.os.Build;
 import android.view.View;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
@@ -174,7 +173,6 @@ final class LibraryTabs extends BottomNavigationView {
             && isAttachedToWindow()
             && isShown()
             && getWindowVisibility() == View.VISIBLE
-            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             && ValueAnimator.areAnimatorsEnabled()
             && cameraBadge() != null;
     if (shouldPulse) {
