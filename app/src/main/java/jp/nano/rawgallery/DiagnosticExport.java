@@ -487,7 +487,14 @@ final class DiagnosticExport {
           boolean admission = ADMISSION_EVENTS.contains(event);
           boolean preparation = PREPARATION_EVENTS.contains(event);
           boolean scroll = SCROLL_EVENTS.contains(event);
-          if ((!viewer && !admission && !preparation && !scroll && !EVENTS.contains(event))
+          boolean indexScan =
+              "index.scan_mediastore".equals(event) || "index.scan_saf".equals(event);
+          if ((!viewer
+                  && !admission
+                  && !preparation
+                  && !scroll
+                  && !indexScan
+                  && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
               || number(data.opt("ns")) == null
@@ -498,7 +505,7 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
-          if (viewer || admission || preparation || scroll) {
+          if (viewer || admission || preparation || scroll || indexScan) {
             boolean valid =
                 viewer
                     ? viewerFields(event, data, output)
@@ -506,7 +513,9 @@ final class DiagnosticExport {
                         ? admissionFields(event, data, output)
                         : preparation
                             ? preparationFields(event, data, output)
-                            : scrollFields(event, data, output);
+                            : scroll
+                                ? scrollFields(event, data, output)
+                                : indexScanFields(data, output);
             if (!valid) continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
@@ -554,6 +563,16 @@ final class DiagnosticExport {
       }
     }
     return safe.toString();
+  }
+
+  private static boolean indexScanFields(JSONObject data, JSONObject output) throws JSONException {
+    Number elapsed = number(data.opt("elapsed_ns"));
+    if (elapsed == null
+        || data.getLong("request") <= 0
+        || elapsed.longValue() < 0
+        || elapsed.longValue() > data.getLong("ns")) return false;
+    output.put("elapsed_ns", elapsed);
+    return true;
   }
 
   private static boolean scrollFields(String event, JSONObject data, JSONObject output)
