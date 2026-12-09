@@ -1,6 +1,6 @@
 # Android計測テストの実行条件
 
-GitHub Actionsの `verify` は本体と `raw-experiment` のAPK、各モジュールの計測APKをビルドし、Android 15エミュレータで合成データを検査する。本体の `ArchiveInstrumentation` は [CIの合成モード一覧](../tests/ci-android-modes.txt) の順で実行する。`camera-pilot-usb-launch` からは新しく作ったAVDを使う。後半の最後に別のapplicationIdを持つ実験用APKと計測APKを導入し、`RawEditInstrumentation` に `-e full true` を渡す。写真オリジナル、カメラ、サービスの認証情報は使わない。
+GitHub Actionsの `verify-build` で検証用APKを作り、`verify-android-before` と `verify-android-after`が同じ実行のAPKを使って別々のAndroid 15エミュレータで検査する。ソースのコミットとAPKのSHA-256を各ジョブで照合する。`verify` はビルドと両方の計測ジョブが成功したときに通過する。検証用APKの保存期間が過ぎた場合は、失敗したジョブだけでなくワークフロー全体を再実行する。本体の `ArchiveInstrumentation` は [CIの合成モード一覧](../tests/ci-android-modes.txt) を `camera-pilot-usb-launch` の直前で分け、各ジョブ内では一覧の順に実行する。後半の最後に別のapplicationIdを持つ実験用APKと計測APKを導入し、`RawEditInstrumentation` に `-e full true` を渡す。写真オリジナル、カメラ、サービスの認証情報は使わない。
 
 CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEのソフトウェア描画（`-gpu swangle`）を使う。手元では `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。CIと同じ分割で実行する場合は `before-camera` と `camera-onward` を順に指定する。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
 
