@@ -884,6 +884,7 @@ final class IndexSignatureChecks {
     int id = 11;
     int opens;
     boolean failOpen;
+    Runnable duringQuery = () -> {};
 
     MetadataProvider(File image) {
       this.image = image;
@@ -901,6 +902,7 @@ final class IndexSignatureChecks {
     @Override
     public Cursor query(Uri uri, String[] projection, String where, String[] args, String order) {
       check(uri.equals(MediaStore.Files.getContentUri("external")), "fixture enumeration URI");
+      duringQuery.run();
       var cursor = new MatrixCursor(projection);
       if (id != 0) {
         var row = cursor.newRow();
@@ -1003,7 +1005,13 @@ final class IndexSignatureChecks {
     }
   }
 
-  private static void checkMetadataFailureBoundaries(Context context) throws Exception {
+  @FunctionalInterface
+  private interface MetadataFixtureCheck {
+    void run(Context fixture, MetadataProvider provider, byte[] source) throws Exception;
+  }
+
+  private static void withMetadataFixture(Context context, MetadataFixtureCheck verify)
+      throws Exception {
     check(
         context.getContentResolver().getPersistedUriPermissions().isEmpty(),
         "isolated metadata fixture requires no persisted tree grants");
@@ -1014,7 +1022,8 @@ final class IndexSignatureChecks {
     try (AutoCloseable cleanup =
         () -> {
           try (var paths = Files.walk(root.toPath())) {
-            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            var ordered = paths.sorted(Comparator.reverseOrder()).iterator();
+            while (ordered.hasNext()) Files.delete(ordered.next());
           } finally {
             for (String name : preferences) context.deleteSharedPreferences(name);
           }
@@ -1056,74 +1065,151 @@ final class IndexSignatureChecks {
               return context.getSharedPreferences(owned, mode);
             }
           };
-      check(GalleryIndex.rebuild(fixture, true, () -> false), "publish initial valid index");
-      check(metadataPhoto(fixture).name.equals(provider.name()), "initial owned photo published");
-      List<String> saved = savedIndex(fixture);
-      provider.id = 22;
-      int opens = provider.opens;
-      try (ArchiveStore archive = new ArchiveStore(fixture)) {
-        SQLiteDatabase db = archive.getWritableDatabase();
-        boolean[] moved = {false};
-        try {
-          boolean published =
-              GalleryIndex.rebuild(
-                  fixture,
-                  true,
-                  afterMetadataSnapshot(
-                      () -> {
-                        db.execSQL("ALTER TABLE metadata RENAME TO fixture_held_metadata");
-                        moved[0] = true;
-                      }));
-          check(
-              published
-                  && moved[0]
-                  && provider.opens == opens
-                  && !savedIndex(fixture).equals(saved)
-                  && metadataPhoto(fixture).name.equals(provider.name()),
-              "did not reproduce the expected legacy publication");
-          throw new AssertionError(
-              "late metadata SQLite failure was swallowed and published a new index");
-        } catch (SQLiteException failure) {
-          check(
-              moved[0]
-                  && provider.opens == opens
-                  && failure.getMessage().contains("no such table: metadata"),
-              "real keyed local metadata query failed before opening source");
-          check(
-              savedIndex(fixture).equals(saved),
-              "database failure retained photos, albums and state");
-        } finally {
-          if (moved[0]) db.execSQL("ALTER TABLE fixture_held_metadata RENAME TO metadata");
-        }
-        provider.failOpen = true;
+      verify.run(fixture, provider, bytes);
+    }
+  }
+
+  private static void checkMetadataFailureBoundaries(Context context) throws Exception {
+    withMetadataFixture(context, IndexSignatureChecks::checkMetadataFailureBoundaries);
+    checkMetadataDiagnosticExport();
+  }
+
+  private static void checkMetadataFailureBoundaries(
+      Context fixture, MetadataProvider provider, byte[] bytes) throws Exception {
+    check(GalleryIndex.rebuild(fixture, true, () -> false), "publish initial valid index");
+    check(metadataPhoto(fixture).name.equals(provider.name()), "initial owned photo published");
+    List<String> saved = savedIndex(fixture);
+    provider.id = 22;
+    int opens = provider.opens;
+    try (ArchiveStore archive = new ArchiveStore(fixture)) {
+      SQLiteDatabase db = archive.getWritableDatabase();
+      boolean[] moved = {false};
+      try {
+        boolean published =
+            GalleryIndex.rebuild(
+                fixture,
+                true,
+                afterMetadataSnapshot(
+                    () -> {
+                      db.execSQL("ALTER TABLE metadata RENAME TO fixture_held_metadata");
+                      moved[0] = true;
+                    }));
         check(
-            GalleryIndex.rebuild(fixture, true, () -> false),
-            "source SQLite failure stays optional");
-        var fallback = metadataPhoto(fixture);
+            published
+                && moved[0]
+                && provider.opens == opens
+                && !savedIndex(fixture).equals(saved)
+                && metadataPhoto(fixture).name.equals(provider.name()),
+            "did not reproduce the expected legacy publication");
+        throw new AssertionError(
+            "late metadata SQLite failure was swallowed and published a new index");
+      } catch (SQLiteException failure) {
         check(
-            provider.opens == opens + 1
-                && fallback.name.equals(provider.name())
-                && fallback.taken == PROVIDER_TAKEN
-                && archive.readMetadata(ArchiveStore.key(fallback)) == null,
-            "source failure retains provider time without caching missing metadata");
-        provider.failOpen = false;
+            moved[0]
+                && provider.opens == opens
+                && failure.getMessage().contains("no such table: metadata"),
+            "real keyed local metadata query failed before opening source");
         check(
-            GalleryIndex.rebuild(fixture, true, () -> false),
-            "valid source retries after failures");
-        var retry = metadataPhoto(fixture);
-        var metadata = archive.readMetadata(ArchiveStore.key(retry));
-        check(
-            metadata != null
-                && metadata.taken > 0
-                && retry.taken == metadata.taken
-                && provider.opens > opens + 1
-                && Arrays.equals(bytes, Files.readAllBytes(image.toPath())),
-            "retry recovered EXIF time while preserving source bytes");
-        provider.id = 0;
-        checkLateLegacyReceipt(fixture, archive);
+            savedIndex(fixture).equals(saved),
+            "database failure retained photos, albums and state");
+      } finally {
+        if (moved[0]) db.execSQL("ALTER TABLE fixture_held_metadata RENAME TO metadata");
+      }
+      provider.failOpen = true;
+      check(
+          GalleryIndex.rebuild(fixture, true, () -> false), "source SQLite failure stays optional");
+      var fallback = metadataPhoto(fixture);
+      check(
+          provider.opens == opens + 1
+              && fallback.name.equals(provider.name())
+              && fallback.taken == PROVIDER_TAKEN
+              && archive.readMetadata(ArchiveStore.key(fallback)) == null,
+          "source failure retains provider time without caching missing metadata");
+      provider.failOpen = false;
+      check(
+          GalleryIndex.rebuild(fixture, true, () -> false), "valid source retries after failures");
+      var retry = metadataPhoto(fixture);
+      var metadata = archive.readMetadata(ArchiveStore.key(retry));
+      check(
+          metadata != null
+              && metadata.taken > 0
+              && retry.taken == metadata.taken
+              && provider.opens > opens + 1
+              && Arrays.equals(bytes, Files.readAllBytes(provider.image.toPath())),
+          "retry recovered EXIF time while preserving source bytes");
+      provider.id = 0;
+      checkLateLegacyReceipt(fixture, archive);
+    }
+  }
+
+  static void checkScanTiming(Context context) throws Exception {
+    withMetadataFixture(
+        context,
+        (fixture, provider, source) -> {
+          try (var ledger =
+              new jp.nano.rawgallery.camera.CameraImportLedger(fixture, "scan-timing-ledger.db")) {
+            check(DiagnosticLog.currentRecorder() == null, "scan timing fixture starts disabled");
+            check(
+                GalleryIndex.rebuild(fixture, true, () -> false, ledger, () -> {}),
+                "disabled scan publishes");
+            check(DiagnosticExport.capture(fixture).length == 0, "disabled scan records nothing");
+            try {
+              check(DiagnosticLog.startRecording(fixture), "start scan recording");
+              DiagnosticLog.Recorder first = DiagnosticLog.currentRecorder();
+              check(first != null, "scan recorder active");
+              check(
+                  GalleryIndex.rebuild(fixture, true, () -> false, ledger, () -> {}),
+                  "recorded scan publishes");
+              provider.duringQuery =
+                  () -> {
+                    check(DiagnosticLog.stopRecording(fixture, first), "stop during media scan");
+                    check(DiagnosticLog.startRecording(fixture), "restart during media scan");
+                    check(DiagnosticLog.currentRecorder() != first, "recorder replaced");
+                  };
+              check(
+                  GalleryIndex.rebuild(fixture, true, () -> false, ledger, () -> {}),
+                  "interrupted recording does not interrupt publication");
+            } finally {
+              DiagnosticLog.Recorder current = DiagnosticLog.currentRecorder();
+              if (current != null)
+                check(DiagnosticLog.stopRecording(fixture, current), "stop fixture recorder");
+            }
+            check(
+                metadataPhoto(fixture).name.equals(provider.name()), "fixture photo stays indexed");
+            String exported =
+                DiagnosticExportChecks.unzip(DiagnosticExport.capture(fixture)).get("events.jsonl");
+            check(exported != null, "scan recording exported");
+            checkScanTimingRows(exported);
+          }
+        });
+  }
+
+  private static void checkScanTimingRows(String exported) throws Exception {
+    List<JSONObject> scans = new ArrayList<>(), timings = new ArrayList<>();
+    for (String line : exported.split("\n")) {
+      JSONObject row = new JSONObject(line);
+      switch (row.getString("event")) {
+        case "index.scan_start", "index.scan_end" -> scans.add(row);
+        case "index.scan_mediastore", "index.scan_saf" -> timings.add(row);
       }
     }
-    checkMetadataDiagnosticExport();
+    check(scans.size() == 4, "both recorded scans retain start and end events");
+    check(timings.size() == 2, "only the uninterrupted scan emits source timings");
+    long request = scans.get(0).getLong("request");
+    check(scans.get(1).getLong("request") == request, "complete scan request");
+    check(scans.get(2).getLong("request") != request, "interrupted scan is a different request");
+    check(timings.get(0).getString("event").equals("index.scan_mediastore"), "MediaStore timing");
+    check(timings.get(1).getString("event").equals("index.scan_saf"), "SAF grant-check timing");
+    long startNs = scans.get(0).getLong("ns"), endNs = scans.get(1).getLong("ns");
+    for (JSONObject timing : timings) {
+      long ns = timing.getLong("ns"), duration = timing.getLong("elapsed_ns");
+      check(
+          timing.getLong("request") == request
+              && ns <= endNs
+              && duration >= 0
+              && duration <= ns - startNs,
+          "timing is within the associated index scan");
+    }
   }
 
   private static void checkLateLegacyReceipt(Context fixture, ArchiveStore archive)

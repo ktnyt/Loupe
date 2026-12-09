@@ -262,6 +262,11 @@ public final class PhotoRepository {
   }
 
   public List<Photo> scan(String filter) throws IOException {
+    return scan(filter, null, 0);
+  }
+
+  List<Photo> scan(String filter, DiagnosticLog.Recorder recorder, long request)
+      throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
     Map<String, String> volumeEpochs = new HashMap<>();
     String[] cols = {
@@ -288,6 +293,7 @@ public final class PhotoRepository {
                 Collections.nCopies(
                     patterns.length, MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"))
             + ")";
+    long mediaStarted = startScanTime(recorder);
     try (Cursor c =
         context
             .getContentResolver()
@@ -340,6 +346,8 @@ public final class PhotoRepository {
         }
     } catch (SecurityException e) {
       /* Explicit document grants still work without media access. */
+    } finally {
+      recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
     }
     // Read the relocation journal after the media snapshot, so a just-published replacement
     // cannot become visible because this scan started before its journal entry was attached.
@@ -358,14 +366,20 @@ public final class PhotoRepository {
       }
     }
     Map<String, Photo> media = new HashMap<>(result);
-    for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions())
-      if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())) {
-        try {
-          scanTree(grant.getUri(), DocumentsContract.getTreeDocumentId(grant.getUri()), result, 0);
-        } catch (SecurityException e) {
-          throw new IOException("フォルダの読み取り許可が失効しています", e);
+    long safStarted = startScanTime(recorder);
+    try {
+      for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions())
+        if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())) {
+          try {
+            scanTree(
+                grant.getUri(), DocumentsContract.getTreeDocumentId(grant.getUri()), result, 0);
+          } catch (SecurityException e) {
+            throw new IOException("フォルダの読み取り許可が失効しています", e);
+          }
         }
-      }
+    } finally {
+      recordScanTime(recorder, request, "index.scan_saf", safStarted);
+    }
     if (hiddenMoveLocation != null) result.remove(hiddenMoveLocation);
     if (hiddenStagedLocation != null) result.remove(hiddenStagedLocation);
     try (PhotoMoveStore store = new PhotoMoveStore(context)) {
@@ -377,6 +391,19 @@ public final class PhotoRepository {
       if (filter.equals("すべて") || p.cameraGroup().equals(filter)) photos.add(p);
     photos.sort(Comparator.comparingLong(Photo::sortTime).reversed().thenComparing(p -> p.name));
     return photos;
+  }
+
+  private static long startScanTime(DiagnosticLog.Recorder recorder) {
+    return recorder != null && DiagnosticLog.currentRecorder() == recorder
+        ? SystemClock.elapsedRealtimeNanos()
+        : -1;
+  }
+
+  private static void recordScanTime(
+      DiagnosticLog.Recorder recorder, long request, String event, long started) {
+    if (started >= 0 && DiagnosticLog.currentRecorder() == recorder)
+      DiagnosticLog.event(
+          recorder, event, request, "elapsed_ns", SystemClock.elapsedRealtimeNanos() - started);
   }
 
   private String scanEpoch(String volume) {

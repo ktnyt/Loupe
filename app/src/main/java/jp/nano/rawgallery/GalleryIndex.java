@@ -412,9 +412,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
           return false;
         }
       }
+      var scanRecorder = DiagnosticLog.currentRecorder();
       DiagnosticLog.event("index.scan_start", request);
       if (sdRebuild != null) sdRebuild.scanStarted();
-      List<PhotoRepository.Photo> photos = new PhotoRepository(c).scan("すべて");
+      List<PhotoRepository.Photo> photos =
+          new PhotoRepository(c).scan("すべて", scanRecorder, request);
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
       DiagnosticLog.event("index.metadata_start", request);

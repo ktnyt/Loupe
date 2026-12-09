@@ -213,6 +213,7 @@ final class DiagnosticExportChecks {
     require(DiagnosticLog.currentRecorder() == null);
 
     checkFolderPicker(context);
+    checkIndexScanMetrics();
 
     File folder = new File(context.getFilesDir(), "diagnostics");
     require(folder.isDirectory() || folder.mkdirs());
@@ -337,6 +338,7 @@ final class DiagnosticExportChecks {
     String events = unzip(DiagnosticExport.capture(context)).get("events.jsonl");
     require(
         events.contains("556677889") && !events.contains("999999991") && !events.contains(PATH));
+    IndexSignatureChecks.checkScanTiming(context);
     checkRankingCleanupFailures();
     checkRankingPersistence(context);
     E2ExportDiagnosticChecks.run(test);
@@ -347,7 +349,35 @@ final class DiagnosticExportChecks {
     checkOutput("", false);
     return "PASS non-debuggable diagnostics, failed open, stop tail, E2 phases, legacy and expanded"
         + " crash redaction, ZIP output failures, failed recorder identity, and system-only"
-        + " picker, ranking persistence failures, and synthetic E2 export";
+        + " picker, index scan timing, ranking persistence failures, and synthetic E2 export";
+  }
+
+  private static void checkIndexScanMetrics() throws Exception {
+    String media = "index.scan_mediastore", saf = "index.scan_saf";
+    String input =
+        event(media, 1).put("request", 8).put("elapsed_ns", 40).put("count", 123)
+            + "\n"
+            + event(saf, 2).put("request", 8).put("elapsed_ns", 50)
+            + "\n"
+            + event(saf, 3).put("request", 8).put("elapsed_ns", PATH)
+            + "\n"
+            + event(media, 4).put("request", 8).put("elapsed_ns", -1)
+            + "\n"
+            + event(media, 5).put("elapsed_ns", 30)
+            + "\n";
+    String output =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", input.getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    String[] rows = output.split("\n");
+    require(rows.length == 2);
+    JSONObject first = new JSONObject(rows[0]), second = new JSONObject(rows[1]);
+    require(media.equals(first.getString("event")) && saf.equals(second.getString("event")));
+    require(first.getLong("request") == 8 && second.getLong("request") == 8);
+    require(first.getLong("elapsed_ns") == 40 && second.getLong("elapsed_ns") == 50);
+    require(first.length() == 6 && second.length() == 6);
+    require(!output.contains(PATH) && !output.contains(SECRET) && !output.contains(SESSION));
   }
 
   private static void checkRankingPersistence(Context context) throws Exception {
