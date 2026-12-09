@@ -13,6 +13,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import jp.nano.rawgallery.CameraImportActivity;
 import jp.nano.rawgallery.ImportHistoryGuard;
 import jp.nano.rawgallery.PhotoStorage;
@@ -371,7 +372,8 @@ public final class CameraDifferentialService extends Service {
                                   sdRequest,
                                   queuedVolume,
                                   pinnedCard,
-                                  sdGeneration));
+                                  sdGeneration,
+                                  admission));
                   if (!acquired) {
                     if (confirmation != null) confirmation.complete(BUSY);
                     else if (!destroyed)
@@ -423,7 +425,8 @@ public final class CameraDifferentialService extends Service {
       boolean sdRequest,
       String queuedVolume,
       String pinnedCard,
-      long generation) {
+      long generation,
+      CameraImportGate.Admission admission) {
     if (destroyed) {
       if (confirmation != null) confirmation.complete(BUSY);
       return;
@@ -435,6 +438,7 @@ public final class CameraDifferentialService extends Service {
     // A prior operation's stop flag must not cancel a new, explicitly confirmed request.
     BooleanSupplier preparing =
         confirmation == null ? cancelled : () -> destroyed || !confirmation.isOpen();
+    BooleanSupplier operationStopped = cancelled;
     try {
       CameraPhotoPublisher.check(preparing);
       Uri tree = request.getData();
@@ -502,8 +506,33 @@ public final class CameraDifferentialService extends Service {
         progressStarted = true;
         confirmation.complete(null);
       }
+      PreparedSd prepared = null;
+      if (SD.equals(request.getAction())
+          && staged
+          && source != null
+          && CameraAutomaticSdRecovery.canPrepare(this, source, volume)) {
+        String sourceVolume = source;
+        operationStopped = this::automaticSdStopped;
+        long listingStart = SystemClock.elapsedRealtime();
+        ImportProgress.INSTANCE.begin("SDカード");
+        ImportProgress.INSTANCE.photoListing(0, -1);
+        notifyProgress();
+        try {
+          prepared =
+              listWithAutomaticSdRecovery(
+                  generation,
+                  current -> readAutomaticSd(tree, sourceVolume, volume, current),
+                  () -> recoverAutomaticSd(tree, sourceVolume, volume, generation, admission));
+        } finally {
+          runMetrics.listingMs = SystemClock.elapsedRealtime() - listingStart;
+        }
+      }
+      long currentGeneration = prepared == null ? generation : prepared.generation();
       BooleanSupplier stopped =
-          sdRequest ? sdStopped(tree, volume, generation, cancelled, latency) : cancelled;
+          sdRequest
+              ? sdStopped(tree, volume, currentGeneration, operationStopped, latency)
+              : cancelled;
+      if (prepared != null) CameraPhotoPublisher.check(stopped);
       CameraImportLedger ledger = CameraImportLedger.get(this);
       if (staged) StagedPhotoTransfer.prepareIntake(this);
       CameraPhotoImporter importer =
@@ -523,8 +552,10 @@ public final class CameraDifferentialService extends Service {
             source,
             kinds,
             volume,
-            generation,
-            latency);
+            currentGeneration,
+            latency,
+            prepared,
+            operationStopped);
       else if (PAIRED.equals(request.getAction()))
         paired(
             importer,
@@ -550,8 +581,9 @@ public final class CameraDifferentialService extends Service {
               ? failure.getMessage()
               : "取り込みを完了できませんでした。接続と写真へのアクセスを確認してください";
       if (progressStarted) {
-        runMetrics.terminal(cancelled.getAsBoolean() ? "cancelled" : "failed");
-        ImportProgress.INSTANCE.finish(cancelled.getAsBoolean() ? "取り込みを中断しました" : message);
+        boolean stopped = operationStopped.getAsBoolean();
+        runMetrics.terminal(stopped ? "cancelled" : "failed");
+        ImportProgress.INSTANCE.finish(stopped ? "取り込みを中断しました" : message);
       } else if (confirmation != null) {
         confirmation.complete(message);
       }
@@ -1128,6 +1160,103 @@ public final class CameraDifferentialService extends Service {
     }
   }
 
+  record PreparedSd(long generation, CameraDocumentSource.Listing listing) {}
+
+  @FunctionalInterface
+  interface SdListingReader {
+    CameraDocumentSource.Listing list(long generation) throws IOException;
+  }
+
+  static PreparedSd listWithAutomaticSdRecovery(
+      long generation, SdListingReader reader, LongSupplier recover) throws IOException {
+    try {
+      return new PreparedSd(generation, reader.list(generation));
+    } catch (CameraDocumentSource.ListingException initial) {
+      if (initial.reason != CameraDocumentSource.ListingException.Reason.INCONSISTENT)
+        throw initial;
+      long reboundGeneration = recover.getAsLong();
+      if (reboundGeneration <= generation) throw initial;
+      CameraDocumentSource.Listing listing = reader.list(reboundGeneration);
+      if (listing.photos.isEmpty()) throw initial;
+      return new PreparedSd(reboundGeneration, listing);
+    }
+  }
+
+  private boolean automaticSdStopped() {
+    return cancelled.getAsBoolean()
+        || !getSharedPreferences("camera_import", 0).getBoolean("sd_auto", false);
+  }
+
+  private CameraDocumentSource.Listing readAutomaticSd(
+      Uri tree, String source, String destination, long generation) throws IOException {
+    BooleanSupplier stopped =
+        sdStopped(tree, destination, generation, this::automaticSdStopped, null);
+    CameraPhotoPublisher.CommitCheck requireFreshSource =
+        () -> {
+          CameraPhotoPublisher.check(stopped);
+          requireSdSource(tree, source, destination, generation, null);
+          requireUnambiguousSdSource(tree, destination);
+          requirePhotoLibraryPermission();
+          CameraDocumentSource.requireOriginalPermission(this);
+        };
+    return readSdListing(tree, source, stopped, requireFreshSource, requireFreshSource);
+  }
+
+  private long recoverAutomaticSd(
+      Uri tree,
+      String source,
+      String destination,
+      long generation,
+      CameraImportGate.Admission admission) {
+    CameraImportGate.Reservation reservation;
+    synchronized (this) {
+      if (registeredQueue.hasPending()) return -1;
+      reservation = CameraImportGate.tryReserveOwnedSdRecovery(admission, this::automaticSdStopped);
+    }
+    if (reservation == null) return -1;
+    try (reservation) {
+      if (automaticSdStopped()) return -1;
+      ImportProgress.INSTANCE.waiting("SDカードの一覧を再確認しています…");
+      notifyProgress();
+      return CameraAutomaticSdRecovery.recover(
+          this,
+          tree,
+          source,
+          destination,
+          generation,
+          () -> automaticSdStopped() || !reservation.isOpen());
+    }
+  }
+
+  private CameraDocumentSource.Listing readSdListing(
+      Uri tree,
+      String sourceVolume,
+      BooleanSupplier stopped,
+      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraPhotoPublisher.CommitCheck requireDeferralAllowed)
+      throws IOException {
+    String listingVolume =
+        sourceVolume == null ? MountedCameraCard.mountedListingVolume(this, tree) : sourceVolume;
+    if (listingVolume == null) {
+      CameraDocumentSource.Listing listing = CameraDocumentSource.list(this, tree, stopped);
+      requireFreshSource.check();
+      return listing;
+    }
+    CameraPhotoPublisher.CommitCheck requireFreshListingSource =
+        () -> {
+          requireDeferralAllowed.check();
+          if (sourceVolume == null
+              && !listingVolume.equals(MountedCameraCard.mountedListingVolume(this, tree)))
+            throw new MountedCameraCard.Unavailable(SOURCE_CHANGED);
+        };
+    requireFreshListingSource.check();
+    CameraDocumentSource.Listing listing =
+        CameraDocumentSource.listMounted(
+            this, tree, listingVolume, stopped, requireFreshListingSource);
+    requireFreshListingSource.check();
+    return listing;
+  }
+
   private void sd(
       CameraPhotoImporter importer,
       Uri tree,
@@ -1136,11 +1265,13 @@ public final class CameraDifferentialService extends Service {
       Set<MediaTypes.Kind> kinds,
       String target,
       long generation,
-      SdImportLatency.Attempt latency)
+      SdImportLatency.Attempt latency,
+      PreparedSd prepared,
+      BooleanSupplier operationStopped)
       throws IOException {
     CameraDocumentSource.requireOriginalPermission(this);
     requireSdSource(tree, sourceVolume, target, generation, latency);
-    BooleanSupplier bindingStopped = sdStopped(tree, target, generation, cancelled, latency);
+    BooleanSupplier bindingStopped = sdStopped(tree, target, generation, operationStopped, latency);
     SdGrantCheck grant =
         new SdGrantCheck(
             () -> MountedCameraCard.requireGrant(this, tree), SystemClock::elapsedRealtime);
@@ -1162,32 +1293,19 @@ public final class CameraDifferentialService extends Service {
     ImportProgress.INSTANCE.photoListing(0, -1);
     notifyProgress();
     try {
-      long listingStart = SystemClock.elapsedRealtime();
       CameraDocumentSource.Listing listing;
-      try {
-        String listingVolume =
-            sourceVolume == null
-                ? MountedCameraCard.mountedListingVolume(this, tree)
-                : sourceVolume;
-        if (listingVolume == null) {
-          listing = CameraDocumentSource.list(this, tree, stopped);
-          requireFreshSource.check();
-        } else {
-          CameraPhotoPublisher.CommitCheck requireFreshListingSource =
-              () -> {
-                requireDeferralAllowed.check();
-                if (sourceVolume == null
-                    && !listingVolume.equals(MountedCameraCard.mountedListingVolume(this, tree)))
-                  throw new MountedCameraCard.Unavailable(SOURCE_CHANGED);
-              };
-          requireFreshListingSource.check();
+      if (prepared == null) {
+        long listingStart = SystemClock.elapsedRealtime();
+        try {
           listing =
-              CameraDocumentSource.listMounted(
-                  this, tree, listingVolume, stopped, requireFreshListingSource);
-          requireFreshListingSource.check();
+              readSdListing(
+                  tree, sourceVolume, stopped, requireFreshSource, requireDeferralAllowed);
+        } finally {
+          runMetrics.listingMs = SystemClock.elapsedRealtime() - listingStart;
         }
-      } finally {
-        runMetrics.listingMs = SystemClock.elapsedRealtime() - listingStart;
+      } else {
+        requireDeferralAllowed.check();
+        listing = prepared.listing();
       }
       List<CameraDocumentSource.Entry> selected = selectedPhotos(listing.photos, kinds);
       runMetrics.listed = listing.photos.size();

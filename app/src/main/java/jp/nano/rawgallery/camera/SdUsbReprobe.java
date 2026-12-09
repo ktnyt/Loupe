@@ -26,7 +26,11 @@ final class SdUsbReprobe {
 
   static boolean supportsForegroundRefresh(String device, int sdk, String fingerprint) {
     return supportedPhone(device, sdk, fingerprint)
-        || ("dada".equals(device) && sdk == 37 && ANDROID_17_FINGERPRINT.equals(fingerprint));
+        || supportsAndroid17Refresh(device, sdk, fingerprint);
+  }
+
+  static boolean supportsAndroid17Refresh(String device, int sdk, String fingerprint) {
+    return "dada".equals(device) && sdk == 37 && ANDROID_17_FINGERPRINT.equals(fingerprint);
   }
 
   record VisibleVolume(
@@ -195,6 +199,76 @@ final class SdUsbReprobe {
       }
       // An empty or invalid inventory can also mean Android's query failed.
       return volumes.equals(List.of(new Volume(destination, "mounted")));
+    }
+  }
+
+  /** Keeps the brief notification echo window separate from repeat claim eligibility. */
+  static final class AutomaticMountCycle {
+    private static final long DELAYED_MOUNT_GRACE_MS = 2_000;
+    private static final long SOURCE_STABLE_MS = 2_000;
+
+    final Snapshot initial;
+    final String source;
+    private long echoUntil = Long.MAX_VALUE;
+    private long stableSince = -1;
+    private boolean verifiedRestoration;
+    private boolean graceLossObserved;
+
+    AutomaticMountCycle(Snapshot initial, String source) {
+      this.initial = initial;
+      this.source = source;
+    }
+
+    synchronized void finish(long now, boolean verifiedRestoration) {
+      echoUntil = now + DELAYED_MOUNT_GRACE_MS;
+      this.verifiedRestoration = verifiedRestoration;
+      if (verifiedRestoration) stableSince = now;
+    }
+
+    synchronized boolean inGrace(long now) {
+      return now < echoUntil;
+    }
+
+    synchronized boolean echoActive(long now) {
+      return verifiedRestoration || inGrace(now);
+    }
+
+    synchronized boolean blocksClaim(Snapshot current, String source, long now) {
+      return initial.reader().equals(current.reader())
+          && (inGrace(now)
+              || this.source.equals(source)
+                  && (verifiedRestoration || initial.sameConnection(current)));
+    }
+
+    synchronized void observeMounted(Snapshot current, long now) {
+      if (stableSince < 0
+          && initial.sameConnection(current)
+          && source.equals(SdUsbReprobe.readableSource(current))) {
+        stableSince = now;
+      }
+    }
+
+    synchronized long scheduleGraceLossCheck(Snapshot current, long now) {
+      if (!verifiedRestoration || graceLossObserved || !inGrace(now) || !sourceMissing(current)) {
+        return -1;
+      }
+      graceLossObserved = true;
+      return echoUntil;
+    }
+
+    synchronized boolean confirmGraceLoss(Snapshot current, long now) {
+      return graceLossObserved && !inGrace(now) && sourceMissing(current);
+    }
+
+    private boolean sourceMissing(Snapshot current) {
+      return initial.sameConnection(current) && current.sourceUnavailable(source);
+    }
+
+    synchronized boolean observeLoss(Snapshot current, long now) {
+      if (!sourceMissing(current)) return false;
+      boolean stable = stableSince >= 0 && now - stableSince >= SOURCE_STABLE_MS;
+      stableSince = -1;
+      return !inGrace(now) && stable;
     }
   }
 

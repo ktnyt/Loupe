@@ -1,11 +1,15 @@
 package jp.nano.rawgallery.camera
 
 import java.util.WeakHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import java.util.function.BooleanSupplier
 
 /** Tracks accepted operations separately from the thread-owned lock that serializes their I/O. */
 object CameraImportGate {
+    private const val SD_RECOVERY_DRAIN_MILLIS = 500L
+    private const val SD_RECOVERY_POLL_MILLIS = 25L
+
     @JvmField
     val lock = ReentrantLock()
 
@@ -43,6 +47,49 @@ object CameraImportGate {
                 staged?.yieldRequested = true
             }
         }
+
+    /** Block competing work while the operation holding the I/O lock drains provider reads. */
+    @JvmStatic
+    fun tryReserveOwnedSdRecovery(
+        owner: Admission,
+        stopped: BooleanSupplier,
+    ): Reservation? {
+        if (!lock.isHeldByCurrentThread || owner.childIo || retainedIo.get() != null) return null
+        val recovery = OwnedSdRecovery(owner)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SD_RECOVERY_DRAIN_MILLIS)
+        val reservation =
+            synchronized(monitor) {
+                if (preparation != null || backgroundPreparation != null || staged != null ||
+                    !recovery.isCurrentOwner()
+                ) {
+                    return null
+                }
+                Reservation(sdRecovery = recovery).also { preparation = it }
+            }
+        try {
+            // A caller's cancellation check can acquire its own monitor.
+            while (!stopped.asBoolean) {
+                synchronized(monitor) {
+                    if (!recovery.isCurrentOwner() || preparation !== reservation) return null
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0) return null
+                    if (metadataReads == 0) {
+                        recovery.drained = true
+                        return reservation
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(
+                        monitor,
+                        minOf(remaining, TimeUnit.MILLISECONDS.toNanos(SD_RECOVERY_POLL_MILLIS)),
+                    )
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            if (!recovery.drained) reservation.close()
+        }
+        return null
+    }
 
     @JvmStatic
     fun tryReserveBackgroundPreparation(): Reservation? =
@@ -102,6 +149,9 @@ object CameraImportGate {
         whenBackgroundIdle: Runnable?,
     ): MetadataRead? =
         synchronized(monitor) {
+            preparation?.sdRecovery?.let {
+                if (!it.drained || !it.isCurrentOwner()) return@synchronized null
+            }
             if (stopped?.asBoolean == true) return@synchronized null
             val child = retainedIo.get()
             val admitted = lock.isHeldByCurrentThread || (child != null && transfers.containsKey(child))
@@ -167,12 +217,13 @@ object CameraImportGate {
     fun isPreparationReserved(): Boolean = synchronized(monitor) { preparation != null }
 
     class Admission internal constructor(
-        private val childIo: Boolean = false,
+        internal val childIo: Boolean = false,
     ) : AutoCloseable {
         fun isOpen(): Boolean = synchronized(monitor) { transfers.containsKey(this) }
 
         fun handoff(): Admission? =
             synchronized(monitor) {
+                if (preparation?.sdRecovery?.owner === this) return@synchronized null
                 if (transfers.remove(this) == null) return@synchronized null
                 Admission().also { transfers[it] = Unit }
             }
@@ -181,6 +232,7 @@ object CameraImportGate {
         internal fun retain(): Admission =
             synchronized(monitor) {
                 check(transfers.containsKey(this) && lock.isHeldByCurrentThread)
+                check(preparation?.sdRecovery == null)
                 Admission(childIo = true).also { transfers[it] = Unit }
             }
 
@@ -199,13 +251,28 @@ object CameraImportGate {
         }
 
         override fun close() {
-            synchronized(monitor) { transfers.remove(this) }
+            synchronized(monitor) {
+                transfers.remove(this)
+                if (preparation?.sdRecovery?.owner === this) monitor.notifyAll()
+            }
         }
+    }
+
+    internal class OwnedSdRecovery(
+        val owner: Admission,
+    ) {
+        private val thread = Thread.currentThread()
+        var drained = false
+
+        fun isCurrentOwner(): Boolean =
+            thread === Thread.currentThread() && !thread.isInterrupted && lock.isHeldByCurrentThread &&
+                transfers.size == 1 && transfers.containsKey(owner)
     }
 
     class Reservation internal constructor(
         internal val background: Boolean = false,
         val interruptedStagedReader: Boolean = false,
+        internal val sdRecovery: OwnedSdRecovery? = null,
     ) : AutoCloseable {
         @Volatile internal var yieldRequested = false
 
@@ -213,13 +280,17 @@ object CameraImportGate {
 
         fun isOpen(): Boolean =
             synchronized(monitor) {
-                if (background) backgroundPreparation === this else preparation === this
+                if (background) {
+                    backgroundPreparation === this
+                } else {
+                    preparation === this && (sdRecovery?.isCurrentOwner() ?: true)
+                }
             }
 
         /** The former UI owner can no longer close the reservation after a successful handoff. */
         fun handoffToWorker(): Reservation? =
             synchronized(monitor) {
-                if (preparation !== this || background) return@synchronized null
+                if (preparation !== this || background || sdRecovery != null) return@synchronized null
                 Reservation().also { preparation = it }
             }
 

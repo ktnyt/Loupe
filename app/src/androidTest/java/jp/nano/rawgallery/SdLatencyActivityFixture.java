@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import jp.nano.rawgallery.camera.CameraDifferentialService;
+import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.MountedCameraCard;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.JSONObject;
@@ -191,7 +192,8 @@ final class SdLatencyActivityFixture {
             boolean.class,
             String.class,
             String.class,
-            long.class);
+            long.class,
+            CameraImportGate.Admission.class);
     attach.setAccessible(true);
     run.setAccessible(true);
     try {
@@ -239,15 +241,24 @@ final class SdLatencyActivityFixture {
         var confirmation =
             new CameraDifferentialService.SdConfirmation(
                 owned, (ignored, failure) -> response.set(failure));
-        run.invoke(
-            worker,
-            request,
-            confirmation,
-            false,
-            true,
-            PhotoStorage.PRIMARY,
-            null,
-            MountedCameraCard.detachGeneration());
+        try (var admission = CameraImportGate.tryAdmit()) {
+          require(admission != null, "late worker fixture requires admission");
+          CameraImportGate.lock.lock();
+          try {
+            run.invoke(
+                worker,
+                request,
+                confirmation,
+                false,
+                true,
+                PhotoStorage.PRIMARY,
+                null,
+                MountedCameraCard.detachGeneration(),
+                admission);
+          } finally {
+            CameraImportGate.lock.unlock();
+          }
+        }
         test.waitForIdleSync();
         require(
             reads.get() == 2 && DESTINATION_REJECTION.equals(response.get()),
