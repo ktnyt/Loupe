@@ -360,11 +360,11 @@ def boundary_lines(output):
     return [line for line in output.splitlines() if line.startswith(BOUNDARY_PREFIX)]
 
 
-def mode_boundary(event, row, *, uptime="5607", ticks="154", pressure="9876"):
+def mode_boundary(event, row, *, segment="before-camera", uptime="5607", ticks="154", pressure="9876"):
     mode, *option = row.split()
     key, value = option or ("none", "none")
     return (
-        f"{BOUNDARY_PREFIX}event={event} segment=before-camera "
+        f"{BOUNDARY_PREFIX}event={event} segment={segment} "
         f"mode={mode} option_key={key} option_value={value} uptime_cs={uptime} "
         f"emulator_cpu_ticks={ticks} host_cpu_pressure_some_us={pressure}"
     )
@@ -397,10 +397,10 @@ class InstrumentationDispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="loupe-instrumentation-dispatch-") as directory:
             work = Path(directory)
             write_dispatch_fixture(work, modes)
-            if segment == "before-camera":
+            if segment != "all":
                 write_observation_fixture(work)
             result = subprocess.run(
-                dispatch_command(segment, change, observation=segment == "before-camera"),
+                dispatch_command(segment, change, observation=segment != "all"),
                 cwd=work,
                 input="outer stdin must be hidden too\n",
                 text=True,
@@ -456,12 +456,37 @@ class InstrumentationDispatchTests(unittest.TestCase):
             [SETUP_BOUNDARY]
             + [mode_boundary(event, row) for row in rows[:split] for event in ("START", "END")],
         )
-        for segment, selected in (("camera-onward", rows[split:]), ("all", rows)):
-            with self.subTest(segment=segment):
-                result, files = self.run_dispatch(modes, segment=segment)
-                self.assert_complete(result, files, segment, selected)
-                self.assertEqual(boundary_lines(result.stdout), [])
-                self.assertNotIn("getconf.txt", files)
+        result, files = self.run_dispatch(modes, segment="camera-onward")
+        self.assert_complete(result, files, "camera-onward", rows[split:])
+        self.assertEqual(files["getconf.txt"], "_NPROCESSORS_ONLN\nCLK_TCK\n")
+        self.assertEqual(
+            boundary_lines(result.stdout),
+            [SETUP_BOUNDARY.replace("before-camera", "camera-onward")]
+            + [
+                mode_boundary(event, row, segment="camera-onward")
+                for row in rows[split:]
+                for event in ("START", "END")
+            ],
+        )
+        result, files = self.run_dispatch(modes)
+        self.assert_complete(result, files, "all", rows)
+        self.assertEqual(boundary_lines(result.stdout), [])
+        self.assertNotIn("getconf.txt", files)
+
+    def test_separate_raw_test_reports_its_own_label_and_option(self):
+        raw = (
+            '\nrun_instrumentation raw-edit-full -e full true '
+            'jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation\n'
+        )
+        result, _ = self.run_dispatch(segment="camera-onward", change=raw)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual(
+            boundary_lines(result.stdout)[1:3],
+            [
+                mode_boundary(event, "raw-edit-full full true", segment="camera-onward")
+                for event in ("START", "END")
+            ],
+        )
 
     def test_returned_failures_end_the_boundary_and_keep_the_original_gate(self):
         for options, status, error in (
