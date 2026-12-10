@@ -85,7 +85,7 @@ final class SdCatalogLatencyChecks {
                 + " generation_reads="
                 + provider.generationReads
                 + " media_signature_unavailable="
-                + committed.contains(":saf-pending-v1:unavailable:move-v1:")
+                + committed.contains(":unavailable:move-v1:")
                 + " outcome="
                 + first.getString("outcome")
                 + " committed_rows="
@@ -165,7 +165,12 @@ final class SdCatalogLatencyChecks {
 
     @Override
     public Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
-      if (MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL).equals(uri)) scans++;
+      String volume = MediaStore.getVolumeName(uri);
+      require(
+          !MediaStore.VOLUME_EXTERNAL.equals(volume)
+              && MediaStore.Files.getContentUri(volume).equals(uri),
+          "empty catalog enumerates concrete MediaStore volumes");
+      if (MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)) scans++;
       return new MatrixCursor(columns);
     }
 

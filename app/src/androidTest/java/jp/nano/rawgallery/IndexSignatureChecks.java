@@ -901,7 +901,9 @@ final class IndexSignatureChecks {
 
     @Override
     public Cursor query(Uri uri, String[] projection, String where, String[] args, String order) {
-      check(uri.equals(MediaStore.Files.getContentUri("external")), "fixture enumeration URI");
+      check(
+          uri.equals(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)),
+          "fixture enumerates the concrete primary volume");
       duringQuery.run();
       var cursor = new MatrixCursor(projection);
       if (id != 0) {
@@ -931,9 +933,11 @@ final class IndexSignatureChecks {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
       check(
-          uri.equals(ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id))
+          uri.equals(
+                  ContentUris.withAppendedId(
+                      MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), id))
               && "r".equals(mode),
-          "fixture opens its selected original only");
+          "fixture opens its selected primary original by the legacy gallery URI");
       opens++;
       if (failOpen) throw new SQLiteException("synthetic provider failure");
       return ParcelFileDescriptor.open(image, ParcelFileDescriptor.MODE_READ_ONLY);

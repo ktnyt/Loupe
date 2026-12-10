@@ -267,14 +267,15 @@ final class ThumbnailCancellationChecks {
           uri, new Read(index == 0 || index == 1 || index >= 7, index == 0 || index >= 7));
     }
     List<PhotoRepository.Photo> covers = new ArrayList<>();
-    for (int index = 0; index < 5; index++) {
+    int coverCount = 5;
+    for (int index = 0; index < coverCount; index++) {
       PhotoRepository.Photo cover =
           new PhotoRepository.Photo(
               Uri.parse(photos.get(index).uri.toString() + "0"),
               work.getName() + "-cover-" + index + ".jpg",
               "Pictures/Synthetic/Album-" + index + "/",
               100,
-              index,
+              coverCount - index,
               0);
       covers.add(cover);
       resolver.reads.put(cover.uri, new Read(index < 2, index == 0));

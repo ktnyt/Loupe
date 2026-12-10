@@ -66,6 +66,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import jp.nano.rawgallery.camera.CameraImportFile;
@@ -109,6 +110,7 @@ final class PhotoStorageChecks {
 
   static String run(Instrumentation test, String mode, String secondaryArg) throws Exception {
     Context base = test.getTargetContext();
+    if ("photo-storage-volume-picker".equals(mode)) return checkVolumePicker(test, base);
     require(
         TARGET_PACKAGE.equals(base.getPackageName()),
         "Photo storage checks require the isolated APK");
@@ -3420,6 +3422,135 @@ final class PhotoStorageChecks {
           });
       test.waitForIdleSync();
     }
+  }
+
+  private static String checkVolumePicker(Instrumentation test, Context base) throws Exception {
+    String initial = PhotoStorage.selected(base);
+    var primary = new PhotoStorageActivity.VolumeChoice(PRIMARY, "内部ストレージ");
+    var removable = new PhotoStorageActivity.VolumeChoice("a234-b567", "検査用SDカード");
+    var other = new PhotoStorageActivity.VolumeChoice("b345-c678", "別の検査用SDカード");
+    var pending =
+        new PhotoStorageActivity.StorageOptions(
+            PRIMARY, primary.label(), List.of(primary), true, false);
+    var ready =
+        new PhotoStorageActivity.StorageOptions(
+            PRIMARY, primary.label(), List.of(primary, removable), false, false);
+    var reordered =
+        new PhotoStorageActivity.StorageOptions(
+            PRIMARY, primary.label(), List.of(primary, other, removable), false, false);
+    var removed =
+        new PhotoStorageActivity.StorageOptions(
+            PRIMARY, primary.label(), List.of(primary, other), false, false);
+    var activity =
+        (PhotoStorageActivity)
+            test.startActivitySync(
+                new Intent(base, PhotoStorageActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    UiAutomation automation = test.getUiAutomation();
+    var mediaReady = new AtomicBoolean();
+    try {
+      test.runOnMainSync(
+          () -> activity.refreshVolumeOptions(() -> mediaReady.get() ? ready : pending, 5000));
+      awaitNode(automation, node -> hasText(node, "SDカードを確認しています。"));
+      awaitNode(automation, node -> hasText(node, primary.label()));
+      click(awaitNode(automation, node -> hasText(node, "保存先を変更") && node.isEnabled()));
+      awaitNode(automation, node -> hasText(node, "写真・動画の保存先\nSDカードを確認中"));
+      awaitNode(automation, node -> hasText(node, primary.label()) && node.isChecked());
+      require(
+          findNode(automation.getRootInActiveWindow(), node -> hasText(node, removable.label()))
+              == null,
+          "A mounted card still awaiting MediaStore is absent from writable choices");
+
+      mediaReady.set(true);
+      awaitNode(automation, node -> hasText(node, removable.label()) && node.isCheckable());
+      awaitNode(automation, node -> hasText(node, "写真・動画の保存先"));
+      awaitNode(automation, node -> hasText(node, primary.label()) && node.isChecked());
+      click(awaitNode(automation, node -> hasText(node, removable.label()) && node.isCheckable()));
+      awaitNode(automation, node -> hasText(node, removable.label()) && node.isChecked());
+      var recovered = new AtomicBoolean();
+      test.runOnMainSync(
+          () ->
+              activity.refreshVolumeOptions(
+                  () -> {
+                    if (!recovered.get()) throw new IllegalStateException("MediaStore unavailable");
+                    return reordered;
+                  },
+                  5000));
+      awaitNode(automation, node -> hasText(node, "設定") && !node.isEnabled());
+      awaitNode(automation, node -> hasText(node, removable.label()) && node.isChecked());
+      recovered.set(true);
+      awaitNode(automation, node -> hasText(node, other.label()) && node.isCheckable());
+      awaitNode(automation, node -> hasText(node, removable.label()) && node.isChecked());
+      awaitNode(automation, node -> hasText(node, "設定") && node.isEnabled());
+
+      test.runOnMainSync(() -> activity.refreshVolumeOptions(() -> removed, 0));
+      awaitNode(automation, node -> hasText(node, "設定") && !node.isEnabled());
+      awaitPresentedFrames(test);
+      require(
+          findNode(automation.getRootInActiveWindow(), node -> hasText(node, removable.label()))
+              == null,
+          "Unplugging a selected card removes its row");
+      require(
+          initial.equals(PhotoStorage.selected(base)),
+          "A removed choice never changes the saved destination");
+
+      test.runOnMainSync(() -> activity.refreshVolumeOptions(() -> pending, 2500));
+      awaitNode(automation, node -> hasText(node, "写真・動画の保存先\nSDカードを確認中"));
+      awaitNode(automation, node -> hasText(node, "写真・動画の保存先"));
+
+      CountDownLatch unexpectedRetry = new CountDownLatch(1);
+      CountDownLatch firstRead = new CountDownLatch(1);
+      var reads = new AtomicInteger();
+      test.runOnMainSync(
+          () ->
+              activity.refreshVolumeOptions(
+                  () -> {
+                    if (reads.incrementAndGet() == 1) firstRead.countDown();
+                    else unexpectedRetry.countDown();
+                    return pending;
+                  },
+                  0));
+      require(
+          firstRead.await(5, TimeUnit.SECONDS),
+          "Read the first snapshot even with a zero retry window");
+      awaitNode(automation, node -> hasText(node, primary.label()) && node.isCheckable());
+      require(
+          !unexpectedRetry.await(800, TimeUnit.MILLISECONDS),
+          "Expired refresh window prevents further probes");
+
+      CountDownLatch backgroundRetry = new CountDownLatch(1);
+      CountDownLatch runningRead = new CountDownLatch(1);
+      CountDownLatch releaseRead = new CountDownLatch(1);
+      var pauseReads = new AtomicInteger();
+      try {
+        test.runOnMainSync(
+            () ->
+                activity.refreshVolumeOptions(
+                    () -> {
+                      if (pauseReads.incrementAndGet() > 1) backgroundRetry.countDown();
+                      runningRead.countDown();
+                      try {
+                        releaseRead.await(5, TimeUnit.SECONDS);
+                      } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                      }
+                      return pending;
+                    },
+                    5000));
+        require(runningRead.await(5, TimeUnit.SECONDS), "Start the volume probe before leaving");
+        test.runOnMainSync(activity::finish);
+        test.waitForIdleSync();
+      } finally {
+        releaseRead.countDown();
+      }
+      require(
+          !backgroundRetry.await(800, TimeUnit.MILLISECONDS),
+          "Leaving the screen stops volume probes");
+    } finally {
+      if (!activity.isFinishing()) test.runOnMainSync(activity::finish);
+      test.waitForIdleSync();
+    }
+    return "PASS open storage picker: pending title, delayed writable volume, selection identity, transient provider failure, detach, deadline, and lifecycle.";
   }
 
   private static void checkInventorySelectionGuard(

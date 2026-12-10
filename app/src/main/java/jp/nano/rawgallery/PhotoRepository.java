@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
+import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.*;
 
 public final class PhotoRepository {
@@ -269,85 +270,47 @@ public final class PhotoRepository {
 
   List<Photo> scan(String filter, DiagnosticLog.Recorder recorder, long request)
       throws IOException {
+    return scanWithVolumes(filter, recorder, request).photos();
+  }
+
+  record Scan(
+      List<Photo> photos,
+      Set<String> completedRemovableVolumes,
+      Set<String> completedRemovableTrees) {}
+
+  Scan scanWithVolumes(String filter, DiagnosticLog.Recorder recorder, long request)
+      throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
-    Map<String, String> volumeEpochs = new HashMap<>();
-    String[] cols = {
-      MediaStore.Files.FileColumns._ID,
-      MediaStore.Files.FileColumns.DISPLAY_NAME,
-      MediaStore.Files.FileColumns.RELATIVE_PATH,
-      MediaStore.Files.FileColumns.SIZE,
-      MediaStore.Files.FileColumns.DATE_MODIFIED,
-      MediaStore.Images.ImageColumns.DATE_TAKEN,
-      MediaStore.MediaColumns.DATE_ADDED,
-      MediaStore.MediaColumns.VOLUME_NAME,
-      MediaStore.MediaColumns.GENERATION_ADDED,
-      MediaStore.MediaColumns.GENERATION_MODIFIED
-    };
-    Uri root = MediaStore.Files.getContentUri("external");
-    String[] patterns =
-        java.util.stream.Stream.concat(
-                Arrays.stream(RawFormats.patterns()), Arrays.stream(VideoFormats.patterns()))
-            .toArray(String[]::new);
-    String condition =
-        "("
-            + String.join(
-                " OR ",
-                Collections.nCopies(
-                    patterns.length, MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"))
-            + ")";
+    Set<String> completedRemovableVolumes = new HashSet<>();
+    Set<String> completedRemovableTrees = new HashSet<>();
     long mediaStarted = startScanTime(recorder);
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(
-                root,
-                cols,
-                condition,
-                patterns,
-                MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC")) {
-      if (c != null)
-        while (c.moveToNext()) {
-          String folder = c.getString(2), name = c.getString(1), volume = c.getString(7);
-          if (folder == null || name == null || volume == null) continue;
-          String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
-          MediaRevision revision = null;
-          boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
-          if ((ori || !PhotoStorage.PRIMARY.equals(volume))
-              && folder.startsWith("Pictures/CameraSync/")
-              && RawFormats.accepts(name)
-              && !c.isNull(8)
-              && !c.isNull(9)
-              && c.getLong(8) >= 0
-              && c.getLong(9) >= c.getLong(8)) {
-            String epoch = volumeEpochs.computeIfAbsent(volume, this::scanEpoch);
-            if (!epoch.isEmpty())
-              revision =
-                  new MediaRevision(
-                      ori
-                          ? jp.nano.rawgallery.camera.OriMediaStore.uri(volume, c.getLong(0))
-                          : ContentUris.withAppendedId(
-                              MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
-                      epoch,
-                      c.getLong(8),
-                      c.getLong(9));
-          }
-          Photo p =
-              new Photo(
-                  ContentUris.withAppendedId(
-                      MediaStore.Files.getContentUri(galleryVolume), c.getLong(0)),
-                  name,
-                  folder,
-                  c.getLong(3),
-                  c.getLong(4),
-                  c.getLong(5),
-                  SyncPolicy.secondsToMillis(c.getLong(6)),
-                  0,
-                  null,
-                  revision);
-          result.put(PhotoIdentityIndex.path(p), p);
+    try {
+      try {
+        Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY);
+        if (primary != null) result.putAll(primary);
+      } catch (SecurityException denied) {
+        // Explicit document grants can still be read.
+      }
+      Set<String> volumes;
+      try {
+        volumes = MediaStore.getExternalVolumeNames(context);
+      } catch (RuntimeException unavailable) {
+        volumes = Set.of();
+      }
+      for (String volume : new TreeSet<>(volumes)) {
+        if (PhotoStorage.PRIMARY.equals(volume)) continue;
+        try {
+          MediaState before = mediaState(volume);
+          if (before == null) continue;
+          Map<String, Photo> rows = scanMedia(volume);
+          MediaState after = mediaState(volume);
+          if (rows == null || after == null || !before.version().equals(after.version())) continue;
+          result.putAll(rows);
+          if (before.equals(after)) completedRemovableVolumes.add(volume);
+        } catch (RuntimeException unavailable) {
+          DiagnosticLog.exception("index.scan_removable_media", "unavailable", unavailable);
         }
-    } catch (SecurityException e) {
-      /* Explicit document grants still work without media access. */
+      }
     } finally {
       recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
     }
@@ -372,11 +335,28 @@ public final class PhotoRepository {
     try {
       for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions())
         if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())) {
-          try {
-            scanTree(
-                grant.getUri(), DocumentsContract.getTreeDocumentId(grant.getUri()), result, 0);
-          } catch (SecurityException e) {
-            throw new IOException("フォルダの読み取り許可が失効しています", e);
+          Uri tree = grant.getUri();
+          String root = DocumentsContract.getTreeDocumentId(tree);
+          if (SdSourceRegistrations.volumeUuid(tree) != null) {
+            if (SdSourceRegistrations.mountedVolume(context, tree) == null) continue;
+            Map<String, Photo> documents = new HashMap<>();
+            try {
+              if (scanTree(tree, root, documents, result, 0)
+                  && SdSourceRegistrations.mountedVolume(context, tree) != null) {
+                result.putAll(documents);
+                completedRemovableTrees.add(tree.toString());
+              }
+            } catch (IOException | RuntimeException unavailable) {
+              // A removable document provider can fail mid-read while internal albums remain
+              // usable.
+              DiagnosticLog.exception("index.scan_removable_tree", "unavailable", unavailable);
+            }
+          } else {
+            try {
+              scanTree(tree, root, result, Map.of(), 0);
+            } catch (SecurityException denied) {
+              throw new IOException("フォルダの読み取り許可が失効しています", denied);
+            }
           }
         }
     } finally {
@@ -392,7 +372,98 @@ public final class PhotoRepository {
     for (Photo p : result.values())
       if (filter.equals("すべて") || p.cameraGroup().equals(filter)) photos.add(p);
     photos.sort(Comparator.comparingLong(Photo::sortTime).reversed().thenComparing(p -> p.name));
-    return photos;
+    return new Scan(
+        photos, Set.copyOf(completedRemovableVolumes), Set.copyOf(completedRemovableTrees));
+  }
+
+  private record MediaState(String version, long generation) {}
+
+  private MediaState mediaState(String volume) {
+    String version = MediaStore.getVersion(context, volume);
+    return version == null
+        ? null
+        : new MediaState(version, MediaStore.getGeneration(context, volume));
+  }
+
+  private Map<String, Photo> scanMedia(String volume) {
+    Map<String, Photo> result = new LinkedHashMap<>();
+    String[] cols = {
+      MediaStore.Files.FileColumns._ID,
+      MediaStore.Files.FileColumns.DISPLAY_NAME,
+      MediaStore.Files.FileColumns.RELATIVE_PATH,
+      MediaStore.Files.FileColumns.SIZE,
+      MediaStore.Files.FileColumns.DATE_MODIFIED,
+      MediaStore.Images.ImageColumns.DATE_TAKEN,
+      MediaStore.MediaColumns.DATE_ADDED,
+      MediaStore.MediaColumns.VOLUME_NAME,
+      MediaStore.MediaColumns.GENERATION_ADDED,
+      MediaStore.MediaColumns.GENERATION_MODIFIED
+    };
+    String[] patterns =
+        java.util.stream.Stream.concat(
+                Arrays.stream(RawFormats.patterns()), Arrays.stream(VideoFormats.patterns()))
+            .toArray(String[]::new);
+    String condition =
+        "("
+            + String.join(
+                " OR ",
+                Collections.nCopies(
+                    patterns.length, MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"))
+            + ")";
+    try (Cursor c =
+        context
+            .getContentResolver()
+            .query(
+                MediaStore.Files.getContentUri(volume),
+                cols,
+                condition,
+                patterns,
+                MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC")) {
+      if (c == null) return null;
+      String epoch = null;
+      while (c.moveToNext()) {
+        String folder = c.getString(2), name = c.getString(1), rowVolume = c.getString(7);
+        if (!volume.equals(rowVolume)) return null;
+        if (folder == null || name == null) continue;
+        String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
+        MediaRevision revision = null;
+        boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
+        if ((ori || !PhotoStorage.PRIMARY.equals(volume))
+            && folder.startsWith("Pictures/CameraSync/")
+            && RawFormats.accepts(name)
+            && !c.isNull(8)
+            && !c.isNull(9)
+            && c.getLong(8) >= 0
+            && c.getLong(9) >= c.getLong(8)) {
+          if (epoch == null) epoch = scanEpoch(volume);
+          if (!epoch.isEmpty())
+            revision =
+                new MediaRevision(
+                    ori
+                        ? jp.nano.rawgallery.camera.OriMediaStore.uri(volume, c.getLong(0))
+                        : ContentUris.withAppendedId(
+                            MediaStore.Images.Media.getContentUri(volume), c.getLong(0)),
+                    epoch,
+                    c.getLong(8),
+                    c.getLong(9));
+        }
+        Photo p =
+            new Photo(
+                ContentUris.withAppendedId(
+                    MediaStore.Files.getContentUri(galleryVolume), c.getLong(0)),
+                name,
+                folder,
+                c.getLong(3),
+                c.getLong(4),
+                c.getLong(5),
+                SyncPolicy.secondsToMillis(c.getLong(6)),
+                0,
+                null,
+                revision);
+        result.put(PhotoIdentityIndex.path(p), p);
+      }
+      return result;
+    }
   }
 
   private static long startScanTime(DiagnosticLog.Recorder recorder) {
@@ -417,7 +488,8 @@ public final class PhotoRepository {
     }
   }
 
-  private void scanTree(Uri tree, String id, Map<String, Photo> result, int depth)
+  private boolean scanTree(
+      Uri tree, String id, Map<String, Photo> result, Map<String, Photo> base, int depth)
       throws IOException {
     if (depth > 16) throw new IOException("フォルダの階層が深すぎます");
     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
@@ -429,11 +501,12 @@ public final class PhotoRepository {
       DocumentsContract.Document.COLUMN_LAST_MODIFIED
     };
     try (Cursor c = context.getContentResolver().query(children, cols, null, null, null)) {
-      if (c == null) return;
+      if (c == null) return false;
+      boolean complete = completeDocumentListing(c);
       while (c.moveToNext()) {
         String child = c.getString(0), name = c.getString(1), mime = c.getString(2);
         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-          scanTree(tree, child, result, depth + 1);
+          if (!scanTree(tree, child, result, base, depth + 1)) complete = false;
           continue;
         }
         if (pendingCameraSyncDocument(tree.getAuthority(), child)) continue;
@@ -451,7 +524,7 @@ public final class PhotoRepository {
             external && !"primary".equals(volume)
                 ? child.substring(0, separator + 1) + folder
                 : folder;
-        Photo previous = result.get(key);
+        Photo previous = result.getOrDefault(key, base.get(key));
         Photo p =
             new Photo(
                 document,
@@ -472,6 +545,7 @@ public final class PhotoRepository {
           result.put(key, p);
         }
       }
+      return complete;
     }
   }
 

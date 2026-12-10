@@ -33,7 +33,7 @@ Resume only the owned pending copy, and verify the completed bytes before public
 
 Find the exact writable pinned destination first. With a positively observed complete USB/storage inventory, a supported known reader, existing permission, and exclusive idle admission, a bounded background claim/release may refresh a missing destination. Known source SD presence is allowed after its intake is idle; source absence is normal. Ambiguous/malformed/unavailable inventories never prove absence or authorize a claim.
 
-Mounted/writable directory observation is eligibility only; real opens, row identity and content verification protect publication and deletion. No raw filesystem fallback, Shizuku, permission bypass, format or repair.
+A mount notification for the pinned UUID wakes the transfer even if MediaStore has not indexed that volume yet. When Android can already identify the destination, the transfer allows a bounded interval for storage and MediaStore readiness to converge before reporting it unavailable. Mounted/writable directory observation is eligibility only; real opens, row identity and content verification protect publication and deletion. No raw filesystem fallback, Shizuku, permission bypass, format or repair.
 
 Background mount attribution stays pinned independently of current settings. Suppress delayed self-generated events without indefinitely suppressing a later genuine source insertion on the same connected reader. Permission recovery is an explicit foreground user action. Retry with backoff, not a tight USB reset loop.
 
