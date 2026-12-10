@@ -25,8 +25,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
   private static final int BURST_GAP_SIGNATURE_LENGTH =
       BURST_GAP_PREFIX.length() + 10 + BURST_RULE_MARKER.length();
 
+  private final Context context;
+
   GalleryIndex(Context c) {
-    super(c, "gallery-index.db", null, 4);
+    super(c, "gallery-index.db", null, 5);
+    context = c.getApplicationContext();
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -39,6 +42,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
     db.execSQL("CREATE INDEX photo_album_folder ON photos(album_folder,ordinal)");
     db.execSQL("CREATE TABLE albums (folder TEXT PRIMARY KEY,count INTEGER,cover INTEGER)");
     db.execSQL("CREATE TABLE state (id INTEGER PRIMARY KEY,signature TEXT,updated INTEGER)");
+    RemovableGalleryAlbums.create(db);
   }
 
   public void onUpgrade(SQLiteDatabase db, int old, int next) {
@@ -75,6 +79,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
       db.execSQL("ALTER TABLE photos ADD COLUMN media_birth INTEGER");
       db.execSQL("ALTER TABLE photos ADD COLUMN media_revision INTEGER");
       db.delete("state", null, null);
+    }
+    if (old < 5) {
+      RemovableGalleryAlbums.create(db);
+      if (RemovableGalleryAlbums.canRetain(context)) RemovableGalleryAlbums.seed(db);
     }
   }
 
@@ -127,16 +135,31 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   List<Album> albums() {
     List<Album> result = new ArrayList<>();
+    String live =
+        "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
+            + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
+            + "p.media_birth,p.media_revision,a.cover AS position"
+            + " FROM albums a JOIN photos p ON p.ordinal=a.cover";
+    boolean retain = RemovableGalleryAlbums.canRetain(context);
     try (Cursor c =
         getReadableDatabase()
             .rawQuery(
-                "SELECT"
-                    + " a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,p.media_birth,p.media_revision"
-                    + " FROM albums a JOIN photos p ON p.ordinal=a.cover ORDER BY a.cover",
-                null)) {
-      while (c.moveToNext()) result.add(new Album(c.getString(0), c.getInt(1), photo(c, 2)));
+                live
+                    + (retain ? RemovableGalleryAlbums.UNAVAILABLE_ALBUMS : "")
+                    + " ORDER BY position",
+                retain ? RemovableGalleryAlbums.graceWindow(System.currentTimeMillis()) : null)) {
+      while (c.moveToNext()) {
+        result.add(new Album(c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2)));
+      }
     }
     return result;
+  }
+
+  long removableRetryDelayMs() {
+    return RemovableGalleryAlbums.canRetain(context)
+        ? RemovableGalleryAlbums.retryDelay(
+            context, getReadableDatabase(), System.currentTimeMillis())
+        : -1;
   }
 
   static String normalizedAlbumFolder(String folder) {
@@ -312,7 +335,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
     return BURST_GAP_PREFIX
         + burstGapMillis
         + BURST_RULE_MARKER
-        + "saf-pending-v1:"
+        + "saf-pending-v1:sd-albums-v1:"
+        + RemovableGalleryAlbums.canRetain(c)
+        + ":"
         + media
         + ":move-v1:"
         + moveRevision
@@ -401,8 +426,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
           }
         }
       }
+      boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetain(c);
       if (!force
           && !previous.deferred()
+          && !(retainRemovableAlbums
+              && RemovableGalleryAlbums.needsReconciliation(index.getReadableDatabase()))
           && before.equals(previous.base())
           && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
         var priorCandidates =
@@ -415,8 +443,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
       var scanRecorder = DiagnosticLog.currentRecorder();
       DiagnosticLog.event("index.scan_start", request);
       if (sdRebuild != null) sdRebuild.scanStarted();
-      List<PhotoRepository.Photo> photos =
-          new PhotoRepository(c).scan("すべて", scanRecorder, request);
+      PhotoRepository.Scan scan =
+          new PhotoRepository(c).scanWithVolumes("すべて", scanRecorder, request);
+      List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
       DiagnosticLog.event("index.metadata_start", request);
@@ -605,6 +634,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
           v.put("cover", entry.getValue()[1]);
           db.insertOrThrow("albums", null, v);
         }
+        RemovableGalleryAlbums.reconcile(
+            db,
+            scan,
+            retainRemovableAlbums && RemovableGalleryAlbums.canRetain(c),
+            System.currentTimeMillis());
         ContentValues state = new ContentValues();
         state.put("id", 1);
         state.put("signature", before + captureSignature);

@@ -8,6 +8,8 @@ import android.graphics.*;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.*;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
@@ -265,6 +267,30 @@ public final class MainActivity extends DiagnosticActivity {
   private int refreshedManualMoveItems;
   private long pendingMediaChangeSince = -1;
   private final Runnable mediaChanged = this::refreshAfterMediaChange;
+  private final Runnable retryRemovableAlbums =
+      () -> {
+        if (albumRefreshActive() && libraryScreen() == LibraryScreen.ALBUMS) refresh();
+      };
+  private boolean albumForeground;
+
+  private boolean albumRefreshActive() {
+    return albumForeground && !mediaRefreshClosed;
+  }
+
+  private boolean watchingVolumes;
+  private final StorageManager.StorageVolumeCallback albumVolumes =
+      new StorageManager.StorageVolumeCallback() {
+        @Override
+        public void onStateChanged(StorageVolume volume) {
+          if (albumRefreshActive() && volume.isRemovable() && !volume.isEmulated())
+            queueMediaChange();
+        }
+      };
+
+  private void queueMediaChange() {
+    if (pendingMediaChangeSince < 0) pendingMediaChangeSince = SystemClock.uptimeMillis();
+    if (!main.hasCallbacks(mediaChanged)) main.postDelayed(mediaChanged, 300);
+  }
 
   private void refreshAfterMediaChange() {
     if (mediaRefreshClosed) return;
@@ -296,8 +322,7 @@ public final class MainActivity extends DiagnosticActivity {
           if (mediaRefreshClosed) return;
           DiagnosticLog.event("media.changed", 0);
           // Start from the first change. Later notifications share this pending callback.
-          if (pendingMediaChangeSince < 0) pendingMediaChangeSince = SystemClock.uptimeMillis();
-          if (!main.hasCallbacks(mediaChanged)) main.postDelayed(mediaChanged, 300);
+          queueMediaChange();
         }
       };
   private volatile int generation = 0;
@@ -2547,13 +2572,21 @@ public final class MainActivity extends DiagnosticActivity {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             List<GalleryIndex.Album> albums = catalog.albums();
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
-            if (!visibleCovers.isEmpty()) for (var album : albums) covers.add(album.cover);
+            if (!visibleCovers.isEmpty())
+              for (var album : albums) if (album.cover != null) covers.add(album.cover);
+            long retryDelay = catalog.removableRetryDelayMs();
             Map<String, Bitmap> relocations =
                 verifiedRelocatedThumbnails(visibleCovers, covers, 600);
             main.post(
                 () -> {
-                  if (isDestroyed() || !albumHome || token != generation) return;
-                  if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
+                  if (isDestroyed()
+                      || !albumHome
+                      || token != generation
+                      || updateVersion != indexUpdateVersion) return;
+                  pendingIndexUpdate = false;
+                  main.removeCallbacks(retryRemovableAlbums);
+                  if (albumRefreshActive() && retryDelay >= 0)
+                    main.postDelayed(retryRemovableAlbums, retryDelay);
                   applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
@@ -2612,15 +2645,28 @@ public final class MainActivity extends DiagnosticActivity {
               ImageView cover = (ImageView) cell.getChildAt(0);
               TextView caption = (TextView) cell.getChildAt(1);
               caption.setText(album.name());
-              ((TextView) cell.getChildAt(2)).setText(album.count + "枚");
-              cell.setContentDescription("アルバム、" + album.folder + "、" + album.count + "枚");
-              scrollingThumbnailInto(cover, album.cover, 600, success -> {});
+              boolean available = album.cover != null;
+              cell.setEnabled(available);
+              String status = available ? album.count + "枚" : "SDカードの接続を確認中";
+              ((TextView) cell.getChildAt(2)).setText(status);
+              cell.setContentDescription("アルバム、" + album.folder + "、" + status);
+              if (available) {
+                cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                scrollingThumbnailInto(cover, album.cover, 600, success -> {});
+              } else {
+                if (cover.getTag() instanceof ImageLoad previous) cancelImageLoad(previous);
+                cover.setTag(null);
+                cover.setStateDescription(null);
+                cover.setScaleType(ImageView.ScaleType.CENTER);
+                cover.setImageResource(R.drawable.ic_nav_albums);
+              }
               return cell;
             }
           };
       albumGridView.setCells(albumAdapter);
       albumGridView.onCellClick(
           (p, v, pos, id) -> {
+            if (pos < 0 || pos >= shownAlbums.size() || shownAlbums.get(pos).cover == null) return;
             rememberAlbums();
             albumFolder = shownAlbums.get(pos).folder;
             filter = "すべて";
@@ -2663,6 +2709,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   /** The displayed location, file revision and preserved identity can change independently. */
   private static boolean samePhoto(PhotoRepository.Photo left, PhotoRepository.Photo right) {
+    if (left == null || right == null) return left == right;
     return Objects.equals(left.uri, right.uri)
         && Objects.equals(left.name, right.name)
         && Objects.equals(left.folder, right.folder)
@@ -2924,6 +2971,14 @@ public final class MainActivity extends DiagnosticActivity {
 
   protected void onResume() {
     super.onResume();
+    albumForeground = true;
+    try {
+      getSystemService(StorageManager.class)
+          .registerStorageVolumeCallback(getMainExecutor(), albumVolumes);
+      watchingVolumes = true;
+    } catch (RuntimeException unavailable) {
+      // MediaStore changes and foreground refresh still cover devices without volume callbacks.
+    }
     StagedPhotoTransfer.kick(this);
     rankingForeground = true;
     watchRankings();
@@ -4351,6 +4406,16 @@ public final class MainActivity extends DiagnosticActivity {
 
   @Override
   protected void onPause() {
+    albumForeground = false;
+    if (watchingVolumes) {
+      try {
+        getSystemService(StorageManager.class).unregisterStorageVolumeCallback(albumVolumes);
+      } catch (RuntimeException unavailable) {
+        // The storage service may have disconnected.
+      }
+    }
+    watchingVolumes = false;
+    main.removeCallbacks(retryRemovableAlbums);
     rankingForeground = false;
     stopWatchingRankings();
     if (usbReceiverRegistered) {
