@@ -1,0 +1,356 @@
+package jp.nano.rawgallery;
+
+import android.app.Instrumentation;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.os.storage.StorageManager;
+import android.provider.MediaStore;
+import android.view.View;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+
+/** Real MediaStore albums on the CI AVD's loop-backed removable volume. */
+final class RemovableAlbumChecks {
+  private record Card(String id, String volume) {}
+
+  static String run(Instrumentation test, boolean legacy, boolean capture) throws Exception {
+    Context app = test.getTargetContext();
+    Card card = guardedCard(test, app);
+    String suffix = UUID.randomUUID().toString().substring(0, 8);
+    String camera = "Pictures/CameraSync/Loupe-Album-" + suffix + "/";
+    String dcim = "DCIM/Loupe-DCIM-" + suffix + "/";
+    String primary = "Pictures/Loupe-Primary-" + suffix + "/";
+    long now = System.currentTimeMillis();
+    MainActivity activity = null;
+    List<Uri> owned = new ArrayList<>();
+    boolean remount = false;
+    long absentMillis;
+    long recoveredMillis;
+    Throwable testFailure = null;
+    try {
+      Uri first = insert(app, owned, card.volume(), camera, 1, now);
+      Uri second = insert(app, owned, card.volume(), camera, 2, now - 60_000);
+      Uri other = insert(app, owned, card.volume(), dcim, 3, now - 120_000);
+      insert(app, owned, MediaStore.VOLUME_EXTERNAL_PRIMARY, primary, 4, now - 180_000);
+      require(
+          mediaIds(app, card.volume(), camera).equals(ids(first, second)),
+          "initial merged MediaStore query must contain exactly the two owned CameraSync rows");
+      activity =
+          (MainActivity)
+              test.startActivitySync(
+                  new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      // Detach the MediaStore observer so only StorageVolumeCallback can refresh on eject/remount.
+      GalleryScreenChecks.finishInitialIndex(test, activity);
+      refresh(test, activity);
+      tile(test, activity, camera, 2, false);
+      tile(test, activity, dcim, 1, false);
+      tile(test, activity, primary, 1, false);
+      if (capture) capture(test, activity, "mounted");
+
+      long started = SystemClock.elapsedRealtime();
+      remount = true;
+      shell(test, "sm unmount " + card.id());
+      await(() -> !MediaStore.getExternalVolumeNames(app).contains(card.volume()), "card unmount");
+      require(
+          mediaIds(app, card.volume(), camera).isEmpty(), "unmounted rows hidden by MediaStore");
+      require(mediaIds(app, card.volume(), dcim).isEmpty(), "unmounted DCIM hidden by MediaStore");
+      if (legacy) {
+        refresh(test, activity);
+        tile(test, activity, camera, 0, false);
+        tile(test, activity, dcim, 0, false);
+      } else {
+        tile(test, activity, camera, 2, true);
+        tile(test, activity, dcim, 1, true);
+      }
+      tile(test, activity, primary, 1, false);
+      absentMillis = SystemClock.elapsedRealtime() - started;
+      if (capture) capture(test, activity, legacy ? "legacy-unmounted" : "unmounted");
+
+      started = SystemClock.elapsedRealtime();
+      mount(test, app, card);
+      remount = false;
+      await(
+          () -> mediaIds(app, card.volume(), camera).equals(ids(first, second)),
+          "same two distinct MediaStore rows return");
+      require(
+          mediaIds(app, card.volume(), dcim).equals(ids(other)),
+          "same DCIM MediaStore row returns");
+      if (legacy) refresh(test, activity);
+      tile(test, activity, camera, 2, false);
+      tile(test, activity, dcim, 1, false);
+      tile(test, activity, primary, 1, false);
+      recoveredMillis = SystemClock.elapsedRealtime() - started;
+      if (capture) capture(test, activity, "recovered");
+
+      delete(app, owned, first);
+      refresh(test, activity);
+      tile(test, activity, camera, 1, false);
+      require(
+          mediaIds(app, card.volume(), camera).equals(ids(second)), "one CameraSync row remains");
+      delete(app, owned, second);
+      delete(app, owned, other);
+      refresh(test, activity);
+      tile(test, activity, camera, 0, false);
+      tile(test, activity, dcim, 0, false);
+      tile(test, activity, primary, 1, false);
+      if (capture) capture(test, activity, "deleted");
+    } catch (Throwable failure) {
+      testFailure = failure;
+      throw failure;
+    } finally {
+      try {
+        if (activity != null) test.runOnMainSync(activity::finish);
+        if (remount) {
+          mount(test, app, card);
+          await(
+              () -> ownedRowsReadable(app, owned, card.volume(), camera, dcim),
+              "owned rows return for cleanup");
+        }
+        for (Uri uri : List.copyOf(owned)) delete(app, owned, uri);
+        GalleryIndex.WORKER
+            .submit(() -> GalleryIndex.rebuild(app, true, () -> false))
+            .get(30, TimeUnit.SECONDS);
+      } catch (Throwable cleanup) {
+        if (testFailure == null) throw cleanup;
+        testFailure.addSuppressed(cleanup);
+      }
+    }
+    return "PASS removable album: "
+        + (legacy ? "forced refresh" : "storage volume callback")
+        + ", mounted counts 2+1, unmounted "
+        + (legacy ? "both card albums gone" : "both card albums visible and disabled")
+        + " in "
+        + absentMillis
+        + "ms, remounted original unique rows with enabled counts 2+1 in "
+        + recoveredMillis
+        + "ms, successful deletion changes 2 to 1 to absent; primary stays visible.\n";
+  }
+
+  private static Card guardedCard(Instrumentation test, Context app) throws Exception {
+    require(
+        BuildConfig.DEBUG && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)),
+        "the removable album fixture requires a debug AVD");
+    UsbManager usb = app.getSystemService(UsbManager.class);
+    require(usb != null && usb.getDeviceList().isEmpty(), "no attached USB devices are allowed");
+    List<String> mounted =
+        shell(test, "sm list-volumes public")
+            .lines()
+            .filter(line -> line.contains(" mounted "))
+            .toList();
+    require(
+        mounted.size() == 1
+            && mounted.get(0).matches("public:7,[0-9]+ mounted [0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"),
+        "exactly one mounted loop-backed public volume is required");
+    String[] fields = mounted.get(0).split(" ");
+    String volume = fields[2].toLowerCase(Locale.ROOT);
+    StorageManager storage = app.getSystemService(StorageManager.class);
+    require(
+        storage.getStorageVolumes().stream()
+            .anyMatch(
+                v ->
+                    v.isRemovable()
+                        && !v.isPrimary()
+                        && !v.isEmulated()
+                        && Environment.MEDIA_MOUNTED.equals(v.getState())
+                        && volume.equals(v.getMediaStoreVolumeName())),
+        "the exact loop volume must be writable removable MediaStore");
+    return new Card(fields[0], volume);
+  }
+
+  private static void mount(Instrumentation test, Context app, Card card) throws Exception {
+    shell(test, "sm mount " + card.id());
+    await(() -> MediaStore.getExternalVolumeNames(app).contains(card.volume()), "card remount");
+  }
+
+  private static String shell(Instrumentation test, String command) throws Exception {
+    try (var input =
+        new ParcelFileDescriptor.AutoCloseInputStream(
+            test.getUiAutomation().executeShellCommand(command))) {
+      return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+    }
+  }
+
+  private static Uri insert(
+      Context app, List<Uri> owned, String volume, String folder, int number, long taken)
+      throws Exception {
+    var resolver = app.getContentResolver();
+    ContentValues values = new ContentValues();
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "Fixture-" + number + ".jpg");
+    values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+    values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+    values.put(MediaStore.Images.Media.DATE_TAKEN, taken);
+    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+    Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(volume), values);
+    require(uri != null, "owned JPEG insert");
+    owned.add(uri);
+    Bitmap bitmap = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888);
+    try (var output = resolver.openOutputStream(uri)) {
+      bitmap.eraseColor(0xff262448 + number * 0x00141715);
+      require(
+          output != null && bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output),
+          "owned JPEG write");
+    } finally {
+      bitmap.recycle();
+    }
+    values.clear();
+    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+    require(resolver.update(uri, values, null, null) == 1, "owned JPEG publish");
+    return uri;
+  }
+
+  private static void delete(Context app, List<Uri> owned, Uri uri) {
+    require(app.getContentResolver().delete(uri, null, null) == 1, "owned JPEG delete");
+    owned.remove(uri);
+  }
+
+  private static Set<Long> ids(Uri... uris) {
+    Set<Long> ids = new HashSet<>();
+    for (Uri uri : uris) require(ids.add(ContentUris.parseId(uri)), "unique fixture IDs");
+    return ids;
+  }
+
+  private static boolean ownedRowsReadable(
+      Context app, List<Uri> owned, String volume, String camera, String dcim) {
+    Set<Long> visible = mediaIds(app, volume, camera);
+    visible.addAll(mediaIds(app, volume, dcim));
+    return owned.stream()
+        .filter(uri -> volume.equals(uri.getPathSegments().get(0)))
+        .map(ContentUris::parseId)
+        .allMatch(visible::contains);
+  }
+
+  private static Set<Long> mediaIds(Context app, String volume, String folder) {
+    Set<Long> ids = new HashSet<>();
+    try (var cursor =
+        app.getContentResolver()
+            .query(
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+                new String[] {MediaStore.MediaColumns._ID},
+                MediaStore.MediaColumns.VOLUME_NAME
+                    + "=? AND "
+                    + MediaStore.MediaColumns.RELATIVE_PATH
+                    + "=? AND "
+                    + MediaStore.MediaColumns.MIME_TYPE
+                    + "=?",
+                new String[] {volume, folder, "image/jpeg"},
+                null)) {
+      require(cursor != null, "MediaStore query returned a cursor");
+      while (cursor.moveToNext()) require(ids.add(cursor.getLong(0)), "duplicate MediaStore ID");
+    }
+    return ids;
+  }
+
+  private static void refresh(Instrumentation test, MainActivity activity) throws Exception {
+    var refresh = MainActivity.class.getDeclaredMethod("refreshIndex", boolean.class);
+    refresh.setAccessible(true);
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          try {
+            refresh.invoke(activity, true);
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+        });
+    GalleryIndex.WORKER.submit(() -> {}).get(30, TimeUnit.SECONDS);
+    test.waitForIdleSync();
+    GalleryScreenChecks.settle(test, activity);
+  }
+
+  private static void tile(
+      Instrumentation test, MainActivity activity, String folder, int count, boolean unavailable) {
+    String label = "アルバム、" + folder + "、";
+    String available = label + count + "枚";
+    String missing = label + "SDカードの接続を確認中";
+    if (count == 0) {
+      await(
+          () -> {
+            var absent = new AtomicBoolean();
+            TagDetailChecks.ui(
+                test,
+                () -> {
+                  List<?> albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
+                  absent.set(
+                      albums != null
+                          && albums.stream().map(GalleryIndex.Album.class::cast)
+                              .noneMatch(album -> folder.equals(album.folder)));
+                });
+            return absent.get();
+          },
+          "deleted or legacy-unmounted album absent from Album list: " + folder);
+      return;
+    }
+    await(
+        () -> {
+          var found = new AtomicBoolean();
+          TagDetailChecks.ui(
+              test,
+              () -> {
+                View root = activity.getWindow().getDecorView();
+                View cell = ExpressiveUiChecks.description(root, unavailable ? missing : available);
+                List<?> albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
+                long rows =
+                    albums == null
+                        ? 0
+                        : albums.stream()
+                            .map(GalleryIndex.Album.class::cast)
+                            .filter(album -> folder.equals(album.folder))
+                            .count();
+                found.set(
+                    rows == 1
+                        && cell != null
+                        && cell.isShown()
+                        && cell.getGlobalVisibleRect(new Rect())
+                        && cell.isEnabled() != unavailable);
+              });
+          return found.get();
+        },
+        "visible " + (unavailable ? "disabled " : "enabled ") + "album tile: " + folder);
+  }
+
+  private static void await(BooleanSupplier check, String phase) {
+    long deadline = SystemClock.elapsedRealtime() + 15_000;
+    while (!check.getAsBoolean()) {
+      require(SystemClock.elapsedRealtime() < deadline, "timeout: " + phase);
+      SystemClock.sleep(50);
+    }
+  }
+
+  private static void capture(Instrumentation test, MainActivity activity, String stage)
+      throws Exception {
+    GalleryScreenChecks.settle(test, activity);
+    Bitmap image = test.getUiAutomation().takeScreenshot();
+    require(image != null, "album regression capture");
+    try (var output =
+        new FileOutputStream(new File(activity.getCacheDir(), "album-regression-" + stage + ".png"))) {
+      require(
+          image.compress(Bitmap.CompressFormat.PNG, 100, output), "album regression capture saved");
+    } finally {
+      image.recycle();
+    }
+  }
+
+  private static void require(boolean condition, String message) {
+    if (!condition) throw new AssertionError(message);
+  }
+}

@@ -589,6 +589,23 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
+      if ("removable-album-persistence".equals(mode)) {
+        results.putString(
+            "stream",
+            "PASS removable album persistence: " + RemovableAlbumPersistenceChecks.run(context));
+        finish(-1, results);
+        return;
+      }
+      if ("removable-album".equals(mode)) {
+        results.putString(
+            "stream",
+            RemovableAlbumChecks.run(
+                this,
+                "true".equals(cameraPilotArguments.getString("expectLegacy")),
+                "true".equals(cameraPilotArguments.getString("captureAlbum"))));
+        finish(-1, results);
+        return;
+      }
       if ("library-empty-probe".equals(mode)) {
         results.putString(
             "stream", LibraryEmptyProbeChecks.run(this, context, cameraPilotArguments));
