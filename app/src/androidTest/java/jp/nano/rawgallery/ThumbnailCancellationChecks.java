@@ -547,7 +547,7 @@ final class ThumbnailCancellationChecks {
     }
 
     // Obtain the real adapter from the album loader, keeping its grid detached so the device's
-    // indexed photos never bind. Instantiate that same adapter with the isolated catalog rows.
+    // indexed photos never bind. Give the installed adapter the isolated catalog rows.
     ui(
         test,
         () -> {
@@ -558,24 +558,15 @@ final class ThumbnailCancellationChecks {
         });
     ((ExecutorService) get(activity, "scans")).submit(() -> {}).get(WAIT_SECONDS, TimeUnit.SECONDS);
     test.waitForIdleSync();
-    Class<?>[] adapterClass = {null};
     ui(
         test,
         () -> {
           ScrollingGrid grid = (ScrollingGrid) get(activity, "albumGridView");
           require(
               grid != null && !grid.isAttachedToWindow(), "album loader installed a detached grid");
-          try {
-            var cells = ScrollingGrid.class.getDeclaredField("cells");
-            cells.setAccessible(true);
-            adapterClass[0] = cells.get(grid).getClass();
-          } catch (ReflectiveOperationException error) {
-            throw new AssertionError("album grid has no cover adapter", error);
-          }
+          set(activity, "shownAlbums", albums);
         });
-    var constructor = adapterClass[0].getDeclaredConstructor(MainActivity.class, List.class);
-    constructor.setAccessible(true);
-    BaseAdapter adapter = (BaseAdapter) constructor.newInstance(activity, albums);
+    BaseAdapter adapter = (BaseAdapter) get(activity, "albumAdapter");
     require(adapter.getCount() == covers.size(), "isolated album rows reached the real adapter");
     Read first = resolver.reads.get(covers.get(0).uri);
     Read second = resolver.reads.get(covers.get(1).uri);

@@ -72,6 +72,12 @@ final class StagedTransferBackgroundChecks {
   private StagedTransferBackgroundChecks() {}
 
   static String run(Instrumentation test) throws Exception {
+    // Let the natural Job run before the presentation fixtures start or cancel any work.
+    String background = run(test, false);
+    return background + "; " + run(test, true);
+  }
+
+  private static String run(Instrumentation test, boolean presentation) throws Exception {
     Context app = test.getTargetContext().getApplicationContext();
     String destination = guardedVirtualVolume(test, app);
     String absent = absentVolume(app);
@@ -90,18 +96,25 @@ final class StagedTransferBackgroundChecks {
     boolean hadPause = preferences.contains("paused");
     boolean wasPaused = StagedPhotoTransfer.paused(app);
     Activity activity = null;
-    Fixture thumbnail = new Fixture(app, ledger, destination, destination, 0xff8a3f28);
-    Fixture first = new Fixture(app, ledger, destination, destination, 0xff1e798a);
-    Fixture second = new Fixture(app, ledger, destination, destination, 0xff946714);
-    Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
-    Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
-    Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+    List<Fixture> fixtures = List.of();
     Throwable primaryFailure = null;
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
-      verifyThumbnailContinuity(test, thumbnail);
-      verifyBatchProgress(first, second);
+      if (presentation) {
+        Fixture thumbnail = new Fixture(app, ledger, destination, destination, 0xff8a3f28);
+        Fixture first = new Fixture(app, ledger, destination, destination, 0xff1e798a);
+        Fixture second = new Fixture(app, ledger, destination, destination, 0xff946714);
+        fixtures = List.of(second, first, thumbnail);
+        verifyThumbnailContinuity(test, thumbnail);
+        verifyBatchProgress(first, second);
+        return "visible thumbnail retained across the real transfer, stable batch progress across files";
+      }
+
+      Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
+      Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
+      Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+      fixtures = List.of(waiting, handoff, moved);
       activity = launchStorage(test, app);
       Activity visible = activity;
       await("storage activity in front", 5000, () -> focused(test, visible));
@@ -141,9 +154,7 @@ final class StagedTransferBackgroundChecks {
           "Absent pin never falls back to the available different disk");
       require(persistedJob(app), "Waiting Job retains retry admission");
 
-      return "PASS staged background: visible thumbnail retained across the real transfer,"
-          + " stable batch progress across files, foreground retry,"
-          + " activity left before I/O, actual service"
+      return "PASS staged background: foreground retry, activity left before I/O, actual service"
           + " relocation and exact receipt/album/identity/readback, synthetic execution handoff"
           + " held beyond 10s, natural background Job absent-pin retention";
     } catch (Exception | Error failed) {
@@ -164,27 +175,7 @@ final class StagedTransferBackgroundChecks {
                     () -> SystemClock.elapsedRealtime() >= deadline),
                 "Fixture workers must close their I/O before cleanup");
             try {
-              try {
-                waiting.clean();
-              } finally {
-                try {
-                  handoff.clean();
-                } finally {
-                  try {
-                    moved.clean();
-                  } finally {
-                    try {
-                      first.clean();
-                    } finally {
-                      try {
-                        second.clean();
-                      } finally {
-                        thumbnail.clean();
-                      }
-                    }
-                  }
-                }
-              }
+              cleanFixtures(fixtures);
               require(
                   ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
                   "No fixture work remains");
@@ -211,6 +202,20 @@ final class StagedTransferBackgroundChecks {
         primaryFailure.addSuppressed(cleanupFailed);
       }
     }
+  }
+
+  private static void cleanFixtures(List<Fixture> fixtures) throws Exception {
+    Throwable failure = null;
+    for (Fixture fixture : fixtures) {
+      try {
+        fixture.clean();
+      } catch (Exception | Error failed) {
+        if (failure == null) failure = failed;
+        else failure.addSuppressed(failed);
+      }
+    }
+    if (failure instanceof Exception failed) throw failed;
+    if (failure instanceof Error failed) throw failed;
   }
 
   private static void verifyThumbnailContinuity(Instrumentation test, Fixture fixture)
