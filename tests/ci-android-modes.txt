@@ -10,6 +10,7 @@ gallery-photo-key-compat
 thumbnail-cancellation
 foreground-preview-lanes expectedSerial false
 photo-storage-import-guard
+photo-storage-volume-picker
 index-apply-race
 media-observer-lifecycle
 burst

@@ -442,6 +442,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         && java.util.List.of(
                 "photo-storage",
                 "photo-storage-import-guard",
+                "photo-storage-volume-picker",
                 "photo-storage-archive",
                 "photo-storage-archive-snapshot",
                 "photo-storage-folder-probe",

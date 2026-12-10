@@ -2,17 +2,21 @@ package jp.nano.rawgallery;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import android.provider.MediaStore;
 import android.text.format.Formatter;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -21,6 +25,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -31,11 +36,91 @@ import jp.nano.rawgallery.camera.CameraOperationTask;
 
 /** Shows the selected volume, then separately asks before moving existing files. */
 public final class PhotoStorageActivity extends AppCompatActivity {
-  private record VolumeChoice(String volume, String label) {}
+  private static final String PICKER_TITLE = "写真・動画の保存先";
+  private static final long VOLUME_RETRY_INTERVAL_MS = 500;
+  private static final long VOLUME_RETRY_WINDOW_MS = 15_000;
 
-  private record StorageOptions(String volume, String label, List<VolumeChoice> choices) {
+  record VolumeChoice(String volume, String label) {}
+
+  record StorageOptions(
+      String volume,
+      String label,
+      List<VolumeChoice> choices,
+      boolean awaitingVolume,
+      boolean awaitingSelectedVolume) {
     boolean writable(String name) {
       return choices.stream().anyMatch(choice -> choice.volume().equals(name));
+    }
+  }
+
+  private final class VolumePicker {
+    final ArrayAdapter<String> labels;
+    final AlertDialog dialog;
+    List<VolumeChoice> choices = List.of();
+    String selected;
+    boolean showingPreparation;
+
+    VolumePicker() {
+      selected = options.volume();
+      var builder = new MaterialAlertDialogBuilder(PhotoStorageActivity.this);
+      labels =
+          new ArrayAdapter<>(builder.getContext(), android.R.layout.select_dialog_singlechoice);
+      dialog =
+          builder
+              .setTitle(PICKER_TITLE)
+              .setSingleChoiceItems(
+                  labels,
+                  -1,
+                  (ignored, which) -> {
+                    if (which >= choices.size()) return;
+                    selected = choices.get(which).volume();
+                    updateConfirmButton();
+                  })
+              .setNegativeButton("キャンセル", null)
+              .setPositiveButton(
+                  "設定",
+                  (ignored, which) -> {
+                    if (!volumeReadFailed && selected != null && options.writable(selected))
+                      select(selected);
+                  })
+              .create();
+      dialog.setOnDismissListener(ignored -> picker = null);
+    }
+
+    void update(List<VolumeChoice> choices) {
+      updateTitle();
+      if (this.choices.equals(choices)) {
+        updateConfirmButton();
+        return;
+      }
+      this.choices = choices;
+      labels.setNotifyOnChange(false);
+      labels.clear();
+      for (VolumeChoice choice : choices) labels.add(choice.label());
+      labels.notifyDataSetChanged();
+      var list = dialog.getListView();
+      list.clearChoices();
+      for (int i = 0; i < choices.size(); i++) {
+        if (choices.get(i).volume().equals(selected)) {
+          list.setItemChecked(i, true);
+          updateConfirmButton();
+          return;
+        }
+      }
+      selected = null;
+      updateConfirmButton();
+    }
+
+    private void updateTitle() {
+      if (showingPreparation == preparingVolume) return;
+      showingPreparation = preparingVolume;
+      dialog.setTitle(showingPreparation ? PICKER_TITLE + "\nSDカードを確認中" : PICKER_TITLE);
+    }
+
+    private void updateConfirmButton() {
+      dialog
+          .getButton(AlertDialog.BUTTON_POSITIVE)
+          .setEnabled(selected != null && !volumeReadFailed);
     }
   }
 
@@ -77,16 +162,19 @@ public final class PhotoStorageActivity extends AppCompatActivity {
       new StorageManager.StorageVolumeCallback() {
         @Override
         public void onStateChanged(StorageVolume volume) {
-          if (visible) loadOverview();
+          refreshVolumeOptions();
         }
       };
   private LinearLayout content;
   private TextView destination, storageSummary, status, preflightStats, preflightNote;
   private MaterialButton choose, inventory, move, stop, abandon;
   private LinearProgressIndicator progress, preflightBar;
-  private boolean visible, selecting, journalReady;
+  private boolean visible, selecting, journalReady, volumeReadFailed, preparingVolume;
   private StorageOptions options;
-  private Future<?> overviewLoad;
+  private VolumePicker picker;
+  private Runnable volumeRetry;
+  private int volumeRequest;
+  private Future<?> overviewLoad, volumeLoad;
   private volatile int overviewRequest;
   private PlanRequest planRequest;
   private PhotoMoveStore.Batch unfinished;
@@ -175,6 +263,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     visible = true;
     getSystemService(StorageManager.class)
         .registerStorageVolumeCallback(getMainExecutor(), volumeChanges);
+    refreshVolumeOptions();
     loadOverview();
   }
 
@@ -184,6 +273,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     ++overviewRequest;
     getSystemService(StorageManager.class).unregisterStorageVolumeCallback(volumeChanges);
     handler.removeCallbacks(refresh);
+    cancelVolumeRefresh();
     if (overviewLoad != null) overviewLoad.cancel(false);
     if (planRequest != null) {
       planRequest.cancel(false);
@@ -195,6 +285,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
   @Override
   public void onDestroy() {
     if (planRequest != null) planRequest.cancel(false);
+    if (picker != null) picker.dialog.dismiss();
     worker.shutdownNow();
     super.onDestroy();
   }
@@ -211,7 +302,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
         PhotoStorageInventoryActivity.READS.submit(
             () -> {
               try {
-                StorageOptions current = storageOptions();
+                String selected = PhotoStorage.selected(this);
                 PhotoMoveStore.Batch batch = null;
                 if (!moveState.running()) {
                   try (PhotoMoveStore store = new PhotoMoveStore(this)) {
@@ -223,14 +314,12 @@ public final class PhotoStorageActivity extends AppCompatActivity {
                     request,
                     moveState,
                     () -> {
-                      options = current;
                       unfinished = pending;
                       journalReady = true;
                     });
                 if (moveState.running() || request != overviewRequest) return;
                 try (PhotoMove mover = new PhotoMove(this)) {
-                  String summary =
-                      PhotoStorageInventoryActivity.summary(mover.inventory(current.volume()));
+                  String summary = PhotoStorageInventoryActivity.summary(mover.inventory(selected));
                   updateOverview(request, moveState, () -> display(storageSummary, summary));
                 } catch (PhotoMove.Failure | PhotoStorage.Unavailable unavailable) {
                   updateOverview(
@@ -274,11 +363,21 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     boolean writable = options != null && options.writable(options.volume());
     display(
         destination,
-        options == null ? "保存先を確認しています。" : options.label() + (writable ? "" : "（書き込み不可）"));
+        options == null
+            ? "保存先を確認しています。"
+            : options.label()
+                + (writable
+                    ? ""
+                    : preparingVolume && options.awaitingSelectedVolume() ? "（確認中）" : "（書き込み不可）"));
     boolean planning = planRequest != null;
     boolean cancelling = planning && planRequest.cancelled;
     boolean ready =
-        !running && !planning && !selecting && !CameraImportGate.lock.isLocked() && journalReady;
+        !running
+            && !planning
+            && !selecting
+            && !CameraImportGate.lock.isLocked()
+            && journalReady
+            && options != null;
     int overviewVisibility = planning ? View.GONE : View.VISIBLE;
     choose.setVisibility(overviewVisibility);
     storageSummary.setVisibility(overviewVisibility);
@@ -286,7 +385,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     move.setVisibility(overviewVisibility);
     move.setText(unfinished == null ? "取り込み済みの写真を移動" : "移動を再開");
     move.setEnabled(ready && (unfinished != null || writable));
-    choose.setEnabled(ready);
+    choose.setEnabled(ready && !volumeReadFailed);
     inventory.setEnabled(!planning && !selecting);
     stop.setText(planning ? "確認を中止" : "中止");
     stop.setVisibility(running || planning ? View.VISIBLE : View.GONE);
@@ -315,9 +414,13 @@ public final class PhotoStorageActivity extends AppCompatActivity {
               + PhotoMoveService.skipped(batch)
               + action;
     }
-    if (message == null && options != null && !writable) message = "カードを接続するか、保存先を変更してください。";
-    if (message == null && options != null && options.choices().size() <= 1)
-      message = "書き込めるSDカードが見つかりません。";
+    if (message == null && volumeReadFailed) message = "保存先の状態を読み取れませんでした。";
+    if (message == null && options != null) {
+      if (preparingVolume && (options.awaitingSelectedVolume() || options.choices().size() <= 1))
+        message = "SDカードを確認しています。";
+      else if (!writable) message = "カードを接続するか、保存先を変更してください。";
+      else if (options.choices().size() <= 1) message = "書き込めるSDカードが見つかりません。";
+    }
     PhotoMove.PreflightProgress reading = planning && !cancelling ? planRequest.progress : null;
     if (cancelling) message = "写真の確認を中止しています。";
     else if (planning) message = reading == null ? "照合する写真を調べています。" : "バックアップと写真の内容を照合中";
@@ -367,40 +470,105 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     preflightNote.setVisibility(planning ? View.VISIBLE : View.GONE);
   }
 
+  private void refreshVolumeOptions() {
+    refreshVolumeOptions(this::storageOptions, VOLUME_RETRY_WINDOW_MS);
+  }
+
+  void refreshVolumeOptions(Supplier<StorageOptions> read, long retryWindowMs) {
+    if (!visible || selecting || isFinishing() || isDestroyed()) return;
+    cancelVolumeRefresh();
+    readVolumeOptions(read, volumeRequest, SystemClock.elapsedRealtime() + retryWindowMs);
+  }
+
+  private void cancelVolumeRefresh() {
+    ++volumeRequest;
+    if (volumeLoad != null) volumeLoad.cancel(false);
+    if (volumeRetry != null) handler.removeCallbacks(volumeRetry);
+    volumeRetry = null;
+    preparingVolume = false;
+  }
+
+  private void readVolumeOptions(Supplier<StorageOptions> read, int request, long deadline) {
+    volumeLoad =
+        worker.submit(
+            () -> {
+              try {
+                StorageOptions current = read.get();
+                handler.post(() -> applyVolumeOptions(read, request, deadline, current));
+              } catch (RuntimeException unavailable) {
+                handler.post(
+                    () -> {
+                      if (request != volumeRequest || isFinishing() || isDestroyed()) return;
+                      volumeReadFailed = true;
+                      boolean retrying = scheduleVolumeRetry(read, request, deadline);
+                      preparingVolume = preparingVolume && retrying;
+                      if (picker != null) picker.update(options.choices());
+                      render();
+                    });
+              }
+            });
+  }
+
+  private void applyVolumeOptions(
+      Supplier<StorageOptions> read, int request, long deadline, StorageOptions current) {
+    if (request != volumeRequest || isFinishing() || isDestroyed()) return;
+    boolean choicesChanged = options != null && !options.choices().equals(current.choices());
+    volumeReadFailed = false;
+    options = current;
+    // StorageManager can report mounted before MediaStore exposes the volume for writes.
+    preparingVolume = current.awaitingVolume() && scheduleVolumeRetry(read, request, deadline);
+    if (picker != null) picker.update(current.choices());
+    if (choicesChanged) loadOverview();
+    else render();
+  }
+
+  private boolean scheduleVolumeRetry(Supplier<StorageOptions> read, int request, long deadline) {
+    if (SystemClock.elapsedRealtime() + VOLUME_RETRY_INTERVAL_MS >= deadline) return false;
+    volumeRetry = () -> readVolumeOptions(read, request, deadline);
+    handler.postDelayed(volumeRetry, VOLUME_RETRY_INTERVAL_MS);
+    return true;
+  }
+
   private StorageOptions storageOptions() {
     String selected = PhotoStorage.selected(this);
+    Set<String> mediaVolumes = MediaStore.getExternalVolumeNames(this);
     List<VolumeChoice> choices = new ArrayList<>();
-    for (StorageVolume volume : PhotoStorage.volumes(this)) {
+    boolean awaitingVolume = false;
+    boolean awaitingSelectedVolume = false;
+    for (StorageVolume volume : getSystemService(StorageManager.class).getStorageVolumes()) {
+      boolean removable = !volume.isPrimary() && volume.isRemovable() && !volume.isEmulated();
+      if (!volume.isPrimary() && !removable) continue;
       String name = volume.getMediaStoreVolumeName();
-      if (PhotoStorage.directoryIfWritable(this, name) != null)
+      String state = volume.getState();
+      if (Environment.MEDIA_MOUNTED.equals(state)
+          && name != null
+          && volume.getDirectory() != null
+          && mediaVolumes.contains(name)) {
         choices.add(new VolumeChoice(name, PhotoStorage.label(this, name)));
+      } else if (removable
+          && (Environment.MEDIA_CHECKING.equals(state)
+              || Environment.MEDIA_MOUNTED.equals(state))) {
+        awaitingVolume = true;
+        awaitingSelectedVolume |= selected.equalsIgnoreCase(name == null ? volume.getUuid() : name);
+      }
     }
-    return new StorageOptions(selected, PhotoStorage.label(this, selected), choices);
+    return new StorageOptions(
+        selected,
+        PhotoStorage.label(this, selected),
+        choices,
+        awaitingVolume,
+        awaitingSelectedVolume);
   }
 
   private void choose() {
-    List<VolumeChoice> choices = options.choices();
-    if (choices.isEmpty()) {
+    if (options.choices().isEmpty()) {
       screenMessage = "書き込める保存先が見つかりません。";
       render();
       return;
     }
-    var selected = new int[] {-1};
-    for (int i = 0; i < choices.size(); i++) {
-      if (choices.get(i).volume().equals(options.volume())) selected[0] = i;
-    }
-    String[] labels = choices.stream().map(VolumeChoice::label).toArray(String[]::new);
-    new MaterialAlertDialogBuilder(this)
-        .setTitle("写真・動画の保存先")
-        .setSingleChoiceItems(labels, selected[0], (dialog, which) -> selected[0] = which)
-        .setNegativeButton("キャンセル", null)
-        .setPositiveButton(
-            "設定",
-            (dialog, which) -> {
-              if (selected[0] < 0) return;
-              select(choices.get(selected[0]).volume());
-            })
-        .show();
+    picker = new VolumePicker();
+    picker.dialog.show();
+    picker.update(options.choices());
   }
 
   private void select(String volume) {
@@ -412,6 +580,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
       return;
     }
     selecting = true;
+    cancelVolumeRefresh();
     ++overviewRequest;
     if (overviewLoad != null) overviewLoad.cancel(false);
     render();
@@ -439,11 +608,13 @@ public final class PhotoStorageActivity extends AppCompatActivity {
               () -> {
                 selecting = false;
                 screenMessage = result;
-                if (visible && !isFinishing() && !isDestroyed()) loadOverview();
+                refreshVolumeOptions();
+                loadOverview();
               });
         })) {
       selecting = false;
       screenMessage = "保存先を変更できませんでした。";
+      refreshVolumeOptions();
       loadOverview();
     }
   }
