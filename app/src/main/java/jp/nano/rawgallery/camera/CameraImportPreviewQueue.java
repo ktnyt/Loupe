@@ -14,11 +14,12 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 import jp.nano.rawgallery.ImportedPhotoPreviews;
 
 /** A single best-effort preview worker with bounded ownership of local camera copies. */
 final class CameraImportPreviewQueue {
+  private static final long FREE_SPACE_RESERVE = 1L << 30;
   static final CameraImportPreviewQueue SHARED =
       new CameraImportPreviewQueue(32, CameraImportFile.MAX_BYTES);
 
@@ -37,18 +38,16 @@ final class CameraImportPreviewQueue {
           new ArrayBlockingQueue<>(32),
           work -> new Thread(work, "CameraImportPreviewAlias"));
   private final long maximumBytes;
-  private final Predicate<File> hasSpace;
+  private final ToLongFunction<File> availableBytes;
   private long retainedBytes;
 
   CameraImportPreviewQueue(int waitingJobs, long maximumBytes) {
-    this(
-        waitingJobs,
-        maximumBytes,
-        dir -> new StatFs(dir.getPath()).getAvailableBytes() >= (1L << 30));
+    this(waitingJobs, maximumBytes, dir -> new StatFs(dir.getPath()).getAvailableBytes());
   }
 
-  CameraImportPreviewQueue(int waitingJobs, long maximumBytes, Predicate<File> hasSpace) {
-    this.hasSpace = hasSpace;
+  CameraImportPreviewQueue(
+      int waitingJobs, long maximumBytes, ToLongFunction<File> availableBytes) {
+    this.availableBytes = availableBytes;
     this.maximumBytes = maximumBytes;
     worker =
         new ThreadPoolExecutor(
@@ -61,6 +60,11 @@ final class CameraImportPreviewQueue {
   }
 
   void submit(File verifiedCopy, long bytes, Preparation preparation) {
+    submit(verifiedCopy, bytes, 0, preparation);
+  }
+
+  private void submit(
+      File verifiedCopy, long bytes, long upcomingWriteBytes, Preparation preparation) {
     if (!reserve(bytes)) return;
     ParcelFileDescriptor descriptor = null;
     boolean queued = false;
@@ -68,7 +72,7 @@ final class CameraImportPreviewQueue {
       // The worker can still read this inode after import unlinks its temporary copy or transfer
       // moves the MediaStore photo. Closing the FD releases the remaining disk blocks.
       File directory = verifiedCopy.getParentFile();
-      if (!hasSpace.test(directory)) return;
+      if (!hasProjectedSpace(availableBytes.applyAsLong(directory), upcomingWriteBytes)) return;
       var owned = ParcelFileDescriptor.open(verifiedCopy, ParcelFileDescriptor.MODE_READ_ONLY);
       descriptor = owned;
       worker.execute(() -> prepare(directory, owned, bytes, preparation));
@@ -96,8 +100,11 @@ final class CameraImportPreviewQueue {
                 photo.added(),
                 photo.modified(),
                 staged);
+    // Free space already accounts for the local copy. The publisher still needs to write the
+    // original.
     submit(
         local,
+        bytes,
         bytes,
         descriptor ->
             ImportedPhotoPreviews.prepareAssets(
@@ -138,13 +145,19 @@ final class CameraImportPreviewQueue {
       File directory, ParcelFileDescriptor descriptor, long bytes, Preparation preparation) {
     try {
       Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
-      if (hasSpace.test(directory) && descriptor.getStatSize() == bytes)
-        preparation.run(descriptor);
+      if (hasProjectedSpace(availableBytes.applyAsLong(directory), 0)
+          && descriptor.getStatSize() == bytes) preparation.run(descriptor);
     } catch (IOException | RuntimeException | OutOfMemoryError failure) {
       logFailure(failure);
     } finally {
       release(descriptor, bytes);
     }
+  }
+
+  static boolean hasProjectedSpace(long available, long upcomingWriteBytes) {
+    return available >= FREE_SPACE_RESERVE
+        && upcomingWriteBytes >= 0
+        && upcomingWriteBytes <= available - FREE_SPACE_RESERVE;
   }
 
   private synchronized boolean reserve(long bytes) {

@@ -19,8 +19,9 @@ public final class CameraImportPreviewQueueChecks {
   private CameraImportPreviewQueueChecks() {}
 
   public static String run(Context context) throws Exception {
+    checkProjectedSpace();
     var space = new AtomicBoolean(true);
-    var queue = new CameraImportPreviewQueue(1, 13, dir -> space.get());
+    var queue = new CameraImportPreviewQueue(1, 13, dir -> space.get() ? Long.MAX_VALUE : 0);
     byte[] cameraBytes = {1, 2, 3, 4, 5, 6};
     var firstStarted = new CompletableFuture<ParcelFileDescriptor>();
     var secondStarted = new CompletableFuture<ParcelFileDescriptor>();
@@ -73,16 +74,28 @@ public final class CameraImportPreviewQueueChecks {
       checkWithoutBacklog(context, cameraBytes);
       checkPublicationRendezvous(context, cameraBytes);
       return "PASS camera preview queue: asynchronous, background priority, unlinked input, byte"
-          + " limit, queue limit, zero backlog, and verified publication rendezvous\n";
+                 + " limit, queue limit, projected space, zero backlog, and verified publication"
+                 + " rendezvous\n";
     } finally {
       releaseFirst.countDown();
       releaseSecond.countDown();
     }
   }
 
+  private static void checkProjectedSpace() {
+    long reserve = 1L << 30;
+    long upcoming = 48L << 20;
+    if (!CameraImportPreviewQueue.hasProjectedSpace(reserve + upcoming, upcoming)
+        || CameraImportPreviewQueue.hasProjectedSpace(reserve + upcoming - 1, upcoming)
+        || !CameraImportPreviewQueue.hasProjectedSpace(reserve, 0)
+        || CameraImportPreviewQueue.hasProjectedSpace(reserve - 1, 0)
+        || CameraImportPreviewQueue.hasProjectedSpace(Long.MAX_VALUE, Long.MAX_VALUE))
+      throw new AssertionError("Incorrect space reservation for a projected original write");
+  }
+
   private static void checkPublicationRendezvous(Context context, byte[] cameraBytes)
       throws Exception {
-    var queue = new CameraImportPreviewQueue(1, cameraBytes.length, dir -> true);
+    var queue = new CameraImportPreviewQueue(1, cameraBytes.length, dir -> Long.MAX_VALUE);
     var proof =
         new CameraPhotoPublisher.PublishedPhoto(
             Uri.parse("content://media/external_primary/images/media/1"),
@@ -125,7 +138,7 @@ public final class CameraImportPreviewQueueChecks {
   }
 
   private static void checkWithoutBacklog(Context context, byte[] cameraBytes) throws Exception {
-    var queue = new CameraImportPreviewQueue(0, cameraBytes.length * 2L, dir -> true);
+    var queue = new CameraImportPreviewQueue(0, cameraBytes.length * 2L, dir -> Long.MAX_VALUE);
     var started = new CountDownLatch(1);
     var release = new CountDownLatch(1);
     var queuedWhileBusy = new AtomicBoolean();
