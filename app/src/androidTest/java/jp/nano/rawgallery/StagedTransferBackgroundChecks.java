@@ -235,6 +235,7 @@ final class StagedTransferBackgroundChecks {
     try (var capture = CameraImportGate.tryReservePreparation()) {
       require(capture != null, "Admit isolated thumbnail fixture publication");
       fixture.stage();
+      prepareImportedPreview(fixture);
       cancelJobs(app);
     }
     MainActivity activity =
@@ -264,7 +265,7 @@ final class StagedTransferBackgroundChecks {
                     return true;
                   }));
 
-      var decodersBlocked = new CountDownLatch(2);
+      var decodersBlocked = new CountDownLatch(3);
       Runnable blocker =
           () -> {
             decodersBlocked.countDown();
@@ -277,6 +278,7 @@ final class StagedTransferBackgroundChecks {
       var images = (DiagnosticExecutor) RankingResultChecks.get(activity, "images");
       images.execute(blocker);
       images.execute(blocker);
+      ((DiagnosticExecutor) RankingResultChecks.get(activity, "importedTiles")).execute(blocker);
       require(decodersBlocked.await(5, TimeUnit.SECONDS), "Block fresh destination decoding");
 
       try (var capture = CameraImportGate.tryReservePreparation()) {
@@ -289,6 +291,7 @@ final class StagedTransferBackgroundChecks {
       var rows = fixture.rows(fixture.mounted);
       require(rows.size() == 1, "Exactly one destination row for the thumbnail fixture");
       Uri destination = rows.get(0).uri();
+      var destinationPhoto = new AtomicReference<PhotoRepository.Photo>();
       await(
           "destination draws the same visible bitmap before decoding",
           20_000,
@@ -300,6 +303,7 @@ final class StagedTransferBackgroundChecks {
                         (Map<?, ?>) RankingResultChecks.get(activity, "relocatedThumbnails");
                     var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
                     var photo = cell == null ? null : boundIndexedPhoto(activity, cell);
+                    destinationPhoto.set(photo);
                     return relocated.containsValue(previous.get())
                         && photo != null
                         && photo.mediaRevision != null
@@ -308,6 +312,11 @@ final class StagedTransferBackgroundChecks {
                         && cell.image.getDrawable() instanceof BitmapDrawable shown
                         && shown.getBitmap() == previous.get();
                   }));
+      var repository = new PhotoRepository(app);
+      var photo = destinationPhoto.get();
+      var tile = repository.importedThumbnailForDisplay(photo, 400, () -> false, null);
+      require(tile != null && tile.proof() != null, "Reuse the prepared tile after relocation");
+      tile.bitmap().recycle();
       await("fixture service stopped", 8_000, () -> !StagedPhotoTransferService.isForeground());
       fixture.requireMoved();
     } finally {
@@ -315,6 +324,34 @@ final class StagedTransferBackgroundChecks {
       test.runOnMainSync(activity::finish);
       StagedPhotoTransfer.pause(app);
       cancelJobs(app);
+    }
+  }
+
+  private static void prepareImportedPreview(Fixture fixture) throws Exception {
+    var resolver = fixture.app.getContentResolver();
+    try (var file = resolver.openFileDescriptor(fixture.original, "r");
+        var cursor =
+            resolver.query(
+                fixture.original,
+                new String[] {GENERATION_ADDED, GENERATION_MODIFIED},
+                null,
+                null,
+                null)) {
+      require(
+          file != null && cursor != null && cursor.moveToFirst(),
+          "Open the exact published fixture for preparation");
+      ImportedPhotoPreviews.prepare(
+          fixture.app,
+          file,
+          fixture.original,
+          fixture.initial.name(),
+          fixture.bytes.length,
+          fixture.hash,
+          MediaStore.getVersion(fixture.app, PhotoStorage.PRIMARY),
+          cursor.getLong(0),
+          cursor.getLong(1),
+          true,
+          () -> false);
     }
   }
 

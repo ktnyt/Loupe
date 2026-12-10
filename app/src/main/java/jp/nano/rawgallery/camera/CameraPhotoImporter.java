@@ -488,7 +488,7 @@ public final class CameraPhotoImporter {
       Uri uri;
       try {
         uri =
-            publisher.publish(
+            publisher.publishWithPreview(
                 eventSource,
                 prepared.file,
                 prepared.sourceSha256,

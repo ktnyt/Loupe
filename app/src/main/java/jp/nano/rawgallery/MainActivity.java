@@ -29,6 +29,8 @@ public final class MainActivity extends DiagnosticActivity {
   private final ExecutorService scans = new DiagnosticExecutor("MainActivity.scans", 1),
       actions = new DiagnosticExecutor("MainActivity.actions", 1);
   private final DiagnosticExecutor images = new DiagnosticExecutor("MainActivity.images", 2);
+  private final DiagnosticExecutor importedTiles =
+      new DiagnosticExecutor("MainActivity.importedTiles", 1);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final LruCache<String, Bitmap> thumbs =
       new LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -1013,22 +1015,29 @@ public final class MainActivity extends DiagnosticActivity {
       cacheEpoch = thumbCacheEpoch;
     }
     if (scrollingThumbnail) load.providerCancellation = new CancellationSignal();
-    Runnable work =
-        () -> {
+    java.util.function.Consumer<PhotoRepository.ImportedThumbnail> display =
+        prepared -> {
           if (cancelled.getAsBoolean()) {
+            if (prepared != null) prepared.bitmap().recycle();
             if (DiagnosticLog.currentRecorder() != null)
               DiagnosticLog.event("image.discard", request);
             return;
           }
           try {
-            PhotoMove.StagedRead proof = scrollingThumbnail ? repository.readProof(photo) : null;
+            PhotoMove.StagedRead proof =
+                prepared != null
+                    ? prepared.proof()
+                    : scrollingThumbnail ? repository.readProof(photo) : null;
             Bitmap bitmap =
-                scrollingThumbnail
-                    ? repository.thumbnailForDisplay(
-                        photo, size, cancelled, load.providerCancellation, proof)
-                    : size <= 600 || photo.isVideo()
-                        ? repository.thumbnailForDisplay(photo, size, cancelled)
-                        : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
+                prepared != null
+                    ? prepared.bitmap()
+                    : scrollingThumbnail
+                        ? repository.thumbnailForDisplay(
+                            photo, size, cancelled, load.providerCancellation, proof)
+                        : size <= 600 || photo.isVideo()
+                            ? repository.thumbnailForDisplay(photo, size, cancelled)
+                            : PhotoRepository.bitmapBounded(
+                                repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
               if (DiagnosticLog.currentRecorder() != null) {
@@ -1106,12 +1115,13 @@ public final class MainActivity extends DiagnosticActivity {
                 });
           }
         };
+    Runnable work = () -> display.accept(null);
     long previous = DiagnosticLog.use(request);
     try {
       if (scrollingThumbnail) {
         scrollingThumbnails.add(load);
         try {
-          load.removeQueued = images.executeRemovable(work);
+          load.removeQueued = queueScrollingThumbnail(load, size, cancelled, display, work);
         } catch (RejectedExecutionException rejected) {
           finishScrollingThumbnail(load);
           throw rejected;
@@ -1120,6 +1130,40 @@ public final class MainActivity extends DiagnosticActivity {
     } finally {
       DiagnosticLog.use(previous);
     }
+  }
+
+  private BooleanSupplier queueScrollingThumbnail(
+      ImageLoad load,
+      int size,
+      BooleanSupplier cancelled,
+      java.util.function.Consumer<PhotoRepository.ImportedThumbnail> display,
+      Runnable ordinary) {
+    if (!repository.hasRecentImportPreview(load.photo)) return images.executeRemovable(ordinary);
+    return importedTiles.executeRemovable(
+        () -> {
+          if (cancelled.getAsBoolean()) return;
+          try {
+            var prepared =
+                repository.importedThumbnailForDisplay(
+                    load.photo, size, cancelled, load.providerCancellation);
+            if (prepared != null) {
+              display.accept(prepared);
+              return;
+            }
+          } catch (IOException | RuntimeException unavailable) {
+            // An outdated or evicted preview can still be loaded through its original.
+          }
+          main.post(
+              () -> {
+                if (cancelled.getAsBoolean() || isDestroyed()) return;
+                long parent = DiagnosticLog.use(load.request);
+                try {
+                  load.removeQueued = images.executeRemovable(ordinary);
+                } finally {
+                  DiagnosticLog.use(parent);
+                }
+              });
+        });
   }
 
   private void cacheThumbnail(String key, long cacheEpoch, Bitmap bitmap) {
@@ -4347,6 +4391,7 @@ public final class MainActivity extends DiagnosticActivity {
     historyReads.shutdownNow();
     shareCapacity.close();
     scans.shutdownNow();
+    importedTiles.shutdownNow();
     images.shutdownNow();
     actions.shutdownNow();
     super.onDestroy();

@@ -99,6 +99,8 @@ final class DiagnosticExport {
           "burst.select",
           "cache.compact",
           "cache.compact_invalidated",
+          "cache.imported_tile",
+          "cache.imported_viewer",
           "cache.source",
           "cache.trim.end",
           "cache.trim.start",
@@ -549,10 +551,12 @@ final class DiagnosticExport {
               || event.equals("task.start")
               || event.equals("task.end")) {
             Object pool = data.opt("pool");
+            boolean imagePool =
+                "MainActivity.images".equals(pool) || "MainActivity.importedTiles".equals(pool);
             if ("MainActivity.actions".equals(pool)
-                || "MainActivity.images".equals(pool)
+                || imagePool
                 || "PreviewPreparation.worker".equals(pool)) output.put("pool", pool);
-            if (event.equals("task.enqueue") && "MainActivity.images".equals(pool))
+            if (event.equals("task.enqueue") && imagePool)
               scrollNumber(data, output, "parent", 1, Long.MAX_VALUE);
           }
           if ("image.request".equals(event)) scrollNumber(data, output, "scrolling", 1, 1);
@@ -882,7 +886,9 @@ final class DiagnosticExport {
       if (lane != null && !candidate) return false;
       if (candidate) output.put("lane", lane);
       Object reason = data.opt("reason");
-      if (!"prepared_hit".equals(reason) && !"jpeg_full".equals(reason)) return false;
+      if (!"prepared_hit".equals(reason)
+          && !"imported_hit".equals(reason)
+          && !"jpeg_full".equals(reason)) return false;
       output.put("reason", reason);
       return true;
     }

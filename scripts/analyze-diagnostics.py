@@ -19,6 +19,9 @@ REPOSITORY_SPANS = {'repository.preview', 'repository.sourcePreview', 'raw.inspe
                     'cache.trim'}
 
 
+IMAGE_POOLS = ('MainActivity.images', 'MainActivity.importedTiles')
+
+
 def viewer_key(event):
     return event['ns'], event['seq']
 
@@ -86,7 +89,7 @@ def complete_spans(groups, conflicted):
             pool = started.get('pool')
             span = dict(session=session, request=request, stage=name[:-6],
                         parent=parent if type(parent) is int and parent > 0 else None,
-                        pool=pool if pool in ('MainActivity.actions', 'MainActivity.images')
+                        pool=pool if pool in ('MainActivity.actions', *IMAGE_POOLS)
                         and pool == ended.get('pool') else None,
                         start=viewer_key(started), end=viewer_key(ended),
                         ms=viewer_elapsed(started, ended))
@@ -172,6 +175,8 @@ def viewer_work(rows, all_starts, status, session, spans, attempts, boundaries, 
             return result
         if ((reason == 'prepared_hit' and start.get('stage') == 'preview'
              and owner and owner['stage'] == 'repository.preview' and owner['parent'] == task_id)
+                or (reason == 'imported_hit' and start.get('stage') == 'preview'
+                    and bypass.get('parent') == task_id)
                 or (reason == 'jpeg_full' and start.get('stage') == 'original'
                     and bypass.get('parent') == task_id)):
             result['admission'] = dict(status='bypassed', reason=reason, wait_ms=None)
@@ -315,7 +320,7 @@ def scroll_measurements(ordered, conflicted, window_ms):
             changes.append((ns, count))
         if kind == 'image.request' and scroll_number(row.get('scrolling'), 1, 1) is not None:
             requests[session, request].append(row)
-        elif (kind == 'task.enqueue' and row.get('pool') == 'MainActivity.images'
+        elif (kind == 'task.enqueue' and row.get('pool') in IMAGE_POOLS
               and scroll_number(row.get('parent'), 1) is not None):
             tasks_by_image[session, row['parent']].add(request)
         elif kind in ('thumbnail.call', 'thumbnail.discard') and scroll_number(row.get('task'), 1) is not None:
@@ -436,9 +441,28 @@ def scroll_measurements(ordered, conflicted, window_ms):
         rows = [row for row in groups[key] if epoch(row) == recording and row['ns'] >= image['ns']]
         tasks = tasks_by_image[key]
         task = next(iter(tasks)) if len(tasks) == 1 else None
+        prepared_queue_ms = None
+        if len(tasks) == 2:
+            # A cache probe can hand the same image request back to the ordinary queue.
+            by_pool = {}
+            for candidate in tasks:
+                candidate_key = session, candidate
+                trace = [r for r in groups[candidate_key] if epoch(r) == recording]
+                enqueue = event_once(trace, 'task.enqueue')
+                if (candidate_key not in conflicted and enqueue and enqueue.get('parent') == request
+                        and enqueue.get('pool') in IMAGE_POOLS):
+                    by_pool[enqueue['pool']] = (candidate, enqueue, event_once(trace, 'task.start'))
+            if len(by_pool) == 2:
+                probe, probe_queued, probe_started = by_pool['MainActivity.importedTiles']
+                ordinary, fallback, _ = by_pool['MainActivity.images']
+                if (probe_started and probe_started.get('pool') == 'MainActivity.importedTiles'
+                        and image['ns'] <= probe_queued['ns'] <= probe_started['ns'] <= fallback['ns']
+                        and undropped(image, fallback)):
+                    prepared_queue_ms = round((probe_started['ns'] - probe_queued['ns']) / 1e6, 3)
+                    task = ordinary
         task_key = session, task
         task_rows = [row for row in groups.get(task_key, []) if epoch(row) == recording
-                     and row.get('pool') == 'MainActivity.images'] if task_key not in conflicted else []
+                     and row.get('pool') in IMAGE_POOLS] if task_key not in conflicted else []
         queue = [row for row in task_rows if row['event'] == 'task.enqueue']
         starts = [row for row in task_rows if row['event'] == 'task.start']
         ends = [row for row in task_rows if row['event'] == 'task.end']
@@ -486,7 +510,8 @@ def scroll_measurements(ordered, conflicted, window_ms):
         measurements.append(dict(
             session=session, request=request, task=task if linked else None, request_ns=image['ns'],
             queue_ms=round((started['ns'] - queued['ns']) / 1e6, 3) if started else None,
-            task_ended=ended is not None, queue_removed=queue_removed, signal_ns=signalled,
+            preparation_probe_queue_ms=prepared_queue_ms, task_ended=ended is not None,
+            queue_removed=queue_removed, signal_ns=signalled,
             load_thumbnail_call_count=exact_call_count, load_thumbnail_calls=calls,
             observed_late_discards=late))
     return stops, measurements

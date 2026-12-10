@@ -1062,6 +1062,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
           result = CameraUsbLaunchChecks.run(this);
         else if (CameraOperationAdmissionChecks.MODE.equals(cameraPilotMode))
           result = CameraOperationAdmissionChecks.run(this);
+        else if ("camera-pilot-import-preview-queue".equals(cameraPilotMode))
+          result = jp.nano.rawgallery.camera.CameraImportPreviewQueueChecks.run(getTargetContext());
         else if (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode))
           result = CameraDualSlotUiChecks.run(this, tagWidth, tagFont);
         else if (CameraSdSwapChecks.MODE.equals(cameraPilotMode))
@@ -1257,6 +1259,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if ("thumbnail-cancellation".equals(mode)) {
+        ImportedPhotoPreviewChecks.run(this);
         results.putString("stream", ThumbnailCancellationChecks.run(this));
         finish(-1, results);
         return;
