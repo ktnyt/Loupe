@@ -172,6 +172,25 @@ public final class CameraPhotoPublisher {
       CommitCheck beforeCommit,
       CameraImportLedger.Content replacement)
       throws IOException {
+    return publishVerified(
+            source, staged, originalSha, kind, folder, group, cancelled, beforeCommit, replacement)
+        .uri();
+  }
+
+  record PublishedPhoto(
+      Uri uri, String name, long bytes, String sha, String epoch, long added, long modified) {}
+
+  PublishedPhoto publishVerified(
+      CameraImportFile source,
+      File staged,
+      String originalSha,
+      String kind,
+      String folder,
+      String group,
+      BooleanSupplier cancelled,
+      CommitCheck beforeCommit,
+      CameraImportLedger.Content replacement)
+      throws IOException {
     check(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
     String savedSha = CameraImportCopy.sha256(staged, cancelled);
@@ -236,8 +255,15 @@ public final class CameraPhotoPublisher {
       p = ledger.pending(p.token);
       faults.after(Boundary.FILE_VERIFIED);
       // An admitted publication must finish or recover with its receipt, even after a stop.
-      completePublication(p, target, () -> false, latency);
-      return target;
+      Revision published = completePublication(p, target, () -> false, latency);
+      return new PublishedPhoto(
+          target,
+          published.row().name(),
+          p.storedBytes,
+          p.storedSha,
+          published.epoch(),
+          published.row().generationAdded(),
+          published.row().generationModified());
     } catch (IOException | RuntimeException failure) {
       CameraImportLedger.Pending current = ledger.pending(p.token);
       if (current != null && !current.ready) {
@@ -809,7 +835,7 @@ public final class CameraPhotoPublisher {
     return exact;
   }
 
-  private void completePublication(
+  private Revision completePublication(
       CameraImportLedger.Pending p,
       Uri uri,
       BooleanSupplier cancelled,
@@ -877,6 +903,7 @@ public final class CameraPhotoPublisher {
         p.stagingTarget == null ? null : published.row().folder() + published.row().name());
     SdImportLatency.verified(observation);
     faults.after(Boundary.RECEIPT_SAVED);
+    return published;
   }
 
   private void discardUnpublished(CameraImportLedger.Pending p) throws IOException {

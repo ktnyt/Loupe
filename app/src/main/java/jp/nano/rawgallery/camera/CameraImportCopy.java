@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.security.MessageDigest;
@@ -100,15 +101,19 @@ public final class CameraImportCopy {
   public static String sha256(File file, BooleanSupplier cancelled) throws IOException {
     Objects.requireNonNull(file, "file");
     Objects.requireNonNull(cancelled, "cancelled");
+    try (FileInputStream input = new FileInputStream(file)) {
+      return sha256(input, cancelled);
+    }
+  }
+
+  static String sha256(InputStream input, BooleanSupplier cancelled) throws IOException {
     MessageDigest digest = newDigest();
     byte[] buffer = new byte[BUFFER_BYTES];
-    try (FileInputStream input = new FileInputStream(file)) {
-      while (true) {
-        checkCancelled(cancelled);
-        int count = input.read(buffer);
-        if (count < 0) break;
-        if (count > 0) digest.update(buffer, 0, count);
-      }
+    while (true) {
+      checkCancelled(cancelled);
+      int count = input.read(buffer);
+      if (count < 0) break;
+      if (count > 0) digest.update(buffer, 0, count);
     }
     checkCancelled(cancelled);
     return hex(digest.digest());

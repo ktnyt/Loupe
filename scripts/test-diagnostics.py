@@ -420,12 +420,18 @@ class TimelineTest(unittest.TestCase):
                 e(8, 26, 'task.end', 2, pool=pool),
                 e(9, 27, 'image.discard', 1),
                 e(10, 30, 'image.request', 4, size=320, scrolling=1),
-                e(11, 31, 'task.enqueue', 5, pool=pool, parent=4),
+                e(11, 31, 'task.enqueue', 5, pool='MainActivity.importedTiles', parent=4),
                 e(12, 32, 'scroll.cancel', 4, signal_ns=32_000_000, queue_removed=1),
                 e(13, 33, 'task.cancel', 5),
                 e(14, 34, 'image.request', 6, size=320, scrolling=1),
                 e(15, 35, 'scroll.discard', 6, reason_code=2)]
         running, removed, late = self.run_timeline(rows)['scroll_requests']
+        probe_pool = 'MainActivity.importedTiles'
+        fallback, _, _ = self.run_timeline([
+            *rows, e(16, 10, 'task.enqueue', 50, pool=probe_pool, parent=1),
+            e(17, 11, 'task.start', 50, pool=probe_pool)])['scroll_requests']
+        self.assertEqual(fallback['preparation_probe_queue_ms'], 1)
+        self.assertEqual(fallback['load_thumbnail_call_count'], 1)
         self.assertEqual(running['queue_ms'], 1)
         self.assertEqual(running['load_thumbnail_call_count'], 1)
         call, = running['load_thumbnail_calls']

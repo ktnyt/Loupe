@@ -1772,7 +1772,15 @@ final class PhotoMove implements AutoCloseable {
         requirePairedTargetAlias(item, current);
       }
       store.remapped(item, published.photo(), item.identity(), oldReferences, staged, fileModified);
-      if (staged != null)
+      if (staged != null) {
+        ImportedPhotoPreviews.relocate(
+            context,
+            target,
+            item.bytes(),
+            item.sha(),
+            item.targetPin().epoch(),
+            published.generationAdded(),
+            published.generationModified());
         SdImportLatency.verified(
             SdImportLatency.destination(
                 staged,
@@ -1781,6 +1789,7 @@ final class PhotoMove implements AutoCloseable {
                 false,
                 item.targetPin().epoch(),
                 published.generationAdded()));
+      }
       faults.after(Boundary.REMAPPED);
       item = store.next();
     }

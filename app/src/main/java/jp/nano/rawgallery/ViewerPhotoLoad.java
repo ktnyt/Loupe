@@ -42,8 +42,9 @@ final class ViewerPhotoLoad {
         () -> Thread.currentThread().isInterrupted() || !current.getAsBoolean();
     if (trace != null) trace.started(ViewerTrace.PREVIEW);
     try {
-      PhotoRepository.Preview preview = repository.previewForViewer(photo, cancelled);
-      Bitmap bitmap = PhotoRepository.bitmapBounded(preview, 1600);
+      var prepared = repository.viewerImage(photo, cancelled);
+      PhotoRepository.Preview preview = prepared.preview();
+      Bitmap bitmap = prepared.bitmap();
       if (trace != null) trace.decoded(ViewerTrace.PREVIEW, bitmap);
       postImage(
           main,

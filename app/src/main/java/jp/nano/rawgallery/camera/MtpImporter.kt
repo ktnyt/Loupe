@@ -8,6 +8,8 @@ import android.mtp.MtpConstants
 import android.mtp.MtpDevice
 import android.mtp.MtpObjectInfo
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import jp.nano.rawgallery.ImportedPhotoPreviews
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -575,10 +577,62 @@ object MtpImporter {
                 MediaSaver.save(context, saveName, key.shotAt, camera, volume, bytes) { out ->
                     tmp.inputStream().use { it.copyTo(out) }
                 }
+            if (!MediaTypes.isVideo(key.fileName)) {
+                try {
+                    val app = context.applicationContext
+                    CameraImportPreviewQueue.SHARED.submit(tmp, bytes) { local ->
+                        prepareSavedPreview(app, uri, saveName, bytes, fingerprint, local)
+                    }
+                } catch (_: RuntimeException) {
+                    // The saved photo and camera deletion policy do not depend on preview scheduling.
+                } catch (_: OutOfMemoryError) {
+                }
+            }
             return SavedTransfer(uri, fingerprint)
         } finally {
             tmp.delete()
         }
+    }
+
+    private fun prepareSavedPreview(
+        context: Context,
+        uri: Uri,
+        savedName: String,
+        bytes: Long,
+        fingerprint: MediaSaver.SavedFingerprint?,
+        local: ParcelFileDescriptor,
+    ) {
+        val cancelled = BooleanSupplier { Thread.currentThread().isInterrupted }
+        val before = CameraPhotoPublisher.savedRevision(context, uri, cancelled) ?: return
+        if (before.owner() != context.packageName || before.size() != bytes ||
+            MediaTypes.kindOf(before.name()) != MediaTypes.kindOf(savedName)
+        ) {
+            return
+        }
+        // The legacy MTP publisher does not capture a readback proof. Compare the saved bytes to
+        // the same local copy used for decoding, while the saved row's revision is stable.
+        val expected =
+            fingerprint ?: ParcelFileDescriptor.AutoCloseInputStream(local.dup()).use { input ->
+                MediaSaver.SavedFingerprint(bytes, CameraImportCopy.sha256(input, cancelled))
+            }
+        if (!MediaSaver.canReadSavedFile(context, uri, expected, cancelled) ||
+            before != CameraPhotoPublisher.savedRevision(context, uri, cancelled)
+        ) {
+            return
+        }
+        ImportedPhotoPreviews.prepare(
+            context,
+            local,
+            uri,
+            before.name(),
+            bytes,
+            expected.sha256,
+            before.epoch(),
+            before.generationAdded(),
+            before.generationModified(),
+            false,
+            cancelled,
+        )
     }
 
     @JvmStatic

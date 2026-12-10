@@ -169,7 +169,7 @@ public final class PhotoRepository {
       this(f, m, w, h, o, null);
     }
 
-    private Preview(File f, String m, int w, int h, int o, Runnable invalidation) {
+    Preview(File f, String m, int w, int h, int o, Runnable invalidation) {
       file = f;
       model = m;
       width = w;
@@ -227,6 +227,7 @@ public final class PhotoRepository {
   }
 
   private final Context context;
+  private final ImportedPhotoPreviews imported;
   private final File previews;
   private final File prepared;
   private static final PreviewGenerationSlots FOREGROUND = new PreviewGenerationSlots();
@@ -253,6 +254,7 @@ public final class PhotoRepository {
     this.background = background;
     context = c.getApplicationContext();
     DiagnosticLog.init(context);
+    imported = new ImportedPhotoPreviews(context);
     legacyPreviews = new File(context.getCacheDir(), "previews");
     previews =
         background ? new File(context.getCacheDir(), "preview-preparation-source") : legacyPreviews;
@@ -847,8 +849,92 @@ public final class PhotoRepository {
   Bitmap thumbnailForDisplay(
       Photo p, int edge, java.util.function.BooleanSupplier cancelled, CancellationSignal signal)
       throws IOException {
+    ImportedThumbnail cached = importedThumbnailForDisplay(p, edge, cancelled, signal);
+    if (cached != null) return cached.bitmap();
+    var proof = readProof(p);
+    if (proof != null) cached = importedThumbnail(p, edge, cancelled, signal, proof, false);
+    return cached != null ? cached.bitmap() : thumbnail(p, edge, cancelled, true, signal, proof);
+  }
+
+  record ImportedThumbnail(Bitmap bitmap, PhotoMove.StagedRead proof) {}
+
+  /** An in-process queue hint. Every hit still goes through the current row or staged proof. */
+  boolean hasRecentImportPreview(Photo p) {
+    return imported.recent(p);
+  }
+
+  ImportedThumbnail importedThumbnailForDisplay(
+      Photo p, int edge, BooleanSupplier cancelled, CancellationSignal signal) throws IOException {
+    return importedThumbnail(p, edge, cancelled, signal, null, true);
+  }
+
+  private ImportedThumbnail importedThumbnail(
+      Photo p,
+      int edge,
+      BooleanSupplier cancelled,
+      CancellationSignal signal,
+      PhotoMove.StagedRead staged,
+      boolean discoverStaged)
+      throws IOException {
+    checkDisplayCancellation(cancelled, signal);
+    Bitmap cached = null;
+    try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.imported_tile")) {
+      var read = importedRead(p, staged, discoverStaged);
+      if (read == null) return null;
+      cached = imported.tile(read.key(), edge);
+      if (cached == null) return null;
+      if (!currentImported(p, read, signal)) return null;
+      checkDisplayCancellation(cancelled, signal);
+      DiagnosticLog.event("cache.imported_tile", span.id, "hit", true);
+      Bitmap completed = cached;
+      cached = null;
+      return new ImportedThumbnail(completed, read.proof());
+    } catch (InterruptedIOException | OperationCanceledException cancelledRead) {
+      throw cancelledRead;
+    } catch (IOException | RuntimeException unavailable) {
+      return null;
+    } finally {
+      if (cached != null) cached.recycle();
+    }
+  }
+
+  private static void checkDisplayCancellation(BooleanSupplier cancelled, CancellationSignal signal)
+      throws InterruptedIOException {
     checkPreparation(cancelled);
-    return thumbnailForDisplay(p, edge, cancelled, signal, readProof(p));
+    if (signal != null) signal.throwIfCanceled();
+  }
+
+  private record ImportedRead(
+      String key, PhotoMove.StagedRead proof, ImportedPhotoPreviews.Alias alias) {}
+
+  private ImportedRead importedRead(Photo p, PhotoMove.StagedRead staged, boolean discoverStaged)
+      throws IOException {
+    if (p.isVideo() || p.isArchived()) return null;
+    var alias = staged == null ? imported.candidate(p) : null;
+    if (staged == null && discoverStaged && alias != null && alias.staged()) {
+      if (!imported.hasAssets(alias.contentKey())) return null;
+      staged = readProof(p);
+    }
+    if (staged != null) {
+      String key = ImportedPhotoPreviews.contentKey(staged.bytes(), staged.sha());
+      return key == null ? null : new ImportedRead(key, staged, null);
+    }
+    if (alias == null) return null;
+    return new ImportedRead(alias.contentKey(), null, alias);
+  }
+
+  private boolean currentImported(Photo p, ImportedRead read, CancellationSignal signal)
+      throws IOException {
+    if (read.alias() != null) return imported.current(p, read.alias(), signal);
+    // A SAF document must still refer to the same file as its verified MediaStore peer.
+    if (read.proof().document() != null) {
+      verifyStagedThumbnailDocument(read.proof());
+    } else {
+      try (var mover = stagedReader.get()) {
+        mover.requireStagedReadCurrent(read.proof());
+      }
+    }
+    return true;
   }
 
   Bitmap thumbnailForDisplay(
@@ -858,7 +944,8 @@ public final class PhotoRepository {
       CancellationSignal signal,
       PhotoMove.StagedRead staged)
       throws IOException {
-    return thumbnail(p, edge, cancelled, true, signal, staged);
+    ImportedThumbnail cached = importedThumbnail(p, edge, cancelled, signal, staged, false);
+    return cached != null ? cached.bitmap() : thumbnail(p, edge, cancelled, true, signal, staged);
   }
 
   private Bitmap thumbnail(
@@ -1015,6 +1102,48 @@ public final class PhotoRepository {
   Preview previewForViewer(Photo p, BooleanSupplier cancelled) throws IOException {
     PreviewGenerationSlots.checkCancellation(cancelled);
     return preview(p, cancelled, readProof(p), true);
+  }
+
+  record ViewerImage(Preview preview, Bitmap bitmap) {}
+
+  ViewerImage viewerImage(Photo p, BooleanSupplier cancelled) throws IOException {
+    PreviewGenerationSlots.checkCancellation(cancelled);
+    PhotoMove.StagedRead proof = null;
+    boolean proofChecked = false;
+    try {
+      // A direct import alias can bypass the move journal on ordinary CameraSync photos.
+      ImportedRead read = importedRead(p, null, true);
+      if (read == null) {
+        proof = readProof(p);
+        proofChecked = true;
+        if (proof != null) read = importedRead(p, proof, false);
+      }
+      if (read != null) {
+        Preview hit = imported.viewer(read.key());
+        if (hit != null) {
+          PreviewGenerationSlots.checkCancellation(cancelled);
+          Bitmap bitmap = bitmapBounded(hit, 1600);
+          boolean accepted = false;
+          try {
+            if (currentImported(p, read, null)) {
+              PreviewGenerationSlots.checkCancellation(cancelled);
+              DiagnosticLog.event("cache.imported_viewer", DiagnosticLog.parent(), "hit", true);
+              GenerationAdmission.bypass(lane(true), "imported_hit");
+              accepted = true;
+              return new ViewerImage(hit, bitmap);
+            }
+          } finally {
+            if (!accepted) bitmap.recycle();
+          }
+        }
+      }
+    } catch (InterruptedIOException stopped) {
+      throw stopped;
+    } catch (IOException | RuntimeException unavailable) {
+      // An invalid, evicted, or unreadable derivative falls through to the ordinary viewer.
+    }
+    Preview fallback = preview(p, cancelled, proofChecked ? proof : readProof(p), true);
+    return new ViewerImage(fallback, bitmapBounded(fallback, 1600));
   }
 
   private Preview preview(Photo p, BooleanSupplier cancelled, PhotoMove.StagedRead staged)
@@ -1865,7 +1994,7 @@ public final class PhotoRepository {
     return new IOException("JPEGを表示できません");
   }
 
-  private static Bitmap orientBitmap(Bitmap b, int orientation) {
+  static Bitmap orientBitmap(Bitmap b, int orientation) {
     Matrix m = new Matrix();
     switch (orientation) {
       case 2:
