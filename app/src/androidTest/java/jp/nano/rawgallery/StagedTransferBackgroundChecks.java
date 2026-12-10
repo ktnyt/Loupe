@@ -12,6 +12,9 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.hardware.usb.UsbManager;
 import android.media.ExifInterface;
 import android.net.Uri;
@@ -33,8 +36,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.CameraImportFile;
@@ -65,6 +73,12 @@ final class StagedTransferBackgroundChecks {
   private StagedTransferBackgroundChecks() {}
 
   static String run(Instrumentation test) throws Exception {
+    // Let the natural Job run before the presentation fixtures start or cancel any work.
+    String background = run(test, false);
+    return background + "; " + run(test, true);
+  }
+
+  private static String run(Instrumentation test, boolean presentation) throws Exception {
     Context app = test.getTargetContext().getApplicationContext();
     String destination = guardedVirtualVolume(test, app);
     String absent = absentVolume(app);
@@ -83,13 +97,25 @@ final class StagedTransferBackgroundChecks {
     boolean hadPause = preferences.contains("paused");
     boolean wasPaused = StagedPhotoTransfer.paused(app);
     Activity activity = null;
-    Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
-    Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
-    Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+    List<Fixture> fixtures = List.of();
     Throwable primaryFailure = null;
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
+      if (presentation) {
+        Fixture thumbnail = new Fixture(app, ledger, destination, destination, 0xff8a3f28);
+        Fixture first = new Fixture(app, ledger, destination, destination, 0xff1e798a);
+        Fixture second = new Fixture(app, ledger, destination, destination, 0xff946714);
+        fixtures = List.of(second, first, thumbnail);
+        verifyThumbnailContinuity(test, thumbnail);
+        verifyBatchProgress(first, second);
+        return "visible thumbnail retained across the real transfer, stable batch progress across files";
+      }
+
+      Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
+      Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
+      Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
+      fixtures = List.of(waiting, handoff, moved);
       activity = launchStorage(test, app);
       Activity visible = activity;
       await("storage activity in front", 5000, () -> focused(test, visible));
@@ -150,15 +176,7 @@ final class StagedTransferBackgroundChecks {
                     () -> SystemClock.elapsedRealtime() >= deadline),
                 "Fixture workers must close their I/O before cleanup");
             try {
-              try {
-                waiting.clean();
-              } finally {
-                try {
-                  handoff.clean();
-                } finally {
-                  moved.clean();
-                }
-              }
+              cleanFixtures(fixtures);
               require(
                   ledger.stagedTransfers().isEmpty() && !ledger.hasStagedPublication(),
                   "No fixture work remains");
@@ -173,6 +191,9 @@ final class StagedTransferBackgroundChecks {
               CameraImportGate.lock.unlock();
             }
           }
+          // Let refreshes using the old fixture counts finish while still paused.
+          awaitStatusRefresh();
+          cancelJobs(app);
         } finally {
           var restore = preferences.edit();
           if (hadPause) restore.putBoolean("paused", wasPaused);
@@ -184,6 +205,223 @@ final class StagedTransferBackgroundChecks {
         if (primaryFailure == null) throw cleanupFailed;
         primaryFailure.addSuppressed(cleanupFailed);
       }
+    }
+  }
+
+  private static void awaitStatusRefresh() throws Exception {
+    var field = StagedPhotoTransfer.class.getDeclaredField("STATUS");
+    field.setAccessible(true);
+    var status = (ExecutorService) field.get(null);
+    status.submit(() -> {}).get(8, TimeUnit.SECONDS);
+  }
+
+  private static void cleanFixtures(List<Fixture> fixtures) throws Exception {
+    Throwable failure = null;
+    for (Fixture fixture : fixtures) {
+      try {
+        fixture.clean();
+      } catch (Exception | Error failed) {
+        if (failure == null) failure = failed;
+        else failure.addSuppressed(failed);
+      }
+    }
+    if (failure instanceof Exception failed) throw failed;
+    if (failure instanceof Error failed) throw failed;
+  }
+
+  private static void verifyThumbnailContinuity(Instrumentation test, Fixture fixture)
+      throws Exception {
+    Context app = fixture.app;
+    try (var capture = CameraImportGate.tryReservePreparation()) {
+      require(capture != null, "Admit isolated thumbnail fixture publication");
+      fixture.stage();
+      cancelJobs(app);
+    }
+    MainActivity activity =
+        (MainActivity)
+            test.startActivitySync(
+                new Intent(app, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+    var releaseDecoders = new CountDownLatch(1);
+    try {
+      await("fixture album visible", 15_000, () -> openFixtureAlbum(test, activity, fixture));
+      var previous = new AtomicReference<Bitmap>();
+      await(
+          "source thumbnail decoded in fixture album",
+          15_000,
+          () ->
+              onMain(
+                  test,
+                  () -> {
+                    var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
+                    if (cell == null
+                        || !isInternalFixture(boundIndexedPhoto(activity, cell), fixture)
+                        || !cell.image.getLocalVisibleRect(new Rect())
+                        || !"表示済み".contentEquals(String.valueOf(cell.image.getStateDescription()))
+                        || !(cell.image.getDrawable() instanceof BitmapDrawable decoded))
+                      return false;
+                    previous.set(decoded.getBitmap());
+                    return true;
+                  }));
+
+      var decodersBlocked = new CountDownLatch(2);
+      Runnable blocker =
+          () -> {
+            decodersBlocked.countDown();
+            try {
+              releaseDecoders.await();
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+            }
+          };
+      var images = (DiagnosticExecutor) RankingResultChecks.get(activity, "images");
+      images.execute(blocker);
+      images.execute(blocker);
+      require(decodersBlocked.await(5, TimeUnit.SECONDS), "Block fresh destination decoding");
+
+      try (var capture = CameraImportGate.tryReservePreparation()) {
+        require(capture != null, "Hold the fixture until the foreground service starts");
+        test.runOnMainSync(() -> StagedPhotoTransfer.retry(activity));
+        await("fixture service started", 8_000, StagedPhotoTransferService::isForeground);
+        cancelJobs(app);
+      }
+      await("fixture transferred", 25_000, () -> fixture.ledger.stagedCounts().pending() == 0);
+      var rows = fixture.rows(fixture.mounted);
+      require(rows.size() == 1, "Exactly one destination row for the thumbnail fixture");
+      Uri destination = rows.get(0).uri();
+      await(
+          "destination draws the same visible bitmap before decoding",
+          20_000,
+          () ->
+              onMain(
+                  test,
+                  () -> {
+                    var relocated =
+                        (Map<?, ?>) RankingResultChecks.get(activity, "relocatedThumbnails");
+                    var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
+                    var photo = cell == null ? null : boundIndexedPhoto(activity, cell);
+                    return relocated.containsValue(previous.get())
+                        && photo != null
+                        && photo.mediaRevision != null
+                        && destination.equals(photo.mediaRevision.canonical())
+                        && cell.image.getLocalVisibleRect(new Rect())
+                        && cell.image.getDrawable() instanceof BitmapDrawable shown
+                        && shown.getBitmap() == previous.get();
+                  }));
+      await("fixture service stopped", 8_000, () -> !StagedPhotoTransferService.isForeground());
+      fixture.requireMoved();
+    } finally {
+      releaseDecoders.countDown();
+      test.runOnMainSync(activity::finish);
+      StagedPhotoTransfer.pause(app);
+      cancelJobs(app);
+    }
+  }
+
+  private static boolean openFixtureAlbum(
+      Instrumentation test, MainActivity activity, Fixture fixture) {
+    return onMain(
+        test,
+        () -> {
+          var albumGrid = (ScrollingGrid) RankingResultChecks.get(activity, "albumGridView");
+          if (albumGrid == null) return false;
+          var cell = ExpressiveUiChecks.description(albumGrid, "アルバム、" + fixture.folder + "、1枚");
+          if (cell != null && cell.getLocalVisibleRect(new Rect())) return cell.performClick();
+          var albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
+          for (int position = 0; position < albums.size(); position++) {
+            if (fixture.folder.equals(((GalleryIndex.Album) albums.get(position)).folder)) {
+              albumGrid.selectCell(position);
+              break;
+            }
+          }
+          return false;
+        });
+  }
+
+  private static PhotoRepository.Photo boundIndexedPhoto(
+      MainActivity activity, ThumbnailCell cell) {
+    var photos = (List<?>) RankingResultChecks.get(activity, "photos");
+    if (photos.size() != 1) return null;
+    var photo = (PhotoRepository.Photo) photos.get(0);
+    var load = cell.image.getTag();
+    if (load == null) return null;
+    try {
+      var boundPhoto = load.getClass().getDeclaredField("photo");
+      boundPhoto.setAccessible(true);
+      return boundPhoto.get(load) == photo ? photo : null;
+    } catch (ReflectiveOperationException failed) {
+      throw new AssertionError("Read the actual photo bound to the thumbnail", failed);
+    }
+  }
+
+  private static boolean isInternalFixture(PhotoRepository.Photo photo, Fixture fixture) {
+    if (photo == null
+        || !"media".equals(photo.uri.getAuthority())
+        || !fixture.folder.equals(photo.folder)
+        || !fixture.initial.name().equals(photo.name)) return false;
+    String volume = MediaStore.getVolumeName(photo.uri);
+    return (MediaStore.VOLUME_EXTERNAL.equals(volume) || PhotoStorage.PRIMARY.equals(volume))
+        && ContentUris.parseId(photo.uri) == ContentUris.parseId(fixture.original);
+  }
+
+  private static boolean onMain(Instrumentation test, BooleanSupplier condition) {
+    var result = new AtomicBoolean();
+    test.runOnMainSync(() -> result.set(condition.getAsBoolean()));
+    return result.get();
+  }
+
+  private static void verifyBatchProgress(Fixture first, Fixture second) throws Exception {
+    Context app = first.app;
+    try (var capture = CameraImportGate.tryReservePreparation()) {
+      require(capture != null, "Admit isolated multi-file fixture publication");
+      first.stage();
+      second.stage();
+      cancelJobs(app);
+    }
+    var attempt = new StagedPhotoTransfer.Attempt();
+    var nextAttempt = new StagedPhotoTransfer.Attempt();
+    try {
+      require(
+          app.getSharedPreferences("staged_sd_transfer", Context.MODE_PRIVATE)
+              .edit()
+              .putBoolean("paused", false)
+              .commit(),
+          "Run this batch directly without starting an Android service");
+      require(
+          attempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          "The first file finishes with more work ready");
+      var betweenFiles = StagedPhotoTransfer.state(app);
+      require(
+          betweenFiles.pending() == 1
+              && betweenFiles.moved() == 1
+              && betweenFiles.phase() == StagedPhotoTransfer.Phase.TRANSFERRING,
+          "Keep the active phase while publishing the committed count between files");
+      nextAttempt.finish(app);
+      require(
+          StagedPhotoTransfer.state(app).equals(betweenFiles),
+          "A different attempt stopping does not clear the active phase");
+      attempt.finish(app);
+      var stopped = StagedPhotoTransfer.state(app);
+      require(
+          stopped.pending() == 1
+              && stopped.moved() == 1
+              && stopped.phase() == StagedPhotoTransfer.Phase.QUEUED,
+          "The owning attempt stopping returns pending work to the queued phase");
+      require(
+          nextAttempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          "The next attempt finishes the second file");
+      var complete = StagedPhotoTransfer.state(app);
+      require(
+          complete.pending() == 0
+              && complete.moved() == 2
+              && complete.phase() == StagedPhotoTransfer.Phase.COMPLETE,
+          "The final acknowledgement publishes completion");
+      first.requireMoved();
+      second.requireMoved();
+    } finally {
+      attempt.finish(app);
+      nextAttempt.finish(app);
+      StagedPhotoTransfer.pause(app);
     }
   }
 
@@ -565,6 +803,7 @@ final class StagedTransferBackgroundChecks {
       require(persistedJob(app), "Persisted recovery Job is present before fixture publication");
       CameraImportGate.lock.lock();
       try {
+        int pendingBefore = ledger.stagedCounts().pending();
         original = StagedLedgerChecks.stage(app, ledger, pinned, folder, source, bytes);
         item =
             ledger.stagedTransfers().stream()
@@ -581,8 +820,8 @@ final class StagedTransferBackgroundChecks {
             "Exact pinned outbox receipt");
         var counts = ledger.stagedCounts();
         require(
-            counts.pending() == 1 && counts.moved() == 0,
-            "Isolated queue starts a new transfer summary");
+            counts.pending() == pendingBefore + 1 && counts.moved() == 0,
+            "Fixture adds one pending transfer to the current batch");
         initial = requireInternal();
         try (var journal = new PhotoMoveStore(app)) {
           identity = PhotoRepository.moveIdentity(app, journal, initial.photo());

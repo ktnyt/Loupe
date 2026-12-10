@@ -39,6 +39,8 @@ public final class MainActivity extends DiagnosticActivity {
   // Access under the thumbs monitor so eviction and in-flight cache admission are atomic.
   private long thumbCacheEpoch;
   private final Set<ImageLoad> scrollingThumbnails = new HashSet<>();
+  private final Map<Bitmap, PhotoMove.StagedRead> thumbnailProofs = new WeakHashMap<>();
+  private Map<String, Bitmap> relocatedThumbnails = Map.of();
   private final ExecutorService historyReads = new DiagnosticExecutor("MainActivity.history", 1);
   private Map<String, List<ShareHistoryUi.Item>> shareHistory = Collections.emptyMap();
   private boolean historyLoaded,
@@ -165,6 +167,9 @@ public final class MainActivity extends DiagnosticActivity {
   private LinearLayout root, body;
   private TextView subtitle;
   private ScrollingGrid grid, albumGridView;
+  private List<GalleryIndex.Album> shownAlbums;
+  private BaseAdapter albumAdapter;
+  private boolean awaitingPhotoStatus;
   private LinearLayout listHeader;
   private int albumScroll, albumTop;
   private boolean albumHeader = true, libraryAlbums = true;
@@ -255,16 +260,41 @@ public final class MainActivity extends DiagnosticActivity {
   private long indexUpdateVersion;
   private boolean reportedAlbums;
   private boolean mediaRefreshClosed;
-  private final Runnable mediaChanged =
-      () -> {
-        if (!mediaRefreshClosed) refresh();
-      };
+  private int refreshedManualMoveItems;
+  private long pendingMediaChangeSince = -1;
+  private final Runnable mediaChanged = this::refreshAfterMediaChange;
+
+  private void refreshAfterMediaChange() {
+    if (mediaRefreshClosed) return;
+    var move = PhotoMoveService.state();
+    if (!move.running()) {
+      refreshedManualMoveItems = 0;
+      pendingMediaChangeSince = -1;
+      refresh();
+      return;
+    }
+
+    var batch = move.batch();
+    if (batch != null && batch.done() != refreshedManualMoveItems) {
+      refreshedManualMoveItems = batch.done();
+      pendingMediaChangeSince = -1;
+      refresh();
+    } else if (pendingMediaChangeSince >= 0
+        && SystemClock.uptimeMillis() - pendingMediaChangeSince >= 2_000) {
+      pendingMediaChangeSince = -1;
+      refresh();
+    }
+    // Check durable item progress after the first MediaStore event, through batch completion.
+    main.postDelayed(mediaChanged, 1_000);
+  }
+
   private final android.database.ContentObserver mediaObserver =
       new android.database.ContentObserver(main) {
         public void onChange(boolean selfChange) {
           if (mediaRefreshClosed) return;
           DiagnosticLog.event("media.changed", 0);
-          // Bound the wait from the first notification even during a long import.
+          // Start from the first change. Later notifications share this pending callback.
+          if (pendingMediaChangeSince < 0) pendingMediaChangeSince = SystemClock.uptimeMillis();
           if (!main.hasCallbacks(mediaChanged)) main.postDelayed(mediaChanged, 300);
         }
       };
@@ -568,6 +598,7 @@ public final class MainActivity extends DiagnosticActivity {
     refreshSingleBest = this::gallery;
     subtitle = label("", 14, MUTED);
     listStatus = new StatusView(this);
+    awaitingPhotoStatus = false;
     String title =
         burstMembers != null ? "連写" : albumFolder == null ? "写真" : new File(albumFolder).getName();
     LinearLayout header;
@@ -828,17 +859,23 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static final class ImageLoad {
     volatile boolean cancelled, complete;
+    boolean bitmapShown, relocationProvisional;
     final long request;
+    final PhotoRepository.Photo photo;
+    final String key;
     CancellationSignal providerCancellation;
     BooleanSupplier removeQueued;
 
-    ImageLoad(long request) {
+    ImageLoad(long request, PhotoRepository.Photo photo, String key) {
       this.request = request;
+      this.photo = photo;
+      this.key = key;
     }
   }
 
   private int advanceImageGeneration() {
     generation++;
+    relocatedThumbnails = Map.of();
     for (ImageLoad load : List.copyOf(scrollingThumbnails)) cancelImageLoad(load);
     return generation;
   }
@@ -916,34 +953,49 @@ public final class MainActivity extends DiagnosticActivity {
           photo.isVideo() ? "VIDEO" : photo.isJpeg() ? "JPEG" : "RAW");
     }
     String key = imageKey(photo, size);
-    if (image.getTag() instanceof ImageLoad old) cancelImageLoad(old);
-    ImageLoad load = new ImageLoad(request);
+    Bitmap shown = null, interim = null;
+    if (image.getTag() instanceof ImageLoad old) {
+      if (old.key.equals(key)
+          && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable) {
+        if (old.bitmapShown) shown = drawable.getBitmap();
+        if (old.relocationProvisional) interim = drawable.getBitmap();
+      }
+      cancelImageLoad(old);
+    }
+    ImageLoad load = new ImageLoad(request, photo, key);
     image.setTag(load);
     if (image instanceof DiagnosticImageView diagnosticImage) {
       var sdObservation =
           scrollingThumbnail && !albumHome && !detail ? SdImportLatency.observe(photo) : null;
       diagnosticImage.loadingObserved(request, scrollingThumbnail, sdObservation);
     }
-    image.setImageDrawable(null);
     int token = generation;
     java.util.function.BooleanSupplier cancelled = () -> load.cancelled || token != generation;
-    Bitmap cached = thumbs.get(key);
+    Bitmap cached = shown == null ? thumbs.get(key) : shown;
     if (DiagnosticLog.currentRecorder() != null)
       DiagnosticLog.event("image.memory", request, "hit", cached != null);
     if (cached != null) {
       load.complete = true;
+      load.bitmapShown = true;
       if (image instanceof DiagnosticImageView) ((DiagnosticImageView) image).bound(request);
-      image.setImageBitmap(cached);
+      if (shown == null) image.setImageBitmap(cached);
+      image.setStateDescription("表示済み");
       if (DiagnosticLog.currentRecorder() != null) DiagnosticLog.event("image.bind", request);
       complete.accept(true);
       return;
     }
-    Bitmap provisional = size > 600 ? thumbs.get(imageKey(photo, 400)) : null;
+    Bitmap relocation =
+        interim == null && scrollingThumbnail ? relocatedThumbnails.get(key) : interim;
+    load.relocationProvisional = relocation != null;
+    if (interim == null) image.setImageDrawable(null);
+    Bitmap provisional = relocation;
+    if (provisional == null && size > 600) provisional = thumbs.get(imageKey(photo, 400));
     if (provisional == null && size > 600) provisional = thumbs.get(imageKey(photo, 600));
     if (provisional != null) {
-      image.setImageBitmap(provisional);
+      if (interim == null) image.setImageBitmap(provisional);
       if (DiagnosticLog.currentRecorder() != null)
-        DiagnosticLog.event("image.provisional", request, "kind", "thumbnail");
+        DiagnosticLog.event(
+            "image.provisional", request, "kind", relocation == null ? "thumbnail" : "move");
     } else if (size >= 400 && size <= 600) {
       PreviewPlaceholders.get(this)
           .load(
@@ -969,11 +1021,14 @@ public final class MainActivity extends DiagnosticActivity {
             return;
           }
           try {
+            PhotoMove.StagedRead proof = scrollingThumbnail ? repository.readProof(photo) : null;
             Bitmap bitmap =
-                size <= 600 || photo.isVideo()
+                scrollingThumbnail
                     ? repository.thumbnailForDisplay(
-                        photo, size, cancelled, load.providerCancellation)
-                    : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
+                        photo, size, cancelled, load.providerCancellation, proof)
+                    : size <= 600 || photo.isVideo()
+                        ? repository.thumbnailForDisplay(photo, size, cancelled)
+                        : PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
               if (DiagnosticLog.currentRecorder() != null) {
@@ -991,7 +1046,10 @@ public final class MainActivity extends DiagnosticActivity {
                       if (scrollingThumbnail) finishScrollingThumbnail(load);
                       if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
                         load.complete = true;
+                        load.bitmapShown = true;
+                        load.relocationProvisional = false;
                         if (scrollingThumbnail) {
+                          if (proof != null) thumbnailProofs.put(bitmap, proof);
                           cacheThumbnail(key, cacheEpoch, bitmap);
                           PreviewPlaceholders.get(this).remember(photo, bitmap);
                         }
@@ -1032,6 +1090,11 @@ public final class MainActivity extends DiagnosticActivity {
                   if (scrollingThumbnail) finishScrollingThumbnail(load);
                   if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
                     load.complete = true;
+                    if (load.relocationProvisional) {
+                      load.relocationProvisional = false;
+                      if (relocatedThumbnails.containsKey(key)) relocatedThumbnails.remove(key);
+                      image.setImageDrawable(null);
+                    }
                     image.setStateDescription("読み込めませんでした");
                     image.setContentDescription(photo.name + "、プレビューを読み込めませんでした");
                     if (DiagnosticLog.currentRecorder() != null)
@@ -1063,6 +1126,67 @@ public final class MainActivity extends DiagnosticActivity {
     synchronized (thumbs) {
       if (cacheEpoch == thumbCacheEpoch) thumbs.put(key, bitmap);
     }
+  }
+
+  private record VisibleThumbnail(Uri location, Bitmap image, PhotoMove.StagedRead proof) {}
+
+  private Map<String, VisibleThumbnail> visibleThumbnails(ScrollingGrid shown) {
+    Map<String, VisibleThumbnail> thumbnails = new HashMap<>();
+    if (shown != null && shown.isAttachedToWindow()) collectVisibleThumbnails(shown, thumbnails);
+    return thumbnails;
+  }
+
+  private void collectVisibleThumbnails(View view, Map<String, VisibleThumbnail> thumbnails) {
+    if (view instanceof ImageView image
+        && image.getTag() instanceof ImageLoad load
+        && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable
+        && view.getLocalVisibleRect(new Rect())) {
+      var identity = load.photo.movedIdentity;
+      Bitmap bitmap = drawable.getBitmap();
+      var proof = thumbnailProofs.get(bitmap);
+      if (identity != null && proof != null)
+        thumbnails.put(identity.archiveKey(), new VisibleThumbnail(load.photo.uri, bitmap, proof));
+    } else if (view instanceof ViewGroup group) {
+      for (int i = 0; i < group.getChildCount(); i++)
+        collectVisibleThumbnails(group.getChildAt(i), thumbnails);
+    }
+  }
+
+  private Map<String, Bitmap> verifiedRelocatedThumbnails(
+      Map<String, VisibleThumbnail> visible, Iterable<PhotoRepository.Photo> incoming, int edge) {
+    if (visible.isEmpty()) return Map.of();
+    Map<String, Bitmap> replacements = new HashMap<>();
+    for (PhotoRepository.Photo photo : incoming) {
+      if (photo.movedIdentity == null || photo.mediaRevision == null) continue;
+      VisibleThumbnail prior = visible.get(photo.movedIdentity.archiveKey());
+      if (prior == null || prior.location().equals(photo.uri)) continue;
+      try {
+        var destination = repository.readProof(photo);
+        if (!verifiedRelocation(prior.proof(), destination, photo.mediaRevision)) continue;
+        if (!"media".equals(photo.uri.getAuthority())) {
+          if (!photo.uri.equals(destination.document())) continue;
+          repository.verifyStagedThumbnailDocument(destination);
+        }
+        replacements.put(imageKey(photo, edge), prior.image());
+      } catch (IOException | RuntimeException ignored) {
+        // If the move cannot be verified, bind the destination normally.
+      }
+    }
+    return replacements;
+  }
+
+  static boolean verifiedRelocation(
+      PhotoMove.StagedRead previous,
+      PhotoMove.StagedRead next,
+      PhotoRepository.MediaRevision revision) {
+    return next != null
+        && next.reason() == PhotoMove.FailureReason.TARGET_PIN
+        && revision.canonical().equals(next.canonical())
+        && revision.epoch().equals(next.epoch())
+        && revision.added() == next.added()
+        && revision.modified() == next.modified()
+        && previous.bytes() == next.bytes()
+        && previous.sha().equals(next.sha());
   }
 
   private String burstSavedNotice;
@@ -1700,6 +1824,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private boolean requireCurrentBurstGrouping() {
     if (indexedBurstGapMillis == savedBurstGapMillis()) return true;
+    awaitingPhotoStatus = true;
     listStatus.begin("連写のまとめ方を更新しています");
     refreshIndex(false);
     return false;
@@ -2335,6 +2460,8 @@ public final class MainActivity extends DiagnosticActivity {
     burstMembers = null;
     advanceImageGeneration();
     base();
+    shownAlbums = null;
+    albumAdapter = null;
     subtitle = new TextView(this);
     listStatus = new StatusView(this);
     listStatus.begin("アルバムを読み込んでいます");
@@ -2370,84 +2497,28 @@ public final class MainActivity extends DiagnosticActivity {
     DiagnosticLog.event("screen.loadAlbums", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
+    Map<String, VisibleThumbnail> visibleCovers = visibleThumbnails(albumGridView);
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             List<GalleryIndex.Album> albums = catalog.albums();
+            List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
+            if (!visibleCovers.isEmpty()) for (var album : albums) covers.add(album.cover);
+            Map<String, Bitmap> relocations =
+                verifiedRelocatedThumbnails(visibleCovers, covers, 600);
             main.post(
                 () -> {
                   if (isDestroyed() || !albumHome || token != generation) return;
-                  subtitle.setText(albums.size() + "件");
-                  if (albums.isEmpty()) listStatus.show(StatusView.Symbol.EMPTY, "写真がありません");
-                  else listStatus.finish();
-                  rememberAlbums();
-                  body.removeAllViews();
-                  // ListView owns attached headers; update its adapter instead of reparenting one.
-                  ScrollingGrid albumGrid;
-                  if (listHeader.getParent() instanceof ScrollingGrid existing) {
-                    albumGrid = existing;
-                  } else {
-                    albumGrid = new ScrollingGrid(this);
-                    observeScrollStops(albumGrid, 2);
-                  }
-                  if (listHeader.getParent() == null)
-                    albumGrid.addHeaderView(listHeader, null, false);
-                  albumGridView = albumGrid;
-                  AlbumListUi.configureGrid(this, albumGrid);
-                  albumGrid.setCells(
-                      new BaseAdapter() {
-                        public int getCount() {
-                          return albums.size();
-                        }
-
-                        public Object getItem(int p) {
-                          return albums.get(p);
-                        }
-
-                        public long getItemId(int p) {
-                          return p;
-                        }
-
-                        public View getView(int p, View reused, ViewGroup parent) {
-                          LinearLayout cell;
-                          if (reused instanceof LinearLayout) cell = (LinearLayout) reused;
-                          else {
-                            cell = AlbumListUi.cell(MainActivity.this);
-                          }
-                          GalleryIndex.Album album = albums.get(p);
-                          ImageView cover = (ImageView) cell.getChildAt(0);
-                          TextView caption = (TextView) cell.getChildAt(1);
-                          caption.setText(album.name());
-                          ((TextView) cell.getChildAt(2)).setText(album.count + "枚");
-                          cell.setContentDescription(
-                              "アルバム、" + album.folder + "、" + album.count + "枚");
-                          scrollingThumbnailInto(cover, album.cover, 600, success -> {});
-                          return cell;
-                        }
-                      });
-                  albumGrid.restoreCell(albumScroll, albumTop, albumHeader);
-                  albumGrid.onCellClick(
-                      (p, v, pos, id) -> {
-                        rememberAlbums();
-                        albumFolder = albums.get(pos).folder;
-                        filter = "すべて";
-                        rankCache.clear();
-                        photos = new ArrayList<>();
-                        bundles = new ArrayList<>();
-                        gallery();
-                        loadIndexedPhotos();
-                      });
-                  body.addView(albumGrid, new LinearLayout.LayoutParams(-1, -1));
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
-                  if (!albums.isEmpty() && !reportedAlbums) {
-                    reportedAlbums = true;
-                    albumGrid.postOnAnimation(this::reportFullyDrawn);
-                  }
+                  applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
             main.post(
                 () -> {
-                  if (!isDestroyed() && albumHome && token == generation)
+                  if (!isDestroyed()
+                      && albumHome
+                      && token == generation
+                      && updateVersion == indexUpdateVersion)
                     listStatus.show(
                         StatusView.Symbol.FAILED, "", "アルバムを読み込めません", this::refresh, "再試行");
                 });
@@ -2455,48 +2526,178 @@ public final class MainActivity extends DiagnosticActivity {
         });
   }
 
+  private void applyAlbums(List<GalleryIndex.Album> albums, Map<String, Bitmap> relocations) {
+    boolean changed = !sameAlbums(shownAlbums, albums);
+    if (albums.isEmpty()) {
+      if (!android.text.TextUtils.equals("写真がありません", listStatus.getContentDescription()))
+        listStatus.show(StatusView.Symbol.EMPTY, "写真がありません");
+    } else if (listStatus.getVisibility() == View.VISIBLE || shownAlbums == null) {
+      listStatus.finish();
+    }
+    if (!changed) return;
+
+    rememberAlbums();
+    relocatedThumbnails = relocations;
+    shownAlbums = albums;
+    subtitle.setText(albums.size() + "件");
+    if (albumAdapter == null) {
+      albumGridView = new ScrollingGrid(this);
+      observeScrollStops(albumGridView, 2);
+      albumGridView.addHeaderView(listHeader, null, false);
+      AlbumListUi.configureGrid(this, albumGridView);
+      albumAdapter =
+          new BaseAdapter() {
+            public int getCount() {
+              return shownAlbums.size();
+            }
+
+            public Object getItem(int p) {
+              return shownAlbums.get(p);
+            }
+
+            public long getItemId(int p) {
+              return p;
+            }
+
+            public View getView(int p, View reused, ViewGroup parent) {
+              LinearLayout cell =
+                  reused instanceof LinearLayout existing
+                      ? existing
+                      : AlbumListUi.cell(MainActivity.this);
+              GalleryIndex.Album album = shownAlbums.get(p);
+              ImageView cover = (ImageView) cell.getChildAt(0);
+              TextView caption = (TextView) cell.getChildAt(1);
+              caption.setText(album.name());
+              ((TextView) cell.getChildAt(2)).setText(album.count + "枚");
+              cell.setContentDescription("アルバム、" + album.folder + "、" + album.count + "枚");
+              scrollingThumbnailInto(cover, album.cover, 600, success -> {});
+              return cell;
+            }
+          };
+      albumGridView.setCells(albumAdapter);
+      albumGridView.onCellClick(
+          (p, v, pos, id) -> {
+            rememberAlbums();
+            albumFolder = shownAlbums.get(pos).folder;
+            filter = "すべて";
+            rankCache.clear();
+            photos = new ArrayList<>();
+            bundles = new ArrayList<>();
+            gallery();
+            loadIndexedPhotos();
+          });
+      body.addView(albumGridView, new LinearLayout.LayoutParams(-1, -1));
+    } else {
+      albumAdapter.notifyDataSetChanged();
+    }
+    albumGridView.restoreCell(albumScroll, albumTop, albumHeader);
+    if (!albums.isEmpty() && !reportedAlbums) {
+      reportedAlbums = true;
+      albumGridView.postOnAnimation(this::reportFullyDrawn);
+    }
+  }
+
+  private static boolean sameAlbums(
+      List<GalleryIndex.Album> current, List<GalleryIndex.Album> next) {
+    if (current == null || current.size() != next.size()) return false;
+    for (int i = 0; i < current.size(); i++) {
+      GalleryIndex.Album left = current.get(i), right = next.get(i);
+      if (!left.folder.equals(right.folder)
+          || left.count != right.count
+          || !samePhoto(left.cover, right.cover)) return false;
+    }
+    return true;
+  }
+
+  private static boolean samePhotos(
+      List<PhotoRepository.Photo> current, List<PhotoRepository.Photo> next) {
+    if (current.size() != next.size()) return false;
+    for (int i = 0; i < current.size(); i++)
+      if (!samePhoto(current.get(i), next.get(i))) return false;
+    return true;
+  }
+
+  /** The displayed location, file revision and preserved identity can change independently. */
+  private static boolean samePhoto(PhotoRepository.Photo left, PhotoRepository.Photo right) {
+    return Objects.equals(left.uri, right.uri)
+        && Objects.equals(left.name, right.name)
+        && Objects.equals(left.folder, right.folder)
+        && left.size == right.size
+        && left.modified == right.modified
+        && left.taken == right.taken
+        && left.added == right.added
+        && left.created == right.created
+        && Objects.equals(left.movedIdentity, right.movedIdentity)
+        && Objects.equals(left.mediaRevision, right.mediaRevision);
+  }
+
   private void loadIndexedPhotos() {
+    if (photos.isEmpty() && subtitle.length() == 0 && !awaitingPhotoStatus) {
+      awaitingPhotoStatus = true;
+      listStatus.begin("写真の一覧を読み込んでいます");
+    }
     DiagnosticLog.event("screen.loadIndexedPhotos", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
-    if (listStatus != null) listStatus.begin("写真の一覧を読み込んでいます");
+    Map<String, VisibleThumbnail> visiblePhotos = visibleThumbnails(grid);
+    List<PhotoRepository.Photo> shownPhotos = photos;
     String folder = albumFolder, selected = filter;
     Set<String> selectionAtLoad = Set.copyOf(selectedPhotos);
-    ArrayList<String> selectionKeysAtLoad = selectionKeys(selectionAtLoad, photos);
     Bundle restoreAtLoad = pendingRestore;
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             var sdObservations = SdImportLatency.indexObservations();
             GalleryIndex.Snapshot snapshot = catalog.load(folder, selected, sdObservations);
+            boolean photosChanged = !samePhotos(shownPhotos, snapshot.photos);
             Set<String> restoredSelection =
-                restoreSelection(
-                    restoreAtLoad == null
-                        ? selectionKeysAtLoad
-                        : restoreAtLoad.getStringArrayList("selectionKeys"),
-                    restoreAtLoad == null
-                        ? selectionAtLoad
-                        : restoreAtLoad.getStringArrayList("selection"),
-                    snapshot.photos);
+                restoreAtLoad == null
+                    ? null
+                    : restoreSelection(
+                        restoreAtLoad.getStringArrayList("selectionKeys"),
+                        restoreAtLoad.getStringArrayList("selection"),
+                        snapshot.photos);
+            Set<String> remappedSelection =
+                photosChanged
+                    ? restoreSelection(
+                        selectionKeys(selectionAtLoad, shownPhotos), null, snapshot.photos)
+                    : selectionAtLoad;
+            Map<String, Bitmap> relocations =
+                verifiedRelocatedThumbnails(visiblePhotos, snapshot.photos, 400);
             main.post(
                 () -> {
                   if (isDestroyed() || token != generation || !libraryScreen().showsPhotoList())
                     return;
-                  GalleryPosition position = GalleryPosition.capture(grid, photos, displayed);
-                  Set<String> liveSelection =
-                      selectionAtLoad.equals(selectedPhotos)
-                          ? restoredSelection
-                          : restoreSelection(
-                              selectionKeys(selectedPhotos, photos), null, snapshot.photos);
-                  rankCache.clear();
-                  photos = snapshot.photos;
-                  bundles = snapshot.bundles;
-                  indexedBurstGapMillis = snapshot.burstGapMillis;
+
+                  // Another read from this view can finish while this one is queued.
+                  boolean replacePhotos =
+                      shownPhotos == photos ? photosChanged : !samePhotos(photos, snapshot.photos);
+                  boolean changed = replacePhotos || !bundles.equals(snapshot.bundles);
                   if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
+                  indexedBurstGapMillis = snapshot.burstGapMillis;
                   if (sdObservations != null)
-                    sdObservations.applied(photos.size(), folder != null, !"すべて".equals(selected));
-                  DiagnosticLog.event("screen.index_applied", 0, "count", photos.size());
-                  burstMembers = null;
+                    sdObservations.applied(
+                        snapshot.photos.size(), folder != null, !"すべて".equals(selected));
+                  DiagnosticLog.event("screen.index_applied", 0, "count", snapshot.photos.size());
+
+                  GalleryPosition position = null;
+                  if (changed) {
+                    relocatedThumbnails = relocations;
+                    position = GalleryPosition.capture(grid, photos, displayed);
+                    if (replacePhotos) {
+                      Set<String> liveSelection =
+                          shownPhotos == photos && selectionAtLoad.equals(selectedPhotos)
+                              ? remappedSelection
+                              : restoreSelection(
+                                  selectionKeys(selectedPhotos, photos), null, snapshot.photos);
+                      photos = snapshot.photos;
+                      selectedPhotos.clear();
+                      selectedPhotos.addAll(liveSelection);
+                    }
+                    bundles = snapshot.bundles;
+                    rankCache.clear();
+                    presentedSelection = null;
+                  }
                   if (pendingRestore != null && indexedBurstGapMillis == savedBurstGapMillis()) {
                     Bundle restored = pendingRestore;
                     pendingRestore = null;
@@ -2508,22 +2709,31 @@ public final class MainActivity extends DiagnosticActivity {
                     gallery();
                     return;
                   }
-                  selectedPhotos.clear();
-                  selectedPhotos.addAll(liveSelection);
-                  rebuildDisplayed();
-                  updateRankEmpty(displayedRanks);
-                  adapter.notifyDataSetChanged();
-                  if (position == null) restoreGallery();
-                  else position.restore(grid, photos, displayed);
-                  subtitle.setText(countText());
-                  listStatus.finish();
+                  if (changed) {
+                    rebuildDisplayed();
+                    updateRankEmpty(displayedRanks);
+                    adapter.notifyDataSetChanged();
+                    if (position == null) restoreGallery();
+                    else position.restore(grid, photos, displayed);
+                    if (selecting) updateSelection();
+                  }
+                  if (!selecting && !countText().contentEquals(subtitle.getText())) updateCount();
+                  if (awaitingPhotoStatus) {
+                    awaitingPhotoStatus = false;
+                    listStatus.finish();
+                  }
                 });
           } catch (Exception e) {
             main.post(
                 () -> {
-                  if (!isDestroyed() && !albumHome && token == generation)
+                  if (!isDestroyed()
+                      && token == generation
+                      && updateVersion == indexUpdateVersion
+                      && libraryScreen().showsPhotoList()) {
+                    awaitingPhotoStatus = true;
                     listStatus.show(
                         StatusView.Symbol.FAILED, "", "一覧を読み込めませんでした", this::refresh, "再試行");
+                  }
                 });
           }
         });
@@ -2605,10 +2815,6 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void refresh() {
     DiagnosticLog.event("screen.refresh", 0);
-    if (!detail) {
-      if (albumHome) loadAlbums();
-      else if (burstMembers == null) loadIndexedPhotos();
-    }
     refreshIndex(false);
   }
 
@@ -2791,7 +2997,6 @@ public final class MainActivity extends DiagnosticActivity {
               + p.cameraGroup()
               + (p.isArchived() ? "、クラウド" : "、端末")
               + (members.size() > 1 ? "、連写" + members.size() + "枚" : ""));
-      image.setImageDrawable(null);
       cell.badges.selectionMode = selecting;
       cell.badges.photoSelection = true;
       cell.badges.burstSelection = selecting && burstMembers != null;
