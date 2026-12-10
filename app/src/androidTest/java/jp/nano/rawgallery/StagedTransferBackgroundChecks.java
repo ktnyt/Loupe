@@ -83,6 +83,8 @@ final class StagedTransferBackgroundChecks {
     boolean hadPause = preferences.contains("paused");
     boolean wasPaused = StagedPhotoTransfer.paused(app);
     Activity activity = null;
+    Fixture first = new Fixture(app, ledger, destination, destination, 0xff1e798a);
+    Fixture second = new Fixture(app, ledger, destination, destination, 0xff946714);
     Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
     Fixture handoff = new Fixture(app, ledger, destination, destination, 0xff496736);
     Fixture waiting = new Fixture(app, ledger, destination, absent, 0xffb13c50);
@@ -90,6 +92,7 @@ final class StagedTransferBackgroundChecks {
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
+      verifyBatchProgress(first, second);
       activity = launchStorage(test, app);
       Activity visible = activity;
       await("storage activity in front", 5000, () -> focused(test, visible));
@@ -129,7 +132,8 @@ final class StagedTransferBackgroundChecks {
           "Absent pin never falls back to the available different disk");
       require(persistedJob(app), "Waiting Job retains retry admission");
 
-      return "PASS staged background: foreground retry, activity left before I/O, actual service"
+      return "PASS staged background: stable batch progress across files, foreground retry,"
+          + " activity left before I/O, actual service"
           + " relocation and exact receipt/album/identity/readback, synthetic execution handoff"
           + " held beyond 10s, natural background Job absent-pin retention";
     } catch (Exception | Error failed) {
@@ -156,7 +160,15 @@ final class StagedTransferBackgroundChecks {
                 try {
                   handoff.clean();
                 } finally {
-                  moved.clean();
+                  try {
+                    moved.clean();
+                  } finally {
+                    try {
+                      first.clean();
+                    } finally {
+                      second.clean();
+                    }
+                  }
                 }
               }
               require(
@@ -184,6 +196,61 @@ final class StagedTransferBackgroundChecks {
         if (primaryFailure == null) throw cleanupFailed;
         primaryFailure.addSuppressed(cleanupFailed);
       }
+    }
+  }
+
+  private static void verifyBatchProgress(Fixture first, Fixture second) throws Exception {
+    Context app = first.app;
+    try (var capture = CameraImportGate.tryReservePreparation()) {
+      require(capture != null, "Admit isolated multi-file fixture publication");
+      first.stage();
+      second.stage();
+      cancelJobs(app);
+    }
+    var attempt = new StagedPhotoTransfer.Attempt();
+    var nextAttempt = new StagedPhotoTransfer.Attempt();
+    try {
+      require(
+          app.getSharedPreferences("staged_sd_transfer", Context.MODE_PRIVATE)
+              .edit()
+              .putBoolean("paused", false)
+              .commit(),
+          "Run this batch directly without starting an Android service");
+      require(
+          attempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          "The first file finishes with more work ready");
+      var betweenFiles = StagedPhotoTransfer.state(app);
+      require(
+          betweenFiles.pending() == 1
+              && betweenFiles.moved() == 1
+              && betweenFiles.phase() == StagedPhotoTransfer.Phase.TRANSFERRING,
+          "Keep the active phase while publishing the committed count between files");
+      nextAttempt.finish(app);
+      require(
+          StagedPhotoTransfer.state(app).equals(betweenFiles),
+          "A different attempt stopping does not clear the active phase");
+      attempt.finish(app);
+      var stopped = StagedPhotoTransfer.state(app);
+      require(
+          stopped.pending() == 1
+              && stopped.moved() == 1
+              && stopped.phase() == StagedPhotoTransfer.Phase.QUEUED,
+          "The owning attempt stopping returns pending work to the queued phase");
+      require(
+          nextAttempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          "The next attempt finishes the second file");
+      var complete = StagedPhotoTransfer.state(app);
+      require(
+          complete.pending() == 0
+              && complete.moved() == 2
+              && complete.phase() == StagedPhotoTransfer.Phase.COMPLETE,
+          "The final acknowledgement publishes completion");
+      first.requireMoved();
+      second.requireMoved();
+    } finally {
+      attempt.finish(app);
+      nextAttempt.finish(app);
+      StagedPhotoTransfer.pause(app);
     }
   }
 
@@ -565,6 +632,7 @@ final class StagedTransferBackgroundChecks {
       require(persistedJob(app), "Persisted recovery Job is present before fixture publication");
       CameraImportGate.lock.lock();
       try {
+        int pendingBefore = ledger.stagedCounts().pending();
         original = StagedLedgerChecks.stage(app, ledger, pinned, folder, source, bytes);
         item =
             ledger.stagedTransfers().stream()
@@ -581,8 +649,8 @@ final class StagedTransferBackgroundChecks {
             "Exact pinned outbox receipt");
         var counts = ledger.stagedCounts();
         require(
-            counts.pending() == 1 && counts.moved() == 0,
-            "Isolated queue starts a new transfer summary");
+            counts.pending() == pendingBefore + 1 && counts.moved() == 0,
+            "Fixture adds one pending transfer to the current batch");
         initial = requireInternal();
         try (var journal = new PhotoMoveStore(app)) {
           identity = PhotoRepository.moveIdentity(app, journal, initial.photo());

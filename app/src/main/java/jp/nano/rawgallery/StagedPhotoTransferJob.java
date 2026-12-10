@@ -20,6 +20,7 @@ public final class StagedPhotoTransferJob extends JobService {
     final JobParameters params;
     final long deadline = SystemClock.elapsedRealtime() + BUDGET_MS;
     final long pauseRevision = StagedPhotoTransfer.pauseRevision();
+    final StagedPhotoTransfer.Attempt transfer = new StagedPhotoTransfer.Attempt();
     volatile boolean stopped;
 
     Attempt(JobParameters params) {
@@ -53,10 +54,14 @@ public final class StagedPhotoTransferJob extends JobService {
 
   private void run(Attempt attempt) {
     var result = StagedPhotoTransfer.Step.CONTINUE;
-    while (!attempt.cancelled() && result == StagedPhotoTransfer.Step.CONTINUE) {
-      result = StagedPhotoTransfer.step(this, attempt::cancelled);
-      if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
-          && !StagedPhotoTransferService.isForeground()) StagedPhotoTransfer.notice(this);
+    try {
+      while (!attempt.cancelled() && result == StagedPhotoTransfer.Step.CONTINUE) {
+        result = attempt.transfer.step(this, attempt::cancelled, () -> {});
+        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
+            && !StagedPhotoTransferService.isForeground()) StagedPhotoTransfer.notice(this);
+      }
+    } finally {
+      attempt.transfer.finish(this);
     }
     boolean retry =
         result != StagedPhotoTransfer.Step.EMPTY && result != StagedPhotoTransfer.Step.PAUSED;

@@ -61,9 +61,23 @@ public final class StagedPhotoTransfer {
   private static final AtomicBoolean REFRESHING = new AtomicBoolean();
   private static final ReentrantLock EXECUTION = new ReentrantLock();
   private static volatile State state = new State(0, 0, Phase.IDLE, "");
+  // State publication and ownership changes use the same monitor across job/service handoffs.
+  private static Attempt activeAttempt;
   private static final AtomicLong PAUSE_REVISION = new AtomicLong();
 
   private StagedPhotoTransfer() {}
+
+  static final class Attempt {
+    Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
+      return StagedPhotoTransfer.step(context, this, cancelled, keepAwake);
+    }
+
+    void finish(Context context) {
+      synchronized (StagedPhotoTransfer.class) {
+        if (activeAttempt == this) leaveActivePhase(context);
+      }
+    }
+  }
 
   public static State state(Context context) {
     return state;
@@ -81,13 +95,19 @@ public final class StagedPhotoTransfer {
         () -> {
           try {
             var ledger = CameraImportLedger.get(app);
+            State previous = state;
             var counts = ledger.stagedCounts();
-            boolean paused = paused(app);
-            Phase phase = state.phase();
-            if (paused) phase = Phase.PAUSED;
-            else if (phase == Phase.IDLE || phase == Phase.PAUSED || phase == Phase.COMPLETE)
-              phase = Phase.QUEUED;
-            publish(counts, phase);
+            boolean paused;
+            synchronized (StagedPhotoTransfer.class) {
+              paused = paused(app);
+              if (state == previous) {
+                Phase phase = previous.phase();
+                if (paused) phase = Phase.PAUSED;
+                else if (phase == Phase.IDLE || phase == Phase.PAUSED || phase == Phase.COMPLETE)
+                  phase = Phase.QUEUED;
+                publish(counts, phase);
+              }
+            }
             if (ledger.hasStagedPublication() || !paused && counts.pending() != 0)
               schedule(app, false);
           } catch (RuntimeException unavailable) {
@@ -145,8 +165,9 @@ public final class StagedPhotoTransfer {
   public static void pause(Context context) {
     if (!preferences(context).edit().putBoolean("paused", true).commit()) return;
     PAUSE_REVISION.incrementAndGet();
-    var counts = state;
-    publish(new CameraImportLedger.StagedCounts(counts.pending(), counts.moved()), Phase.PAUSED);
+    synchronized (StagedPhotoTransfer.class) {
+      publish(currentCounts(), Phase.PAUSED);
+    }
     kick(context);
   }
 
@@ -211,8 +232,29 @@ public final class StagedPhotoTransfer {
     return new State(counts.pending(), counts.moved(), phase, message);
   }
 
-  private static void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
+  private static CameraImportLedger.StagedCounts currentCounts() {
+    State current = state;
+    return new CameraImportLedger.StagedCounts(current.pending(), current.moved());
+  }
+
+  private static synchronized void leaveActivePhase(Context context) {
+    if (activeAttempt != null) publish(context, currentCounts(), Phase.QUEUED);
+  }
+
+  private static synchronized void publishActive(
+      Context context, CameraImportLedger.StagedCounts counts, Attempt attempt) {
+    activeAttempt = attempt;
+    publish(context, counts, Phase.TRANSFERRING);
+  }
+
+  private static synchronized void publish(
+      Context context, CameraImportLedger.StagedCounts counts, Phase phase) {
+    publish(counts, paused(context) ? Phase.PAUSED : phase);
+  }
+
+  private static synchronized void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
     State updated = presentation(counts, phase);
+    if (updated.phase() != Phase.TRANSFERRING) activeAttempt = null;
     if (updated.equals(state)) return;
     state = updated;
     MAIN.post(
@@ -221,22 +263,22 @@ public final class StagedPhotoTransfer {
         });
   }
 
-  static Step step(Context context, BooleanSupplier cancelled) {
-    return step(context, cancelled, () -> {});
-  }
-
-  static Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
+  private static Step step(
+      Context context, Attempt attempt, BooleanSupplier cancelled, Runnable keepAwake) {
     if (cancelled.getAsBoolean()) return Step.PRIORITY_WAIT;
     if (!EXECUTION.tryLock()) return Step.HANDOFF_WAIT;
     try {
       CameraImportLedger ledger = CameraImportLedger.get(context);
       if (CameraImportGate.hasAcceptedTransfer()) {
-        publish(ledger.stagedCounts(), Phase.QUEUED);
+        publish(context, ledger.stagedCounts(), Phase.QUEUED);
         return Step.PRIORITY_WAIT;
       }
       if (ledger.hasStagedPublication()) {
         try (var lease = CameraImportGate.tryAcquireBackgroundTransfer()) {
-          if (lease == null) return Step.PRIORITY_WAIT;
+          if (lease == null) {
+            leaveActivePhase(context);
+            return Step.PRIORITY_WAIT;
+          }
           keepAwake.run();
           CameraPhotoPublisher.recoverStaged(
               context, ledger, () -> cancelled.getAsBoolean() || lease.shouldYield());
@@ -257,7 +299,7 @@ public final class StagedPhotoTransfer {
               .findFirst()
               .ifPresent(ledger::acknowledgeStaged);
           journal.finish();
-          publish(ledger.stagedCounts(), Phase.QUEUED);
+          publishActive(context, ledger.stagedCounts(), attempt);
           return Step.CONTINUE;
         }
         if (pending.isEmpty()) {
@@ -279,16 +321,16 @@ public final class StagedPhotoTransfer {
                   .findFirst()
                   .orElse(pending.get(0));
         }
-        return transfer(context, ledger, journal, next, cancelled, keepAwake);
+        Step result = transfer(context, ledger, journal, next, attempt, cancelled, keepAwake);
+        if (result == Step.PRIORITY_WAIT) leaveActivePhase(context);
+        return result;
       }
     } catch (InterruptedIOException yielded) {
+      leaveActivePhase(context);
       return Step.PRIORITY_WAIT;
     } catch (IOException | RuntimeException failed) {
       Log.w("LoupeStagedTransfer", "Transfer retained: " + failed.getClass().getSimpleName());
-      State previous = state;
-      publish(
-          new CameraImportLedger.StagedCounts(previous.pending(), previous.moved()),
-          Phase.RETRY_WAIT);
+      publish(context, currentCounts(), Phase.RETRY_WAIT);
       return Step.RETRY;
     } finally {
       EXECUTION.unlock();
@@ -300,6 +342,7 @@ public final class StagedPhotoTransfer {
       CameraImportLedger ledger,
       PhotoMoveStore journal,
       CameraImportLedger.StagedTransfer item,
+      Attempt attempt,
       BooleanSupplier cancelled,
       Runnable keepAwake)
       throws IOException {
@@ -320,19 +363,19 @@ public final class StagedPhotoTransfer {
                 case WAITING, WRONG_DEVICE -> Phase.WAITING_DESTINATION;
                 default -> Phase.RETRY_WAIT;
               };
-          publish(ledger.stagedCounts(), wait);
+          publish(context, ledger.stagedCounts(), wait);
           return Step.RETRY;
         }
       }
       try (var lease = CameraImportGate.tryAcquireBackgroundTransfer()) {
         if (lease == null) return Step.PRIORITY_WAIT;
         if (!probe.stillWritable(result)) {
-          publish(ledger.stagedCounts(), Phase.WAITING_DESTINATION);
+          publish(context, ledger.stagedCounts(), Phase.WAITING_DESTINATION);
           return Step.RETRY;
         }
         BooleanSupplier stopped =
             () -> cancelled.getAsBoolean() || lease.shouldYield() || !probe.proofCurrent(result);
-        publish(ledger.stagedCounts(), Phase.TRANSFERRING);
+        publishActive(context, ledger.stagedCounts(), attempt);
         // The caller owns the journal across the move and acknowledgement.
         try (var mover =
             new PhotoMove(
@@ -347,7 +390,8 @@ public final class StagedPhotoTransfer {
         ledger.acknowledgeStaged(item);
         journal.finish();
       }
-      publish(ledger.stagedCounts(), Phase.QUEUED);
+      // The drain is still active after the acknowledgement, including between photo moves.
+      publishActive(context, ledger.stagedCounts(), attempt);
       return Step.CONTINUE;
     }
   }

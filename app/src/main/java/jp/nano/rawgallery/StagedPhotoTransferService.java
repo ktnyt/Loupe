@@ -68,6 +68,7 @@ public final class StagedPhotoTransferService extends Service {
   }
 
   private void drain(long pauseRevision, int startId) {
+    var attempt = new StagedPhotoTransfer.Attempt();
     java.util.function.BooleanSupplier stopped =
         () -> {
           if (destroyed || StagedPhotoTransfer.pauseRevision() != pauseRevision) return true;
@@ -79,7 +80,7 @@ public final class StagedPhotoTransferService extends Service {
       while (!stopped.getAsBoolean()) {
         StagedPhotoTransfer.Step result;
         try {
-          result = StagedPhotoTransfer.step(this, stopped, this::keepAwake);
+          result = attempt.step(this, stopped, this::keepAwake);
         } finally {
           releaseWake();
         }
@@ -97,6 +98,7 @@ public final class StagedPhotoTransferService extends Service {
     } catch (InterruptedException cancelled) {
       Thread.currentThread().interrupt();
     } finally {
+      attempt.finish(this);
       main.post(
           () -> {
             if (destroyed) return;
