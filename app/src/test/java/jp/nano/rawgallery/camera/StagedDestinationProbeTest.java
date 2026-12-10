@@ -41,6 +41,148 @@ class StagedDestinationProbeTest {
   }
 
   @Test
+  void waitsPassivelyForMountedDestinationToBecomeIndexedAndWritable() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    platform.indexedVolumes =
+        () ->
+            platform.clock >= 200
+                ? Set.of(PhotoStorage.PRIMARY, TARGET)
+                : Set.of(PhotoStorage.PRIMARY);
+    platform.onSleep = () -> platform.writable = platform.clock >= 400;
+    try (var probe = platform.probe()) {
+      var result = probe.find(TARGET, SOURCE, () -> false);
+      assertEquals(READY, result.state());
+      assertTrue(probe.stillWritable(result));
+      assertEquals(400, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
+  void waitsForCheckingDestinationAndRequiresFreshProofAfterMountEvents() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "checking"));
+    platform.indexedVolumes =
+        () ->
+            platform.clock >= 2_000
+                ? Set.of(PhotoStorage.PRIMARY, TARGET)
+                : Set.of(PhotoStorage.PRIMARY);
+    platform.onSleep =
+        () -> {
+          if (platform.clock == 1_600) platform.mountTarget();
+          if (platform.clock == 1_800) platform.mediaGeneration++;
+        };
+    try (var probe = platform.probe()) {
+      var result = probe.find(TARGET, SOURCE, () -> false);
+      assertEquals(READY, result.state());
+      assertTrue(probe.stillWritable(result));
+      assertEquals(2_000, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
+  void passiveWaitUsesBoundedMountWindowWithoutOpeningReader() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    try (var probe = platform.probe()) {
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(12_000, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
+  void passiveWaitCannotAuthorizeChangedConnectionOrCancellation() {
+    var changed = new FakePlatform();
+    changed.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    changed.onSleep =
+        () -> {
+          changed.mountTarget();
+          changed.usbGeneration++;
+        };
+    try (var probe = changed.probe()) {
+      assertEquals(RETRYABLE, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(200, changed.clock);
+      assertEquals(List.of(), changed.usbCalls);
+    }
+
+    var cancelled = new AtomicBoolean();
+    var interrupted = new FakePlatform();
+    interrupted.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    interrupted.onSleep = () -> cancelled.set(true);
+    try (var probe = interrupted.probe()) {
+      assertEquals(CANCELLED, probe.find(TARGET, SOURCE, cancelled::get).state());
+      assertEquals(200, interrupted.clock);
+      assertEquals(List.of(), interrupted.usbCalls);
+    }
+  }
+
+  @Test
+  void passiveWaitYieldsWhenForegroundTakesPreparationPriority() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    var foreground = new AtomicReference<CameraImportGate.Reservation>();
+    platform.onSleep = () -> foreground.set(CameraImportGate.tryReservePreparation());
+    try (var background = CameraImportGate.tryReserveBackgroundPreparation();
+        var probe = platform.probe()) {
+      assertNotNull(background);
+      assertEquals(CANCELLED, probe.find(TARGET, SOURCE, background, () -> false).state());
+      assertNotNull(foreground.get());
+      assertTrue(background.shouldYield());
+      assertEquals(200, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    } finally {
+      if (foreground.get() != null) foreground.get().close();
+    }
+  }
+
+  @Test
+  void passiveWaitStopsWhenDestinationDisappearsWithoutOpeningReader() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "checking"));
+    platform.onSleep = () -> platform.visible = List.of(PRIMARY);
+    try (var probe = platform.probe()) {
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(200, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
+  void passiveWaitRequiresStableMediaGenerationAcrossItsFinalProof() {
+    var platform = new FakePlatform();
+    platform.visible = List.of(PRIMARY, removable(TARGET, "mounted"));
+    platform.onSleep = () -> platform.writable = true;
+    platform.onSnapshot =
+        () -> {
+          if (platform.snapshotCount == 3) platform.mediaGeneration++;
+        };
+    try (var probe = platform.probe()) {
+      assertEquals(RETRYABLE, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(200, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
+  void passiveWaitDoesNotDelayAbsentReadOnlyOrWrongCardResults() {
+    var platform = new FakePlatform();
+    platform.reader = null;
+    try (var probe = platform.probe()) {
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      platform.visible = List.of(PRIMARY, removable(TARGET, "mounted_ro"));
+      assertEquals(WAITING, probe.find(TARGET, SOURCE, () -> false).state());
+      platform.visible =
+          List.of(PRIMARY, removable(TARGET, "mounted"), removable(WRONG, "mounted"));
+      assertEquals(WRONG_DEVICE, probe.find(TARGET, SOURCE, () -> false).state());
+      assertEquals(0, platform.clock);
+      assertEquals(List.of(), platform.usbCalls);
+    }
+  }
+
+  @Test
   void missingDestinationIsRemountedWithNoSourceCard() {
     var platform = new FakePlatform();
     platform.onSleep = () -> platform.mountTarget();

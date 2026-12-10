@@ -85,6 +85,17 @@ public final class StagedDestinationProbe implements AutoCloseable {
       return new Proof(pinned, writableDirectory, devices, mediaGeneration, usbGeneration);
     }
 
+    boolean hasSettlingDestination(String pinned, String source) {
+      var portable = SdUsbReprobe.portableLayout(visible);
+      return portable != null
+          && !hasWrongCard(portable, pinned, source)
+          && portable.stream()
+              .anyMatch(
+                  volume ->
+                      pinned.equals(volume.uuid())
+                          && ("checking".equals(volume.state()) || "mounted".equals(volume.state())));
+    }
+
     List<SdUsbReprobe.Volume> coherentPortable() {
       var portable = SdUsbReprobe.portableLayout(visible);
       if (portable == null || indexed == null) return null;
@@ -175,13 +186,10 @@ public final class StagedDestinationProbe implements AutoCloseable {
       if (stopped(cancelled)) return outcome(State.CANCELLED);
 
       Proof mounted = initial.proof(pinned);
-      if (mounted != null) {
-        Snapshot verified = platform.snapshot(pinned);
-        if (stopped(cancelled)) return outcome(State.CANCELLED);
-        return verified != null && mounted.equals(verified.proof(pinned)) && sameGeneration(mounted)
-            ? new Result(State.READY, mounted)
-            : outcome(State.RETRYABLE);
-      }
+      if (mounted != null) return verifyMounted(pinned, mounted, cancelled);
+
+      if (initial.hasSettlingDestination(pinned, source))
+        return awaitIndexedDestination(pinned, source, initial, cancelled);
 
       List<SdUsbReprobe.Volume> portable = initial.coherentPortable();
       if (portable == null) return outcome(State.WAITING);
@@ -197,6 +205,36 @@ public final class StagedDestinationProbe implements AutoCloseable {
     } catch (RuntimeException unavailable) {
       return outcome(stopped(cancelled) ? State.CANCELLED : State.RETRYABLE);
     }
+  }
+
+  private Result verifyMounted(String pinned, Proof mounted, BooleanSupplier cancelled) {
+    Snapshot verified = platform.snapshot(pinned);
+    if (stopped(cancelled)) return outcome(State.CANCELLED);
+    return verified != null && mounted.equals(verified.proof(pinned)) && sameGeneration(mounted)
+        ? new Result(State.READY, mounted)
+        : outcome(State.RETRYABLE);
+  }
+
+  private Result awaitIndexedDestination(
+      String pinned, String source, Snapshot initial, BooleanSupplier cancelled)
+      throws InterruptedException {
+    // A mount notification can arrive before MediaStore exposes the same destination.
+    long deadline = now.getAsLong() + MOUNT_WAIT_MS;
+    while (!stopped(cancelled)) {
+      long remaining = deadline - now.getAsLong();
+      if (remaining <= 0) return outcome(State.WAITING);
+      sleeper.sleep(Math.min(POLL_MS, remaining));
+      if (stopped(cancelled)) return outcome(State.CANCELLED);
+
+      Snapshot current = platform.snapshot(pinned);
+      if (stopped(cancelled)) return outcome(State.CANCELLED);
+      if (current == null || !initial.sameConnection(current)) return outcome(State.RETRYABLE);
+      if (!current.hasSettlingDestination(pinned, source)) return outcome(State.WAITING);
+      // Mount notifications can advance the media generation. Only current samples form proof.
+      Proof mounted = current.proof(pinned);
+      if (mounted != null) return verifyMounted(pinned, mounted, cancelled);
+    }
+    return outcome(State.CANCELLED);
   }
 
   private Result refresh(

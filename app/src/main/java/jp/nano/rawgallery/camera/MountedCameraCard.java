@@ -251,7 +251,7 @@ public final class MountedCameraCard {
     return SdSourceRegistrations.volumeUuid(tree) != null;
   }
 
-  static String notifiedVolumeUuid(Intent event) {
+  public static String notifiedVolumeUuid(Intent event) {
     StorageVolume volume =
         Build.VERSION.SDK_INT >= 33
             ? event.getParcelableExtra(StorageVolume.EXTRA_STORAGE_VOLUME, StorageVolume.class)

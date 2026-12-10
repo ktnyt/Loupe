@@ -26,6 +26,7 @@ import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.HistoryDb;
+import jp.nano.rawgallery.camera.MountedCameraCard;
 import jp.nano.rawgallery.camera.StagedDestinationProbe;
 
 /** Durable queue for verified SD photos that have been saved to internal storage. */
@@ -144,8 +145,15 @@ public final class StagedPhotoTransfer {
             try {
               if (EXECUTION.isLocked() || paused(app) || StagedPhotoTransferService.isForeground())
                 return;
+              // The OS can announce a mounted card before MediaStore publishes its volume.
+              // This event only wakes a worker; the worker verifies the destination before writing.
+              String mounted = MountedCameraCard.notifiedVolumeUuid(intent);
               if (CameraImportLedger.get(app).stagedTransfers().stream()
-                  .anyMatch(item -> PhotoStorage.directoryIfWritable(app, item.volume()) != null))
+                  .anyMatch(
+                      item ->
+                          mounted == null
+                              ? PhotoStorage.directoryIfWritable(app, item.volume()) != null
+                              : mounted.equalsIgnoreCase(item.volume())))
                 schedule(app, true);
             } catch (RuntimeException unavailable) {
               Log.w("LoupeStagedTransfer", "Could not refresh storage after mount", unavailable);
