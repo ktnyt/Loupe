@@ -12,6 +12,9 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.hardware.usb.UsbManager;
 import android.media.ExifInterface;
 import android.net.Uri;
@@ -33,8 +36,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.CameraImportFile;
@@ -83,6 +90,7 @@ final class StagedTransferBackgroundChecks {
     boolean hadPause = preferences.contains("paused");
     boolean wasPaused = StagedPhotoTransfer.paused(app);
     Activity activity = null;
+    Fixture thumbnail = new Fixture(app, ledger, destination, destination, 0xff8a3f28);
     Fixture first = new Fixture(app, ledger, destination, destination, 0xff1e798a);
     Fixture second = new Fixture(app, ledger, destination, destination, 0xff946714);
     Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
@@ -92,6 +100,7 @@ final class StagedTransferBackgroundChecks {
     try {
       StagedPhotoTransfer.pause(app);
       require(StagedPhotoTransfer.paused(app), "Pause staged transfer while installing fixture");
+      verifyThumbnailContinuity(test, thumbnail);
       verifyBatchProgress(first, second);
       activity = launchStorage(test, app);
       Activity visible = activity;
@@ -132,7 +141,8 @@ final class StagedTransferBackgroundChecks {
           "Absent pin never falls back to the available different disk");
       require(persistedJob(app), "Waiting Job retains retry admission");
 
-      return "PASS staged background: stable batch progress across files, foreground retry,"
+      return "PASS staged background: visible thumbnail retained across the real transfer,"
+          + " stable batch progress across files, foreground retry,"
           + " activity left before I/O, actual service"
           + " relocation and exact receipt/album/identity/readback, synthetic execution handoff"
           + " held beyond 10s, natural background Job absent-pin retention";
@@ -166,7 +176,11 @@ final class StagedTransferBackgroundChecks {
                     try {
                       first.clean();
                     } finally {
-                      second.clean();
+                      try {
+                        second.clean();
+                      } finally {
+                        thumbnail.clean();
+                      }
                     }
                   }
                 }
@@ -197,6 +211,147 @@ final class StagedTransferBackgroundChecks {
         primaryFailure.addSuppressed(cleanupFailed);
       }
     }
+  }
+
+  private static void verifyThumbnailContinuity(Instrumentation test, Fixture fixture)
+      throws Exception {
+    Context app = fixture.app;
+    try (var capture = CameraImportGate.tryReservePreparation()) {
+      require(capture != null, "Admit isolated thumbnail fixture publication");
+      fixture.stage();
+      cancelJobs(app);
+    }
+    MainActivity activity =
+        (MainActivity)
+            test.startActivitySync(
+                new Intent(app, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+    var releaseDecoders = new CountDownLatch(1);
+    try {
+      await("fixture album visible", 15_000, () -> openFixtureAlbum(test, activity, fixture));
+      var previous = new AtomicReference<Bitmap>();
+      await(
+          "source thumbnail decoded in fixture album",
+          15_000,
+          () ->
+              onMain(
+                  test,
+                  () -> {
+                    var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
+                    if (cell == null
+                        || !isInternalFixture(boundIndexedPhoto(activity, cell), fixture)
+                        || !cell.image.getLocalVisibleRect(new Rect())
+                        || !"表示済み".contentEquals(String.valueOf(cell.image.getStateDescription()))
+                        || !(cell.image.getDrawable() instanceof BitmapDrawable decoded))
+                      return false;
+                    previous.set(decoded.getBitmap());
+                    return true;
+                  }));
+
+      var decodersBlocked = new CountDownLatch(2);
+      Runnable blocker =
+          () -> {
+            decodersBlocked.countDown();
+            try {
+              releaseDecoders.await();
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+            }
+          };
+      var images = (DiagnosticExecutor) RankingResultChecks.get(activity, "images");
+      images.execute(blocker);
+      images.execute(blocker);
+      require(decodersBlocked.await(5, TimeUnit.SECONDS), "Block fresh destination decoding");
+
+      try (var capture = CameraImportGate.tryReservePreparation()) {
+        require(capture != null, "Hold the fixture until the foreground service starts");
+        test.runOnMainSync(() -> StagedPhotoTransfer.retry(activity));
+        await("fixture service started", 8_000, StagedPhotoTransferService::isForeground);
+        cancelJobs(app);
+      }
+      await("fixture transferred", 25_000, () -> fixture.ledger.stagedCounts().pending() == 0);
+      var rows = fixture.rows(fixture.mounted);
+      require(rows.size() == 1, "Exactly one destination row for the thumbnail fixture");
+      Uri destination = rows.get(0).uri();
+      await(
+          "destination draws the same visible bitmap before decoding",
+          20_000,
+          () ->
+              onMain(
+                  test,
+                  () -> {
+                    var relocated =
+                        (Map<?, ?>) RankingResultChecks.get(activity, "relocatedThumbnails");
+                    var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
+                    var photo = cell == null ? null : boundIndexedPhoto(activity, cell);
+                    return relocated.containsValue(previous.get())
+                        && photo != null
+                        && photo.mediaRevision != null
+                        && destination.equals(photo.mediaRevision.canonical())
+                        && cell.image.getLocalVisibleRect(new Rect())
+                        && cell.image.getDrawable() instanceof BitmapDrawable shown
+                        && shown.getBitmap() == previous.get();
+                  }));
+      await("fixture service stopped", 8_000, () -> !StagedPhotoTransferService.isForeground());
+      fixture.requireMoved();
+    } finally {
+      releaseDecoders.countDown();
+      test.runOnMainSync(activity::finish);
+      StagedPhotoTransfer.pause(app);
+      cancelJobs(app);
+    }
+  }
+
+  private static boolean openFixtureAlbum(
+      Instrumentation test, MainActivity activity, Fixture fixture) {
+    return onMain(
+        test,
+        () -> {
+          var albumGrid = (ScrollingGrid) RankingResultChecks.get(activity, "albumGridView");
+          if (albumGrid == null) return false;
+          var cell = ExpressiveUiChecks.description(albumGrid, "アルバム、" + fixture.folder + "、1枚");
+          if (cell != null && cell.getLocalVisibleRect(new Rect())) return cell.performClick();
+          var albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
+          for (int position = 0; position < albums.size(); position++) {
+            if (fixture.folder.equals(((GalleryIndex.Album) albums.get(position)).folder)) {
+              albumGrid.selectCell(position);
+              break;
+            }
+          }
+          return false;
+        });
+  }
+
+  private static PhotoRepository.Photo boundIndexedPhoto(
+      MainActivity activity, ThumbnailCell cell) {
+    var photos = (List<?>) RankingResultChecks.get(activity, "photos");
+    if (photos.size() != 1) return null;
+    var photo = (PhotoRepository.Photo) photos.get(0);
+    var load = cell.image.getTag();
+    if (load == null) return null;
+    try {
+      var boundPhoto = load.getClass().getDeclaredField("photo");
+      boundPhoto.setAccessible(true);
+      return boundPhoto.get(load) == photo ? photo : null;
+    } catch (ReflectiveOperationException failed) {
+      throw new AssertionError("Read the actual photo bound to the thumbnail", failed);
+    }
+  }
+
+  private static boolean isInternalFixture(PhotoRepository.Photo photo, Fixture fixture) {
+    if (photo == null
+        || !"media".equals(photo.uri.getAuthority())
+        || !fixture.folder.equals(photo.folder)
+        || !fixture.initial.name().equals(photo.name)) return false;
+    String volume = MediaStore.getVolumeName(photo.uri);
+    return (MediaStore.VOLUME_EXTERNAL.equals(volume) || PhotoStorage.PRIMARY.equals(volume))
+        && ContentUris.parseId(photo.uri) == ContentUris.parseId(fixture.original);
+  }
+
+  private static boolean onMain(Instrumentation test, BooleanSupplier condition) {
+    var result = new AtomicBoolean();
+    test.runOnMainSync(() -> result.set(condition.getAsBoolean()));
+    return result.get();
   }
 
   private static void verifyBatchProgress(Fixture first, Fixture second) throws Exception {

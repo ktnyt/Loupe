@@ -835,7 +835,8 @@ public final class PhotoRepository {
 
   Bitmap thumbnail(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
       throws IOException {
-    return thumbnail(p, edge, cancelled, false, null);
+    checkPreparation(cancelled);
+    return thumbnail(p, edge, cancelled, false, null, readProof(p));
   }
 
   Bitmap thumbnailForDisplay(Photo p, int edge, java.util.function.BooleanSupplier cancelled)
@@ -846,7 +847,18 @@ public final class PhotoRepository {
   Bitmap thumbnailForDisplay(
       Photo p, int edge, java.util.function.BooleanSupplier cancelled, CancellationSignal signal)
       throws IOException {
-    return thumbnail(p, edge, cancelled, true, signal);
+    checkPreparation(cancelled);
+    return thumbnailForDisplay(p, edge, cancelled, signal, readProof(p));
+  }
+
+  Bitmap thumbnailForDisplay(
+      Photo p,
+      int edge,
+      BooleanSupplier cancelled,
+      CancellationSignal signal,
+      PhotoMove.StagedRead staged)
+      throws IOException {
+    return thumbnail(p, edge, cancelled, true, signal, staged);
   }
 
   private Bitmap thumbnail(
@@ -854,10 +866,10 @@ public final class PhotoRepository {
       int edge,
       java.util.function.BooleanSupplier cancelled,
       boolean bounded,
-      CancellationSignal signal)
+      CancellationSignal signal,
+      PhotoMove.StagedRead staged)
       throws IOException {
     checkPreparation(cancelled);
-    var staged = readProof(p);
     if (staged != null) return thumbnailBitmap(preview(p, cancelled, staged), edge, bounded);
     Uri actual = p.uri;
     if ("media".equals(actual.getAuthority())) {
@@ -1642,6 +1654,13 @@ public final class PhotoRepository {
     if (!mayHaveStagedProof(photo)) return null;
     try (PhotoMove mover = new PhotoMove(context)) {
       return mover.stagedRead(photo);
+    }
+  }
+
+  void verifyStagedThumbnailDocument(PhotoMove.StagedRead proof) throws IOException {
+    var opened = openProof(proof);
+    try (var descriptor = opened.descriptor()) {
+      opened.witness().requireSame(descriptor);
     }
   }
 
