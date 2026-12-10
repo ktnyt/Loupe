@@ -8,17 +8,29 @@ import android.mtp.MtpConstants
 import android.mtp.MtpDevice
 import android.mtp.MtpObjectInfo
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
-import jp.nano.rawgallery.ImportedPhotoPreviews
+import android.os.SystemClock
+import android.provider.MediaStore
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.function.BooleanSupplier
+import jp.nano.rawgallery.ImportedPhotoPreviews
 
 /** MTP セッションを開き、写真・RAW・動画の差分取り込みを行う (仕様書 5 章の手順 3〜6) */
 object MtpImporter {
     private const val TAG = "MtpImporter"
     private const val ORI_CHUNK_BYTES = 64 * 1024
+    private const val PREVIEW_READBACK_TIMEOUT_MS = 5_000L
+    // A blocked provider must not hold up previews from other cameras and SD cards.
+    private val previewReadback = CameraImportPreviewQueue(0, 64L * 1024 * 1024)
+    private val previewDeadlines =
+        ScheduledThreadPoolExecutor(1) { work ->
+            Thread(work, "MtpPreviewDeadline").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
 
     /** スキャンで照会する format code。0 (全件) に加え、全件に含めてこない機種がある枠を明示する */
     private val SCAN_FORMATS =
@@ -580,7 +592,7 @@ object MtpImporter {
             if (!MediaTypes.isVideo(key.fileName)) {
                 try {
                     val app = context.applicationContext
-                    CameraImportPreviewQueue.SHARED.submit(tmp, bytes) { local ->
+                    previewReadback.submit(tmp, bytes) { local ->
                         prepareSavedPreview(app, uri, saveName, bytes, fingerprint, local)
                     }
                 } catch (_: RuntimeException) {
@@ -602,37 +614,59 @@ object MtpImporter {
         fingerprint: MediaSaver.SavedFingerprint?,
         local: ParcelFileDescriptor,
     ) {
-        val cancelled = BooleanSupplier { Thread.currentThread().isInterrupted }
-        val before = CameraPhotoPublisher.savedRevision(context, uri, cancelled) ?: return
-        if (before.owner() != context.packageName || before.size() != bytes ||
-            MediaTypes.kindOf(before.name()) != MediaTypes.kindOf(savedName)
-        ) {
-            return
-        }
-        // The legacy MTP publisher does not capture a readback proof. Compare the saved bytes to
-        // the same local copy used for decoding, while the saved row's revision is stable.
-        val expected =
-            fingerprint ?: ParcelFileDescriptor.AutoCloseInputStream(local.dup()).use { input ->
-                MediaSaver.SavedFingerprint(bytes, CameraImportCopy.sha256(input, cancelled))
+        val deadline = SystemClock.elapsedRealtime() + PREVIEW_READBACK_TIMEOUT_MS
+        val cancelled =
+            BooleanSupplier {
+                Thread.currentThread().isInterrupted || SystemClock.elapsedRealtime() >= deadline
             }
-        if (!MediaSaver.canReadSavedFile(context, uri, expected, cancelled) ||
-            before != CameraPhotoPublisher.savedRevision(context, uri, cancelled)
-        ) {
-            return
+        val signal = CancellationSignal()
+        val timeout =
+            previewDeadlines.schedule(
+                { signal.cancel() },
+                PREVIEW_READBACK_TIMEOUT_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        try {
+            if (cancelled.asBoolean) return
+            val before = CameraPhotoPublisher.readSavedRevision(context, uri, signal) ?: return
+            if (cancelled.asBoolean || before.owner() != context.packageName || before.size() != bytes ||
+                MediaTypes.kindOf(before.name()) != MediaTypes.kindOf(savedName)
+            ) {
+                return
+            }
+            // The legacy MTP publisher does not capture a readback proof. Compare the saved
+            // bytes to the same local copy used for decoding while the row revision is stable.
+            val expected =
+                fingerprint ?: ParcelFileDescriptor.AutoCloseInputStream(local.dup()).use { input ->
+                    MediaSaver.SavedFingerprint(bytes, CameraImportCopy.sha256(input, cancelled))
+                }
+            if (cancelled.asBoolean) return
+            val matches =
+                context.contentResolver
+                    .openFileDescriptor(MediaStore.setRequireOriginal(uri), "r", signal)
+                    ?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+                    ?.use { MediaSaver.matchesSavedBytes(it, expected.bytes, expected.sha256, cancelled) } == true
+            if (!matches || cancelled.asBoolean ||
+                before != CameraPhotoPublisher.readSavedRevision(context, uri, signal)
+            ) {
+                return
+            }
+            ImportedPhotoPreviews.prepare(
+                context,
+                local,
+                uri,
+                before.name(),
+                bytes,
+                expected.sha256,
+                before.epoch(),
+                before.generationAdded(),
+                before.generationModified(),
+                false,
+                cancelled,
+            )
+        } finally {
+            timeout.cancel(false)
         }
-        ImportedPhotoPreviews.prepare(
-            context,
-            local,
-            uri,
-            before.name(),
-            bytes,
-            expected.sha256,
-            before.epoch(),
-            before.generationAdded(),
-            before.generationModified(),
-            false,
-            cancelled,
-        )
     }
 
     @JvmStatic

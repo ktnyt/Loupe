@@ -1,6 +1,7 @@
 package jp.nano.rawgallery.camera;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.system.ErrnoException;
@@ -69,12 +70,94 @@ public final class CameraImportPreviewQueueChecks {
       }
       if (second.getFileDescriptor().valid()) throw new AssertionError("Second FD stayed open");
       if (rejectedRan.get()) throw new AssertionError("Worker exceeded queue capacity");
+      checkWithoutBacklog(context, cameraBytes);
+      checkPublicationRendezvous(context, cameraBytes);
       return "PASS camera preview queue: asynchronous, background priority, unlinked input, byte"
-          + " limit and queue limit\n";
+          + " limit, queue limit, zero backlog, and verified publication rendezvous\n";
     } finally {
       releaseFirst.countDown();
       releaseSecond.countDown();
     }
+  }
+
+  private static void checkPublicationRendezvous(Context context, byte[] cameraBytes)
+      throws Exception {
+    var queue = new CameraImportPreviewQueue(1, cameraBytes.length, dir -> true);
+    var proof =
+        new CameraPhotoPublisher.PublishedPhoto(
+            Uri.parse("content://media/external_primary/images/media/1"),
+            cameraBytes.length,
+            "0".repeat(64),
+            "test-epoch",
+            1,
+            2);
+    var failed = new CompletableFuture<CameraPhotoPublisher.PublishedPhoto>();
+    var pending = new CompletableFuture<CameraPhotoPublisher.PublishedPhoto>();
+    var failedBound = new AtomicBoolean();
+    var pendingBound = new CompletableFuture<Thread>();
+    var registered = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    try {
+      submit(
+          context,
+          queue,
+          cameraBytes,
+          descriptor -> {
+            queue.whenPublished(failed, result -> failedBound.set(true));
+            queue.whenPublished(
+                pending,
+                result -> {
+                  if (proof.equals(result)) pendingBound.complete(Thread.currentThread());
+                });
+            registered.countDown();
+            await(release);
+          });
+      if (!registered.await(5, TimeUnit.SECONDS)) throw new AssertionError("Tile did not register");
+      if (pendingBound.isDone()) throw new AssertionError("Tile bound before receipt");
+      failed.complete(null);
+      pending.complete(proof);
+      if (pendingBound.get(5, TimeUnit.SECONDS) == Thread.currentThread())
+        throw new AssertionError("Alias ran on the publication thread");
+      if (failedBound.get()) throw new AssertionError("Failed import exposed an alias");
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static void checkWithoutBacklog(Context context, byte[] cameraBytes) throws Exception {
+    var queue = new CameraImportPreviewQueue(0, cameraBytes.length * 2L, dir -> true);
+    var started = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var queuedWhileBusy = new AtomicBoolean();
+    try {
+      submit(
+          context,
+          queue,
+          cameraBytes,
+          descriptor -> {
+            started.countDown();
+            await(release);
+          });
+      if (!started.await(5, TimeUnit.SECONDS)) throw new AssertionError("Worker did not start");
+      submit(context, queue, cameraBytes, descriptor -> queuedWhileBusy.set(true));
+    } finally {
+      release.countDown();
+    }
+
+    var processedAfterRelease = new CompletableFuture<byte[]>();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!processedAfterRelease.isDone() && System.nanoTime() < deadline) {
+      submit(
+          context,
+          queue,
+          cameraBytes,
+          descriptor -> read(descriptor, cameraBytes.length, processedAfterRelease));
+      Thread.sleep(10);
+    }
+    if (!Arrays.equals(cameraBytes, processedAfterRelease.getNow(null)))
+      throw new AssertionError("Idle worker could not accept a new copy");
+    if (queuedWhileBusy.get())
+      throw new AssertionError("Zero-backlog worker retained a waiting copy");
   }
 
   private static void submit(

@@ -54,18 +54,8 @@ final class ImportedPhotoPreviewChecks {
       require(!repository.hasRecentImportPreview(movedPhoto), "alias alone has no ready tile");
 
       try (var descriptor = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)) {
-        ImportedPhotoPreviews.prepare(
-            context,
-            descriptor,
-            saved,
-            name,
-            data.length,
-            sha,
-            epoch,
-            initial.added(),
-            initial.modified(),
-            false,
-            () -> false);
+        ImportedPhotoPreviews.prepareAssets(
+            context, descriptor, name, data.length, sha, () -> {}, () -> false);
       }
 
       // The grid uses the merged Files URI for primary storage.
@@ -80,6 +70,9 @@ final class ImportedPhotoPreviewChecks {
       var asset = cache.viewer(key);
       require(asset != null, "independent viewer image saved");
       derived = asset.file.getParentFile();
+      require(cache.candidate(photo) == null, "uncommitted assets are not exposed through a row");
+      ImportedPhotoPreviews.bindPrepared(
+          context, saved, data.length, sha, epoch, initial.added(), initial.modified(), false);
       require(
           repository.hasRecentImportPreview(movedPhoto),
           "late preparation makes moved alias ready");

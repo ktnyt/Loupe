@@ -1,5 +1,6 @@
 package jp.nano.rawgallery.camera;
 
+import android.content.Context;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.StatFs;
@@ -7,12 +8,16 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
+import jp.nano.rawgallery.ImportedPhotoPreviews;
 
-/** A single best-effort preview worker shared by all camera imports. */
+/** A single best-effort preview worker with bounded ownership of local camera copies. */
 final class CameraImportPreviewQueue {
   static final CameraImportPreviewQueue SHARED =
       new CameraImportPreviewQueue(32, CameraImportFile.MAX_BYTES);
@@ -23,6 +28,14 @@ final class CameraImportPreviewQueue {
   }
 
   private final ThreadPoolExecutor worker;
+  private final ThreadPoolExecutor aliases =
+      new ThreadPoolExecutor(
+          1,
+          1,
+          0,
+          TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(32),
+          work -> new Thread(work, "CameraImportPreviewAlias"));
   private final long maximumBytes;
   private final Predicate<File> hasSpace;
   private long retainedBytes;
@@ -43,7 +56,7 @@ final class CameraImportPreviewQueue {
             1,
             0,
             TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(waitingJobs),
+            waitingJobs == 0 ? new SynchronousQueue<>() : new ArrayBlockingQueue<>(waitingJobs),
             work -> new Thread(work, "CameraImportPreview"));
   }
 
@@ -66,6 +79,58 @@ final class CameraImportPreviewQueue {
       logFailure(failure);
     } finally {
       if (!queued) release(descriptor, bytes);
+    }
+  }
+
+  CompletableFuture<CameraPhotoPublisher.PublishedPhoto> prepareEarly(
+      Context context, File local, String name, long bytes, String sha, boolean staged) {
+    var receipt = new CompletableFuture<CameraPhotoPublisher.PublishedPhoto>();
+    Consumer<CameraPhotoPublisher.PublishedPhoto> bind =
+        photo ->
+            ImportedPhotoPreviews.bindPrepared(
+                context,
+                photo.uri(),
+                photo.bytes(),
+                photo.sha(),
+                photo.epoch(),
+                photo.added(),
+                photo.modified(),
+                staged);
+    submit(
+        local,
+        bytes,
+        descriptor ->
+            ImportedPhotoPreviews.prepareAssets(
+                context,
+                descriptor,
+                name,
+                bytes,
+                sha,
+                () -> whenPublished(receipt, bind),
+                () ->
+                    Thread.currentThread().isInterrupted()
+                        || receipt.isDone() && receipt.getNow(null) == null));
+    return receipt;
+  }
+
+  // If the tile finished first, schedule alias I/O independently when import commits. If the
+  // receipt finished first, the worker can bind immediately as soon as its tile is available.
+  void whenPublished(
+      CompletableFuture<CameraPhotoPublisher.PublishedPhoto> receipt,
+      Consumer<CameraPhotoPublisher.PublishedPhoto> bind) {
+    Consumer<CameraPhotoPublisher.PublishedPhoto> committed =
+        photo -> {
+          if (photo != null) bind.accept(photo);
+        };
+    if (receipt.isDone()) {
+      committed.accept(receipt.getNow(null));
+    } else {
+      receipt.thenAcceptAsync(
+          photo -> {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            committed.accept(photo);
+          },
+          aliases);
     }
   }
 

@@ -121,13 +121,34 @@ public final class ImportedPhotoPreviews {
       boolean staged,
       BooleanSupplier cancelled)
       throws IOException {
+    prepareAssets(
+        context,
+        verifiedCopy,
+        name,
+        bytes,
+        sha,
+        () -> bindPrepared(context, published, bytes, sha, epoch, added, modified, staged),
+        cancelled);
+  }
+
+  /** Build content-keyed assets from the verified local copy, without assigning a row alias. */
+  public static void prepareAssets(
+      Context context,
+      ParcelFileDescriptor verifiedCopy,
+      String name,
+      long bytes,
+      String sha,
+      Runnable tileReady,
+      BooleanSupplier cancelled)
+      throws IOException {
     ImportedPhotoPreviews cache = new ImportedPhotoPreviews(context);
-    Alias alias = new Alias(published, epoch, added, modified, bytes, sha, staged);
+    String key = contentKey(bytes, sha);
+    if (key == null) throw new IOException("Invalid import preview source identity");
     try (var span = DiagnosticLog.span("import.preview_prepare");
         var source = new PhotoRepository.DescriptorSource(verifiedCopy.dup(), bytes)) {
       if (source.length() != bytes) throw new IOException("Import preview source length changed");
       PreviewGenerationSlots.checkCancellation(cancelled);
-      cache.prepare(source, name, alias, cancelled);
+      cache.prepare(source, name, key, tileReady, cancelled);
     }
   }
 
@@ -140,9 +161,22 @@ public final class ImportedPhotoPreviews {
       String epoch,
       long added,
       long modified) {
+    bindPrepared(context, target, bytes, sha, epoch, added, modified, true);
+  }
+
+  /** Register an alias only after saved bytes and publication revision have been verified. */
+  public static void bindPrepared(
+      Context context,
+      Uri target,
+      long bytes,
+      String sha,
+      String epoch,
+      long added,
+      long modified,
+      boolean staged) {
     try {
       ImportedPhotoPreviews cache = new ImportedPhotoPreviews(context);
-      Alias alias = new Alias(target, epoch, added, modified, bytes, sha, true);
+      Alias alias = new Alias(target, epoch, added, modified, bytes, sha, staged);
       cache.bind(alias);
     } catch (IOException | RuntimeException unavailable) {
       // An absent cache cannot block publishing or recovering the original.
@@ -150,15 +184,18 @@ public final class ImportedPhotoPreviews {
   }
 
   private void prepare(
-      PhotoRepository.DescriptorSource source, String name, Alias alias, BooleanSupplier cancelled)
+      PhotoRepository.DescriptorSource source,
+      String name,
+      String key,
+      Runnable tileReady,
+      BooleanSupplier cancelled)
       throws IOException {
-    String key = alias.contentKey();
     File content = new File(assets, key);
     File tile = new File(content, "tile.jpg");
     File viewer = new File(content, "viewer.jpg");
     File info = new File(content, "viewer.json");
     if (imageExists(tile) && imageExists(viewer) && info.isFile()) {
-      bind(alias);
+      tileReady.run();
       return;
     }
 
@@ -186,7 +223,7 @@ public final class ImportedPhotoPreviews {
           bitmap.recycle();
         }
       }
-      bind(alias);
+      tileReady.run();
       PreviewGenerationSlots.checkCancellation(cancelled);
       Bitmap bitmap = image.decode(CompactPreview.EDGE);
       try {

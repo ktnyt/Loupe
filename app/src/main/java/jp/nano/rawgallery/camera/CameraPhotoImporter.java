@@ -11,7 +11,6 @@ import android.system.StructStat;
 import java.io.*;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
-import jp.nano.rawgallery.ImportedPhotoPreviews;
 import jp.nano.rawgallery.PhotoStorage;
 
 /**
@@ -486,10 +485,10 @@ public final class CameraPhotoImporter {
       if (metrics != null) metrics.saving();
       String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
       long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
-      CameraPhotoPublisher.PublishedPhoto published;
+      Uri uri;
       try {
-        published =
-            publisher.publishVerified(
+        uri =
+            publisher.publishWithPreview(
                 eventSource,
                 prepared.file,
                 prepared.sourceSha256,
@@ -503,27 +502,7 @@ public final class CameraPhotoImporter {
         if (phases != null)
           phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;
       }
-      try {
-        CameraImportPreviewQueue.SHARED.submit(
-            prepared.file,
-            published.bytes(),
-            descriptor ->
-                ImportedPhotoPreviews.prepare(
-                    context,
-                    descriptor,
-                    published.uri(),
-                    published.name(),
-                    published.bytes(),
-                    published.sha(),
-                    published.epoch(),
-                    published.added(),
-                    published.modified(),
-                    staged,
-                    Thread.currentThread()::isInterrupted));
-      } catch (RuntimeException | OutOfMemoryError ignored) {
-        // Preview scheduling is optional once the original and its receipt are committed.
-      }
-      return new Result(published.uri(), true, true, source.bytes);
+      return new Result(uri, true, true, source.bytes);
     }
   }
 }
