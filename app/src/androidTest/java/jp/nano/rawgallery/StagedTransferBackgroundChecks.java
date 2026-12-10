@@ -39,6 +39,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -190,6 +191,9 @@ final class StagedTransferBackgroundChecks {
               CameraImportGate.lock.unlock();
             }
           }
+          // Let refreshes using the old fixture counts finish while still paused.
+          awaitStatusRefresh();
+          cancelJobs(app);
         } finally {
           var restore = preferences.edit();
           if (hadPause) restore.putBoolean("paused", wasPaused);
@@ -202,6 +206,13 @@ final class StagedTransferBackgroundChecks {
         primaryFailure.addSuppressed(cleanupFailed);
       }
     }
+  }
+
+  private static void awaitStatusRefresh() throws Exception {
+    var field = StagedPhotoTransfer.class.getDeclaredField("STATUS");
+    field.setAccessible(true);
+    var status = (ExecutorService) field.get(null);
+    status.submit(() -> {}).get(8, TimeUnit.SECONDS);
   }
 
   private static void cleanFixtures(List<Fixture> fixtures) throws Exception {
