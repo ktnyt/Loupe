@@ -10,11 +10,17 @@ import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.storage.StorageManager;
 import android.util.Log;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -22,11 +28,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.MountedCameraCard;
+import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import jp.nano.rawgallery.camera.StagedDestinationProbe;
 
 /** Durable queue for verified SD photos that have been saved to internal storage. */
@@ -69,6 +78,25 @@ public final class StagedPhotoTransfer {
   private StagedPhotoTransfer() {}
 
   static final class Attempt {
+    static CameraImportLedger.StagedTransfer selectPending(
+        List<CameraImportLedger.StagedTransfer> pending,
+        Predicate<String> writable,
+        Supplier<Set<String>> visible) {
+      var firstByVolume = new LinkedHashMap<String, CameraImportLedger.StagedTransfer>();
+      for (var item : pending) {
+        if (firstByVolume.putIfAbsent(item.volume(), item) == null && writable.test(item.volume()))
+          return item;
+      }
+      if (firstByVolume.size() == 1) return pending.get(0);
+
+      Set<String> visibleVolumes = visible.get();
+      for (var item : firstByVolume.values()) {
+        String uuid = SdSourceRegistrations.normalizeVolumeUuid(item.volume());
+        if (uuid != null && visibleVolumes.contains(uuid)) return item;
+      }
+      return pending.get(0);
+    }
+
     Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
       return StagedPhotoTransfer.step(context, this, cancelled, keepAwake);
     }
@@ -323,10 +351,10 @@ public final class StagedPhotoTransfer {
                   .orElseThrow(() -> new IOException("Missing active staged receipt"));
         } else {
           next =
-              pending.stream()
-                  .filter(item -> PhotoStorage.directoryIfWritable(context, item.volume()) != null)
-                  .findFirst()
-                  .orElse(pending.get(0));
+              Attempt.selectPending(
+                  pending,
+                  volume -> PhotoStorage.directoryIfWritable(context, volume) != null,
+                  () -> visiblePendingDestinations(context));
         }
         Step result = transfer(context, ledger, journal, next, attempt, cancelled, keepAwake);
         if (result == Step.PRIORITY_WAIT) leaveActivePhase(context);
@@ -341,6 +369,30 @@ public final class StagedPhotoTransfer {
       return Step.RETRY;
     } finally {
       EXECUTION.unlock();
+    }
+  }
+
+  private static Set<String> visiblePendingDestinations(Context context) {
+    try {
+      var storage = context.getSystemService(StorageManager.class);
+      if (storage == null) return Set.of();
+      Set<String> seen = new HashSet<>();
+      Set<String> visible = new HashSet<>();
+      for (var volume : storage.getStorageVolumes()) {
+        String uuid = SdSourceRegistrations.normalizeVolumeUuid(volume.getUuid());
+        if (uuid == null) continue;
+        if (!seen.add(uuid)) {
+          visible.remove(uuid);
+        } else if (volume.isRemovable() && !volume.isPrimary() && !volume.isEmulated()) {
+          String state = volume.getState();
+          if (Environment.MEDIA_CHECKING.equals(state) || Environment.MEDIA_MOUNTED.equals(state))
+            visible.add(uuid);
+        }
+      }
+      // This hint only orders pending items; transfer() still needs a fresh destination proof.
+      return visible;
+    } catch (RuntimeException unavailable) {
+      return Set.of();
     }
   }
 
