@@ -269,7 +269,10 @@ public final class MainActivity extends DiagnosticActivity {
   private final Runnable mediaChanged = this::refreshAfterMediaChange;
   private final Runnable retryRemovableAlbums =
       () -> {
-        if (albumRefreshActive() && libraryScreen() == LibraryScreen.ALBUMS) refresh();
+        if (albumRefreshActive() && libraryScreen() == LibraryScreen.ALBUMS) {
+          loadAlbums();
+          refresh();
+        }
       };
   private boolean albumForeground;
 
@@ -2570,11 +2573,13 @@ public final class MainActivity extends DiagnosticActivity {
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
-            List<GalleryIndex.Album> albums = catalog.albums();
+            long albumSnapshotTime = System.currentTimeMillis();
+            long snapshotUptime = SystemClock.uptimeMillis();
+            List<GalleryIndex.Album> albums = catalog.albums(albumSnapshotTime);
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
             if (!visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);
-            long retryDelay = catalog.removableRetryDelayMs();
+            long retryDelay = catalog.removableRetryDelayMs(albumSnapshotTime);
             Map<String, Bitmap> relocations =
                 verifiedRelocatedThumbnails(visibleCovers, covers, 600);
             main.post(
@@ -2586,7 +2591,7 @@ public final class MainActivity extends DiagnosticActivity {
                   pendingIndexUpdate = false;
                   main.removeCallbacks(retryRemovableAlbums);
                   if (albumRefreshActive() && retryDelay >= 0)
-                    main.postDelayed(retryRemovableAlbums, retryDelay);
+                    main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
                   applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
@@ -2998,6 +3003,7 @@ public final class MainActivity extends DiagnosticActivity {
     showShareHistoryFailure();
     if (repository != null) {
       if (resumed) {
+        if (libraryScreen() == LibraryScreen.ALBUMS) loadAlbums();
         presentedSelection = null;
         refresh();
       } else {
