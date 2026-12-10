@@ -74,8 +74,8 @@ public final class CameraImportPreviewQueueChecks {
       checkWithoutBacklog(context, cameraBytes);
       checkPublicationRendezvous(context, cameraBytes);
       return "PASS camera preview queue: asynchronous, background priority, unlinked input, byte"
-                 + " limit, queue limit, projected space, zero backlog, and verified publication"
-                 + " rendezvous\n";
+          + " limit, queue limit, projected space, zero backlog, and verified publication"
+          + " rendezvous\n";
     } finally {
       releaseFirst.countDown();
       releaseSecond.countDown();

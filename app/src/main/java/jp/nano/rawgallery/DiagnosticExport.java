@@ -886,7 +886,9 @@ final class DiagnosticExport {
       if (lane != null && !candidate) return false;
       if (candidate) output.put("lane", lane);
       Object reason = data.opt("reason");
-      if (!"prepared_hit".equals(reason) && !"imported_hit".equals(reason) && !"jpeg_full".equals(reason)) return false;
+      if (!"prepared_hit".equals(reason)
+          && !"imported_hit".equals(reason)
+          && !"jpeg_full".equals(reason)) return false;
       output.put("reason", reason);
       return true;
     }

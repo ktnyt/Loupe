@@ -12,19 +12,20 @@ import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import jp.nano.rawgallery.ImportedPhotoPreviews
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.function.BooleanSupplier
-import jp.nano.rawgallery.ImportedPhotoPreviews
 
 /** MTP セッションを開き、写真・RAW・動画の差分取り込みを行う (仕様書 5 章の手順 3〜6) */
 object MtpImporter {
     private const val TAG = "MtpImporter"
     private const val ORI_CHUNK_BYTES = 64 * 1024
     private const val PREVIEW_READBACK_TIMEOUT_MS = 5_000L
+
     // A blocked provider must not hold up previews from other cameras and SD cards.
     private val previewReadback = CameraImportPreviewQueue(0, 64L * 1024 * 1024)
     private val previewDeadlines =
