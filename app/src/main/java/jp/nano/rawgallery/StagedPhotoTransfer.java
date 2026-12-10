@@ -153,8 +153,7 @@ public final class StagedPhotoTransfer {
                       item ->
                           mounted == null
                               ? PhotoStorage.directoryIfWritable(app, item.volume()) != null
-                              : mounted.equalsIgnoreCase(item.volume())))
-                schedule(app, true);
+                              : mounted.equalsIgnoreCase(item.volume()))) schedule(app, true);
             } catch (RuntimeException unavailable) {
               Log.w("LoupeStagedTransfer", "Could not refresh storage after mount", unavailable);
             } finally {

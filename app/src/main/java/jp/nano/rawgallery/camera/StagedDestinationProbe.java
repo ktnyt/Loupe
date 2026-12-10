@@ -93,7 +93,8 @@ public final class StagedDestinationProbe implements AutoCloseable {
               .anyMatch(
                   volume ->
                       pinned.equals(volume.uuid())
-                          && ("checking".equals(volume.state()) || "mounted".equals(volume.state())));
+                          && ("checking".equals(volume.state())
+                              || "mounted".equals(volume.state())));
     }
 
     List<SdUsbReprobe.Volume> coherentPortable() {
@@ -186,10 +187,9 @@ public final class StagedDestinationProbe implements AutoCloseable {
       if (stopped(cancelled)) return outcome(State.CANCELLED);
 
       Proof mounted = initial.proof(pinned);
-      if (mounted != null) return verifyMounted(pinned, mounted, cancelled);
-
-      if (initial.hasSettlingDestination(pinned, source))
-        return awaitIndexedDestination(pinned, source, initial, cancelled);
+      boolean canWait = initial.hasSettlingDestination(pinned, source);
+      if (mounted != null || canWait)
+        return awaitIndexedDestination(pinned, source, initial, mounted, canWait, cancelled);
 
       List<SdUsbReprobe.Volume> portable = initial.coherentPortable();
       if (portable == null) return outcome(State.WAITING);
@@ -207,20 +207,32 @@ public final class StagedDestinationProbe implements AutoCloseable {
     }
   }
 
-  private Result verifyMounted(String pinned, Proof mounted, BooleanSupplier cancelled) {
-    Snapshot verified = platform.snapshot(pinned);
-    if (stopped(cancelled)) return outcome(State.CANCELLED);
-    return verified != null && mounted.equals(verified.proof(pinned)) && sameGeneration(mounted)
-        ? new Result(State.READY, mounted)
-        : outcome(State.RETRYABLE);
-  }
-
   private Result awaitIndexedDestination(
-      String pinned, String source, Snapshot initial, BooleanSupplier cancelled)
+      String pinned,
+      String source,
+      Snapshot initial,
+      Proof mounted,
+      boolean canWait,
+      BooleanSupplier cancelled)
       throws InterruptedException {
     // A mount notification can arrive before MediaStore exposes the same destination.
     long deadline = now.getAsLong() + MOUNT_WAIT_MS;
     while (!stopped(cancelled)) {
+      if (mounted != null) {
+        Snapshot verified = platform.snapshot(pinned);
+        if (stopped(cancelled)) return outcome(State.CANCELLED);
+        if (verified != null) {
+          if (!initial.sameConnection(verified)) return outcome(State.RETRYABLE);
+          if (canWait && !verified.hasSettlingDestination(pinned, source))
+            return outcome(State.WAITING);
+          if (mounted.equals(verified.proof(pinned)) && sameGeneration(mounted))
+            return new Result(State.READY, mounted);
+        }
+        // Media notifications can invalidate a pair. Retry with two fresh observations.
+        mounted = null;
+      }
+      if (!canWait) return outcome(State.RETRYABLE);
+
       long remaining = deadline - now.getAsLong();
       if (remaining <= 0) return outcome(State.WAITING);
       sleeper.sleep(Math.min(POLL_MS, remaining));
@@ -228,11 +240,10 @@ public final class StagedDestinationProbe implements AutoCloseable {
 
       Snapshot current = platform.snapshot(pinned);
       if (stopped(cancelled)) return outcome(State.CANCELLED);
-      if (current == null || !initial.sameConnection(current)) return outcome(State.RETRYABLE);
+      if (current == null) continue;
+      if (!initial.sameConnection(current)) return outcome(State.RETRYABLE);
       if (!current.hasSettlingDestination(pinned, source)) return outcome(State.WAITING);
-      // Mount notifications can advance the media generation. Only current samples form proof.
-      Proof mounted = current.proof(pinned);
-      if (mounted != null) return verifyMounted(pinned, mounted, cancelled);
+      mounted = current.proof(pinned);
     }
     return outcome(State.CANCELLED);
   }
