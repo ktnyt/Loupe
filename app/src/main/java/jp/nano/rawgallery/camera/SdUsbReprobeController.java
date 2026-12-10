@@ -11,6 +11,7 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -113,6 +114,7 @@ public final class SdUsbReprobeController {
     final long mediaGeneration = MountedCameraCard.mediaGeneration();
     Closeable registration;
     Boolean granted;
+    Runnable onMediaChanged;
 
     Request(Snapshot snapshot, CameraImportGate.Reservation reservation) {
       this.snapshot = snapshot;
@@ -122,7 +124,8 @@ public final class SdUsbReprobeController {
 
   public record Display(String message, boolean busy) {}
 
-  public record Restoration(String destination, boolean sourceRequired) {}
+  public record Restoration(
+      String destination, String sourceUuid, long detachGeneration, boolean sourceRequired) {}
 
   public SdUsbReprobeController(
       Activity activity,
@@ -244,9 +247,27 @@ public final class SdUsbReprobeController {
 
   public boolean request(
       boolean explicitRetry,
-      java.util.function.BooleanSupplier usbObserved,
+      BooleanSupplier usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored) {
+    return request(explicitRetry, true, usbObserved, activityObserverAvailable, restored, null);
+  }
+
+  public boolean requestIfPermitted(
+      BooleanSupplier usbObserved,
+      boolean activityObserverAvailable,
+      Consumer<Restoration> restored,
+      Runnable onMediaChanged) {
+    return request(false, false, usbObserved, activityObserverAvailable, restored, onMediaChanged);
+  }
+
+  private boolean request(
+      boolean explicitRetry,
+      boolean requestPermission,
+      BooleanSupplier usbObserved,
+      boolean activityObserverAvailable,
+      Consumer<Restoration> restored,
+      Runnable onMediaChanged) {
     if (!foreground || destroyed) return true;
     if (busy()) return true;
     if (!activityObserverAvailable) {
@@ -287,6 +308,10 @@ public final class SdUsbReprobeController {
       if (explicitRetry) show(State.UNSUPPORTED);
       return explicitRetry;
     }
+    if (admission == State.PERMISSION && !requestPermission) {
+      reservation.close();
+      return false;
+    }
     if (admission == State.UNAVAILABLE || !observersReady()) {
       reservation.close();
       discardSourceStatus.run();
@@ -294,6 +319,7 @@ public final class SdUsbReprobeController {
       return true;
     }
     Request request = new Request(snapshot, reservation);
+    request.onMediaChanged = onMediaChanged;
     pending = request;
     onRestored = restored;
     discardSourceStatus.run();
@@ -336,7 +362,10 @@ public final class SdUsbReprobeController {
     cancelPending(State.CHANGED);
     if (running != null) {
       running.invalidateBeforeClaim();
-      if (change.detached()) running.observeSourceDetach(change.volumeUuid());
+      if (change.detached()) {
+        running.observeSourceDetach(change.volumeUuid());
+        running.observePreclaimRemoval(change);
+      }
     }
     if (positive != null && (change.detached() || !positive.sameAdmission(platform.snapshot()))) {
       show(null);
@@ -369,7 +398,8 @@ public final class SdUsbReprobeController {
               current,
               request.mediaGeneration,
               reservation,
-              now);
+              now,
+              request.onMediaChanged);
       running = attempt;
       show(State.REDETECTING);
       try {
@@ -433,6 +463,9 @@ public final class SdUsbReprobeController {
     private final WeakReference<SdUsbReprobeController> owner;
     private final Snapshot admitted;
     private final long mediaGeneration;
+    private long fallbackGeneration = MountedCameraCard.detachGeneration();
+    private boolean fallbackInvalidated;
+    private final Runnable onMediaChanged;
     private final CameraImportGate.Reservation reservation;
     private final LongSupplier now;
     private final SdUsbReprobe.ClaimAuthorization authorization =
@@ -443,6 +476,14 @@ public final class SdUsbReprobeController {
     private SdUsbReprobe.MountCycle mountCycle;
     private Snapshot restored;
     private long restoredGeneration;
+
+    void observePreclaimRemoval(MountedCameraCard.MountChange change) {
+      if (claimStarted || onMediaChanged == null || fallbackInvalidated) return;
+      // Checking an insertion invalidates USB admission, but no earlier source was selected.
+      if (previousSource == null && Environment.MEDIA_CHECKING.equals(change.state()))
+        fallbackGeneration = MountedCameraCard.detachGeneration();
+      else fallbackInvalidated = true;
+    }
 
     void observeSourceDetach(String uuid) {
       if (!claimStarted
@@ -465,7 +506,8 @@ public final class SdUsbReprobeController {
         Snapshot admitted,
         long mediaGeneration,
         CameraImportGate.Reservation reservation,
-        LongSupplier now) {
+        LongSupplier now,
+        Runnable onMediaChanged) {
       this.platform = platform;
       this.owner = owner;
       this.admitted = admitted;
@@ -473,6 +515,7 @@ public final class SdUsbReprobeController {
       this.mediaGeneration = mediaGeneration;
       this.reservation = reservation;
       this.now = now;
+      this.onMediaChanged = onMediaChanged;
     }
 
     private boolean stopped() {
@@ -571,6 +614,16 @@ public final class SdUsbReprobeController {
       controller.onRestored = null;
       if (connectionChanged) {
         controller.show(State.CHANGED);
+      } else if (controller.foreground
+          && onMediaChanged != null
+          && !claimStarted
+          && authorization.wasInvalidated()
+          && mediaGeneration != MountedCameraCard.mediaGeneration()
+          && !fallbackInvalidated
+          && fallbackGeneration == MountedCameraCard.detachGeneration()
+          && admitted.sameConnection(platform.snapshot())) {
+        controller.show(null);
+        onMediaChanged.run();
       } else if (!controller.foreground || authorization.cancelled()) {
         controller.show(State.CANCELLED);
       } else if (restored != null) {
@@ -581,7 +634,11 @@ public final class SdUsbReprobeController {
           controller.positive = restored;
           controller.show(terminal);
           onRestored.accept(
-              new Restoration(current.destination(), terminal == State.SOURCE_REQUIRED));
+              new Restoration(
+                  current.destination(),
+                  SdUsbReprobe.readableSource(restored),
+                  restoredGeneration,
+                  terminal == State.SOURCE_REQUIRED));
         } else {
           controller.show(State.CHANGED);
         }

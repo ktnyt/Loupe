@@ -142,6 +142,10 @@ public final class SdUsbReprobeFlowChecks {
                     + flow.restored
                     + " status="
                     + flow.last);
+            require(
+                CHANGED_SOURCE.equals(flow.restored.sourceUuid())
+                    && flow.restored.detachGeneration() == MountedCameraCard.detachGeneration(),
+                "Restoration pins the observed source and detach generation");
           });
     }
 
@@ -240,6 +244,29 @@ public final class SdUsbReprobeFlowChecks {
       platform.snapshot = mounted(SOURCE, true);
     }
 
+    public void setUnpermitted() {
+      platform.snapshot = mounted(SOURCE, false);
+    }
+
+    public void setSourceChecking() {
+      platform.snapshot =
+          new Snapshot(READER, TARGET, List.of(new Volume(TARGET, "mounted")), true);
+    }
+
+    public void notifyMountedSource() {
+      MountedCameraCard.volumeChanged(SOURCE, android.os.Environment.MEDIA_CHECKING);
+      platform.snapshot = mounted(SOURCE, true);
+      MountedCameraCard.volumeChanged(SOURCE, android.os.Environment.MEDIA_MOUNTED);
+    }
+
+    public boolean permissionRequested() {
+      return platform.permission != null;
+    }
+
+    public void setSourceReachable() {
+      platform.sourceReachable = true;
+    }
+
     public void setUnavailableObservation() {
       platform.snapshot =
           Snapshot.observe(
@@ -318,6 +345,7 @@ public final class SdUsbReprobeFlowChecks {
     Consumer<Boolean> permission;
     java.util.function.Function<Consumer<Boolean>, Closeable> realPermission;
     boolean permissionClosed;
+    boolean sourceReachable;
     int claims, releases, closed;
     String checkedSource;
 
@@ -347,7 +375,7 @@ public final class SdUsbReprobeFlowChecks {
     @Override
     public boolean sourceReachable(String source, String destination, BooleanSupplier cancelled) {
       checkedSource = source;
-      return false;
+      return sourceReachable;
     }
 
     @Override

@@ -27,6 +27,7 @@ public final class CameraDifferentialService extends Service {
       WATCH = "watch",
       CHANNEL = "camera-differential";
   private static final String CONFIRMED_SD = "confirmed-sd";
+  private static final String SD_FROM_SCREEN = "sd_from_screen";
   private static final String BUSY = "別の取り込みが実行中です。処理が終わってからやり直してください。";
   private static final String SD_INDEX_RETRY = "SDカードを接続したまま、Androidへの登録を待ってから、もう一度取り込んでください。";
   private static final String SOURCE_CHANGED = "カードの接続または保存先が変わりました。取り込み元を確認してください。";
@@ -35,6 +36,10 @@ public final class CameraDifferentialService extends Service {
   private int lastStartId;
   private volatile CameraPairedSession pairedSession;
   private CameraImportMetrics runMetrics;
+  private AutomaticSdImport completedAutomaticSd;
+
+  private record AutomaticSdImport(Uri tree, String destination, long generation) {}
+
   private final CameraRegisteredQueue registeredQueue = new CameraRegisteredQueue();
   private ConnectivityManager.NetworkCallback networkCallback;
   private BroadcastReceiver mediaReceiver;
@@ -199,6 +204,28 @@ public final class CameraDifferentialService extends Service {
         .setData(tree)
         .putExtra(SD_DESTINATION, destination)
         .putExtra(SD_GENERATION, generation);
+  }
+
+  /** Runs the same registered-source import as an automatic mount event. */
+  public static boolean startAutomaticSdFromScreen(
+      Context context, Uri tree, String destination, long generation) {
+    if (!automaticSdEnabled(context) || generation != MountedCameraCard.detachGeneration())
+      return false;
+    CameraImportGate.Admission admission = CameraImportGate.tryAdmit();
+    if (admission == null) return false;
+    try {
+      return CameraOperationDelivery.submit(
+          context,
+          sdRequest(context, tree, destination, generation).putExtra(SD_FROM_SCREEN, true),
+          admission,
+          null);
+    } catch (IllegalStateException | SecurityException unavailable) {
+      return false;
+    }
+  }
+
+  private static boolean automaticSdEnabled(Context context) {
+    return context.getSharedPreferences("camera_import", 0).getBoolean("sd_auto", false);
   }
 
   public static void updateAuto(Context c) {
@@ -429,6 +456,15 @@ public final class CameraDifferentialService extends Service {
       return;
     }
     if (confirmation != null && !confirmation.isOpen()) return;
+    AutomaticSdImport automaticSd =
+        SD.equals(request.getAction())
+            ? new AutomaticSdImport(request.getData(), queuedVolume, generation)
+            : null;
+    if (automaticSd != null
+        && (!automaticSdEnabled(this)
+            || generation != MountedCameraCard.detachGeneration()
+            || automaticSd.equals(completedAutomaticSd))) return;
+    boolean automaticScreen = automaticSd != null && request.getBooleanExtra(SD_FROM_SCREEN, false);
     SdImportLatency.Attempt latency = confirmation == null ? null : confirmation.latency;
     boolean progressStarted = confirmation == null;
     if (progressStarted) beginImport(continuation, sdRequest);
@@ -456,7 +492,7 @@ public final class CameraDifferentialService extends Service {
           source = preparePickedSource(request, volume, generation, preparing, latency);
         } else {
           requireSdSource(tree, null, volume, generation, latency);
-          if (confirmation != null) requireUnambiguousSdSource(tree, volume);
+          if (confirmation != null || automaticScreen) requireUnambiguousSdSource(tree, volume);
           String expectedCard =
               pinnedCard != null
                   ? pinnedCard
@@ -467,7 +503,9 @@ public final class CameraDifferentialService extends Service {
                 expectedCard != null
                     ? MountedCameraCard.requireDistinctSource(
                         this, tree, expectedCard, volume, true, preflight)
-                    : MountedCameraCard.mountedSourceVolume(this, tree);
+                    : automaticScreen
+                        ? MountedCameraCard.requireRemovableSource(this, tree, volume)
+                        : MountedCameraCard.mountedSourceVolume(this, tree);
             requireSdSource(tree, source, volume, generation, latency);
           } catch (InterruptedIOException interrupted) {
             if (!preparing.getAsBoolean())
@@ -513,19 +551,21 @@ public final class CameraDifferentialService extends Service {
               : new CameraPhotoImporter(this, ledger, volume);
       importer.setMetrics(runMetrics);
       importer.recover(stopped);
-      if (sdRequest)
-        sd(
-            importer,
-            tree,
-            request.getBooleanExtra(
-                "verify",
-                getSharedPreferences("camera_import", 0).getBoolean("sd_verify_all", false)),
-            source,
-            kinds,
-            volume,
-            generation,
-            latency);
-      else if (PAIRED.equals(request.getAction()))
+      if (sdRequest) {
+        boolean finished =
+            sd(
+                importer,
+                tree,
+                request.getBooleanExtra(
+                    "verify",
+                    getSharedPreferences("camera_import", 0).getBoolean("sd_verify_all", false)),
+                source,
+                kinds,
+                volume,
+                generation,
+                latency);
+        if (automaticSd != null && finished) completedAutomaticSd = automaticSd;
+      } else if (PAIRED.equals(request.getAction()))
         paired(
             importer,
             request.getStringExtra("profile_id"),
@@ -1128,7 +1168,7 @@ public final class CameraDifferentialService extends Service {
     }
   }
 
-  private void sd(
+  private boolean sd(
       CameraPhotoImporter importer,
       Uri tree,
       boolean verify,
@@ -1198,7 +1238,7 @@ public final class CameraDifferentialService extends Service {
         runMetrics.candidates = 0;
         runMetrics.terminal("no_candidates");
         ImportProgress.INSTANCE.finish(noCandidates);
-        return;
+        return false;
       }
       ImportProgress.INSTANCE.photoListing(selected.size(), selected.size());
       boolean stable = listing.stable && sourceVolume != null;
@@ -1271,6 +1311,7 @@ public final class CameraDifferentialService extends Service {
       CameraPhotoPublisher.check(bindingStopped);
       requireSdBinding(tree, sourceVolume, target, generation, latency);
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
+      return runMetrics.indexPending == 0;
     } catch (InterruptedIOException interrupted) {
       if (!cancelled.getAsBoolean()) {
         requireSdBinding(tree, sourceVolume, target, generation, latency);

@@ -1,14 +1,17 @@
 package jp.nano.rawgallery;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.Window;
@@ -20,6 +23,7 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import jp.nano.rawgallery.camera.CameraAttachActivity;
 import jp.nano.rawgallery.camera.ImportProgress;
 import jp.nano.rawgallery.camera.MountedCameraCard;
@@ -114,6 +118,7 @@ final class CameraSdUsbReprobeChecks {
       CameraUsbBoundaryChecks.checkPermissionResults(test, activity);
       checkCardNotificationOrdering(test, activity);
       checkManualEntry(test, activity, directory, width, font);
+      checkAutomaticEntry(test, activity);
     } finally {
       test.runOnMainSync(activity::finish);
       test.waitForIdleSync();
@@ -123,7 +128,7 @@ final class CameraSdUsbReprobeChecks {
         + width
         + "dp/"
         + font
-        + ": manual open and keep-originals, source picker, permission and cancellation."
+        + ": manual open, keep-originals, auto lookup, source picker, permission and cancellation."
         + directory.getAbsolutePath();
   }
 
@@ -270,6 +275,184 @@ final class CameraSdUsbReprobeChecks {
             require(PhotoStorage.select(app, previous), "Restore destination");
           });
     }
+  }
+
+  private static void checkAutomaticEntry(Instrumentation test, CameraImportActivity activity)
+      throws Exception {
+    var app = test.getTargetContext();
+    var settings = app.getSharedPreferences("camera_import", 0);
+    boolean hadAuto = settings.contains("sd_auto");
+    boolean priorAuto = settings.getBoolean("sd_auto", false);
+    String originalDestination = PhotoStorage.selected(app);
+    var controller = field("sdReprobe");
+    var consume = CameraImportActivity.class.getDeclaredMethod("handleManualEntry");
+    var discard = CameraImportActivity.class.getDeclaredMethod("discardSdStatusForReprobe");
+    var dialog = field("sdConfirmation");
+    consume.setAccessible(true);
+    discard.setAccessible(true);
+    for (String permission :
+        List.of(
+            Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_IMAGES
+                : Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+      if (app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
+        test.getUiAutomation().grantRuntimePermission(app.getPackageName(), permission);
+    }
+    var picker =
+        test.addMonitor(
+            new IntentFilter(Intent.ACTION_OPEN_DOCUMENT_TREE),
+            new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
+            true);
+    var lookups = new AtomicInteger();
+    var realDiscovery = activity.sdDiscovery;
+    try (var harness =
+        new SdUsbReprobeFlowChecks.Harness(
+            activity, () -> true, activity::renderSdReprobe, () -> invoke(discard, activity))) {
+      test.runOnMainSync(
+          () -> {
+            try {
+              ((SdUsbReprobeController) controller.get(activity)).destroy();
+              controller.set(activity, harness.controller());
+            } catch (IllegalAccessException inaccessible) {
+              throw new AssertionError(inaccessible);
+            }
+            require(
+                PhotoStorage.select(app, SdUsbReprobeFlowChecks.TARGET),
+                "Set synthetic automatic entry destination");
+            require(settings.edit().putBoolean("sd_auto", true).commit(), "Enable auto preference");
+            activity.sdDiscovery =
+                (context, sdOnly, cancellation) -> {
+                  require(sdOnly, "Automatic entry does not look up Wi-Fi profiles or USB cameras");
+                  var state =
+                      switch (lookups.incrementAndGet()) {
+                        case 3 -> CameraQuickImportSources.SdState.DISCONNECTED;
+                        case 4 -> CameraQuickImportSources.SdState.NO_GRANT;
+                        case 5 -> CameraQuickImportSources.SdState.FOLDER_UNAVAILABLE;
+                        default -> CameraQuickImportSources.SdState.UNREGISTERED;
+                      };
+                  return CameraQuickImportSources.Sources.fromSd(
+                      new CameraQuickImportSources.SdSource(
+                          state, null, PhotoStorage.selected(context)),
+                      List.of());
+                };
+            harness.start();
+            harness.setPermitted();
+            harness.setSourceReachable();
+            var explicitOpen = CameraImportActivity.manualImportIntent(app, false);
+            var duplicate = new Intent(explicitOpen);
+            activity.onNewIntent(explicitOpen);
+            require((Boolean) invoke(consume, activity), "Auto open requests the reader refresh");
+            require(harness.queued() == 1 && lookups.get() == 0, "Wait for the restored source");
+            activity.onNewIntent(duplicate);
+            require(!((Boolean) invoke(consume, activity)), "Duplicate open cannot start again");
+            harness.runWorker();
+          });
+      awaitAutoLookup(
+          test, activity, lookups, 1, CameraQuickImportSources.SdState.FOLDER_UNAVAILABLE);
+      test.runOnMainSync(
+          () -> {
+            for (Intent entry :
+                List.of(
+                    CameraImportActivity.showProgressIntent(app),
+                    CameraImportActivity.mountedReaderAttachIntent(
+                        app, SdUsbReprobeFlowChecks.TARGET))) {
+              activity.onNewIntent(entry);
+              require(!((Boolean) invoke(consume, activity)), "Entry lacks an explicit open token");
+            }
+            harness.setPermitted();
+            View retry = activity.getWindow().getDecorView().findViewWithTag("sd-reprobe-start");
+            require(retry.isEnabled() && retry.performClick(), "Manual reader retry is available");
+            require(harness.queued() == 1, "Manual retry refreshes the reader");
+            harness.runWorker();
+          });
+      test.waitForIdleSync();
+      test.runOnMainSync(
+          () -> {
+            require(
+                lookups.get() == 1 && harness.claims() == 2,
+                "Manual retry refreshes status without starting an import lookup");
+            harness.setUnsupportedLayout();
+            activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
+            require(
+                (Boolean) invoke(consume, activity) && harness.queued() == 0,
+                "Unsupported reader uses SD-only discovery without claiming USB");
+          });
+      awaitAutoLookup(test, activity, lookups, 2, CameraQuickImportSources.SdState.UNREGISTERED);
+      test.runOnMainSync(
+          () -> {
+            harness.setUnpermitted();
+            activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
+            require(
+                (Boolean) invoke(consume, activity)
+                    && harness.queued() == 0
+                    && !harness.permissionRequested(),
+                "Auto open without USB permission falls back without prompting");
+          });
+      awaitAutoLookup(test, activity, lookups, 4, CameraQuickImportSources.SdState.NO_GRANT);
+      test.runOnMainSync(
+          () -> {
+            require(
+                harness.claims() == 2 && !harness.permissionRequested(),
+                "The one late-mount recheck needs no USB handoff or permission");
+            try {
+              require(dialog.get(activity) == null, "Auto open never prompts for formats");
+            } catch (IllegalAccessException inaccessible) {
+              throw new AssertionError(inaccessible);
+            }
+            require(
+                picker.getHits() == 0 && !ImportProgress.INSTANCE.getActive(),
+                "An unregistered card cannot open a picker or start an import");
+            harness.setSourceChecking();
+            activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
+            require(
+                (Boolean) invoke(consume, activity) && harness.queued() == 1,
+                "A permitted reader initially schedules one refresh");
+            harness.notifyMountedSource();
+            harness.runWorker();
+          });
+      awaitAutoLookup(test, activity, lookups, 6, CameraQuickImportSources.SdState.UNREGISTERED);
+      require(
+          harness.claims() == 2 && picker.getHits() == 0,
+          "A mount before claim falls back to discovery and retries one unavailable directory");
+    } finally {
+      test.removeMonitor(picker);
+      test.runOnMainSync(
+          () -> {
+            activity.sdDiscovery = realDiscovery;
+            require(PhotoStorage.select(app, originalDestination), "Restore destination");
+            var restoreAuto = settings.edit();
+            if (hadAuto) restoreAuto.putBoolean("sd_auto", priorAuto);
+            else restoreAuto.remove("sd_auto");
+            require(restoreAuto.commit(), "Restore automatic import preference");
+          });
+    }
+  }
+
+  private static void awaitAutoLookup(
+      Instrumentation test,
+      CameraImportActivity activity,
+      AtomicInteger lookups,
+      int count,
+      CameraQuickImportSources.SdState expected)
+      throws NoSuchFieldException {
+    var state = field("sdSourceState");
+    var settled = new java.util.concurrent.atomic.AtomicBoolean();
+    long deadline = SystemClock.uptimeMillis() + 5000;
+    do {
+      test.runOnMainSync(
+          () -> {
+            try {
+              settled.set(lookups.get() == count && state.get(activity) == expected);
+            } catch (IllegalAccessException inaccessible) {
+              throw new AssertionError(inaccessible);
+            }
+          });
+      if (settled.get()) return;
+      SystemClock.sleep(25);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError(
+        "Expected " + count + " SD-only lookups and " + expected + ". Count=" + lookups);
   }
 
   private static void checkInitialObservationFailure(
