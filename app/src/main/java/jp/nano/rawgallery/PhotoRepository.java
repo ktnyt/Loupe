@@ -273,12 +273,16 @@ public final class PhotoRepository {
     return scanWithVolumes(filter, recorder, request).photos();
   }
 
-  record Scan(List<Photo> photos, Set<String> completedRemovableVolumes) {}
+  record Scan(
+      List<Photo> photos,
+      Set<String> completedRemovableVolumes,
+      Set<String> completedRemovableTrees) {}
 
   Scan scanWithVolumes(String filter, DiagnosticLog.Recorder recorder, long request)
       throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
     Set<String> completedRemovableVolumes = new HashSet<>();
+    Set<String> completedRemovableTrees = new HashSet<>();
     long mediaStarted = startScanTime(recorder);
     try {
       try {
@@ -293,7 +297,7 @@ public final class PhotoRepository {
       } catch (RuntimeException unavailable) {
         volumes = Set.of();
       }
-      for (String volume : volumes) {
+      for (String volume : new TreeSet<>(volumes)) {
         if (PhotoStorage.PRIMARY.equals(volume)) continue;
         try {
           MediaState before = mediaState(volume);
@@ -332,20 +336,27 @@ public final class PhotoRepository {
       for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions())
         if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())) {
           Uri tree = grant.getUri();
-          try {
-            if (SdSourceRegistrations.volumeUuid(tree) != null) {
-              if (SdSourceRegistrations.mountedVolume(context, tree) == null) continue;
-              Map<String, Photo> beforeTree = new HashMap<>(result);
-              scanTree(tree, DocumentsContract.getTreeDocumentId(tree), beforeTree, 0);
-              if (SdSourceRegistrations.mountedVolume(context, tree) != null)
-                result.putAll(beforeTree);
-            } else {
-              scanTree(tree, DocumentsContract.getTreeDocumentId(tree), result, 0);
+          String root = DocumentsContract.getTreeDocumentId(tree);
+          if (SdSourceRegistrations.volumeUuid(tree) != null) {
+            if (SdSourceRegistrations.mountedVolume(context, tree) == null) continue;
+            Map<String, Photo> documents = new HashMap<>();
+            try {
+              if (scanTree(tree, root, documents, result, 0)
+                  && SdSourceRegistrations.mountedVolume(context, tree) != null) {
+                result.putAll(documents);
+                completedRemovableTrees.add(tree.toString());
+              }
+            } catch (IOException | RuntimeException unavailable) {
+              // A removable document provider can fail mid-read while internal albums remain
+              // usable.
+              DiagnosticLog.exception("index.scan_removable_tree", "unavailable", unavailable);
             }
-          } catch (SecurityException e) {
-            if (SdSourceRegistrations.volumeUuid(tree) != null
-                && SdSourceRegistrations.mountedVolume(context, tree) == null) continue;
-            throw new IOException("フォルダの読み取り許可が失効しています", e);
+          } else {
+            try {
+              scanTree(tree, root, result, Map.of(), 0);
+            } catch (SecurityException denied) {
+              throw new IOException("フォルダの読み取り許可が失効しています", denied);
+            }
           }
         }
     } finally {
@@ -361,7 +372,8 @@ public final class PhotoRepository {
     for (Photo p : result.values())
       if (filter.equals("すべて") || p.cameraGroup().equals(filter)) photos.add(p);
     photos.sort(Comparator.comparingLong(Photo::sortTime).reversed().thenComparing(p -> p.name));
-    return new Scan(photos, Set.copyOf(completedRemovableVolumes));
+    return new Scan(
+        photos, Set.copyOf(completedRemovableVolumes), Set.copyOf(completedRemovableTrees));
   }
 
   private record MediaState(String version, long generation) {}
@@ -476,7 +488,8 @@ public final class PhotoRepository {
     }
   }
 
-  private void scanTree(Uri tree, String id, Map<String, Photo> result, int depth)
+  private boolean scanTree(
+      Uri tree, String id, Map<String, Photo> result, Map<String, Photo> base, int depth)
       throws IOException {
     if (depth > 16) throw new IOException("フォルダの階層が深すぎます");
     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
@@ -488,11 +501,12 @@ public final class PhotoRepository {
       DocumentsContract.Document.COLUMN_LAST_MODIFIED
     };
     try (Cursor c = context.getContentResolver().query(children, cols, null, null, null)) {
-      if (c == null) return;
+      if (c == null) return false;
+      boolean complete = completeDocumentListing(c);
       while (c.moveToNext()) {
         String child = c.getString(0), name = c.getString(1), mime = c.getString(2);
         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-          scanTree(tree, child, result, depth + 1);
+          if (!scanTree(tree, child, result, base, depth + 1)) complete = false;
           continue;
         }
         if (pendingCameraSyncDocument(tree.getAuthority(), child)) continue;
@@ -510,7 +524,7 @@ public final class PhotoRepository {
             external && !"primary".equals(volume)
                 ? child.substring(0, separator + 1) + folder
                 : folder;
-        Photo previous = result.get(key);
+        Photo previous = result.getOrDefault(key, base.get(key));
         Photo p =
             new Photo(
                 document,
@@ -531,6 +545,7 @@ public final class PhotoRepository {
           result.put(key, p);
         }
       }
+      return complete;
     }
   }
 

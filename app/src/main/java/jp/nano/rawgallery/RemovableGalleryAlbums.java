@@ -2,41 +2,53 @@ package jp.nano.rawgallery;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 
-/** Short-lived album summaries for an unreadable removable MediaStore volume. */
+/** Short-lived album summaries for removable storage. No photo IDs are retained here. */
 final class RemovableGalleryAlbums {
   static final long GRACE_MILLIS = 60_000;
   static final long MOUNTED_RETRY_MILLIS = 5_000;
+  private static final String VISIBLE =
+      "expires_at>?1 AND unavailable_since<=?1"
+          + " AND ((grant_uri='' AND ?3='1')"
+          + " OR (grant_uri!='' AND instr(?2,char(10)||grant_uri||char(10))>0))";
+  static final String UNAVAILABLE_QUERY_PREFIX =
+      "WITH unavailable AS (SELECT volume,folder,SUM(count) AS count,MAX(position) AS position"
+          + " FROM removable_albums"
+          + " WHERE "
+          + VISIBLE
+          + " GROUP BY volume,folder) ";
   static final String UNAVAILABLE_ALBUMS =
       " UNION ALL SELECT r.folder,r.count,"
           + "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,"
-          + "2147483647 FROM removable_albums r"
-          + " WHERE r.expires_at>?1 AND r.unavailable_since<=?2"
-          + " AND NOT EXISTS (SELECT 1 FROM albums a WHERE a.folder=r.folder)"
-          + " AND NOT EXISTS (SELECT 1 FROM removable_albums other"
-          + " WHERE other.folder=r.folder AND other.expires_at>?1"
-          + " AND other.unavailable_since<=?2 AND other.volume<r.volume)";
+          + "r.position FROM unavailable r"
+          + " WHERE NOT EXISTS (SELECT 1 FROM albums a WHERE a.folder=r.folder)"
+          + " AND NOT EXISTS (SELECT 1 FROM unavailable other"
+          + " WHERE other.folder=r.folder AND other.volume<r.volume)";
 
   private RemovableGalleryAlbums() {}
 
   static void create(SQLiteDatabase db) {
     db.execSQL(
-        "CREATE TABLE removable_albums (volume TEXT, folder TEXT, count INTEGER,"
-            + " unavailable_since INTEGER, expires_at INTEGER, PRIMARY KEY(volume,folder))");
+        "CREATE TABLE removable_albums (volume TEXT, folder TEXT, grant_uri TEXT, count INTEGER,"
+            + " position INTEGER,"
+            + " unavailable_since INTEGER, expires_at INTEGER, PRIMARY KEY(volume,folder,grant_uri))");
   }
 
-  static boolean canRetain(Context context) {
+  static boolean canRetainMedia(Context context) {
     return Environment.isExternalStorageManager()
         || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             ? granted(context, Manifest.permission.READ_MEDIA_IMAGES)
@@ -48,44 +60,107 @@ final class RemovableGalleryAlbums {
     return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
   }
 
-  private static String volumeOf(Uri uri) {
-    if (!"content".equals(uri.getScheme())
-        || !"media".equals(uri.getAuthority())
-        || uri.getPathSegments().isEmpty()) return null;
-    String volume = PhotoStorage.volumeOf(uri);
-    return SdSourceRegistrations.normalizeVolumeUuid(volume) == null ? null : volume;
+  static Set<String> readableTrees(Context context) {
+    Set<String> trees = new HashSet<>();
+    try {
+      for (UriPermission permission : context.getContentResolver().getPersistedUriPermissions())
+        if (permission.isReadPermission()
+            && SdSourceRegistrations.volumeUuid(permission.getUri()) != null)
+          trees.add(permission.getUri().toString());
+    } catch (RuntimeException unavailable) {
+      return Set.of();
+    }
+    return trees;
   }
 
-  private record AlbumKey(String volume, String folder) {}
+  private record Album(String volume, String folder) {}
 
-  static void seed(SQLiteDatabase db) {
-    Map<AlbumKey, Integer> albums = new HashMap<>();
+  private record Count(int total, long position) {}
+
+  static void seed(SQLiteDatabase db, boolean retainMedia, Set<String> grants) {
+    Map<Album, Map<String, Count>> albums = new HashMap<>();
     try (Cursor rows =
         db.rawQuery(
-            "SELECT uri,album_folder FROM photos WHERE uri GLOB 'content://media/*/file/*'",
+            "SELECT uri,album_folder,"
+                + sortTime("photos")
+                + " FROM photos"
+                + " WHERE uri GLOB 'content://media/*/file/*'"
+                + " OR uri GLOB 'content://com.android.externalstorage.documents/tree/*'",
             null)) {
-      while (rows.moveToNext()) add(albums, Uri.parse(rows.getString(0)), rows.getString(1));
+      while (rows.moveToNext())
+        add(
+            albums,
+            retainMedia,
+            grants,
+            Uri.parse(rows.getString(0)),
+            rows.getString(1),
+            rows.getLong(2));
     }
     write(db, albums);
   }
 
-  private static void add(Map<AlbumKey, Integer> counts, Uri uri, String folder) {
-    String volume = volumeOf(uri);
-    if (volume != null) counts.merge(new AlbumKey(volume, folder), 1, Integer::sum);
+  private static void add(
+      Map<Album, Map<String, Count>> counts,
+      boolean retainMedia,
+      Set<String> grants,
+      Uri uri,
+      String folder,
+      long position) {
+    if (!"content".equals(uri.getScheme()) || uri.getPathSegments().isEmpty()) return;
+    String volume = null;
+    String grant = "";
+    if (retainMedia && "media".equals(uri.getAuthority())) {
+      volume = SdSourceRegistrations.normalizeVolumeUuid(PhotoStorage.volumeOf(uri));
+    } else if ("com.android.externalstorage.documents".equals(uri.getAuthority())
+        && DocumentsContract.isTreeUri(uri)) {
+      Uri tree =
+          DocumentsContract.buildTreeDocumentUri(
+              uri.getAuthority(), DocumentsContract.getTreeDocumentId(uri));
+      grant = tree.toString();
+      if (grants.contains(grant)) volume = SdSourceRegistrations.volumeUuid(tree);
+    }
+    if (volume != null)
+      counts
+          .computeIfAbsent(new Album(volume, folder), unused -> new HashMap<>())
+          .merge(
+              grant,
+              new Count(1, position),
+              (saved, incoming) ->
+                  new Count(
+                      saved.total() + incoming.total(),
+                      Math.max(saved.position(), incoming.position())));
   }
 
-  static void reconcile(SQLiteDatabase db, PhotoRepository.Scan scan, boolean canRetain, long now) {
-    if (!canRetain) {
+  static void reconcile(
+      SQLiteDatabase db,
+      PhotoRepository.Scan scan,
+      boolean retainMedia,
+      Set<String> grants,
+      long now) {
+    if (!retainMedia && grants.isEmpty()) {
       db.delete("removable_albums", null, null);
       return;
     }
-    // A concrete cursor can look complete while Android is still scanning a mounted card.
-    // Give newly missing groups one short retry, and let recovered live rows replace them.
-    for (String volume : scan.completedRemovableVolumes())
+    db.execSQL(
+        "DELETE FROM removable_albums"
+            + " WHERE (grant_uri='' AND ?=0)"
+            + " OR (grant_uri!='' AND instr(?,char(10)||grant_uri||char(10))=0)",
+        new Object[] {retainMedia ? 1 : 0, grantTokens(grants)});
+    // A complete cursor or tree can briefly omit folders while storage is updating.
+    // Give those sources a short retry. Incomplete sources keep their longer deadline.
+    for (String volume : scan.completedRemovableVolumes()) {
+      String uuid = SdSourceRegistrations.normalizeVolumeUuid(volume);
+      if (uuid != null)
+        db.execSQL(
+            "UPDATE removable_albums SET unavailable_since=?,expires_at=?"
+                + " WHERE volume=? AND grant_uri='' AND unavailable_since IS NULL",
+            new Object[] {now, now + MOUNTED_RETRY_MILLIS, uuid});
+    }
+    for (String tree : scan.completedRemovableTrees())
       db.execSQL(
           "UPDATE removable_albums SET unavailable_since=?,expires_at=?"
-              + " WHERE volume=? AND unavailable_since IS NULL",
-          new Object[] {now, now + MOUNTED_RETRY_MILLIS, volume});
+              + " WHERE grant_uri=? AND unavailable_since IS NULL",
+          new Object[] {now, now + MOUNTED_RETRY_MILLIS, tree});
 
     // An unavailable volume gets a longer grace period. Repeated misses never renew it.
     db.execSQL(
@@ -96,16 +171,31 @@ final class RemovableGalleryAlbums {
         "DELETE FROM removable_albums WHERE expires_at<=? OR unavailable_since>?",
         new Object[] {now, now});
 
-    Map<AlbumKey, Integer> albums = new HashMap<>();
-    for (PhotoRepository.Photo photo : scan.photos()) add(albums, photo.uri, photo.albumFolder());
+    Map<Album, Map<String, Count>> albums = new HashMap<>();
+    for (PhotoRepository.Photo photo : scan.photos())
+      add(albums, retainMedia, grants, photo.uri, photo.albumFolder(), photo.sortTime());
     write(db, albums);
   }
 
-  private static void write(SQLiteDatabase db, Map<AlbumKey, Integer> counts) {
-    for (var entry : counts.entrySet())
-      db.execSQL(
-          "INSERT OR REPLACE INTO removable_albums(volume,folder,count) VALUES(?,?,?)",
-          new Object[] {entry.getKey().volume(), entry.getKey().folder(), entry.getValue()});
+  private static void write(SQLiteDatabase db, Map<Album, Map<String, Count>> albums) {
+    for (var entry : albums.entrySet()) {
+      Album album = entry.getKey();
+      // Replace all sources together so changing a reader never counts the same file twice.
+      db.delete(
+          "removable_albums",
+          "volume=? AND folder=?",
+          new String[] {album.volume(), album.folder()});
+      for (var source : entry.getValue().entrySet())
+        db.execSQL(
+            "INSERT INTO removable_albums(volume,folder,grant_uri,count,position) VALUES(?,?,?,?,?)",
+            new Object[] {
+              album.volume(),
+              album.folder(),
+              source.getKey(),
+              source.getValue().total(),
+              source.getValue().position()
+            });
+    }
   }
 
   static boolean needsReconciliation(SQLiteDatabase db) {
@@ -121,14 +211,19 @@ final class RemovableGalleryAlbums {
     try (Cursor rows =
         db.rawQuery(
             "SELECT volume,MIN(expires_at) FROM removable_albums"
-                + " WHERE expires_at>? AND unavailable_since<=? GROUP BY volume",
-            graceWindow(now))) {
+                + " WHERE "
+                + VISIBLE
+                + " GROUP BY volume",
+            graceArgs(now, readableTrees(context), canRetainMedia(context)))) {
       if (!rows.moveToFirst()) return -1;
-      Set<String> mounted;
+      Set<String> mounted = new HashSet<>();
       try {
-        mounted = MediaStore.getExternalVolumeNames(context);
+        for (String volume : MediaStore.getExternalVolumeNames(context)) {
+          String uuid = SdSourceRegistrations.normalizeVolumeUuid(volume);
+          if (uuid != null) mounted.add(uuid);
+        }
       } catch (RuntimeException unavailable) {
-        mounted = Set.of();
+        // Waiting for storage callbacks is enough while the provider is unavailable.
       }
       do {
         long remaining = rows.getLong(1) - now;
@@ -140,7 +235,29 @@ final class RemovableGalleryAlbums {
     return delay;
   }
 
-  static String[] graceWindow(long now) {
-    return new String[] {Long.toString(now), Long.toString(now)};
+  // Matches Photo.sortTime() for schema migration and live album covers.
+  static String sortTime(String table) {
+    return "CASE WHEN "
+        + table
+        + ".taken>0 THEN "
+        + table
+        + ".taken"
+        + " WHEN "
+        + table
+        + ".sort_time>0 THEN "
+        + table
+        + ".sort_time"
+        + " ELSE "
+        + table
+        + ".modified*1000 END";
+  }
+
+  private static String grantTokens(Set<String> grants) {
+    // Tree URIs from ExternalStorageProvider are path-encoded, so newline delimits exact grants.
+    return "\n" + String.join("\n", grants) + "\n";
+  }
+
+  static String[] graceArgs(long now, Set<String> grants, boolean retainMedia) {
+    return new String[] {Long.toString(now), grantTokens(grants), retainMedia ? "1" : "0"};
   }
 }

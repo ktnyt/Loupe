@@ -82,7 +82,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
     }
     if (old < 5) {
       RemovableGalleryAlbums.create(db);
-      if (RemovableGalleryAlbums.canRetain(context)) RemovableGalleryAlbums.seed(db);
+      RemovableGalleryAlbums.seed(
+          db,
+          RemovableGalleryAlbums.canRetainMedia(context),
+          RemovableGalleryAlbums.readableTrees(context));
     }
   }
 
@@ -134,20 +137,28 @@ final class GalleryIndex extends SQLiteOpenHelper {
   }
 
   List<Album> albums() {
+    return albums(System.currentTimeMillis());
+  }
+
+  List<Album> albums(long now) {
     List<Album> result = new ArrayList<>();
     String live =
         "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
             + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
-            + "p.media_birth,p.media_revision,a.cover AS position"
-            + " FROM albums a JOIN photos p ON p.ordinal=a.cover";
-    boolean retain = RemovableGalleryAlbums.canRetain(context);
+            + "p.media_birth,p.media_revision,"
+            + RemovableGalleryAlbums.sortTime("p")
+            + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
     try (Cursor c =
         getReadableDatabase()
             .rawQuery(
-                live
-                    + (retain ? RemovableGalleryAlbums.UNAVAILABLE_ALBUMS : "")
-                    + " ORDER BY position",
-                retain ? RemovableGalleryAlbums.graceWindow(System.currentTimeMillis()) : null)) {
+                RemovableGalleryAlbums.UNAVAILABLE_QUERY_PREFIX
+                    + live
+                    + RemovableGalleryAlbums.UNAVAILABLE_ALBUMS
+                    + " ORDER BY position DESC,1",
+                RemovableGalleryAlbums.graceArgs(
+                    now,
+                    RemovableGalleryAlbums.readableTrees(context),
+                    RemovableGalleryAlbums.canRetainMedia(context)))) {
       while (c.moveToNext()) {
         result.add(new Album(c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2)));
       }
@@ -155,11 +166,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
     return result;
   }
 
-  long removableRetryDelayMs() {
-    return RemovableGalleryAlbums.canRetain(context)
-        ? RemovableGalleryAlbums.retryDelay(
-            context, getReadableDatabase(), System.currentTimeMillis())
-        : -1;
+  long removableRetryDelayMs(long now) {
+    return RemovableGalleryAlbums.retryDelay(context, getReadableDatabase(), now);
   }
 
   static String normalizedAlbumFolder(String folder) {
@@ -336,7 +344,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         + burstGapMillis
         + BURST_RULE_MARKER
         + "saf-pending-v1:sd-albums-v1:"
-        + RemovableGalleryAlbums.canRetain(c)
+        + RemovableGalleryAlbums.canRetainMedia(c)
         + ":"
         + media
         + ":move-v1:"
@@ -426,11 +434,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
           }
         }
       }
-      boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetain(c);
+      boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetainMedia(c);
       if (!force
           && !previous.deferred()
-          && !(retainRemovableAlbums
-              && RemovableGalleryAlbums.needsReconciliation(index.getReadableDatabase()))
+          && !RemovableGalleryAlbums.needsReconciliation(index.getReadableDatabase())
           && before.equals(previous.base())
           && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
         var priorCandidates =
@@ -637,7 +644,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
         RemovableGalleryAlbums.reconcile(
             db,
             scan,
-            retainRemovableAlbums && RemovableGalleryAlbums.canRetain(c),
+            retainRemovableAlbums && RemovableGalleryAlbums.canRetainMedia(c),
+            RemovableGalleryAlbums.readableTrees(c),
             System.currentTimeMillis());
         ContentValues state = new ContentValues();
         state.put("id", 1);

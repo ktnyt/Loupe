@@ -6,6 +6,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
@@ -27,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /** Real MediaStore albums on the CI AVD's loop-backed removable volume. */
@@ -62,9 +64,9 @@ final class RemovableAlbumChecks {
       // Detach the MediaStore observer so only StorageVolumeCallback can refresh on eject/remount.
       GalleryScreenChecks.finishInitialIndex(test, activity);
       refresh(test, activity);
-      tile(test, activity, camera, 2, false);
-      tile(test, activity, dcim, 1, false);
-      tile(test, activity, primary, 1, false);
+      Point cameraPosition = tile(test, activity, camera, 2, false);
+      Point dcimPosition = tile(test, activity, dcim, 1, false);
+      Point primaryPosition = tile(test, activity, primary, 1, false);
       if (capture) capture(test, activity, "mounted");
 
       long started = SystemClock.elapsedRealtime();
@@ -79,10 +81,17 @@ final class RemovableAlbumChecks {
         tile(test, activity, camera, 0, false);
         tile(test, activity, dcim, 0, false);
       } else {
-        tile(test, activity, camera, 2, true);
-        tile(test, activity, dcim, 1, true);
+        require(
+            cameraPosition.equals(tile(test, activity, camera, 2, true)),
+            "unavailable CameraSync tile stays in its original position");
+        require(
+            dcimPosition.equals(tile(test, activity, dcim, 1, true)),
+            "unavailable DCIM tile stays in its original position");
       }
-      tile(test, activity, primary, 1, false);
+      Point primaryWhileUnmounted = tile(test, activity, primary, 1, false);
+      require(
+          legacy || primaryPosition.equals(primaryWhileUnmounted),
+          "primary tile stays in its original position during card unmount");
       absentMillis = SystemClock.elapsedRealtime() - started;
       if (capture) capture(test, activity, legacy ? "legacy-unmounted" : "unmounted");
 
@@ -96,9 +105,15 @@ final class RemovableAlbumChecks {
           mediaIds(app, card.volume(), dcim).equals(ids(other)),
           "same DCIM MediaStore row returns");
       if (legacy) refresh(test, activity);
-      tile(test, activity, camera, 2, false);
-      tile(test, activity, dcim, 1, false);
-      tile(test, activity, primary, 1, false);
+      List<Point> recoveredPositions =
+          List.of(
+              tile(test, activity, camera, 2, false),
+              tile(test, activity, dcim, 1, false),
+              tile(test, activity, primary, 1, false));
+      require(
+          legacy
+              || List.of(cameraPosition, dcimPosition, primaryPosition).equals(recoveredPositions),
+          "remount restores tiles in their original positions");
       recoveredMillis = SystemClock.elapsedRealtime() - started;
       if (capture) capture(test, activity, "recovered");
 
@@ -277,7 +292,7 @@ final class RemovableAlbumChecks {
     GalleryScreenChecks.settle(test, activity);
   }
 
-  private static void tile(
+  private static Point tile(
       Instrumentation test, MainActivity activity, String folder, int count, boolean unavailable) {
     String label = "アルバム、" + folder + "、";
     String available = label + count + "枚";
@@ -292,17 +307,18 @@ final class RemovableAlbumChecks {
                   List<?> albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
                   absent.set(
                       albums != null
-                          && albums.stream().map(GalleryIndex.Album.class::cast)
+                          && albums.stream()
+                              .map(GalleryIndex.Album.class::cast)
                               .noneMatch(album -> folder.equals(album.folder)));
                 });
             return absent.get();
           },
           "deleted or legacy-unmounted album absent from Album list: " + folder);
-      return;
+      return null;
     }
+    var position = new AtomicReference<Point>();
     await(
         () -> {
-          var found = new AtomicBoolean();
           TagDetailChecks.ui(
               test,
               () -> {
@@ -316,16 +332,19 @@ final class RemovableAlbumChecks {
                             .map(GalleryIndex.Album.class::cast)
                             .filter(album -> folder.equals(album.folder))
                             .count();
-                found.set(
-                    rows == 1
-                        && cell != null
-                        && cell.isShown()
-                        && cell.getGlobalVisibleRect(new Rect())
-                        && cell.isEnabled() != unavailable);
+                Rect visible = new Rect();
+                if (rows == 1
+                    && cell != null
+                    && cell.isShown()
+                    && cell.getGlobalVisibleRect(visible)
+                    && cell.isEnabled() != unavailable) {
+                  position.set(new Point(visible.left, visible.top));
+                }
               });
-          return found.get();
+          return position.get() != null;
         },
         "visible " + (unavailable ? "disabled " : "enabled ") + "album tile: " + folder);
+    return position.get();
   }
 
   private static void await(BooleanSupplier check, String phase) {
@@ -342,7 +361,8 @@ final class RemovableAlbumChecks {
     Bitmap image = test.getUiAutomation().takeScreenshot();
     require(image != null, "album regression capture");
     try (var output =
-        new FileOutputStream(new File(activity.getCacheDir(), "album-regression-" + stage + ".png"))) {
+        new FileOutputStream(
+            new File(activity.getCacheDir(), "album-regression-" + stage + ".png"))) {
       require(
           image.compress(Bitmap.CompressFormat.PNG, 100, output), "album regression capture saved");
     } finally {
