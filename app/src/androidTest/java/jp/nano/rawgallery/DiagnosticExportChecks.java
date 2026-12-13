@@ -212,6 +212,7 @@ final class DiagnosticExportChecks {
     require((context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0);
     require(DiagnosticLog.currentRecorder() == null);
 
+    OperationBreadcrumbChecks.run(context);
     checkFolderPicker(context);
     checkIndexScanMetrics();
 
@@ -265,7 +266,17 @@ final class DiagnosticExportChecks {
       write(folder, name, SECRET);
     }
     Map<String, String> contents = unzip(DiagnosticExport.capture(context));
-    require(contents.keySet().equals(Set.of("events.jsonl", "previous.jsonl", "last-crash.json")));
+    require(
+        contents
+            .keySet()
+            .equals(
+                Set.of(
+                    "events.jsonl",
+                    "previous.jsonl",
+                    "last-crash.json",
+                    DiagnosticProcessExit.FILE,
+                    DiagnosticReportContext.FILE,
+                    "recent-operations.json")));
     for (String value : contents.values()) {
       require(!value.contains(SECRET) && !value.contains(PATH) && !value.contains(SESSION));
     }
@@ -425,7 +436,7 @@ final class DiagnosticExportChecks {
     require(store.awaitReady().phase() == RankingStore.Phase.READY);
     commits.add(false);
     require(rankingOutcome(store, key, false, true) == RankingStore.Outcome.WRITE_FAILED);
-    require(DiagnosticExport.capture(isolated).length == 0);
+    require(!unzip(DiagnosticExport.capture(isolated)).containsKey("events.jsonl"));
 
     recording.start();
     require(rankingOutcome(store, "success", false, true) == RankingStore.Outcome.SAVED);

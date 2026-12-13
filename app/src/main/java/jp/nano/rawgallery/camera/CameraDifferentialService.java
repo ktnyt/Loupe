@@ -15,6 +15,9 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import jp.nano.rawgallery.CameraImportActivity;
 import jp.nano.rawgallery.ImportHistoryGuard;
+import jp.nano.rawgallery.OperationBreadcrumbs;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.SdImportLatency;
 import jp.nano.rawgallery.StagedPhotoTransfer;
@@ -400,6 +403,7 @@ public final class CameraDifferentialService extends Service {
                                   pinnedCard,
                                   sdGeneration));
                   if (!acquired) {
+                    OperationBreadcrumbs.record(Phase.CAMERA_ADMISSION, Result.BUSY);
                     if (confirmation != null) confirmation.complete(BUSY);
                     else if (!destroyed)
                       getSystemService(NotificationManager.class)
@@ -466,6 +470,8 @@ public final class CameraDifferentialService extends Service {
             || automaticSd.equals(completedAutomaticSd))) return;
     boolean automaticScreen = automaticSd != null && request.getBooleanExtra(SD_FROM_SCREEN, false);
     SdImportLatency.Attempt latency = confirmation == null ? null : confirmation.latency;
+    Phase operation = sdRequest ? Phase.CAMERA_SD_IMPORT : Phase.CAMERA_WIFI_IMPORT;
+    OperationBreadcrumbs.record(operation, Result.STARTED);
     boolean progressStarted = confirmation == null;
     if (progressStarted) beginImport(continuation, sdRequest);
     // A prior operation's stop flag must not cancel a new, explicitly confirmed request.
@@ -526,8 +532,12 @@ public final class CameraDifferentialService extends Service {
                 requireSdSource(tree, mountedSource, volume, generation, latency);
                 requireUnambiguousSdSource(tree, volume);
               }
-            })) return;
+            })) {
+          OperationBreadcrumbs.record(operation, Result.CANCELLED);
+          return;
+        }
         if (registerOnly) {
+          OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
           confirmation.complete(null);
           return;
         }
@@ -565,6 +575,9 @@ public final class CameraDifferentialService extends Service {
                 generation,
                 latency);
         if (automaticSd != null && finished) completedAutomaticSd = automaticSd;
+        if (runMetrics.indexPending > 0) OperationBreadcrumbs.failure(operation, Result.PARTIAL);
+        else if (!finished) OperationBreadcrumbs.record(operation, Result.REJECTED);
+        else OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
       } else if (PAIRED.equals(request.getAction()))
         paired(
             importer,
@@ -579,7 +592,19 @@ public final class CameraDifferentialService extends Service {
                 "verify",
                 getSharedPreferences("camera_import", 0).getBoolean("wifi_verify_all", false)));
       else throw new IOException("接続元がありません");
+      if (!sdRequest) OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
     } catch (Exception failure) {
+      if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))
+        OperationBreadcrumbs.record(operation, Result.CANCELLED);
+      else {
+        Result result =
+            failure instanceof CameraDocumentSource.OriginalAccessException
+                    || failure instanceof MountedCameraCard.Unavailable
+                    || failure instanceof PhotoStorage.Unavailable
+                ? Result.UNAVAILABLE
+                : failure instanceof IOException ? Result.IO : Result.FAILED;
+        OperationBreadcrumbs.failure(operation, result);
+      }
       String message =
           failure instanceof CameraPairedSession.MissingWifiException
                   || failure instanceof CameraDocumentSource.OriginalAccessException
@@ -716,9 +741,11 @@ public final class CameraDifferentialService extends Service {
 
   private void paired(CameraPhotoImporter importer, String profileId, boolean verify)
       throws IOException {
+    OperationBreadcrumbs.record(Phase.CAMERA_WIFI_CONNECT, Result.STARTED);
     try (CameraPairedSession session =
         CameraPairedSession.connect(
             this, profileId, cancelled, text -> ImportProgress.INSTANCE.waiting(text))) {
+      OperationBreadcrumbs.record(Phase.CAMERA_WIFI_CONNECT, Result.SUCCEEDED);
       pairedSession = session;
       wifi(
           importer,
@@ -734,6 +761,7 @@ public final class CameraDifferentialService extends Service {
   private void wifi(CameraPhotoImporter importer, boolean verify) throws IOException {
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
     long start = System.nanoTime();
+    OperationBreadcrumbs.record(Phase.CAMERA_WIFI_CONNECT, Result.STARTED);
     WifiSession session =
         CameraConnectionWait.await(
             15000,
@@ -757,6 +785,7 @@ public final class CameraDifferentialService extends Service {
               return new WifiSession(network, client);
             },
             cancelled);
+    OperationBreadcrumbs.record(Phase.CAMERA_WIFI_CONNECT, Result.SUCCEEDED);
     wifi(importer, session, verify, cancelled, start);
   }
 
@@ -774,7 +803,9 @@ public final class CameraDifferentialService extends Service {
     notifyProgress();
     long listStart = android.os.SystemClock.elapsedRealtime();
     Ep7WifiClient client = session.client;
+    OperationBreadcrumbs.record(Phase.CAMERA_WIFI_LIST, Result.STARTED);
     Ep7WifiClient.Listing listing = client.list();
+    OperationBreadcrumbs.record(Phase.CAMERA_WIFI_LIST, Result.SUCCEEDED);
     runMetrics.listingMs = android.os.SystemClock.elapsedRealtime() - listStart;
     runMetrics.listed = listing.photos.size();
     runMetrics.candidates = listing.photos.size();

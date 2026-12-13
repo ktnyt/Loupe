@@ -15,6 +15,8 @@ import java.lang.ref.WeakReference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraOperationDelivery;
 import jp.nano.rawgallery.camera.CameraOperationTask;
@@ -182,6 +184,7 @@ public final class PhotoMoveService extends Service {
   }
 
   private State move(MoveRequest request) {
+    OperationBreadcrumbs.record(Phase.PHOTO_MOVE, Result.STARTED);
     var gate = CameraImportGate.lock;
     PhotoMoveStore.Batch batch = null;
     String message = "取り込みが終わってからもう一度お試しください。";
@@ -211,10 +214,13 @@ public final class PhotoMoveService extends Service {
                     + "枚。"
                     + skipped(batch);
           }
+          OperationBreadcrumbs.record(Phase.PHOTO_MOVE, Result.SUCCEEDED);
         } catch (InterruptedIOException cancelled) {
+          OperationBreadcrumbs.record(Phase.PHOTO_MOVE, Result.CANCELLED);
           batch = mover.batch();
           message = CANCELLED;
         } catch (IOException unavailable) {
+          OperationBreadcrumbs.failure(Phase.PHOTO_MOVE, Result.IO);
           batch = mover.batch();
           message =
               unavailable instanceof PhotoMove.Failure
@@ -222,14 +228,19 @@ public final class PhotoMoveService extends Service {
                   ? unavailable.getMessage()
                   : "移動を続けられません。保存先と空き容量を確認してください。";
         } catch (RuntimeException error) {
+          OperationBreadcrumbs.failure(Phase.PHOTO_MOVE, Result.RUNTIME);
           batch = mover.batch();
           message = "移動を続けられません。保存先と空き容量を確認してください。";
         }
       } catch (RuntimeException unavailable) {
+        OperationBreadcrumbs.failure(Phase.PHOTO_MOVE, Result.RUNTIME);
         message = "移動の記録を読み取れません。もう一度お試しください。";
       } finally {
         gate.unlock();
       }
+    } else {
+      OperationBreadcrumbs.record(
+          Phase.PHOTO_MOVE, request.cancellation().requested() ? Result.CANCELLED : Result.BUSY);
     }
     return new State(false, batch, message);
   }

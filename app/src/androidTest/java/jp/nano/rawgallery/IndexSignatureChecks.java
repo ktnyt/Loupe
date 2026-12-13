@@ -884,6 +884,10 @@ final class IndexSignatureChecks {
     int id = 11;
     int opens;
     boolean failOpen;
+    boolean nullCursor;
+    boolean denyQuery;
+    boolean missingName;
+    boolean wrongVolume;
     Runnable duringQuery = () -> {};
 
     MetadataProvider(File image) {
@@ -905,6 +909,8 @@ final class IndexSignatureChecks {
           uri.equals(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)),
           "fixture enumerates the concrete primary volume");
       duringQuery.run();
+      if (denyQuery) throw new SecurityException("private fixture provider message");
+      if (nullCursor) return null;
       var cursor = new MatrixCursor(projection);
       if (id != 0) {
         var row = cursor.newRow();
@@ -915,13 +921,14 @@ final class IndexSignatureChecks {
                     MediaStore.MediaColumns.DATE_MODIFIED,
                     MediaStore.MediaColumns.GENERATION_MODIFIED ->
                     id;
-                case MediaStore.MediaColumns.DISPLAY_NAME -> name();
+                case MediaStore.MediaColumns.DISPLAY_NAME -> missingName ? null : name();
                 case MediaStore.MediaColumns.RELATIVE_PATH -> METADATA_FOLDER;
                 case MediaStore.MediaColumns.SIZE -> image.length();
                 case MediaStore.Images.ImageColumns.DATE_TAKEN -> PROVIDER_TAKEN;
                 case MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.GENERATION_ADDED ->
                     1;
-                case MediaStore.MediaColumns.VOLUME_NAME -> MediaStore.VOLUME_EXTERNAL_PRIMARY;
+                case MediaStore.MediaColumns.VOLUME_NAME ->
+                    wrongVolume ? "private-fixture-volume" : MediaStore.VOLUME_EXTERNAL_PRIMARY;
                 default ->
                     throw new AssertionError("Unexpected metadata fixture column: " + column);
               });
@@ -1156,7 +1163,11 @@ final class IndexSignatureChecks {
             check(
                 GalleryIndex.rebuild(fixture, true, () -> false, ledger, () -> {}),
                 "disabled scan publishes");
-            check(DiagnosticExport.capture(fixture).length == 0, "disabled scan records nothing");
+            var disabledExport = DiagnosticExportChecks.unzip(DiagnosticExport.capture(fixture));
+            check(
+                !disabledExport.containsKey("events.jsonl")
+                    && !disabledExport.containsKey(StorageDiagnostics.FILE),
+                "disabled scan records no detailed events or storage inventory");
             try {
               check(DiagnosticLog.startRecording(fixture), "start scan recording");
               DiagnosticLog.Recorder first = DiagnosticLog.currentRecorder();
@@ -1186,6 +1197,167 @@ final class IndexSignatureChecks {
             checkScanTimingRows(exported);
           }
         });
+    withMetadataFixture(
+        context,
+        (fixture, provider, source) -> {
+          check(DiagnosticLog.startRecording(fixture), "start storage recording");
+          DiagnosticLog.Recorder recorder = DiagnosticLog.currentRecorder();
+          DiagnosticExport.Prepared prepared;
+          long firstRequest = DiagnosticLog.id();
+          try {
+            checkStorageDiagnostics(fixture, provider, recorder);
+            recordStorageVolume(fixture, recorder, firstRequest, "synthetic-volume-a");
+            prepared = DiagnosticExport.prepare(fixture);
+          } finally {
+            check(DiagnosticLog.stopRecording(fixture, recorder), "stop storage recording");
+          }
+          String saved = storageZip(fixture);
+          check(
+              storageSafRow(saved, firstRequest) != null
+                  && saved.equals(
+                      DiagnosticExportChecks.unzip(prepared.bytesForSave(fixture))
+                          .get(StorageDiagnostics.FILE)),
+              "both fresh and prepared ZIPs retain the storage report after stopping");
+
+          StorageDiagnostics.foreground(fixture);
+          new PhotoRepository(fixture).scan("すべて");
+          check(saved.equals(storageZip(fixture)), "stopped recorder adds no storage rows");
+
+          check(DiagnosticLog.startRecording(fixture), "restart storage recording");
+          DiagnosticLog.Recorder restarted = DiagnosticLog.currentRecorder();
+          long secondRequest = DiagnosticLog.id();
+          try {
+            check(
+                saved.equals(storageZip(fixture)), "new recorder reloads the saved storage report");
+            recordStorageVolume(fixture, restarted, secondRequest, "synthetic-volume-b");
+          } finally {
+            check(
+                DiagnosticLog.stopRecording(fixture, restarted),
+                "stop restarted storage recording");
+          }
+          String combined = storageZip(fixture);
+          JSONObject first = storageSafRow(combined, firstRequest);
+          JSONObject second = storageSafRow(combined, secondRequest);
+          check(
+              first != null
+                  && second != null
+                  && first.getInt("session") == second.getInt("session")
+                  && first.getInt("volume") > 0
+                  && second.getInt("volume") > 0
+                  && first.getInt("volume") != second.getInt("volume"),
+              "restarted recorder keeps different volumes distinct in the same process session");
+        });
+  }
+
+  private static String storageZip(Context fixture) throws Exception {
+    return DiagnosticExportChecks.unzip(DiagnosticExport.capture(fixture))
+        .get(StorageDiagnostics.FILE);
+  }
+
+  private static void recordStorageVolume(
+      Context fixture, DiagnosticLog.Recorder recorder, long request, String name) {
+    StorageDiagnostics storage = StorageDiagnostics.begin(fixture, recorder, request);
+    storage.saf(name, true, StorageDiagnostics.Outcome.complete, 1);
+    storage.finish(fixture, 1);
+  }
+
+  private static JSONObject storageSafRow(String rows, long request) throws Exception {
+    if (rows != null)
+      for (String line : rows.split("\n")) {
+        var row = new JSONObject(line);
+        if (row.getString("event").equals("storage.saf") && row.getLong("request") == request)
+          return row;
+      }
+    return null;
+  }
+
+  private static void checkStorageDiagnostics(
+      Context fixture, MetadataProvider provider, DiagnosticLog.Recorder recorder)
+      throws Exception {
+    var repository = new PhotoRepository(fixture);
+    long empty = DiagnosticLog.id(), unavailable = DiagnosticLog.id(), missing = DiagnosticLog.id();
+    long wrong = DiagnosticLog.id(), denied = DiagnosticLog.id();
+    int previousId = provider.id;
+    int[] queries = {0};
+    provider.duringQuery = () -> queries[0]++;
+    try {
+      provider.id = 0;
+      check(repository.scan("すべて", recorder, empty).isEmpty(), "empty MediaStore");
+      provider.id = previousId;
+      provider.nullCursor = true;
+      check(repository.scan("すべて", recorder, unavailable).isEmpty(), "null MediaStore cursor");
+      provider.nullCursor = false;
+      provider.missingName = true;
+      check(repository.scan("すべて", recorder, missing).isEmpty(), "missing display name");
+      provider.missingName = false;
+      provider.wrongVolume = true;
+      check(repository.scan("すべて", recorder, wrong).isEmpty(), "wrong volume row");
+      provider.wrongVolume = false;
+      provider.denyQuery = true;
+      check(repository.scan("すべて", recorder, denied).isEmpty(), "denied MediaStore");
+    } finally {
+      provider.id = previousId;
+      provider.nullCursor =
+          provider.missingName = provider.wrongVolume = provider.denyQuery = false;
+      provider.duringQuery = () -> {};
+    }
+    check(queries[0] == 5, "observes the five real queries without diagnostic queries");
+
+    // Generic events can saturate the writer. The bounded retention is independent of that queue.
+    for (int i = 0; i < 18_996; i++) DiagnosticLog.event(recorder, "image.fail", i);
+    String exported =
+        DiagnosticExportChecks.unzip(DiagnosticExport.capture(fixture))
+            .get(StorageDiagnostics.FILE);
+    check(exported != null, "storage rows survive generic event pressure");
+    check(
+        !exported.contains(METADATA_FOLDER)
+            && !exported.contains(provider.name())
+            && !exported.contains("private-fixture-volume")
+            && !exported.contains("private fixture provider message"),
+        "storage export excludes path, filename, volume name and exception text");
+
+    var expected =
+        Map.of(
+            empty,
+            "complete",
+            unavailable,
+            "null_cursor",
+            missing,
+            "complete",
+            wrong,
+            "wrong_volume",
+            denied,
+            "denied");
+    var observed = new java.util.HashSet<Long>();
+    long before = 0, after = 0, media = 0;
+    for (String line : exported.split("\n")) {
+      var row = new JSONObject(line);
+      long request = row.getLong("request");
+      if (!expected.containsKey(request)) continue;
+      check(row.getLong("wall_ms") > 0 && row.getLong("ns") > 0, "storage observation clocks");
+      switch (row.getString("event")) {
+        case "storage.usb" -> {
+          if (request == empty && row.getString("phase").equals("scan_before"))
+            before = row.getLong("ns");
+          if (request == empty && row.getString("phase").equals("scan_after"))
+            after = row.getLong("ns");
+        }
+        case "storage.media_query" -> {
+          check(row.getBoolean("primary"), "concrete primary identified");
+          check(row.getString("query").equals(expected.get(request)), "distinct cursor outcome");
+          check(
+              row.getInt("rows_visited") == (request == missing || request == wrong ? 1 : 0)
+                  && row.getInt("rows_missing") == (request == missing ? 1 : 0)
+                  && row.getInt("rows_wrong_volume") == (request == wrong ? 1 : 0)
+                  && row.getInt("photos") == 0,
+              "real counts distinguish empty and rejected rows");
+          observed.add(request);
+          if (request == empty) media = row.getLong("ns");
+        }
+      }
+    }
+    check(observed.equals(expected.keySet()), "all MediaStore observations remain in the ZIP");
+    check(0 < before && before <= media && media <= after, "clocks correlate inventory with query");
   }
 
   private static void checkScanTimingRows(String exported) throws Exception {

@@ -155,6 +155,7 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation libs.mediapipe.tasks.vision
+    implementation libs.protobuf.javalite
     implementation libs.material
     implementation libs.exifinterface
     implementation libs.zxing.embedded

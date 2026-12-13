@@ -10,6 +10,8 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import java.util.ArrayList;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** Hands prepared photo copies to Android after the caller has checked the current selection. */
 final class ShareHandoff {
@@ -32,6 +34,7 @@ final class ShareHandoff {
       String historySession,
       BooleanSupplier validSelection,
       Runnable selectionChanged) {
+    OperationBreadcrumbs.record(Phase.SHARE_HANDOFF, Result.STARTED);
     Intent send =
         new Intent(action)
             .setType(type)
@@ -55,6 +58,7 @@ final class ShareHandoff {
       }
       if (!supported) {
         ShareHistoryReceiver.cancelLater(activity.getApplicationContext(), historySession);
+        OperationBreadcrumbs.record(Phase.SHARE_HANDOFF, Result.REJECTED);
         return Outcome.UNSUPPORTED;
       }
       send.setComponent(component);
@@ -75,6 +79,7 @@ final class ShareHandoff {
         ShareHistoryReceiver.cancelLater(activity.getApplicationContext(), historySession);
         // The caller's selection feedback stays within this exception boundary.
         selectionChanged.run();
+        OperationBreadcrumbs.record(Phase.SHARE_HANDOFF, Result.CANCELLED);
         return Outcome.SELECTION_CHANGED;
       }
       activity.startActivity(outgoing);
@@ -88,8 +93,10 @@ final class ShareHandoff {
       ShareHistoryReceiver.cancelLater(activity.getApplicationContext(), historySession);
       if (!(failure instanceof ActivityNotFoundException)
           && !(failure instanceof SecurityException)) throw failure;
+      OperationBreadcrumbs.failure(Phase.SHARE_HANDOFF, Result.UNAVAILABLE);
       return Outcome.NO_APP;
     }
+    OperationBreadcrumbs.record(Phase.SHARE_HANDOFF, Result.SUCCEEDED);
     return Outcome.LAUNCHED;
   }
 }

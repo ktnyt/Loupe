@@ -26,6 +26,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import org.json.JSONObject;
 
 final class E2Panel {
@@ -562,7 +564,15 @@ final class E2Panel {
     run(
         "接続を確認しています",
         () -> {
-          photos.settings.connect(name, id, key);
+          OperationBreadcrumbs.record(Phase.CLOUD_CONNECTION, Result.STARTED);
+          try {
+            photos.settings.connect(name, id, key);
+          } catch (Exception failure) {
+            if (cancelled) OperationBreadcrumbs.record(Phase.CLOUD_CONNECTION, Result.CANCELLED);
+            else OperationBreadcrumbs.failure(Phase.CLOUD_CONNECTION, Result.FAILED);
+            throw failure;
+          }
+          OperationBreadcrumbs.record(Phase.CLOUD_CONNECTION, Result.SUCCEEDED);
           post(
               () -> {
                 access.setText("");
@@ -603,6 +613,7 @@ final class E2Panel {
   }
 
   private void showRestorePickerUnavailable() {
+    OperationBreadcrumbs.failure(Phase.CLOUD_RESTORE, Result.UNAVAILABLE);
     message("復元を再開できませんでした。オリジナルをもう一度選んでください", 0xffffb4a8);
   }
 
@@ -690,6 +701,7 @@ final class E2Panel {
     }
 
     void copy(E2Photos photos, E2Photos.PreparedRestore file, Uri destination) {
+      OperationBreadcrumbs.record(Phase.CLOUD_RESTORE, Result.STARTED);
       boolean ok = false;
       try {
         bytes = file.size();
@@ -697,6 +709,7 @@ final class E2Panel {
         ok = true;
       } catch (Exception failure) {
         try {
+          OperationBreadcrumbs.failure(Phase.CLOUD_RESTORE, Result.FAILED);
           DiagnosticLog.exception("e2.restore.export", "failed", failure);
         } catch (RuntimeException | Error ignored) {
           // Recorder failure cannot prevent the panel from reporting the failed export.
@@ -705,6 +718,7 @@ final class E2Panel {
         E2Photos.discard(file.file());
       }
       boolean success = ok;
+      if (success) OperationBreadcrumbs.record(Phase.CLOUD_RESTORE, Result.SUCCEEDED);
       new Handler(Looper.getMainLooper())
           .post(
               () -> {

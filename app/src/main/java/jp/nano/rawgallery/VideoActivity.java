@@ -15,6 +15,8 @@ import android.widget.MediaController;
 import android.widget.TextView;
 import android.widget.VideoView;
 import java.io.IOException;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** Local video playback. Opening or resuming never starts audio without a play action. */
 public final class VideoActivity extends DiagnosticActivity {
@@ -58,6 +60,7 @@ public final class VideoActivity extends DiagnosticActivity {
               play.setContentDescription("動画を一時停止");
               status.setText("");
               setStateDescription("再生中");
+              OperationBreadcrumbs.record(Phase.VIDEO_PLAYBACK, Result.STARTED);
               DiagnosticLog.event("video.play", request);
             }
           }
@@ -108,6 +111,7 @@ public final class VideoActivity extends DiagnosticActivity {
           video.pause();
           status.setText("");
           video.setStateDescription("再生できます");
+          OperationBreadcrumbs.record(Phase.VIDEO_LOAD, Result.SUCCEEDED);
           DiagnosticLog.event(
               "video.prepared", request, "elapsed_ms", SystemClock.elapsedRealtime() - opened);
         });
@@ -117,6 +121,7 @@ public final class VideoActivity extends DiagnosticActivity {
           video.seekTo(0);
           video.pause();
           video.setStateDescription("再生終了");
+          OperationBreadcrumbs.record(Phase.VIDEO_PLAYBACK, Result.SUCCEEDED);
           DiagnosticLog.event("video.complete", request);
         });
     video.setOnErrorListener(
@@ -137,6 +142,7 @@ public final class VideoActivity extends DiagnosticActivity {
     video.setStateDescription("読み込み中");
     opened = SystemClock.elapsedRealtime();
     request = DiagnosticLog.id();
+    OperationBreadcrumbs.record(Phase.VIDEO_LOAD, Result.STARTED);
     DiagnosticLog.event("video.open", request);
     if (source == null
         || !("content".equals(source.getScheme()) || "file".equals(source.getScheme()))) {
@@ -152,6 +158,7 @@ public final class VideoActivity extends DiagnosticActivity {
   }
 
   private void fail() {
+    OperationBreadcrumbs.failure(prepared ? Phase.VIDEO_PLAYBACK : Phase.VIDEO_LOAD, Result.FAILED);
     prepared = false;
     failed = true;
     play.setEnabled(true);

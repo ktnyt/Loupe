@@ -1,16 +1,21 @@
 package jp.nano.rawgallery;
 
 import android.app.Activity;
+import android.app.ApplicationExitInfo;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import com.google.protobuf.CodedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -21,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +52,8 @@ final class DiagnosticFailureChecks {
 
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
+    processExitHistory(context);
+    sanitizedExitTraces();
     long fixture = SystemClock.elapsedRealtimeNanos();
     try (FixtureRecording recording = new FixtureRecording(context)) {
       require(
@@ -61,9 +69,154 @@ final class DiagnosticFailureChecks {
       recording.drain();
       checkPrivacy(context, fixture);
     }
-    return "PASS bounded crash summary, simultaneous delegation and storage error, log privacy,"
+    return "PASS bounded crash and OS exit summaries, simultaneous delegation and storage error, log privacy,"
         + " generated image without a path, Nano Banana preferences and credential messages,"
         + " SD registration and SD/Wi-Fi source rejection and retry";
+  }
+
+  private static void sanitizedExitTraces() throws Exception {
+    byte[] anr =
+        ("----- pid 991 at 2026-12-13 00:00:00 -----\n"
+                + "Cmd line: "
+                + SENTINEL
+                + "\n"
+                + "\"main\" prio=5 tid=1 Waiting\n"
+                + "  at android.app.Activity.onCreate(Activity.java:47)\n"
+                + "  at jp.nano.rawgallery.DiagnosticFailureChecks.sanitizedExitTraces("
+                + SENTINEL
+                + ")\n"
+                + "\"custom worker \u2603\" prio=5 tid=2 Waiting\n"
+                + "  at java.lang.String.length(String.java:48)\n")
+            .getBytes(StandardCharsets.UTF_8);
+    var javaFrames = DiagnosticExitTrace.anrFrames(anr, 991);
+    require(
+        javaFrames.length() == 1
+            && javaFrames.getJSONObject(0).getInt("line") == 47
+            && !javaFrames.toString().contains(SENTINEL)
+            && DiagnosticExitTrace.anrFrames(anr, 992).length() == 0,
+        "ANR output carries only verified Java locations from the expected process main thread");
+
+    byte[] nativeFrame =
+        proto(
+            output -> {
+              output.writeUInt64(1, 4096);
+              output.writeUInt64(2, 0x5eeeeeeeeL);
+              output.writeString(
+                  6, "/data/app/synthetic-private/base.apk!/lib/arm64-v8a/libloupe_raw.so");
+              output.writeString(8, "abcd0123456789ff");
+            });
+    byte[] thread = proto(output -> output.writeByteArray(4, nativeFrame));
+    byte[] entry =
+        proto(
+            output -> {
+              output.writeUInt32(1, 999);
+              output.writeByteArray(2, thread);
+            });
+    byte[] tombstone =
+        proto(
+            output -> {
+              output.writeUInt32(5, 991);
+              output.writeUInt32(6, 999);
+              output.writeString(14, SENTINEL);
+              output.writeByteArray(16, entry);
+            });
+    var nativeFrames = DiagnosticExitTrace.nativeFrames(tombstone, 991);
+    JSONObject frame = nativeFrames.getJSONObject(0);
+    require(
+        nativeFrames.length() == 1
+            && frame.length() == 3
+            && frame.getString("library").equals("libloupe_raw.so")
+            && frame.getLong("relative_pc") == 4096
+            && frame.getString("build_id").equals("abcd0123456789ff")
+            && DiagnosticExitTrace.nativeFrames(tombstone, 992).length() == 0,
+        "native output carries only a fixed library name, relative PC and ELF build ID");
+  }
+
+  private interface ProtoWriter {
+    void write(CodedOutputStream output) throws IOException;
+  }
+
+  private static byte[] proto(ProtoWriter writer) throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    CodedOutputStream output = CodedOutputStream.newInstance(bytes);
+    writer.write(output);
+    output.flush();
+    return bytes.toByteArray();
+  }
+
+  private static void processExitHistory(Context context) throws Exception {
+    final long timestamp = 1_789_000_000_000L;
+    require(
+        "unavailable".equals(DiagnosticProcessExit.report(null, timestamp).getString("status"))
+            && "no_history"
+                .equals(DiagnosticProcessExit.report(List.of(), timestamp).getString("status")),
+        "missing OS service and empty history are distinct");
+    DiagnosticBuild oldBuild = new DiagnosticBuild(123, 30, 3);
+    JSONObject nativeCrash =
+        DiagnosticProcessExit.row(
+            ApplicationExitInfo.REASON_CRASH_NATIVE,
+            timestamp,
+            0,
+            100,
+            1234,
+            4567,
+            DiagnosticProcessExit.encodeBuild(oldBuild));
+    require(
+        nativeCrash.getString("reason").equals("native_crash")
+            && nativeCrash.getInt("version_code") == 123
+            && nativeCrash.getInt("sdk_int") == 30
+            && nativeCrash.getString("preferred_abi").equals("arm64-v8a")
+            && nativeCrash.getLong("timestamp_ms") == timestamp
+            && nativeCrash.getLong("last_sampled_pss_kb") == 1234
+            && nativeCrash.getLong("last_sampled_rss_kb") == 4567,
+        "historical build and supported platform fields stay associated with their exit");
+    JSONObject legacyAnr =
+        DiagnosticProcessExit.row(ApplicationExitInfo.REASON_ANR, timestamp, 0, 0, 0, 0, null);
+    JSONObject lowMemory =
+        DiagnosticProcessExit.row(
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            timestamp,
+            0,
+            0,
+            0,
+            0,
+            SENTINEL.getBytes(StandardCharsets.UTF_8));
+    require(
+        legacyAnr.getString("reason").equals("anr")
+            && lowMemory.getString("reason").equals("low_memory")
+            && legacyAnr.length() == 3
+            && lowMemory.length() == 3,
+        "historical records without recognized build data omit version and private metadata");
+
+    File isolated =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "process-exits").toFile();
+    try {
+      Context filesMissing =
+          new ContextWrapper(context) {
+            @Override
+            public File getFilesDir() {
+              return isolated;
+            }
+          };
+      var files = DiagnosticExportChecks.unzip(DiagnosticExport.capture(filesMissing));
+      require(
+          files.containsKey(DiagnosticProcessExit.FILE), "OS data without diagnostic directory");
+      require(
+          !files.containsKey("events.jsonl") && !files.containsKey("last-crash.json"),
+          "no other diagnostic files in the fixture");
+      String report = files.get(DiagnosticProcessExit.FILE);
+      JSONObject exits = new JSONObject(report);
+      require(
+          Set.of("available", "no_history", "unavailable").contains(exits.getString("status"))
+              && exits.getJSONArray("records").length() <= DiagnosticProcessExit.MAX_RECORDS
+              && exits.getLong("captured_at_ms") > 0
+              && !report.contains("description")
+              && !report.contains("process_name")
+              && !new File(isolated, "diagnostics").exists(),
+          "OS-only export is bounded and does not write diagnostic storage");
+    } finally {
+      Files.deleteIfExists(isolated.toPath());
+    }
   }
 
   private static final class FixtureRecording implements AutoCloseable {
@@ -145,8 +298,10 @@ final class DiagnosticFailureChecks {
       JSONObject appFrame = note.getJSONObject("app_frame");
       var causes = note.getJSONArray("causes");
       require(
-          note.length() == 6
-              && note.getInt("version_code") == 777
+          note.getInt("version_code") == 777
+              && note.getInt("sdk_int") == Build.VERSION.SDK_INT
+              && note.getLong("timestamp_ms") > 0
+              && note.getString("thread").equals("background")
               && note.getString("exception").equals(IllegalStateException.class.getName()),
           "summary metadata");
       require(

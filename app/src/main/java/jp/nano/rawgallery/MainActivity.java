@@ -19,6 +19,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.camera.ImportProgress;
 import jp.nano.rawgallery.gallery.LibraryScreen;
 
@@ -285,8 +287,10 @@ public final class MainActivity extends DiagnosticActivity {
       new StorageManager.StorageVolumeCallback() {
         @Override
         public void onStateChanged(StorageVolume volume) {
-          if (albumRefreshActive() && volume.isRemovable() && !volume.isEmulated())
+          if (albumRefreshActive() && volume.isRemovable() && !volume.isEmulated()) {
+            StorageDiagnostics.volumeChanged(volume);
             queueMediaChange();
+          }
         }
       };
 
@@ -552,6 +556,7 @@ public final class MainActivity extends DiagnosticActivity {
       new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+          StorageDiagnostics.usbChanged(context, intent);
           updateCameraTab();
         }
       };
@@ -611,6 +616,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void gallery() {
     watchRankings();
+    OperationBreadcrumbs.record(Phase.LIBRARY, Result.STARTED);
     DiagnosticLog.event("screen.gallery", burstRequest);
     rememberGallery();
     rememberAlbums();
@@ -1134,6 +1140,7 @@ public final class MainActivity extends DiagnosticActivity {
                     }
                     image.setStateDescription("読み込めませんでした");
                     image.setContentDescription(photo.name + "、プレビューを読み込めませんでした");
+                    OperationBreadcrumbs.record(Phase.GRID_PREVIEW, Result.FAILED);
                     if (DiagnosticLog.currentRecorder() != null)
                       DiagnosticLog.event("image.failure_applied", request);
                     complete.accept(false);
@@ -2566,6 +2573,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void loadAlbums() {
+    OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.STARTED);
     DiagnosticLog.event("screen.loadAlbums", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
@@ -2592,6 +2600,7 @@ public final class MainActivity extends DiagnosticActivity {
                   main.removeCallbacks(retryRemovableAlbums);
                   if (albumRefreshActive() && retryDelay >= 0)
                     main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
+                  OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
                   applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
@@ -2600,9 +2609,11 @@ public final class MainActivity extends DiagnosticActivity {
                   if (!isDestroyed()
                       && albumHome
                       && token == generation
-                      && updateVersion == indexUpdateVersion)
+                      && updateVersion == indexUpdateVersion) {
+                    OperationBreadcrumbs.failure(Phase.GALLERY_INDEX, Result.FAILED);
                     listStatus.show(
                         StatusView.Symbol.FAILED, "", "アルバムを読み込めません", this::refresh, "再試行");
+                  }
                 });
           }
         });
@@ -2732,6 +2743,7 @@ public final class MainActivity extends DiagnosticActivity {
       awaitingPhotoStatus = true;
       listStatus.begin("写真の一覧を読み込んでいます");
     }
+    OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.STARTED);
     DiagnosticLog.event("screen.loadIndexedPhotos", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
@@ -2774,6 +2786,7 @@ public final class MainActivity extends DiagnosticActivity {
                   if (sdObservations != null)
                     sdObservations.applied(
                         snapshot.photos.size(), folder != null, !"すべて".equals(selected));
+                  OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
                   DiagnosticLog.event("screen.index_applied", 0, "count", snapshot.photos.size());
 
                   GalleryPosition position = null;
@@ -2827,6 +2840,7 @@ public final class MainActivity extends DiagnosticActivity {
                       && updateVersion == indexUpdateVersion
                       && libraryScreen().showsPhotoList()) {
                     awaitingPhotoStatus = true;
+                    OperationBreadcrumbs.failure(Phase.GALLERY_INDEX, Result.FAILED);
                     listStatus.show(
                         StatusView.Symbol.FAILED, "", "一覧を読み込めませんでした", this::refresh, "再試行");
                   }
@@ -2994,6 +3008,7 @@ public final class MainActivity extends DiagnosticActivity {
       registerReceiver(usbChanges, filter, Context.RECEIVER_EXPORTED);
     else registerReceiver(usbChanges, filter);
     usbReceiverRegistered = true;
+    StorageDiagnostics.foreground(this);
     jp.nano.rawgallery.camera.ImportProgress.INSTANCE.addListener(cameraImportChanged);
     refreshCameraImportBand.run();
     historyForeground = true;
@@ -3324,6 +3339,7 @@ public final class MainActivity extends DiagnosticActivity {
     boolean video = photo != null && photo.isVideo();
     ViewerTrace trace = photo != null && !video ? ViewerTrace.open(origin) : null;
     watchRankings();
+    OperationBreadcrumbs.record(Phase.VIEWER, Result.STARTED);
     DiagnosticLog.event("screen.photo", 0, "position", position);
     rememberGallery();
     if (photo == null) return;
@@ -4208,6 +4224,7 @@ public final class MainActivity extends DiagnosticActivity {
       shareSelectionChanged();
       return;
     }
+    OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.STARTED);
     final int attempt = ++shareAttempt;
     shareProgress =
         new ShareUi.Preparing(
@@ -4217,6 +4234,7 @@ public final class MainActivity extends DiagnosticActivity {
             () -> {
               if (attempt != shareAttempt) return;
               shareAttempt++;
+              OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.CANCELLED);
               if (sharing != null) sharing.cancel(true);
               feedback(StatusView.Symbol.CANCELLED, "共有の準備を中止しました", null, "");
             });
@@ -4226,6 +4244,7 @@ public final class MainActivity extends DiagnosticActivity {
             () -> {
               try {
                 SharePreparation.Result prepared = sharePreparation.prepare(selection, raw);
+                OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.SUCCEEDED);
                 ArrayList<Uri> uris = new ArrayList<>();
                 for (File file : prepared.files)
                   uris.add(Uri.parse("content://jp.nano.rawgallery.share/" + file.getName()));
@@ -4283,6 +4302,7 @@ public final class MainActivity extends DiagnosticActivity {
                       if (isDestroyed() || attempt != shareAttempt) return;
                       shareProgress.dismiss();
                       if (e instanceof SharePreparation.CapacityException) {
+                        OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.REJECTED);
                         SharePreparation.CapacityException limit =
                             (SharePreparation.CapacityException) e;
                         shareCapacity.observed(limit.jpegSizes);
@@ -4302,9 +4322,11 @@ public final class MainActivity extends DiagnosticActivity {
                         return;
                       }
                       if (e instanceof OriginalCache.LegacyOriginalUnavailable) {
+                        OperationBreadcrumbs.failure(Phase.SHARE_PREPARE, Result.UNAVAILABLE);
                         showLegacyRestoreGuidance(selection.size() + "枚の選択は保持されています。\n");
                         return;
                       }
+                      OperationBreadcrumbs.failure(Phase.SHARE_PREPARE, Result.FAILED);
                       shareDialog =
                           new ShareUi.Failure(
                               this,

@@ -17,6 +17,8 @@ import java.io.*;
 import java.nio.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /**
  * Experimental, local, non-destructive RAW editor; same activity is used by the isolated test app.
@@ -1329,6 +1331,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
 
               public void prepareFailed() {
                 if (!current(holder[0], token)) return;
+                OperationBreadcrumbs.record(Phase.RAW_FULL_PREVIEW, Result.FAILED);
                 preparationFailed = true;
                 fullBadgeShown = true;
                 saveWaiting = false;
@@ -1355,6 +1358,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
 
               public void saved(RawEditState snapshot) {
                 if (!current(holder[0], token)) return;
+                OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.SUCCEEDED);
                 saving = false;
                 saved = snapshot;
                 busyIcon.setVisibility(View.GONE);
@@ -1373,12 +1377,14 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
 
               public void saveFailed() {
                 if (!current(holder[0], token)) return;
+                OperationBreadcrumbs.failure(Phase.RAW_EXPORT, Result.FAILED);
                 finishSaveUi();
                 status.setText("保存できませんでした。もう一度保存できます");
               }
 
               public void saveCancelled() {
                 if (!current(holder[0], token)) return;
+                OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.CANCELLED);
                 finishSaveUi();
                 status.setText("");
               }
@@ -1588,7 +1594,10 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
                   rendered = ticket;
                   if (ticket == revision.get() && !saving) busyIcon.setVisibility(View.GONE);
                   queued.set(false);
-                  if (!dead && visible && token == epoch) status.setText("反映できませんでした。値を動かすと再試行します");
+                  if (!dead && visible && token == epoch) {
+                    OperationBreadcrumbs.record(Phase.RAW_ADJUST, Result.FAILED);
+                    status.setText("反映できませんでした。値を動かすと再試行します");
+                  }
                   if (rendered != revision.get()) image.postOnAnimation(this::scheduleRender);
                 });
           }
@@ -1675,6 +1684,7 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
     enabled(false);
     updateFullUi();
     busyIcon.setVisibility(View.VISIBLE);
+    OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.STARTED);
     fullSession.save(state);
   }
 

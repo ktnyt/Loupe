@@ -2,18 +2,44 @@ package jp.nano.rawgallery;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
+import java.io.File;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 public final class DiagnosticApplication extends Application implements RawEditLoadTrace.Host {
+  private DiagnosticCrashHandler crashHandler;
+
+  @Override
+  protected void attachBaseContext(Context base) {
+    super.attachBaseContext(base);
+    // Install before content providers and Application.onCreate run.
+    crashHandler =
+        new DiagnosticCrashHandler(
+            new File(base.getFilesDir(), "diagnostics"),
+            BuildConfig.VERSION_CODE,
+            Thread.getDefaultUncaughtExceptionHandler());
+    Thread.setDefaultUncaughtExceptionHandler(crashHandler);
+  }
+
   @Override
   public RawEditLoadTrace beginRawEditLoad() {
+    OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.STARTED);
     var recorder = DiagnosticLog.currentRecorder();
-    if (recorder == null) return null;
-    long request = DiagnosticLog.id();
+    long request = recorder == null ? 0 : DiagnosticLog.id();
     DiagnosticLog.event(recorder, RawEditLoadTrace.START, request);
     return outcome -> {
-      if (DiagnosticLog.currentRecorder() == recorder)
+      switch (outcome) {
+        case PREVIEW_APPLIED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.SUCCEEDED);
+        case CANCELLED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.CANCELLED);
+        case IO -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.IO);
+        case NATIVE -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.NATIVE);
+        case MEMORY -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.MEMORY);
+        case RUNTIME -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.RUNTIME);
+      }
+      if (recorder != null && DiagnosticLog.currentRecorder() == recorder)
         DiagnosticLog.event(recorder, RawEditLoadTrace.END, request, "outcome", outcome.name());
     };
   }
@@ -35,15 +61,19 @@ public final class DiagnosticApplication extends Application implements RawEditL
   @Override
   public void onCreate() {
     super.onCreate();
-    Thread.setDefaultUncaughtExceptionHandler(
-        new DiagnosticCrashHandler(
-            new java.io.File(getFilesDir(), "diagnostics"),
-            BuildConfig.VERSION_CODE,
-            Thread.getDefaultUncaughtExceptionHandler()));
+    DiagnosticProcessExit.registerBuild(this, DiagnosticBuild.current(BuildConfig.VERSION_CODE));
     DiagnosticLog.init(this);
     GenerationIndicator.install(this);
     registerActivityLifecycleCallbacks(
         new ActivityLifecycleCallbacks() {
+          public void onActivityPreCreated(Activity a, Bundle b) {
+            crashHandler.activity(a);
+          }
+
+          public void onActivityPreResumed(Activity a) {
+            crashHandler.activity(a);
+          }
+
           public void onActivityStarted(Activity a) {
             PreviewPreparationJob.enter();
           }

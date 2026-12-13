@@ -31,6 +31,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraOperationTask;
 
@@ -675,8 +677,10 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     String message = null;
     try {
       if (!request.begin()) return;
+      OperationBreadcrumbs.record(Phase.PHOTO_MOVE_PLAN, Result.STARTED);
       var lock = CameraImportGate.lock;
       if (!lock.tryLock()) {
+        OperationBreadcrumbs.record(Phase.PHOTO_MOVE_PLAN, Result.BUSY);
         message = "取り込みが終わってからもう一度お試しください。";
         return;
       }
@@ -685,11 +689,15 @@ public final class PhotoStorageActivity extends AppCompatActivity {
         verified =
             mover.preflight(
                 proposal, () -> request.cancelled, reading -> request.progress = reading);
+        OperationBreadcrumbs.record(Phase.PHOTO_MOVE_PLAN, Result.SUCCEEDED);
       } catch (InterruptedIOException cancelled) {
+        OperationBreadcrumbs.record(Phase.PHOTO_MOVE_PLAN, Result.CANCELLED);
         message = "写真の確認を中止しました。";
       } catch (PhotoStorage.Unavailable | PhotoMove.Failure unavailable) {
+        OperationBreadcrumbs.failure(Phase.PHOTO_MOVE_PLAN, Result.UNAVAILABLE);
         message = unavailable.getMessage();
       } catch (Exception unavailable) {
+        OperationBreadcrumbs.failure(Phase.PHOTO_MOVE_PLAN, Result.FAILED);
         message = "取り込み済みの写真を確認できません。";
       } finally {
         lock.unlock();

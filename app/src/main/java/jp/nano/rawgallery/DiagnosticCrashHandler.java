@@ -1,5 +1,7 @@
 package jp.nano.rawgallery;
 
+import android.app.Activity;
+import android.os.Looper;
 import android.util.AtomicFile;
 import android.util.Log;
 import java.io.File;
@@ -7,6 +9,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.IdentityHashMap;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -18,18 +21,43 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
   static final String APP_CLASS_PREFIX = "jp.nano.rawgallery.";
   // A malformed or generated stack can contain thousands of frames.
   static final int MAX_SCANNED_FRAMES = 1024;
+  private static final Set<String> ACTIVITIES =
+      Set.of(
+          "MainActivity",
+          "VideoActivity",
+          "CameraAttachActivity",
+          "CameraBleActivity",
+          "CameraQrScanActivity",
+          "Ep7WifiActivity",
+          "PhotoStorageActivity",
+          "PhotoStorageInventoryActivity",
+          "CameraImportActivity",
+          "RawEditActivity",
+          "DashboardActivity",
+          "NanoBananaSettingsActivity",
+          "E2SyncActivity",
+          "TagActivity");
 
   private final File directory;
-  private final int versionCode;
+  private final DiagnosticBuild build;
   private final Thread.UncaughtExceptionHandler previous;
   private final Object saveLock = new Object();
   private boolean recorded;
+  private volatile String lastActivity;
 
   DiagnosticCrashHandler(
       File directory, int versionCode, Thread.UncaughtExceptionHandler previous) {
     this.directory = directory;
-    this.versionCode = versionCode;
+    this.build = DiagnosticBuild.current(versionCode);
     this.previous = previous;
+  }
+
+  void activity(Activity activity) {
+    lastActivity = knownActivity(activity.getClass().getSimpleName());
+  }
+
+  static String knownActivity(Object value) {
+    return value instanceof String name && ACTIVITIES.contains(name) ? name : null;
   }
 
   @Override
@@ -39,7 +67,7 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
       synchronized (saveLock) {
         if (!recorded) {
           recorded = true;
-          save(failure);
+          save(thread, failure);
         }
       }
     } catch (Throwable writeFailure) {
@@ -49,17 +77,22 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
     }
   }
 
-  private void save(Throwable failure) throws Exception {
+  private void save(Thread thread, Throwable failure) throws Exception {
     if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
       throw new IOException("diagnostics directory");
     String exception =
         DiagnosticExport.knownPrimaryException(codeLabel(failure.getClass().getName()));
     JSONObject summary =
         new JSONObject()
-            .put("version_code", versionCode)
+            .put("timestamp_ms", System.currentTimeMillis())
+            .put("thread", thread == Looper.getMainLooper().getThread() ? "main" : "background")
             .put(
                 "exception",
                 exception == null ? DiagnosticExport.UNKNOWN_PRIMARY_EXCEPTION : exception);
+    build.writeTo(summary);
+    summary.put("last_activity", lastActivity);
+    JSONArray operations = OperationBreadcrumbs.snapshot();
+    if (operations.length() > 0) summary.put("operations", operations);
     StackTraceElement[] stack = readStack(failure);
     int stackSize = stack == null ? 0 : stack.length;
     JSONArray frames = new JSONArray();
