@@ -29,8 +29,7 @@ import org.json.JSONObject;
 final class DiagnosticExport {
   static final String UNKNOWN_PRIMARY_EXCEPTION = "unknown";
   static final int EVENT_FILE_LIMIT = 2 * 1024 * 1024;
-  // Includes capped stack frames, causes, and recent operation breadcrumbs.
-  static final int CRASH_FILE_LIMIT = 16 * 1024;
+  static final int CRASH_FILE_LIMIT = DiagnosticCrashHandler.FILE_LIMIT;
   private static final int CRASH_JSON_DEPTH = 4;
   private static final int EVENT_LINE_LIMIT = 8192;
   private static final Pattern SESSION =
@@ -300,6 +299,8 @@ final class DiagnosticExport {
                   "camera.sd_status",
                   "camera.sd_verify",
                   "index.archive_metadata",
+                  "index.scan_removable_media",
+                  "index.scan_removable_tree",
                   "index.e2_metadata",
                   "index.e2_metadata_row",
                   "e2.restore.export",
@@ -397,42 +398,42 @@ final class DiagnosticExport {
             supportEntry(
                 DiagnosticReportContext.FILE, () -> DiagnosticReportContext.capture(context)),
             supportEntry("recent-operations.json", OperationBreadcrumbs::export),
-            supportEntry(
-                DiagnosticProcessExit.FILE, () -> DiagnosticProcessExit.snapshot(context)));
+            supportEntry(DiagnosticProcessExit.FILE, () -> DiagnosticProcessExit.snapshot(context)),
+            supportEntry(StorageSnapshot.FILE, () -> StorageSnapshot.capture(context)));
     File folder = new File(context.getFilesDir(), "diagnostics");
-    if (!Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS))
-      return new Prepared(support, null);
     Map<String, byte[]> snapshots = new HashMap<>();
     String sdConsent = DiagnosticLog.sdImportConsent(context);
-    synchronized (DiagnosticLog.FILES) {
-      for (String name : EVENT_FILES) snapshots.put(name, read(folder, name, EVENT_FILE_LIMIT));
-      snapshots.put(CRASH_FILE, read(folder, CRASH_FILE, CRASH_FILE_LIMIT));
-      try {
-        snapshots.put(
-            StorageDiagnostics.FILE,
-            read(folder, StorageDiagnostics.FILE, StorageDiagnosticRetention.LIMIT));
-      } catch (IOException | SecurityException ignored) {
-        // Storage retention is supplemental.
-      }
-      if (sdConsent != null) {
+    if (Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+      synchronized (DiagnosticLog.FILES) {
+        for (String name : EVENT_FILES) readOptional(snapshots, folder, name, EVENT_FILE_LIMIT);
+        readOptional(snapshots, folder, CRASH_FILE, CRASH_FILE_LIMIT);
         try {
-          byte[] saved = read(folder, SdImportLatency.FILE, SdImportLatency.LIMIT);
-          if (SdImportLatency.sameConsent(saved, sdConsent))
-            snapshots.put(SdImportLatency.FILE, saved);
+          snapshots.put(
+              StorageDiagnostics.FILE,
+              read(folder, StorageDiagnostics.FILE, StorageDiagnosticRetention.LIMIT));
         } catch (IOException | SecurityException ignored) {
-          // A retained trace is supplemental.
+          // Storage retention is supplemental.
         }
-      }
-      try {
-        snapshots.put(
-            PreparationRetention.FILE,
-            read(folder, PreparationRetention.FILE, PreparationRetention.LIMIT));
-      } catch (IOException | SecurityException ignored) {
-        // Retention is supplemental to the current and previous event files.
+        if (sdConsent != null) {
+          try {
+            byte[] saved = read(folder, SdImportLatency.FILE, SdImportLatency.LIMIT);
+            if (SdImportLatency.sameConsent(saved, sdConsent))
+              snapshots.put(SdImportLatency.FILE, saved);
+          } catch (IOException | SecurityException ignored) {
+            // A retained trace is supplemental.
+          }
+        }
+        try {
+          snapshots.put(
+              PreparationRetention.FILE,
+              read(folder, PreparationRetention.FILE, PreparationRetention.LIMIT));
+        } catch (IOException | SecurityException ignored) {
+          // Retention is supplemental to the current and previous event files.
+        }
       }
     }
     byte[] sdImport = DiagnosticLog.activeSdImport(sdConsent);
-    byte[] storage = DiagnosticLog.activeStorage();
+    byte[] storage = StorageDiagnostics.snapshot(context);
     if (storage != null) snapshots.put(StorageDiagnostics.FILE, storage);
     if (!Objects.equals(sdConsent, DiagnosticLog.sdImportConsent(context))) {
       snapshots.remove(SdImportLatency.FILE);
@@ -443,6 +444,15 @@ final class DiagnosticExport {
     List<Entry> prepared = entries(snapshots);
     prepared.addAll(support);
     return new Prepared(prepared, sdConsent);
+  }
+
+  private static void readOptional(
+      Map<String, byte[]> snapshots, File folder, String name, int limit) {
+    try {
+      snapshots.put(name, read(folder, name, limit));
+    } catch (IOException | SecurityException ignored) {
+      // Other independent evidence remains available when a single file cannot be read.
+    }
   }
 
   static byte[] read(File folder, String name, int limit) throws IOException {
@@ -588,6 +598,10 @@ final class DiagnosticExport {
           for (String name : NUMBERS) {
             Number value = number(data.opt(name));
             if (value != null) output.put(name, value);
+          }
+          if (event.startsWith("activity.") || event.equals("action.back")) {
+            if (data.has("screen"))
+              output.put("screen", DiagnosticCrashHandler.knownActivity(data.opt("screen")));
           }
           for (String name : FLAGS) {
             if (data.opt(name) instanceof Boolean value) output.put(name, value);
@@ -967,8 +981,8 @@ final class DiagnosticExport {
     return true;
   }
 
-  // JSONTokener recursively parses nested JSON. Bound the retained crash file's depth first.
-  private static boolean crashDepthAllowed(String source) {
+  // JSONTokener recursively parses nested JSON. Bound nesting before parsing a retained record.
+  static boolean jsonDepthAllowed(String source) {
     try (JsonReader reader = new JsonReader(new StringReader(source))) {
       int depth = 0;
       while (reader.peek() != JsonToken.END_DOCUMENT) {
@@ -1000,7 +1014,7 @@ final class DiagnosticExport {
   }
 
   private static JSONObject crash(String source) {
-    if (!crashDepthAllowed(source)) return null;
+    if (!jsonDepthAllowed(source)) return null;
     try {
       JSONObject input = new JSONObject(source);
       Integer version = crashInteger(input.opt("version_code"));
@@ -1017,7 +1031,10 @@ final class DiagnosticExport {
       if ("main".equals(thread) || "background".equals(thread)) output.put("thread", thread);
       output.put("last_activity", DiagnosticCrashHandler.knownActivity(input.opt("last_activity")));
       JSONArray operations = OperationBreadcrumbs.sanitize(input.optJSONArray("operations"));
-      if (operations != null && operations.length() > 0) output.put("operations", operations);
+      if (operations.length() > 0) output.put("operations", operations);
+      output.put(
+          "last_storage",
+          StorageDiagnostics.sanitizeCrashSnapshot(input.optJSONObject("last_storage")));
       JSONObject frame = knownFrame(input.optJSONObject("frame"));
       if (frame != null) output.put("frame", frame);
 
@@ -1032,14 +1049,22 @@ final class DiagnosticExport {
         }
         output.put("frames", safeFrames);
       }
+      JSONArray causes = input.optJSONArray("causes");
       JSONObject appFrame = input.optJSONObject("app_frame");
       if (appFrame != null
           && appFrame.opt("class") instanceof String owner
           && owner.startsWith(DiagnosticCrashHandler.APP_CLASS_PREFIX)) {
         JSONObject safeAppFrame = knownFrame(appFrame);
-        if (safeAppFrame != null) output.put("app_frame", safeAppFrame);
+        if (safeAppFrame != null) {
+          output.put("app_frame", safeAppFrame);
+          Integer causeDepth = crashInteger(input.opt("app_frame_cause_depth"));
+          if (causes != null
+              && causeDepth != null
+              && causeDepth > 0
+              && causeDepth <= Math.min(causes.length(), DiagnosticCrashHandler.MAX_CAUSES))
+            output.put("app_frame_cause_depth", causeDepth);
+        }
       }
-      JSONArray causes = input.optJSONArray("causes");
       if (causes != null) {
         JSONArray safeCauses = new JSONArray();
         for (int index = 0;

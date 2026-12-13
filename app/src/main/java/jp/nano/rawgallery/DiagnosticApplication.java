@@ -63,6 +63,7 @@ public final class DiagnosticApplication extends Application implements RawEditL
     super.onCreate();
     DiagnosticProcessExit.registerBuild(this, DiagnosticBuild.current(BuildConfig.VERSION_CODE));
     DiagnosticLog.init(this);
+    StorageDiagnostics.install(this);
     GenerationIndicator.install(this);
     registerActivityLifecycleCallbacks(
         new ActivityLifecycleCallbacks() {

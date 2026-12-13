@@ -21,6 +21,8 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
   static final String APP_CLASS_PREFIX = "jp.nano.rawgallery.";
   // A malformed or generated stack can contain thousands of frames.
   static final int MAX_SCANNED_FRAMES = 1024;
+  static final int MAX_SCANNED_CAUSE_FRAMES = 64;
+  static final int FILE_LIMIT = 16 * 1024;
   private static final Set<String> ACTIVITIES =
       Set.of(
           "MainActivity",
@@ -93,6 +95,7 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
     summary.put("last_activity", lastActivity);
     JSONArray operations = OperationBreadcrumbs.snapshot();
     if (operations.length() > 0) summary.put("operations", operations);
+    summary.put("last_storage", StorageDiagnostics.crashSnapshot());
     StackTraceElement[] stack = readStack(failure);
     int stackSize = stack == null ? 0 : stack.length;
     JSONArray frames = new JSONArray();
@@ -103,17 +106,8 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
       frames.put(entry);
     }
     summary.put("frames", frames);
-    // An absent app_frame means none could be verified within the scan limit.
-    for (int index = 0; index < Math.min(stackSize, MAX_SCANNED_FRAMES); index++) {
-      StackTraceElement candidate = stack[index];
-      if (candidate != null && candidate.getClassName().startsWith(APP_CLASS_PREFIX)) {
-        JSONObject entry = frame(candidate);
-        if (entry != null) {
-          summary.put("app_frame", entry);
-          break;
-        }
-      }
-    }
+    JSONObject appFrame = appFrame(stack, MAX_SCANNED_FRAMES);
+    int causeDepth = 0;
     JSONArray causes = new JSONArray();
     IdentityHashMap<Throwable, Boolean> seen = new IdentityHashMap<>();
     seen.put(failure, Boolean.TRUE);
@@ -127,17 +121,49 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
       }
       if (cause == null || seen.put(cause, Boolean.TRUE) != null) break;
       causes.put(codeLabel(cause.getClass().getName()));
+      if (appFrame == null) {
+        appFrame = appFrame(readStack(cause), MAX_SCANNED_CAUSE_FRAMES);
+        if (appFrame != null) causeDepth = causes.length();
+      }
     }
+    summary.put("app_frame", appFrame);
+    if (causeDepth > 0) summary.put("app_frame_cause_depth", causeDepth);
     summary.put("causes", causes);
+    byte[] bytes = summaryBytes(summary);
     AtomicFile lastCrash = new AtomicFile(new File(directory, "last-crash.json"));
     FileOutputStream output = lastCrash.startWrite();
     try {
-      output.write(summary.toString().getBytes(StandardCharsets.UTF_8));
+      output.write(bytes);
       lastCrash.finishWrite(output);
     } catch (Throwable writeFailure) {
       lastCrash.failWrite(output);
       throw writeFailure;
     }
+  }
+
+  static byte[] summaryBytes(JSONObject summary) throws IOException {
+    byte[] bytes = summary.toString().getBytes(StandardCharsets.UTF_8);
+    if (bytes.length <= FILE_LIMIT) return bytes;
+    // Keep the exception and its frames if supplemental fields outgrow the archive budget.
+    summary.remove("operations");
+    bytes = summary.toString().getBytes(StandardCharsets.UTF_8);
+    if (bytes.length <= FILE_LIMIT) return bytes;
+    summary.remove("last_storage");
+    bytes = summary.toString().getBytes(StandardCharsets.UTF_8);
+    if (bytes.length > FILE_LIMIT) throw new IOException("crash summary exceeds limit");
+    return bytes;
+  }
+
+  private static JSONObject appFrame(StackTraceElement[] stack, int limit) {
+    if (stack == null) return null;
+    // Android's startup and dispatch wrappers may contain only framework frames.
+    for (int index = 0; index < Math.min(stack.length, limit); index++) {
+      StackTraceElement candidate = stack[index];
+      if (candidate == null || !candidate.getClassName().startsWith(APP_CLASS_PREFIX)) continue;
+      JSONObject entry = frame(candidate);
+      if (entry != null) return entry;
+    }
+    return null;
   }
 
   private static StackTraceElement[] readStack(Throwable failure) {

@@ -356,6 +356,9 @@ if [[ "$segment" != before-camera ]]; then
     # The verify job signs Release and the already installed instrumentation APK with the same key.
     "$adb" -s "$serial" install -r app/build/outputs/apk/release/app-release.apk
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
+    run_instrumentation 'diagnostic-local-export' -e mode diagnostic-local-export \
+      jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
+    [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
   fi

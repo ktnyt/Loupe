@@ -280,8 +280,7 @@ public final class PhotoRepository {
 
   Scan scanWithVolumes(String filter, DiagnosticLog.Recorder recorder, long request)
       throws IOException {
-    StorageDiagnostics storage =
-        recorder == null ? null : StorageDiagnostics.begin(context, recorder, request);
+    StorageDiagnostics storage = StorageDiagnostics.begin(context, recorder, request);
     int photoCount = -1;
     try {
       Scan scan = scanWithVolumes(filter, recorder, request, storage);
@@ -457,26 +456,7 @@ public final class PhotoRepository {
       MediaStore.MediaColumns.GENERATION_ADDED,
       MediaStore.MediaColumns.GENERATION_MODIFIED
     };
-    String[] patterns =
-        java.util.stream.Stream.concat(
-                Arrays.stream(RawFormats.patterns()), Arrays.stream(VideoFormats.patterns()))
-            .toArray(String[]::new);
-    String condition =
-        "("
-            + String.join(
-                " OR ",
-                Collections.nCopies(
-                    patterns.length, MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"))
-            + ")";
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(
-                MediaStore.Files.getContentUri(volume),
-                cols,
-                condition,
-                patterns,
-                MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC")) {
+    try (Cursor c = GalleryMediaSelection.scan(context.getContentResolver(), volume, cols)) {
       if (c == null) {
         if (observation != null) observation.query = StorageDiagnostics.Outcome.null_cursor;
         return null;

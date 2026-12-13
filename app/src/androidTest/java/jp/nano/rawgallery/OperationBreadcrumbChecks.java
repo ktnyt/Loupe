@@ -80,16 +80,29 @@ final class OperationBreadcrumbChecks {
       require(
           reopened.previous().operations().getJSONObject(0).getString("phase").equals("PHOTO_MOVE"),
           "only the newest handled failure context persists");
-      Files.writeString(
+      Files.write(
           fixture.toPath(),
           new JSONObject()
               .put("captured_at_ms", 1)
               .put("version_code", BuildConfig.VERSION_CODE)
               .put("operations", cleaned)
-              .toString());
+              .toString()
+              .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       require(
           new OperationBreadcrumbs.FailureStore(fixture, Runnable::run).previous() == null,
           "expired context is absent");
+      Files.write(
+          fixture.toPath(),
+          new JSONObject()
+              .put("captured_at_ms", System.currentTimeMillis())
+              .put("version_code", BuildConfig.VERSION_CODE)
+              .put("operations", cleaned)
+              .put("extra", new JSONArray("[[[[[[[0]]]]]]]"))
+              .toString()
+              .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      require(
+          new OperationBreadcrumbs.FailureStore(fixture, Runnable::run).previous() == null,
+          "malformed deeply nested context cannot prevent export");
     } finally {
       Files.deleteIfExists(fixture.toPath());
     }

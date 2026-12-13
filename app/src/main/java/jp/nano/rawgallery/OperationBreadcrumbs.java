@@ -216,7 +216,9 @@ public final class OperationBreadcrumbs {
             size += read;
           }
           if (size > FILE_LIMIT) return null;
-          JSONObject stored = new JSONObject(new String(bytes, 0, size, StandardCharsets.UTF_8));
+          String source = new String(bytes, 0, size, StandardCharsets.UTF_8);
+          if (!DiagnosticExport.jsonDepthAllowed(source)) return null;
+          JSONObject stored = new JSONObject(source);
           long wallMs = stored.optLong("captured_at_ms", 0);
           Object versionCode = stored.opt("version_code");
           JSONArray operations = sanitize(stored.optJSONArray("operations"));

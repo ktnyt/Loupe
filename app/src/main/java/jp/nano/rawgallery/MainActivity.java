@@ -287,10 +287,8 @@ public final class MainActivity extends DiagnosticActivity {
       new StorageManager.StorageVolumeCallback() {
         @Override
         public void onStateChanged(StorageVolume volume) {
-          if (albumRefreshActive() && volume.isRemovable() && !volume.isEmulated()) {
-            StorageDiagnostics.volumeChanged(volume);
+          if (albumRefreshActive() && volume.isRemovable() && !volume.isEmulated())
             queueMediaChange();
-          }
         }
       };
 
@@ -556,7 +554,6 @@ public final class MainActivity extends DiagnosticActivity {
       new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-          StorageDiagnostics.usbChanged(context, intent);
           updateCameraTab();
         }
       };

@@ -58,7 +58,10 @@ final class DiagnosticControls {
   void show() {
     DiagnosticLog.Recorder displayedRecorder = DiagnosticLog.currentRecorder();
     boolean recording = displayedRecorder != null;
-    String message = (recording ? "処理の記録中です。" : "処理の記録は停止中です。") + "\n処理時間とクラッシュの概要をZIPに保存できます。";
+    String message =
+        recording
+            ? "詳細記録はオンです。不具合が起きたら、ZIPを保存してください。"
+            : "詳細記録はオフです。クラッシュや直近の操作、接続の概要は自動で残ります。不具合が起きたら、ZIPを保存してください。";
     if (lastFailure != null) message += "\n\n" + lastFailure;
     if (lastDestination != null) message += "\n\n直近の保存先\n" + lastDestination;
     MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity).setTitle("診断記録");
@@ -252,7 +255,19 @@ final class DiagnosticControls {
             lastDestination = location;
             lastFailure = null;
             export.exporting = false;
-            feedback("診断ZIPを保存しました");
+            if (activity
+                    .getLifecycle()
+                    .getCurrentState()
+                    .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                && !activity.isFinishing()) {
+              new MaterialAlertDialogBuilder(activity)
+                  .setTitle("診断ZIPを保存しました")
+                  .setMessage(location)
+                  .setPositiveButton("閉じる", null)
+                  .show();
+            } else {
+              feedback("診断ZIPを保存しました");
+            }
           });
     } catch (DiagnosticDestination.CleanupFailed error) {
       exportFailed(export, "保存できませんでした。保存先に一時ファイルが残った可能性があります");

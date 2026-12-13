@@ -6,7 +6,7 @@ junit = "5.14.3"
 material = "1.13.0"
 exifinterface = "1.4.2"
 mediapipe = "0.10.35"
-protobuf-javalite = "4.26.1"
+protobuf-javalite = "4.28.3"
 zxing-embedded = "4.3.0"
 kotlinx-coroutines = "1.8.1"
 
