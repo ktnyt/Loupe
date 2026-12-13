@@ -25,6 +25,19 @@ public final class DiagnosticApplication extends Application implements RawEditL
   }
 
   @Override
+  public void recordRawEditAction(RawEditLoadTrace.Action action) {
+    switch (action) {
+      case FULL_PREVIEW_FAILED ->
+          OperationBreadcrumbs.record(Phase.RAW_FULL_PREVIEW, Result.FAILED);
+      case EXPORT_SUCCEEDED -> OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.SUCCEEDED);
+      case EXPORT_FAILED -> OperationBreadcrumbs.failure(Phase.RAW_EXPORT, Result.FAILED);
+      case EXPORT_CANCELLED -> OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.CANCELLED);
+      case ADJUST_FAILED -> OperationBreadcrumbs.record(Phase.RAW_ADJUST, Result.FAILED);
+      case EXPORT_STARTED -> OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.STARTED);
+    }
+  }
+
+  @Override
   public RawEditLoadTrace beginRawEditLoad() {
     OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.STARTED);
     var recorder = DiagnosticLog.currentRecorder();
