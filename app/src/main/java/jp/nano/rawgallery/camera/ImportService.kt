@@ -17,6 +17,9 @@ import android.os.IBinder
 import android.widget.Toast
 import jp.nano.rawgallery.CameraImportActivity
 import jp.nano.rawgallery.ImportHistoryGuard
+import jp.nano.rawgallery.OperationBreadcrumbs
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase
+import jp.nano.rawgallery.OperationBreadcrumbs.Result
 import jp.nano.rawgallery.PhotoStorage
 import jp.nano.rawgallery.R
 import kotlinx.coroutines.CoroutineScope
@@ -102,19 +105,27 @@ class ImportService : Service() {
                                 lock.unlock()
                             }
                         } else {
+                            OperationBreadcrumbs.record(Phase.CAMERA_ADMISSION, Result.BUSY)
                             ImportProgress.finish(getString(R.string.camera_import_notif_busy))
                         }
                     } catch (error: UsbMassStorage.KernelBusy) {
+                        OperationBreadcrumbs.failure(Phase.CAMERA_USB_IMPORT, Result.BUSY)
                         val message = "USB機器をAndroidが使用中です。${MountedCameraCard.CHOOSE_SOURCE}"
                         if (ImportProgress.photo != null) ImportProgress.photoTerminal("failed", message)
                         ImportProgress.finish(message)
                         notify(NOTIF_DONE, notification(message))
                     } catch (error: PhotoStorage.Unavailable) {
+                        OperationBreadcrumbs.failure(Phase.CAMERA_USB_IMPORT, Result.UNAVAILABLE)
                         val message = error.message.orEmpty()
                         if (ImportProgress.photo != null) ImportProgress.photoTerminal("failed", message)
                         ImportProgress.finish(message)
                         notify(NOTIF_DONE, notification(message))
                     } catch (error: Exception) {
+                        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                            OperationBreadcrumbs.record(Phase.CAMERA_USB_IMPORT, Result.CANCELLED)
+                        } else {
+                            OperationBreadcrumbs.failure(Phase.CAMERA_USB_IMPORT, Result.FAILED)
+                        }
                         ImportLog.w(TAG, "import failed", error)
                         ImportProgress.finish(getString(R.string.camera_import_notif_open_failed))
                     }
@@ -158,9 +169,11 @@ class ImportService : Service() {
         admission: CameraImportGate.Admission,
     ): Boolean {
         // 機種名が判明する前から画面に実行中カードを出す (通知だけだと止まって見える)
+        OperationBreadcrumbs.record(Phase.CAMERA_USB_IMPORT, Result.STARTED)
         ImportProgress.connecting(getString(R.string.camera_import_notif_connecting))
         val volume = PhotoStorage.selected(this)
         if (volume != expectedVolume) {
+            OperationBreadcrumbs.failure(Phase.CAMERA_USB_IMPORT, Result.UNAVAILABLE)
             val message = "保存先が変わりました。保存先を確認して取り込み直してください。"
             ImportProgress.finish(message)
             notify(NOTIF_DONE, notification(message))
@@ -170,6 +183,7 @@ class ImportService : Service() {
         val isMtp = !UsbMassStorage.isMassStorage(usbDevice)
         val route = CameraCardRouting.route(!isMtp, CameraUsb.knownCamera(usbDevice), volume != PhotoStorage.PRIMARY)
         if (route == CameraCardRouting.Route.MOUNTED_SOURCE) {
+            OperationBreadcrumbs.record(Phase.CAMERA_USB_IMPORT, Result.REJECTED)
             val message = MountedCameraCard.CHOOSE_SOURCE
             ImportProgress.finish(message)
             notify(NOTIF_DONE, notification(message))
@@ -190,6 +204,11 @@ class ImportService : Service() {
             outcome: String,
             message: String,
         ) {
+            when (outcome) {
+                "complete" -> OperationBreadcrumbs.record(Phase.CAMERA_USB_IMPORT, Result.SUCCEEDED)
+                "cancelled" -> OperationBreadcrumbs.record(Phase.CAMERA_USB_IMPORT, Result.CANCELLED)
+                "failed" -> OperationBreadcrumbs.failure(Phase.CAMERA_USB_IMPORT, Result.FAILED)
+            }
             operationMetrics?.terminal(outcome)
             if (ImportProgress.photo != null) ImportProgress.photoTerminal(outcome, message)
             ImportProgress.finish(message)

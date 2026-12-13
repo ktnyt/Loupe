@@ -33,6 +33,8 @@ import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import org.json.JSONObject;
 
 /** Persists observations of each sweep and prepares offline images for verified copies. */
@@ -233,6 +235,7 @@ final class E2AutoSync {
   }
 
   static FollowUp run(Context context, Network network, BooleanSupplier stopped) {
+    OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.STARTED);
     long admissionDeadline = SystemClock.elapsedRealtime() + ADMISSION_MS;
     SharedPreferences preferences = state(context);
     if (preferences.contains("failureReason") || preferences.getBoolean("publishingCatalog", false))
@@ -806,6 +809,14 @@ final class E2AutoSync {
       int total,
       int failed,
       boolean known) {
+    switch (kind) {
+      case COMPLETE -> OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.SUCCEEDED);
+      case PAUSED -> OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.CANCELLED);
+      case AUTH_REQUIRED -> OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.UNAVAILABLE);
+      case FAILED -> OperationBreadcrumbs.failure(Phase.CLOUD_SYNC, Result.FAILED);
+      case PARTIAL -> OperationBreadcrumbs.failure(Phase.CLOUD_SYNC, Result.PARTIAL);
+      default -> {}
+    }
     SharedPreferences.Editor edit =
         JobState.write(prefs.edit(), "", kind, System.currentTimeMillis())
             .putBoolean("CountsKnown", known)

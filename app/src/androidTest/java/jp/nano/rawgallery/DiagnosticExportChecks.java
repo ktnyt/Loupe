@@ -212,6 +212,7 @@ final class DiagnosticExportChecks {
     require((context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0);
     require(DiagnosticLog.currentRecorder() == null);
 
+    OperationBreadcrumbChecks.run(context);
     checkFolderPicker(context);
     checkIndexScanMetrics();
 
@@ -265,7 +266,19 @@ final class DiagnosticExportChecks {
       write(folder, name, SECRET);
     }
     Map<String, String> contents = unzip(DiagnosticExport.capture(context));
-    require(contents.keySet().equals(Set.of("events.jsonl", "previous.jsonl", "last-crash.json")));
+    require(
+        contents
+            .keySet()
+            .equals(
+                Set.of(
+                    "events.jsonl",
+                    "previous.jsonl",
+                    "last-crash.json",
+                    DiagnosticProcessExit.FILE,
+                    DiagnosticReportContext.FILE,
+                    StorageDiagnostics.FILE,
+                    StorageSnapshot.FILE,
+                    "recent-operations.json")));
     for (String value : contents.values()) {
       require(!value.contains(SECRET) && !value.contains(PATH) && !value.contains(SESSION));
     }
@@ -425,7 +438,7 @@ final class DiagnosticExportChecks {
     require(store.awaitReady().phase() == RankingStore.Phase.READY);
     commits.add(false);
     require(rankingOutcome(store, key, false, true) == RankingStore.Outcome.WRITE_FAILED);
-    require(DiagnosticExport.capture(isolated).length == 0);
+    require(!unzip(DiagnosticExport.capture(isolated)).containsKey("events.jsonl"));
 
     recording.start();
     require(rankingOutcome(store, "success", false, true) == RankingStore.Outcome.SAVED);
@@ -694,6 +707,19 @@ final class DiagnosticExportChecks {
     byte[] saved = Files.readAllBytes(new File(folder, "last-crash.json").toPath());
     require(saved.length > 1024);
     JSONObject injected = new JSONObject(new String(saved, StandardCharsets.UTF_8));
+    var summaryKeys =
+        new java.util.HashSet<>(
+            Set.of(
+                "version_code",
+                "exception",
+                "frame",
+                "timestamp_ms",
+                "sdk_int",
+                "thread",
+                "preferred_abi"));
+    for (String key : List.of("last_activity", "last_storage", "operations")) {
+      if (crash.has(key)) summaryKeys.add(key);
+    }
     JSONArray frames = injected.getJSONArray("frames");
     JSONArray causes = injected.getJSONArray("causes");
     injected.getJSONObject("frame").put("path", PATH);
@@ -721,7 +747,7 @@ final class DiagnosticExportChecks {
             && !exported.contains("ArithmeticException"));
     crash = new JSONObject(exported);
     require(
-        crash.length() == 5
+        jsonKeys(crash).equals(withStack(summaryKeys))
             && !crash.has("app_frame")
             && crash.getJSONObject("frame").length() == 3);
     require(
@@ -740,7 +766,7 @@ final class DiagnosticExportChecks {
                         "last-crash.json", injected.toString().getBytes(StandardCharsets.UTF_8))))
             .get("last-crash.json");
     require(
-        new JSONObject(exported).length() == 3
+        jsonKeys(new JSONObject(exported)).equals(summaryKeys)
             && !exported.contains(PATH)
             && !exported.contains(SECRET));
     require(
@@ -748,6 +774,19 @@ final class DiagnosticExportChecks {
                     Map.of("last-crash.json", new byte[DiagnosticExport.CRASH_FILE_LIMIT + 1]))
                 .length
             == 0);
+  }
+
+  private static Set<String> jsonKeys(JSONObject object) {
+    var keys = new java.util.HashSet<String>();
+    object.keys().forEachRemaining(keys::add);
+    return keys;
+  }
+
+  private static Set<String> withStack(Set<String> summaryKeys) {
+    var keys = new java.util.HashSet<>(summaryKeys);
+    keys.add("frames");
+    keys.add("causes");
+    return keys;
   }
 
   private static void checkUnverifiedCrashFrames(Context context, File folder) throws Exception {

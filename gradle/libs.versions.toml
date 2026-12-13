@@ -6,6 +6,7 @@ junit = "5.14.3"
 material = "1.13.0"
 exifinterface = "1.4.2"
 mediapipe = "0.10.35"
+protobuf-javalite = "4.28.3"
 zxing-embedded = "4.3.0"
 kotlinx-coroutines = "1.8.1"
 
@@ -16,6 +17,7 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 material = { module = "com.google.android.material:material", version.ref = "material" }
 mediapipe-tasks-vision = { module = "com.google.mediapipe:tasks-vision", version.ref = "mediapipe" }
+protobuf-javalite = { module = "com.google.protobuf:protobuf-javalite", version.ref = "protobuf-javalite" }
 zxing-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxing-embedded" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
 

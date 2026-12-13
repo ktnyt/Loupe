@@ -25,6 +25,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.camera.CameraBleWake;
 import jp.nano.rawgallery.camera.CameraCredentialStore;
 import jp.nano.rawgallery.camera.CameraDifferentialService;
@@ -547,6 +549,7 @@ public final class CameraBleActivity extends AppCompatActivity {
       startActivity(CameraImportActivity.showProgressIntent(this));
     } catch (RuntimeException failure) {
       connectingRegistered = false;
+      OperationBreadcrumbs.failure(Phase.CAMERA_WIFI_CONNECT, Result.UNAVAILABLE);
       status.setText("接続を開始できませんでした。もう一度操作してください。");
     }
   }

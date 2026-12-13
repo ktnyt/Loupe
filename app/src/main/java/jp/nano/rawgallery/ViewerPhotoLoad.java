@@ -5,6 +5,8 @@ import android.graphics.Bitmap;
 import android.os.Handler;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** Decodes the viewer's two image stages and transfers ownership only to the current view. */
 final class ViewerPhotoLoad {
@@ -57,7 +59,14 @@ final class ViewerPhotoLoad {
       boolean aborted = cancelled(missingPreview, cancelled);
       if (trace != null)
         trace.end(ViewerTrace.PREVIEW, aborted ? ViewerTrace.STALE : ViewerTrace.FAILED);
-      if (!aborted) postFailure(main, current, display::previewUnavailable);
+      if (!aborted)
+        postFailure(
+            main,
+            current,
+            () -> {
+              OperationBreadcrumbs.record(Phase.VIEWER_PREVIEW, Result.FAILED);
+              display.previewUnavailable();
+            });
     }
     if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) {
       if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.STALE);
@@ -87,7 +96,14 @@ final class ViewerPhotoLoad {
         trace.end(ViewerTrace.ORIGINAL, aborted ? ViewerTrace.STALE : ViewerTrace.FAILED);
       if (!aborted) {
         boolean legacy = unavailable instanceof OriginalCache.LegacyOriginalUnavailable;
-        postFailure(main, current, () -> display.originalUnavailable(legacy));
+        postFailure(
+            main,
+            current,
+            () -> {
+              OperationBreadcrumbs.record(
+                  Phase.VIEWER_ORIGINAL, legacy ? Result.UNAVAILABLE : Result.FAILED);
+              display.originalUnavailable(legacy);
+            });
       }
     }
   }

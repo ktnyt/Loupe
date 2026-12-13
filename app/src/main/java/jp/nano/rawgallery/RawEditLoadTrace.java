@@ -14,8 +14,19 @@ interface RawEditLoadTrace {
     CANCELLED
   }
 
+  enum Action {
+    FULL_PREVIEW_FAILED,
+    ADJUST_FAILED,
+    EXPORT_STARTED,
+    EXPORT_SUCCEEDED,
+    EXPORT_FAILED,
+    EXPORT_CANCELLED
+  }
+
   interface Host {
     RawEditLoadTrace beginRawEditLoad();
+
+    void recordRawEditAction(Action action);
   }
 
   void finish(Outcome outcome);

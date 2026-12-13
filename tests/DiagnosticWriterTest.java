@@ -25,6 +25,14 @@ public final class DiagnosticWriterTest {
         failed = true;
       }
       if (!failed) throw new AssertionError("oversized event not rejected");
+      try (DiagnosticWriter writer = new DiagnosticWriter(dir.toFile(), 32, () -> "clock")) {
+        for (int i = 0; i < 8; i++) writer.write("event-" + i + "-xxxxxxxx");
+      }
+      for (String name : new String[] {"events.jsonl", "previous.jsonl"}) {
+        Path file = dir.resolve(name);
+        if (!Files.readString(file).startsWith("clock\nevent-") || Files.size(file) > 32)
+          throw new AssertionError("rotation lost clock anchor or exceeded size limit");
+      }
       System.out.println("PASS rotation, capacity, reopen, oversized failure");
     } finally {
       Files.deleteIfExists(dir.resolve("events.jsonl"));

@@ -4,6 +4,8 @@ import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** In-process observations of user-facing transfers. The backup job persists its own counters. */
 final class E2TransferStatus implements AutoCloseable {
@@ -24,6 +26,7 @@ final class E2TransferStatus implements AutoCloseable {
   private static final EnumMap<Kind, E2TransferStatus> last = new EnumMap<>(Kind.class);
 
   final Kind kind;
+  private final Phase phase;
   final String bucket;
   private volatile long totalBytes;
   private volatile long bytes, startedAt, lastBytesAt;
@@ -42,6 +45,12 @@ final class E2TransferStatus implements AutoCloseable {
 
   private E2TransferStatus(Kind kind, String bucket, long totalBytes) {
     this.kind = kind;
+    phase =
+        switch (kind) {
+          case MANUAL_UPLOAD -> Phase.CLOUD_MANUAL_UPLOAD;
+          case CATALOG_DOWNLOAD -> Phase.CLOUD_CATALOG_DOWNLOAD;
+          case ORIGINAL_DOWNLOAD -> Phase.CLOUD_ORIGINAL_DOWNLOAD;
+        };
     this.bucket = bucket;
     this.totalBytes = totalBytes;
   }
@@ -49,6 +58,7 @@ final class E2TransferStatus implements AutoCloseable {
   static synchronized E2TransferStatus begin(Kind kind, String bucket, long totalBytes) {
     E2TransferStatus transfer = new E2TransferStatus(kind, bucket, totalBytes);
     active.add(transfer);
+    OperationBreadcrumbs.record(transfer.phase, Result.STARTED);
     return transfer;
   }
 
@@ -107,6 +117,13 @@ final class E2TransferStatus implements AutoCloseable {
       count = resultCount;
       active.remove(this);
       last.put(kind, this);
+      switch (result) {
+        case COMPLETE -> OperationBreadcrumbs.record(phase, Result.SUCCEEDED);
+        case CANCELLED -> OperationBreadcrumbs.record(phase, Result.CANCELLED);
+        case FAILED ->
+            OperationBreadcrumbs.failure(phase, originalSaved ? Result.PARTIAL : Result.FAILED);
+        default -> {}
+      }
     }
   }
 

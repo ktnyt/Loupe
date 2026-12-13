@@ -1,0 +1,7 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="diagnostics"
+        android:icon="@drawable/ic_loupe_padded" android:shortcutShortLabel="@string/diagnostic_shortcut_label">
+        <intent android:action="jp.nano.rawgallery.OPEN_DIAGNOSTICS"
+            android:targetPackage="jp.nano.rawgallery" android:targetClass="jp.nano.rawgallery.DashboardActivity" />
+    </shortcut>
+</shortcuts>

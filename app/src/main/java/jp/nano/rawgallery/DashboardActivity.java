@@ -81,6 +81,8 @@ public final class DashboardActivity extends DiagnosticActivity {
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     setContentView(root);
     screen();
+    if (saved == null && "jp.nano.rawgallery.OPEN_DIAGNOSTICS".equals(getIntent().getAction()))
+      diagnostics.show();
     if (saved != null) {
       int y = saved.getInt("scrollY");
       scroll.post(() -> scroll.scrollTo(0, y));

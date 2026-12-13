@@ -10,6 +10,8 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import org.json.JSONObject;
 
 /** Bounded, local diagnostics. Callers pass fixed labels/numbers, never user strings or paths. */
@@ -28,6 +30,7 @@ final class DiagnosticLog {
     synchronized (CONFIG) {
       if (initialized) return;
       initialized = true;
+      OperationBreadcrumbs.init(context);
       // Explicit recording can begin before this first initialization.
       if (recorder != null) return;
       boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -130,7 +133,9 @@ final class DiagnosticLog {
     DiagnosticWriter sink;
     try {
       synchronized (FILES) {
-        sink = new DiagnosticWriter(folder, DiagnosticExport.EVENT_FILE_LIMIT);
+        sink =
+            new DiagnosticWriter(
+                folder, DiagnosticExport.EVENT_FILE_LIMIT, DiagnosticLog::clockAnchor);
       }
     } catch (IOException | SecurityException error) {
       logFailure(error);
@@ -155,7 +160,6 @@ final class DiagnosticLog {
     } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
     }
     Recorder started = new Recorder(sink, folder, prefs.getString(SD_CONSENT, "initial"));
-    started.thread.start();
     latestRecorderToken = started.token;
     synchronized (DiagnosticLog.class) {
       long startedNs = SystemClock.elapsedRealtimeNanos();
@@ -171,11 +175,24 @@ final class DiagnosticLog {
           "started_ns",
           startedNs);
     }
+    started.thread.start();
     return true;
   }
 
   private static void logFailure(Exception error) {
     Log.e("LoupeDiagnostic", "writer_failed:" + error.getClass().getSimpleName());
+  }
+
+  // Each rotated file remains attributable to an app version and a wall-clock time.
+  private static String clockAnchor() {
+    try {
+      return row("clock.anchor", 0)
+          .put("version", BuildConfig.VERSION_CODE)
+          .put("wall_ms", System.currentTimeMillis())
+          .toString();
+    } catch (org.json.JSONException impossible) {
+      throw new AssertionError(impossible);
+    }
   }
 
   static final class Recorder {
@@ -348,6 +365,19 @@ final class DiagnosticLog {
     }
   }
 
+  static String storageRow(String event, long request, Object... fields) {
+    try {
+      JSONObject data = row(event, request).put("wall_ms", System.currentTimeMillis());
+      for (int i = 0; i < fields.length; i += 2) {
+        Object value = fields[i + 1];
+        data.put((String) fields[i], value instanceof Enum<?> label ? label.name() : value);
+      }
+      return data.toString();
+    } catch (org.json.JSONException ignored) {
+      return null;
+    }
+  }
+
   static PreparationRetention.Attempt acceptPreparation(
       Recorder target, long request, long queuedNs) {
     if (target == null) return null;
@@ -412,6 +442,35 @@ final class DiagnosticLog {
 
   /** Pass only fixed phase/outcome labels. Never record exception text or stack traces here. */
   static void exception(String phase, String outcome, Throwable error) {
+    Phase operation =
+        switch (phase) {
+          case "camera.source_lookup" -> Phase.CAMERA_FIND_SOURCE;
+          case "camera.wifi_profiles" -> Phase.CAMERA_WIFI_PROFILES;
+          case "camera.sd_status", "camera.sd_verify" -> Phase.CAMERA_SD_CHECK;
+          case "index.archive_metadata", "index.e2_metadata" -> Phase.GALLERY_INDEX;
+          case "e2_cleanup.plan", "e2_cleanup.remove", "e2_cleanup.preview" -> Phase.CLOUD_CLEANUP;
+          case "nano.admission", "nano.foreground", "nano.resume", "nano.worker_start" ->
+              Phase.NANO_ADMISSION;
+          case "nano.settings_commit",
+              "nano.settings_restore",
+              "nano.credentials_api_save",
+              "nano.credentials_api_read",
+              "nano.credentials_e2_save",
+              "nano.credentials_e2_read",
+              "nano.job_read" ->
+              Phase.NANO_SETTINGS;
+          case "preparation.run" -> Phase.BACKGROUND_PREPARATION;
+          case "ranking.commit", "ranking.restore" -> Phase.RANKING;
+          default -> null;
+        };
+    if (operation != null) {
+      switch (outcome) {
+        case "busy" -> OperationBreadcrumbs.record(operation, Result.BUSY);
+        case "unavailable" -> OperationBreadcrumbs.record(operation, Result.UNAVAILABLE);
+        case "failed" -> OperationBreadcrumbs.record(operation, Result.FAILED);
+        default -> {}
+      }
+    }
     event(
         "operation.exception",
         0,

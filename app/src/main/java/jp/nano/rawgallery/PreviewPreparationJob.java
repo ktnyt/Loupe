@@ -6,6 +6,8 @@ import android.os.Build;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** Local-only, resumable preview preparation. Originals are never changed or restored. */
 public final class PreviewPreparationJob extends JobService {
@@ -204,7 +206,7 @@ public final class PreviewPreparationJob extends JobService {
               trace.failed,
               JobState.Kind.PAUSED,
               "閲覧中のため一時停止");
-        else if (!retry && !cancel.get())
+        else if (!retry && !cancel.get()) {
           save(
               countsKnown,
               trace.ready,
@@ -212,6 +214,9 @@ public final class PreviewPreparationJob extends JobService {
               trace.failed,
               trace.failed == 0 ? JobState.Kind.COMPLETE : JobState.Kind.PARTIAL,
               trace.failed == 0 ? "準備できました" : "一部の写真を準備できませんでした");
+          if (trace.failed != 0)
+            OperationBreadcrumbs.record(Phase.BACKGROUND_PREPARATION, Result.PARTIAL);
+        }
       } finally {
         trace.stage(PreparationTrace.Stage.INDEX_CLOSE);
       }

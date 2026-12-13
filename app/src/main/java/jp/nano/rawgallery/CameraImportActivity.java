@@ -33,6 +33,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.camera.Camera;
 import jp.nano.rawgallery.camera.CameraCardRouting;
 import jp.nano.rawgallery.camera.CameraDifferentialService;
@@ -2455,6 +2457,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private void showSdFailure(String message) {
+    OperationBreadcrumbs.failure(Phase.CAMERA_SD_IMPORT, Result.UNAVAILABLE);
     endSdCta(SdImportLatency.End.REJECTED);
     connectionFailure = message;
     showSdPermissionStatus(message);

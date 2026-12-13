@@ -280,35 +280,75 @@ public final class PhotoRepository {
 
   Scan scanWithVolumes(String filter, DiagnosticLog.Recorder recorder, long request)
       throws IOException {
+    StorageDiagnostics storage = StorageDiagnostics.begin(context, recorder, request);
+    int photoCount = -1;
+    try {
+      Scan scan = scanWithVolumes(filter, recorder, request, storage);
+      if (storage != null) photoCount = scan.photos().size();
+      return scan;
+    } finally {
+      if (storage != null) storage.finish(context, photoCount);
+    }
+  }
+
+  private Scan scanWithVolumes(
+      String filter, DiagnosticLog.Recorder recorder, long request, StorageDiagnostics storage)
+      throws IOException {
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
     Set<String> completedRemovableVolumes = new HashSet<>();
     Set<String> completedRemovableTrees = new HashSet<>();
     long mediaStarted = startScanTime(recorder);
     try {
+      var primaryQuery = storage == null ? null : storage.mediaQuery(PhotoStorage.PRIMARY);
       try {
-        Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY);
+        Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY, primaryQuery);
         if (primary != null) result.putAll(primary);
       } catch (SecurityException denied) {
         // Explicit document grants can still be read.
+      } finally {
+        if (primaryQuery != null) primaryQuery.record();
       }
       Set<String> volumes;
+      var volumeOutcome = StorageDiagnostics.Outcome.complete;
       try {
         volumes = MediaStore.getExternalVolumeNames(context);
       } catch (RuntimeException unavailable) {
         volumes = Set.of();
+        volumeOutcome =
+            unavailable instanceof SecurityException
+                ? StorageDiagnostics.Outcome.denied
+                : StorageDiagnostics.Outcome.failed;
       }
+      if (storage != null) storage.mediaVolumes(volumes, volumeOutcome);
       for (String volume : new TreeSet<>(volumes)) {
         if (PhotoStorage.PRIMARY.equals(volume)) continue;
+        var query = storage == null ? null : storage.mediaQuery(volume);
         try {
           MediaState before = mediaState(volume);
           if (before == null) continue;
-          Map<String, Photo> rows = scanMedia(volume);
+          if (query != null) query.validation = StorageDiagnostics.Outcome.not_attempted;
+          Map<String, Photo> rows = scanMedia(volume, query);
+          if (query != null) query.validation = StorageDiagnostics.Outcome.state_unavailable;
           MediaState after = mediaState(volume);
+          if (query != null && after != null) {
+            if (!before.version().equals(after.version()))
+              query.validation = StorageDiagnostics.Outcome.volume_changed;
+            else if (!before.equals(after))
+              query.validation = StorageDiagnostics.Outcome.generation_changed;
+            else query.validation = StorageDiagnostics.Outcome.complete;
+          }
           if (rows == null || after == null || !before.version().equals(after.version())) continue;
           result.putAll(rows);
           if (before.equals(after)) completedRemovableVolumes.add(volume);
         } catch (RuntimeException unavailable) {
+          if (query != null && query.validation == StorageDiagnostics.Outcome.state_unavailable)
+            query.validation =
+                unavailable instanceof SecurityException
+                    ? StorageDiagnostics.Outcome.denied
+                    : StorageDiagnostics.Outcome.failed;
           DiagnosticLog.exception("index.scan_removable_media", "unavailable", unavailable);
+        } finally {
+          if (query != null) query.record();
         }
       }
     } finally {
@@ -337,19 +377,36 @@ public final class PhotoRepository {
         if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())) {
           Uri tree = grant.getUri();
           String root = DocumentsContract.getTreeDocumentId(tree);
-          if (SdSourceRegistrations.volumeUuid(tree) != null) {
-            if (SdSourceRegistrations.mountedVolume(context, tree) == null) continue;
+          String uuid = SdSourceRegistrations.volumeUuid(tree);
+          if (uuid != null) {
+            String mounted = SdSourceRegistrations.mountedVolume(context, tree);
+            if (mounted == null) {
+              if (storage != null)
+                storage.saf(uuid, true, StorageDiagnostics.Outcome.not_mounted, 0);
+              continue;
+            }
             Map<String, Photo> documents = new HashMap<>();
+            var outcome = StorageDiagnostics.Outcome.incomplete;
             try {
-              if (scanTree(tree, root, documents, result, 0)
-                  && SdSourceRegistrations.mountedVolume(context, tree) != null) {
-                result.putAll(documents);
-                completedRemovableTrees.add(tree.toString());
+              if (scanTree(tree, root, documents, result, 0)) {
+                if (SdSourceRegistrations.mountedVolume(context, tree) != null) {
+                  result.putAll(documents);
+                  completedRemovableTrees.add(tree.toString());
+                  outcome = StorageDiagnostics.Outcome.complete;
+                } else {
+                  outcome = StorageDiagnostics.Outcome.not_mounted;
+                }
               }
             } catch (IOException | RuntimeException unavailable) {
+              outcome =
+                  unavailable instanceof SecurityException
+                      ? StorageDiagnostics.Outcome.denied
+                      : StorageDiagnostics.Outcome.failed;
               // A removable document provider can fail mid-read while internal albums remain
               // usable.
               DiagnosticLog.exception("index.scan_removable_tree", "unavailable", unavailable);
+            } finally {
+              if (storage != null) storage.saf(mounted, true, outcome, documents.size());
             }
           } else {
             try {
@@ -385,7 +442,7 @@ public final class PhotoRepository {
         : new MediaState(version, MediaStore.getGeneration(context, volume));
   }
 
-  private Map<String, Photo> scanMedia(String volume) {
+  private Map<String, Photo> scanMedia(String volume, StorageDiagnostics.MediaQuery observation) {
     Map<String, Photo> result = new LinkedHashMap<>();
     String[] cols = {
       MediaStore.Files.FileColumns._ID,
@@ -399,32 +456,26 @@ public final class PhotoRepository {
       MediaStore.MediaColumns.GENERATION_ADDED,
       MediaStore.MediaColumns.GENERATION_MODIFIED
     };
-    String[] patterns =
-        java.util.stream.Stream.concat(
-                Arrays.stream(RawFormats.patterns()), Arrays.stream(VideoFormats.patterns()))
-            .toArray(String[]::new);
-    String condition =
-        "("
-            + String.join(
-                " OR ",
-                Collections.nCopies(
-                    patterns.length, MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"))
-            + ")";
-    try (Cursor c =
-        context
-            .getContentResolver()
-            .query(
-                MediaStore.Files.getContentUri(volume),
-                cols,
-                condition,
-                patterns,
-                MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC")) {
-      if (c == null) return null;
+    try (Cursor c = GalleryMediaSelection.scan(context.getContentResolver(), volume, cols)) {
+      if (c == null) {
+        if (observation != null) observation.query = StorageDiagnostics.Outcome.null_cursor;
+        return null;
+      }
       String epoch = null;
       while (c.moveToNext()) {
+        if (observation != null) observation.visited++;
         String folder = c.getString(2), name = c.getString(1), rowVolume = c.getString(7);
-        if (!volume.equals(rowVolume)) return null;
-        if (folder == null || name == null) continue;
+        if (!volume.equals(rowVolume)) {
+          if (observation != null) {
+            observation.wrongVolume++;
+            observation.query = StorageDiagnostics.Outcome.wrong_volume;
+          }
+          return null;
+        }
+        if (folder == null || name == null) {
+          if (observation != null) observation.missing++;
+          continue;
+        }
         String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
         MediaRevision revision = null;
         boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
@@ -462,7 +513,17 @@ public final class PhotoRepository {
                 revision);
         result.put(PhotoIdentityIndex.path(p), p);
       }
+      if (observation != null) observation.query = StorageDiagnostics.Outcome.complete;
       return result;
+    } catch (RuntimeException unavailable) {
+      if (observation != null)
+        observation.query =
+            unavailable instanceof SecurityException
+                ? StorageDiagnostics.Outcome.denied
+                : StorageDiagnostics.Outcome.failed;
+      throw unavailable;
+    } finally {
+      if (observation != null) observation.accepted = result.size();
     }
   }
 

@@ -14,6 +14,8 @@ import android.widget.Toast;
 import androidx.core.content.ContextCompat;
 import java.io.IOException;
 import java.util.UUID;
+import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
+import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import org.json.JSONObject;
 
 /** Owns a single background edit, independent of the browsing Activity. */
@@ -339,11 +341,13 @@ public class NanoBananaService extends Service {
       running = request;
     }
     GenerationIndicator.running(request.discard ? "AI編集の後処理中" : "AI編集の処理を続けています");
+    OperationBreadcrumbs.record(Phase.NANO_GENERATION, Result.STARTED);
     final Request owned = request;
     try {
       worker = new Thread(() -> execute(owned), "nano-banana");
       worker.start();
     } catch (RuntimeException | OutOfMemoryError failure) {
+      OperationBreadcrumbs.failure(Phase.NANO_GENERATION, Result.FAILED);
       DiagnosticLog.exception("nano.worker_start", "failed", failure);
       finish(owned, "処理を開始できませんでした。もう一度お試しください");
       return START_NOT_STICKY;
@@ -391,6 +395,12 @@ public class NanoBananaService extends Service {
           attention ? (stopping ? "cancelled" : "failed") : "recovered",
           error);
     }
+    if (attention && !stopping)
+      OperationBreadcrumbs.failure(
+          Phase.NANO_GENERATION, saved == null ? Result.FAILED : Result.PARTIAL);
+    else
+      OperationBreadcrumbs.record(
+          Phase.NANO_GENERATION, attention ? Result.CANCELLED : Result.SUCCEEDED);
     final String result = message;
     final android.net.Uri resultUri = saved;
     final boolean needsAttention = attention;
