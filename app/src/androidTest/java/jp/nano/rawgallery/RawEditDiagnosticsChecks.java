@@ -92,22 +92,34 @@ final class RawEditDiagnosticsChecks implements AutoCloseable {
 
   private void verify() throws Exception {
     Path diagnosticFolder = target.getFilesDir().toPath().resolve("diagnostics");
-    require(
-        Files.notExists(diagnosticFolder, LinkOption.NOFOLLOW_LINKS),
-        "fresh release diagnostics directory required to be absent");
-    verifyDisabledHook();
-    Map<String, String> disabledBefore =
-        DiagnosticExportChecks.unzip(DiagnosticExport.capture(target));
     exercise(good, true);
     exercise(invalid, false);
+    Map<String, String> baseline = DiagnosticExportChecks.unzip(DiagnosticExport.capture(target));
     require(
-        DiagnosticLog.currentRecorder() == null
-            && disabledBefore.equals(
-                DiagnosticExportChecks.unzip(DiagnosticExport.capture(target))),
-        "disabled RAW loads changed diagnostic output");
+        DiagnosticLog.currentRecorder() == null,
+        "disabled RAW loads started the detailed recorder");
+    for (String name : List.of("events.jsonl", "previous.jsonl")) {
+      require(
+          !baseline.containsKey(name)
+              && Files.notExists(diagnosticFolder.resolve(name), LinkOption.NOFOLLOW_LINKS),
+          "disabled RAW loads wrote detailed events");
+    }
+    var operations =
+        new JSONObject(baseline.get("recent-operations.json")).getJSONArray("current_process");
+    var outcomes = new java.util.HashSet<String>();
+    for (int i = 0; i < operations.length(); i++) {
+      JSONObject row = operations.getJSONObject(i);
+      if (row.getString("phase").equals("RAW_LOAD")) outcomes.add(row.getString("result"));
+    }
     require(
-        Files.notExists(diagnosticFolder, LinkOption.NOFOLLOW_LINKS),
-        "disabled RAW loads created diagnostics on disk");
+        outcomes.containsAll(Set.of("STARTED", "SUCCEEDED", "IO")),
+        "baseline RAW outcomes missing");
+    for (String value : baseline.values())
+      require(
+          !value.contains(PRIVATE_VALUE) && !value.contains(raw.getFileName().toString()),
+          "baseline RAW output contains a private value");
+
+    verifyDisabledHook();
 
     try (var gate = new LoadGate();
         var inFlight = launch(good)) {
@@ -179,7 +191,8 @@ final class RawEditDiagnosticsChecks implements AutoCloseable {
           long before = ids.get();
           RawEditLoadTrace trace = host.beginRawEditLoad();
           require(
-              trace == null && ids.get() == before, "disabled RAW hook allocated a trace or ID");
+              trace != null && trace == host.beginRawEditLoad() && ids.get() == before,
+              "disabled RAW hook allocated a per-load trace or ID");
         });
   }
 

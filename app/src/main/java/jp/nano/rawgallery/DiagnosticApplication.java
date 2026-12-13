@@ -41,20 +41,28 @@ public final class DiagnosticApplication extends Application implements RawEditL
   public RawEditLoadTrace beginRawEditLoad() {
     OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.STARTED);
     var recorder = DiagnosticLog.currentRecorder();
-    long request = recorder == null ? 0 : DiagnosticLog.id();
+    if (recorder == null) return BASELINE_RAW_LOAD;
+    long request = DiagnosticLog.id();
     DiagnosticLog.event(recorder, RawEditLoadTrace.START, request);
     return outcome -> {
-      switch (outcome) {
-        case PREVIEW_APPLIED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.SUCCEEDED);
-        case CANCELLED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.CANCELLED);
-        case IO -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.IO);
-        case NATIVE -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.NATIVE);
-        case MEMORY -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.MEMORY);
-        case RUNTIME -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.RUNTIME);
-      }
-      if (recorder != null && DiagnosticLog.currentRecorder() == recorder)
+      recordRawLoadOutcome(outcome);
+      if (DiagnosticLog.currentRecorder() == recorder)
         DiagnosticLog.event(recorder, RawEditLoadTrace.END, request, "outcome", outcome.name());
     };
+  }
+
+  private static final RawEditLoadTrace BASELINE_RAW_LOAD =
+      DiagnosticApplication::recordRawLoadOutcome;
+
+  private static void recordRawLoadOutcome(RawEditLoadTrace.Outcome outcome) {
+    switch (outcome) {
+      case PREVIEW_APPLIED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.SUCCEEDED);
+      case CANCELLED -> OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.CANCELLED);
+      case IO -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.IO);
+      case NATIVE -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.NATIVE);
+      case MEMORY -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.MEMORY);
+      case RUNTIME -> OperationBreadcrumbs.failure(Phase.RAW_LOAD, Result.RUNTIME);
+    }
   }
 
   @SuppressWarnings("deprecation")
