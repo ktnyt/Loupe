@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -78,63 +80,133 @@ public final class OperationBreadcrumbs {
   private static final long RETENTION_MS = 7 * 24 * 60 * 60 * 1000L;
   private static final long DEDUPLICATION_MS = 1000L;
   private static final Object WRITE = new Object();
-  private static final AtomicReferenceArray<Entry> ENTRIES = new AtomicReferenceArray<>(MAX_ROWS);
+  private static final Ring LIVE = new Ring();
+  // Preview churn must not evict the operation that requested the disk checkpoint.
+  private static final Ring MAJOR = new Ring();
   private static final long[][] LAST = new long[Phase.values().length][Result.values().length];
-  // The uncaught exception handler reads without acquiring any recorder or persistence locks.
-  private static volatile long sequence;
-  private static volatile FailureStore store;
+  private static volatile Retention retention;
+
+  private record Retention(SnapshotStore failure, SnapshotStore previous, RecentCapture capture) {}
 
   private record Entry(long sequence, long elapsedMs, Phase phase, Result result) {}
 
   private OperationBreadcrumbs() {}
 
   static void init(Context context) {
-    store =
-        new FailureStore(
-            new File(context.getFilesDir(), "diagnostics/last-operation-failure.json"));
+    File directory = new File(context.getFilesDir(), "diagnostics");
+    var worker =
+        Executors.newSingleThreadScheduledExecutor(
+            task -> {
+              Thread thread = new Thread(task, "loupe-operation-context");
+              thread.setDaemon(true);
+              return thread;
+            });
+    var failure = new SnapshotStore(new File(directory, "last-operation-failure.json"), worker);
+    // RecentCapture already runs on the worker when it samples the ring.
+    var previous =
+        new SnapshotStore(new File(directory, "last-operation-context.json"), Runnable::run);
+    var capture =
+        new RecentCapture(
+            SystemClock::elapsedRealtime,
+            (task, delay) -> worker.schedule(task, delay, TimeUnit.MILLISECONDS),
+            () -> previous.save(checkpointSnapshot()));
+    retention = new Retention(failure, previous, capture);
   }
 
   public static void record(Phase phase, Result result) {
-    add(phase, result);
+    boolean major = checkpoint(phase);
+    if (!add(phase, result, major)) return;
+    Retention target = retention;
+    if (target != null && major) target.capture().request();
+  }
+
+  // Restrict disk checkpoints to explicit major operations. Viewer and thumbnail churn stays in
+  // RAM.
+  static boolean checkpoint(Phase phase) {
+    return switch (phase) {
+      case LIBRARY,
+          GALLERY_INDEX,
+          CAMERA_SD_IMPORT,
+          CAMERA_USB_IMPORT,
+          CAMERA_WIFI_IMPORT,
+          CAMERA_WIFI_CONNECT,
+          CAMERA_WIFI_LIST,
+          PHOTO_MOVE,
+          PHOTO_MOVE_PLAN,
+          CLOUD_SYNC,
+          CLOUD_RESTORE,
+          CLOUD_CONNECTION,
+          CLOUD_MANUAL_UPLOAD,
+          CLOUD_CATALOG_DOWNLOAD,
+          CLOUD_ORIGINAL_DOWNLOAD,
+          RAW_LOAD,
+          RAW_EXPORT,
+          SHARE_PREPARE,
+          SHARE_HANDOFF,
+          NANO_GENERATION,
+          VIDEO_LOAD,
+          VIDEO_PLAYBACK ->
+          true;
+      default -> false;
+    };
   }
 
   /** Keep the current context across restarts when a major operation fails visibly. */
   public static void failure(Phase phase, Result result) {
     synchronized (WRITE) {
-      if (!add(phase, result)) return;
-      FailureStore target = store;
-      if (target != null) target.save(snapshot());
+      if (!add(phase, result, checkpoint(phase))) return;
+      Retention target = retention;
+      if (target != null) target.failure().save(snapshot());
     }
   }
 
-  private static boolean add(Phase phase, Result result) {
+  private static boolean add(Phase phase, Result result, boolean major) {
     synchronized (WRITE) {
       long now = SystemClock.elapsedRealtime();
       long previous = LAST[phase.ordinal()][result.ordinal()];
       if (previous != 0 && now - previous < DEDUPLICATION_MS) return false;
       LAST[phase.ordinal()][result.ordinal()] = now;
-      long next = sequence + 1;
-      ENTRIES.set(slot(next), new Entry(next, now, phase, result));
-      sequence = next;
+      LIVE.add(now, phase, result);
+      if (major) MAJOR.add(now, phase, result);
       return true;
     }
   }
 
-  private static int slot(long seq) {
-    return (int) (seq % MAX_ROWS);
+  static JSONArray snapshot() {
+    return LIVE.snapshot();
   }
 
-  static JSONArray snapshot() {
-    JSONArray rows = new JSONArray();
-    long end = sequence;
-    long now = SystemClock.elapsedRealtime();
-    for (long seq = Math.max(1, end - MAX_ROWS + 1); seq <= end; seq++) {
-      Entry entry = ENTRIES.get(slot(seq));
-      if (entry == null || entry.sequence() != seq) continue;
-      long age = now - entry.elapsedMs();
-      if (age >= 0 && age <= WINDOW_MS) rows.put(row(entry.phase(), entry.result(), age));
+  static JSONArray checkpointSnapshot() {
+    return MAJOR.snapshot();
+  }
+
+  private static final class Ring {
+    private final AtomicReferenceArray<Entry> entries = new AtomicReferenceArray<>(MAX_ROWS);
+    // Crash capture reads without acquiring a writer lock. Sequence tags guard against wraparound.
+    private volatile long sequence;
+
+    void add(long now, Phase phase, Result result) {
+      long next = sequence + 1;
+      entries.set(slot(next), new Entry(next, now, phase, result));
+      sequence = next;
     }
-    return rows;
+
+    JSONArray snapshot() {
+      JSONArray rows = new JSONArray();
+      long end = sequence;
+      long now = SystemClock.elapsedRealtime();
+      for (long seq = Math.max(1, end - MAX_ROWS + 1); seq <= end; seq++) {
+        Entry entry = entries.get(slot(seq));
+        if (entry == null || entry.sequence() != seq) continue;
+        long age = now - entry.elapsedMs();
+        if (age >= 0 && age <= WINDOW_MS) rows.put(row(entry.phase(), entry.result(), age));
+      }
+      return rows;
+    }
+
+    private static int slot(long seq) {
+      return (int) (seq % MAX_ROWS);
+    }
   }
 
   static JSONArray sanitize(JSONArray input) {
@@ -162,22 +234,66 @@ public final class OperationBreadcrumbs {
   }
 
   static JSONObject export() throws JSONException {
+    Retention target = retention;
+    return target == null
+        ? new JSONObject().put("current_process", snapshot())
+        : export(target.failure(), target.previous());
+  }
+
+  static JSONObject export(SnapshotStore failure, SnapshotStore recent) throws JSONException {
     JSONObject output = new JSONObject().put("current_process", snapshot());
-    FailureStore target = store;
-    if (target != null) {
-      FailureStore.Snapshot previous = target.previous();
-      if (previous != null)
-        output.put(
-            "previous_process_failure",
-            new JSONObject()
-                .put("captured_at_ms", previous.wallMs())
-                .put("version_code", previous.versionCode())
-                .put("operations", previous.operations()));
-    }
+    putPrevious(output, "previous_process_failure", failure.previous());
+    putPrevious(output, "previous_process_operations", recent.previous());
     return output;
   }
 
-  static final class FailureStore {
+  private static void putPrevious(JSONObject output, String key, SnapshotStore.Snapshot previous)
+      throws JSONException {
+    if (previous != null)
+      output.put(
+          key,
+          new JSONObject()
+              .put("captured_at_ms", previous.wallMs())
+              .put("version_code", previous.versionCode())
+              .put("operations", previous.operations()));
+  }
+
+  @FunctionalInterface
+  interface DelayQueue {
+    void schedule(Runnable task, long delayMs);
+  }
+
+  /** Samples only in response to an operation, with at most one pending task. */
+  static final class RecentCapture {
+    static final long WRITE_INTERVAL_MS = 3_000L;
+    private final LongSupplier clock;
+    private final DelayQueue worker;
+    private final Runnable capture;
+    private boolean queued;
+    private long nextCaptureMs;
+
+    RecentCapture(LongSupplier clock, DelayQueue worker, Runnable capture) {
+      this.clock = clock;
+      this.worker = worker;
+      this.capture = capture;
+    }
+
+    synchronized void request() {
+      if (queued) return;
+      queued = true;
+      worker.schedule(this::run, Math.max(0, nextCaptureMs - clock.getAsLong()));
+    }
+
+    private void run() {
+      synchronized (this) {
+        nextCaptureMs = clock.getAsLong() + WRITE_INTERVAL_MS;
+        queued = false;
+      }
+      capture.run();
+    }
+  }
+
+  static final class SnapshotStore {
     private final AtomicFile file;
     private final Executor writer;
     private final Object readLock = new Object();
@@ -187,18 +303,7 @@ public final class OperationBreadcrumbs {
 
     record Snapshot(long wallMs, int versionCode, JSONArray operations) {}
 
-    FailureStore(File file) {
-      this(
-          file,
-          Executors.newSingleThreadExecutor(
-              task -> {
-                Thread thread = new Thread(task, "loupe-operation-failure");
-                thread.setDaemon(true);
-                return thread;
-              }));
-    }
-
-    FailureStore(File file, Executor writer) {
+    SnapshotStore(File file, Executor writer) {
       this.file = new AtomicFile(file);
       this.writer = writer;
     }
@@ -239,6 +344,7 @@ public final class OperationBreadcrumbs {
     }
 
     synchronized void save(JSONArray rows) {
+      if (rows.length() == 0) return;
       boolean queued = pending != null;
       pending = new Snapshot(System.currentTimeMillis(), BuildConfig.VERSION_CODE, rows);
       if (!queued) writer.execute(this::persist);

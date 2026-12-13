@@ -6,6 +6,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
@@ -57,11 +59,11 @@ final class OperationBreadcrumbChecks {
 
     File fixture = File.createTempFile("operation-failure", ".json", context.getCacheDir());
     try {
-      var initial = new OperationBreadcrumbs.FailureStore(fixture, Runnable::run);
+      var initial = new OperationBreadcrumbs.SnapshotStore(fixture, Runnable::run);
       initial.save(cleaned);
       require(initial.previous() == null, "same-process failure is never labeled previous");
       var pending = new ArrayDeque<Runnable>();
-      var restarted = new OperationBreadcrumbs.FailureStore(fixture, pending::add);
+      var restarted = new OperationBreadcrumbs.SnapshotStore(fixture, pending::add);
       require(
           restarted.previous().operations().getJSONObject(0).getString("phase").equals("RAW_LOAD"),
           "handled failure is readable from disk after store initialization");
@@ -76,7 +78,7 @@ final class OperationBreadcrumbChecks {
       require(
           restarted.previous().operations().getJSONObject(0).getString("phase").equals("RAW_LOAD"),
           "writing preserves the captured previous process context");
-      var reopened = new OperationBreadcrumbs.FailureStore(fixture, Runnable::run);
+      var reopened = new OperationBreadcrumbs.SnapshotStore(fixture, Runnable::run);
       require(
           reopened.previous().operations().getJSONObject(0).getString("phase").equals("PHOTO_MOVE"),
           "only the newest handled failure context persists");
@@ -89,7 +91,7 @@ final class OperationBreadcrumbChecks {
               .toString()
               .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       require(
-          new OperationBreadcrumbs.FailureStore(fixture, Runnable::run).previous() == null,
+          new OperationBreadcrumbs.SnapshotStore(fixture, Runnable::run).previous() == null,
           "expired context is absent");
       Files.write(
           fixture.toPath(),
@@ -101,11 +103,13 @@ final class OperationBreadcrumbChecks {
               .toString()
               .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       require(
-          new OperationBreadcrumbs.FailureStore(fixture, Runnable::run).previous() == null,
+          new OperationBreadcrumbs.SnapshotStore(fixture, Runnable::run).previous() == null,
           "malformed deeply nested context cannot prevent export");
     } finally {
       Files.deleteIfExists(fixture.toPath());
     }
+
+    recentCapture(context, cleaned);
 
     try (ZipInputStream archive =
         new ZipInputStream(new ByteArrayInputStream(DiagnosticExport.capture(context)))) {
@@ -122,6 +126,116 @@ final class OperationBreadcrumbChecks {
       }
     }
     throw new AssertionError("support ZIP lacks recent-operations.json");
+  }
+
+  private record Scheduled(Runnable job, long delayMs) {}
+
+  private static void recentCapture(Context context, JSONArray failureRows) throws Exception {
+    require(OperationBreadcrumbs.checkpoint(Phase.RAW_EXPORT), "major RAW export checkpoints");
+    require(OperationBreadcrumbs.checkpoint(Phase.PHOTO_MOVE), "major photo move checkpoints");
+    require(OperationBreadcrumbs.checkpoint(Phase.GALLERY_INDEX), "normal launch checkpoints");
+    require(
+        !OperationBreadcrumbs.checkpoint(Phase.GRID_PREVIEW)
+            && !OperationBreadcrumbs.checkpoint(Phase.VIEWER)
+            && !OperationBreadcrumbs.checkpoint(Phase.VIEWER_PREVIEW)
+            && !OperationBreadcrumbs.checkpoint(Phase.VIEWER_ORIGINAL),
+        "per-photo events never request disk checkpoints");
+
+    OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.PARTIAL);
+    for (Phase phase : Phase.values()) {
+      if (OperationBreadcrumbs.checkpoint(phase)) continue;
+      for (Result result : Result.values()) OperationBreadcrumbs.record(phase, result);
+    }
+    JSONArray live = OperationBreadcrumbs.snapshot();
+    JSONArray checkpoint = OperationBreadcrumbs.checkpointSnapshot();
+    require(
+        live.length() == OperationBreadcrumbs.MAX_ROWS, "minor storm still fills the live ring");
+    for (int i = 0; i < live.length(); i++)
+      require(
+          !OperationBreadcrumbs.checkpoint(Phase.valueOf(live.getJSONObject(i).getString("phase"))),
+          "minor storm displaces the major entry from the live ring");
+    JSONObject trigger = checkpoint.getJSONObject(checkpoint.length() - 1);
+    require(
+        trigger.getString("phase").equals("RAW_EXPORT")
+            && trigger.getString("result").equals("PARTIAL"),
+        "checkpoint retains its major trigger despite minor churn");
+    for (int i = 0; i < checkpoint.length(); i++)
+      require(
+          OperationBreadcrumbs.checkpoint(
+              Phase.valueOf(checkpoint.getJSONObject(i).getString("phase"))),
+          "only major operation rows reach a checkpoint");
+
+    var time = new AtomicLong(50);
+    var jobs = new ArrayDeque<Scheduled>();
+    var captures = new AtomicInteger();
+    var capture =
+        new OperationBreadcrumbs.RecentCapture(
+            time::get,
+            (task, delay) -> jobs.add(new Scheduled(task, delay)),
+            captures::incrementAndGet);
+    require(jobs.isEmpty() && captures.get() == 0, "idle store schedules no writes");
+    for (int i = 0; i < 1000; i++) capture.request();
+    require(
+        jobs.size() == 1 && jobs.element().delayMs() == 0,
+        "first burst queues one immediate write");
+    jobs.remove().job().run();
+    require(jobs.isEmpty() && captures.get() == 1, "capture runs without a periodic retry");
+    time.incrementAndGet();
+    for (int i = 0; i < 1000; i++) capture.request();
+    require(
+        jobs.size() == 1
+            && jobs.element().delayMs() == OperationBreadcrumbs.RecentCapture.WRITE_INTERVAL_MS - 1,
+        "a second burst is coalesced and rate limited");
+    time.addAndGet(jobs.element().delayMs());
+    jobs.remove().job().run();
+    require(jobs.isEmpty() && captures.get() == 2, "last write drains and the worker stays idle");
+
+    File recentFile =
+        File.createTempFile("recent-operation-context", ".json", context.getCacheDir());
+    File failureFile =
+        File.createTempFile("recent-operation-failure", ".json", context.getCacheDir());
+    try {
+      var recent = new OperationBreadcrumbs.SnapshotStore(recentFile, Runnable::run);
+      var failure = new OperationBreadcrumbs.SnapshotStore(failureFile, Runnable::run);
+      var cameraStart = new JSONArray().put(label("CAMERA_USB_IMPORT", "STARTED", 0));
+      recent.save(cameraStart);
+      failure.save(failureRows);
+      var restarted = new OperationBreadcrumbs.SnapshotStore(recentFile, Runnable::run);
+      var priorFailure = new OperationBreadcrumbs.SnapshotStore(failureFile, Runnable::run);
+      String recentBeforeExport =
+          new String(Files.readAllBytes(recentFile.toPath()), StandardCharsets.UTF_8);
+      JSONObject exported = OperationBreadcrumbs.export(priorFailure, restarted);
+      JSONObject prior = exported.getJSONObject("previous_process_operations");
+      require(
+          prior
+                  .getJSONArray("operations")
+                  .getJSONObject(0)
+                  .getString("phase")
+                  .equals("CAMERA_USB_IMPORT")
+              && prior.getLong("captured_at_ms") > 0
+              && prior.getInt("version_code") == BuildConfig.VERSION_CODE,
+          "prior operation without handled failure is readable from app-private storage");
+      require(
+          exported
+              .getJSONObject("previous_process_failure")
+              .getJSONArray("operations")
+              .getJSONObject(0)
+              .getString("phase")
+              .equals("RAW_LOAD"),
+          "handled failure file remains independent");
+      require(
+          recentBeforeExport.equals(
+              new String(Files.readAllBytes(recentFile.toPath()), StandardCharsets.UTF_8)),
+          "export from a new process leaves the previous checkpoint file intact");
+      restarted.save(new JSONArray());
+      require(
+          recentBeforeExport.equals(
+              new String(Files.readAllBytes(recentFile.toPath()), StandardCharsets.UTF_8)),
+          "empty captures leave the prior checkpoint intact");
+    } finally {
+      Files.deleteIfExists(recentFile.toPath());
+      Files.deleteIfExists(failureFile.toPath());
+    }
   }
 
   private static JSONObject label(String phase, String result, Object age) throws Exception {
