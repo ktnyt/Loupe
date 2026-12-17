@@ -26,9 +26,6 @@ public final class PhotoMoveService extends Service {
   private static final String CHANNEL = "photo_storage_move";
   private static final int NOTIFICATION = 2040;
 
-  record State(boolean running, PhotoMoveStore.Batch batch, String message) {}
-
-  private static volatile State state = new State(false, null, null);
   private static final String UNAVAILABLE = "移動を開始できません。もう一度お試しください。";
   private static final String CANCELLED = "移動を中断しました。";
 
@@ -43,10 +40,6 @@ public final class PhotoMoveService extends Service {
   private int lastStartId;
   private boolean destroyed;
 
-  static State state() {
-    return state;
-  }
-
   static boolean launch(Context context, PhotoMove.Plan plan) {
     return launch(context, plan, false);
   }
@@ -57,10 +50,10 @@ public final class PhotoMoveService extends Service {
 
   private static synchronized boolean launch(
       Context context, PhotoMove.Plan plan, boolean abandon) {
-    if (state.running()) return false;
+    if (PhotoMoveStatus.current().running()) return false;
     var admission = CameraImportGate.tryAdmit();
     if (admission == null) {
-      state = new State(false, null, UNAVAILABLE);
+      PhotoMoveStatus.publish(new PhotoMoveStatus(false, null, UNAVAILABLE));
       return false;
     }
     var request = new MoveRequest(plan, abandon, new CameraOperationTask.Cancellation());
@@ -69,7 +62,7 @@ public final class PhotoMoveService extends Service {
     if (delivery == null) return false;
     stopRequested = request.cancellation();
     pending = new WeakReference<>(delivery);
-    state = new State(true, null, "移動の準備をしています。");
+    PhotoMoveStatus.publish(new PhotoMoveStatus(true, null, "移動の準備をしています。"));
     try {
       if (delivery.start(context, intent)) return true;
     } catch (RuntimeException unavailable) {
@@ -77,7 +70,7 @@ public final class PhotoMoveService extends Service {
     }
     if (pending != null && pending.get() == delivery) {
       pending = null;
-      state = new State(false, null, UNAVAILABLE);
+      PhotoMoveStatus.publish(new PhotoMoveStatus(false, null, UNAVAILABLE));
     }
     return false;
   }
@@ -89,7 +82,7 @@ public final class PhotoMoveService extends Service {
         var delivery = pending.get();
         if (delivery == null || delivery.discardPending()) {
           pending = null;
-          state = new State(false, null, CANCELLED);
+          PhotoMoveStatus.publish(new PhotoMoveStatus(false, null, CANCELLED));
           return;
         }
       }
@@ -138,11 +131,11 @@ public final class PhotoMoveService extends Service {
           new CameraOperationTask(
               () -> {
                 request.cancellation().clear();
-                State result;
+                PhotoMoveStatus result;
                 try (admission) {
                   result =
                       request.cancellation().requested()
-                          ? new State(false, null, CANCELLED)
+                          ? new PhotoMoveStatus(false, null, CANCELLED)
                           : move(request);
                 }
                 finish(result);
@@ -151,7 +144,7 @@ public final class PhotoMoveService extends Service {
                 request.cancellation().clear();
                 admission.close();
                 finish(
-                    new State(
+                    new PhotoMoveStatus(
                         false, null, request.cancellation().requested() ? CANCELLED : UNAVAILABLE));
               });
       handedOff = true;
@@ -165,7 +158,7 @@ public final class PhotoMoveService extends Service {
     } finally {
       if (!handedOff) {
         admission.close();
-        finish(new State(false, null, UNAVAILABLE));
+        finish(new PhotoMoveStatus(false, null, UNAVAILABLE));
       }
     }
   }
@@ -183,7 +176,7 @@ public final class PhotoMoveService extends Service {
     stopSelf(startId);
   }
 
-  private State move(MoveRequest request) {
+  private PhotoMoveStatus move(MoveRequest request) {
     OperationBreadcrumbs.record(Phase.PHOTO_MOVE, Result.STARTED);
     var gate = CameraImportGate.lock;
     PhotoMoveStore.Batch batch = null;
@@ -242,15 +235,15 @@ public final class PhotoMoveService extends Service {
       OperationBreadcrumbs.record(
           Phase.PHOTO_MOVE, request.cancellation().requested() ? Result.CANCELLED : Result.BUSY);
     }
-    return new State(false, batch, message);
+    return new PhotoMoveStatus(false, batch, message);
   }
 
-  private void finish(State result) {
+  private void finish(PhotoMoveStatus result) {
     getMainExecutor()
         .execute(
             () -> {
               active = null;
-              state = result;
+              PhotoMoveStatus.publish(result);
               GalleryIndexJob.schedule(this);
               if (!destroyed) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -264,8 +257,9 @@ public final class PhotoMoveService extends Service {
   }
 
   private void progress(MoveRequest request, PhotoMoveStore.Batch batch) {
-    state =
-        new State(true, batch, request.cancellation().requested() ? "移動を中断しています。" : "写真を移動しています。");
+    PhotoMoveStatus.publish(
+        new PhotoMoveStatus(
+            true, batch, request.cancellation().requested() ? "移動を中断しています。" : "写真を移動しています。"));
     getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(batch));
   }
 

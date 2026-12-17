@@ -126,9 +126,10 @@ final class LegacyArchiveMoveChecks {
     checkVersionThreeOrdinaryResume(base, secondary);
     for (var migration : VersionThreeHistorical.values())
       checkVersionThreeHistorical(base, secondary, migration);
-    return "PASS legacy archive move: strict metadata and bounded epoch/generation proof, read-only preflight, "
-        + "selected history, v2/v3 journal migration, pinned targets, proof interruption, rollback and reverse move. "
-        + "Capture-time coverage is at the metadata predicate level using observed known and unknown MediaStore rows.";
+    return "PASS legacy archive move: strict metadata and bounded epoch/generation proof, read-only"
+        + " preflight, selected history, v2/v3 journal migration, pinned targets, proof"
+        + " interruption, rollback and reverse move. Capture-time coverage is at the"
+        + " metadata predicate level using observed known and unknown MediaStore rows.";
   }
 
   static String checkSnapshots(Instrumentation test, String secondaryArg, String cadenceArg)
@@ -204,7 +205,8 @@ final class LegacyArchiveMoveChecks {
               && failed.scanAttempts() == 3
               && failed.records().isEmpty()
               && commits.get() == 3,
-          "Direct SQL can still invalidate the guarded last scan, with no partial snapshot accepted");
+          "Direct SQL can still invalidate the guarded last scan, with no partial snapshot"
+              + " accepted");
       keepWriting.set(false);
       var recovered = reader.read(() -> false);
       var cached = reader.read(() -> false);
@@ -252,7 +254,8 @@ final class LegacyArchiveMoveChecks {
         mover.begin(plan);
         require(
             mover.run(() -> false, ignored -> {}).done() == 1 && scans.get() == 3,
-            "The move retries two independent commits, accepts the third scan, and reuses that stable cache");
+            "The move retries two independent commits, accepts the third scan, and reuses that"
+                + " stable cache");
       }
       checkReplacement(f, history, archive, seed, receipt, secondary);
       requireCompletedProof(f, seed, f.rows(secondary).get(0).uri());
@@ -442,7 +445,8 @@ final class LegacyArchiveMoveChecks {
                   && outcome.scanAttempts() == 2
                   && scans.get() == 2
                   && outcome.records().isEmpty(),
-              "The held fence times out without counting an unstarted scan or publishing a snapshot");
+              "The held fence times out without counting an unstarted scan or publishing a"
+                  + " snapshot");
         }
       } finally {
         startBlocker.countDown();
@@ -833,9 +837,10 @@ final class LegacyArchiveMoveChecks {
       archive
           .getWritableDatabase()
           .execSQL(
-              "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<?) "
-                  + "INSERT INTO photos SELECT printf('%032x',n),'verified',"
-                  + "replace(replace(?, 'SYNTHETIC_KEY', printf('%032x',n)), 'SYNTHETIC_URI', 'fixture://archive/'||n) FROM rows",
+              "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<?) INSERT"
+                  + " INTO photos SELECT printf('%032x',n),'verified',replace(replace(?,"
+                  + " 'SYNTHETIC_KEY', printf('%032x',n)), 'SYNTHETIC_URI',"
+                  + " 'fixture://archive/'||n) FROM rows",
               new Object[] {recordCount - photoCount, sample.toString()});
       require(
           DatabaseUtils.longForQuery(
@@ -1109,7 +1114,8 @@ final class LegacyArchiveMoveChecks {
                     List.of(record(photo, "1023-4671", EPOCH, GA)),
                     100)
                 == null,
-        "Wrong UID epoch, missing epoch, non-primary key and pre-creation generation never qualify");
+        "Wrong UID epoch, missing epoch, non-primary key and pre-creation generation never"
+            + " qualify");
     var recreated = photo(NAME, FOLDER, 42, IMPORTED, (SHOT + 1) * 1000, IMPORTED * 1000, 812);
     require(
         match(recreated, EPOCH, GA, GA + 10, history, List.of(receipt), 100) == null
@@ -1453,7 +1459,8 @@ final class LegacyArchiveMoveChecks {
               && proposed.skipped() == 3
               && proposed.items().stream()
                   .allMatch(item -> item.archiveProof() != null && item.expectedSha() == null),
-          "Metadata admits only three proven archive candidates, excluding pending files, unverified E2 records and conflicting histories");
+          "Metadata admits only three proven archive candidates, excluding pending files,"
+              + " unverified E2 records and conflicting histories");
       for (Seed candidate : List.of(dated, missing, mismatched)) {
         var item =
             proposed.items().stream()
@@ -1480,7 +1487,8 @@ final class LegacyArchiveMoveChecks {
               && confirmed.skipped() == 4
               && confirmed.archiveRejected() == 1
               && itemSources(move.plan(secondary)).contains(late.uri().toString()),
-          "The verified plan contains only the proposed, fully matching originals and keeps the later file out");
+          "The verified plan contains only the proposed, fully matching originals and keeps the"
+              + " later file out");
       try {
         confirmed.items().clear();
         throw new PhotoStorageChecks.CheckFailure("Preflight survivors must be immutable");
@@ -1506,7 +1514,8 @@ final class LegacyArchiveMoveChecks {
               && history.moveEvidence().equals(evidence)
               && archive.indexRevision() == indexRevision
               && f.rows(secondary).isEmpty(),
-          "Preflight does not create destination rows, a journal, identity, receipt or archive writes");
+          "Preflight does not create destination rows, a journal, identity, receipt or archive"
+              + " writes");
       for (Seed candidate : List.of(dated, missing, mismatched, conflict, pendingArchive, late)) {
         require(
             Arrays.equals(candidate.bytes(), f.read(candidate.uri())),
@@ -1715,7 +1724,8 @@ final class LegacyArchiveMoveChecks {
               && history.moveEvidence().equals(List.of(seed.history()))
               && archive.indexRevision() == archiveRevision
               && ledger.receiptCount() == 0,
-          "Late competing archive evidence does not write a replacement or modify the original or its records");
+          "Late competing archive evidence does not write a replacement or modify the original or"
+              + " its records");
       if (mover.batch() != null) mover.abandon();
     }
   }
@@ -1785,7 +1795,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(changedTarget[0])),
-            "Folder drift preserves both byte-exact copies and all histories without completed proof");
+            "Folder drift preserves both byte-exact copies and all histories without completed"
+                + " proof");
       }
     }
   }
@@ -2010,7 +2021,8 @@ final class LegacyArchiveMoveChecks {
                     "source=? AND target=?",
                     new String[] {item.source(), item.target()})
                 == 1,
-            "Simulate a journal binding from another epoch or another birth without changing actual MediaStore state");
+            "Simulate a journal binding from another epoch or another birth without changing actual"
+                + " MediaStore state");
       }
       try (PhotoMove reopened = f.move(ledger, history, ignored -> {});
           PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext())) {
@@ -2026,7 +2038,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(preserved, f.read(target)),
-            "A wrong target pin preserves the original, journal, history and even the pending file's sentinel bytes");
+            "A wrong target pin preserves the original, journal, history and even the pending"
+                + " file's sentinel bytes");
       }
     }
   }
@@ -2097,7 +2110,8 @@ final class LegacyArchiveMoveChecks {
                             && row != null
                             && row.moveToFirst()
                             && "CHANGED-BEFORE-OPEN.JPG".equals(row.getString(0)),
-                        "Observe the renamed pending target before handing its open descriptor back");
+                        "Observe the renamed pending target before handing its open descriptor"
+                            + " back");
                   }
                 }
                 var file = f.resolver.openFileDescriptor(opened, mode);
@@ -2119,7 +2133,8 @@ final class LegacyArchiveMoveChecks {
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(attachedSentinel, f.read(attached))
                 && (!differentDescriptor || Arrays.equals(otherSentinel, f.read(opened))),
-            "A post-check change leaves both pending sentinels, the original, journal and selected history untouched");
+            "A post-check change leaves both pending sentinels, the original, journal and selected"
+                + " history untouched");
       }
     }
   }
@@ -2189,7 +2204,8 @@ final class LegacyArchiveMoveChecks {
                             && active.targetPin().generationModified() < current.getLong(1)
                             && favorite == current.getInt(2)
                             && current.getLong(3) == (SHOT + 1) * 1000,
-                        "Published revision drift: observe same birth, favorite and capture values with a newer revision");
+                        "Published revision drift: observe same birth, favorite and capture values"
+                            + " with a newer revision");
                   }
                   driftObserved.set(true);
                 } catch (IOException unavailable) {
@@ -2211,7 +2227,8 @@ final class LegacyArchiveMoveChecks {
                 && history.importDestinations().equals(Set.of(target.toString()))
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "A late revision change leaves both identical copies and the recoverable history without finalizing deletion");
+            "A late revision change leaves both identical copies and the recoverable history"
+                + " without finalizing deletion");
       }
     }
   }
@@ -2274,7 +2291,8 @@ final class LegacyArchiveMoveChecks {
                 && journal.completed(seed.history().getId()) == null
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(published)),
-            "Failed resume leaves intact source and verified destination copies and does not create completed proof");
+            "Failed resume leaves intact source and verified destination copies and does not create"
+                + " completed proof");
         resumed.abandon();
         require(
             resumed.batch() == null
@@ -2284,7 +2302,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(published)),
-            "Abandon clears the blocked journal without recreating the removed history or deleting either verified copy");
+            "Abandon clears the blocked journal without recreating the removed history or deleting"
+                + " either verified copy");
       }
     }
   }
@@ -2367,7 +2386,8 @@ final class LegacyArchiveMoveChecks {
                 && item.expectedSha() == null
                 && item.legacyIds().equals(Long.toString(seed.history().getId()))
                 && reopened.completed(seed.history().getId()) == null,
-            "The reopened journal retains the initial proof without prematurely promoting completed evidence");
+            "The reopened journal retains the initial proof without prematurely promoting completed"
+                + " evidence");
         if (boundary == PhotoMove.Boundary.PUBLISHED) {
           var target = f.rows(secondary).get(0);
           require(
@@ -2478,7 +2498,8 @@ final class LegacyArchiveMoveChecks {
                 && history.moveEvidence().equals(List.of(seed.history()))
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && ledger.receiptCount() == 0,
-            "Rollback restores the original reference and preserves its bytes without a camera receipt");
+            "Rollback restores the original reference and preserves its bytes without a camera"
+                + " receipt");
         expectMoveFailure(reopened::abandon, "Completed rollback cannot apply again");
         require(
             history.moveEvidence().equals(List.of(seed.history())),
@@ -2534,7 +2555,8 @@ final class LegacyArchiveMoveChecks {
               && history.importDestinations().equals(Set.of(target.toString()))
               && galleryBindings(journal, moveUri)
                   .equals(remapped ? Set.of(currentBinding) : Set.of()),
-          "UPDATING_HISTORY has not created a target binding; REMAPPED has created exactly the current binding");
+          "UPDATING_HISTORY has not created a target binding; REMAPPED has created exactly the"
+              + " current binding");
 
       var ranking = new RankingStore(f.isolatedContext());
       var priorLocation =
@@ -2578,7 +2600,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "Abandon retains both prior bindings, drops only this move's remap when present, and preserves both files and the expected history");
+            "Abandon retains both prior bindings, drops only this move's remap when present, and"
+                + " preserves both files and the expected history");
       }
       requireLogicalLabels(priorLocation, locationLabels, tags, ranking, shares);
       requireLogicalLabels(priorVersion, versionLabels, tags, ranking, shares);
@@ -2663,7 +2686,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "Ending the blocked move restores source history and retains the exact previous association and both files");
+            "Ending the blocked move restores source history and retains the exact previous"
+                + " association and both files");
       }
       requireLogicalLabels(f, target, labels, tags, ranking, shares);
     }
@@ -2690,7 +2714,7 @@ final class LegacyArchiveMoveChecks {
   private static PhotoRepository.Photo priorGalleryPhoto(
       PhotoRepository.Photo current, long modified, long added, String id) throws IOException {
     var identity =
-        new PhotoIdentity(PhotoRepository.digest(id), "synthetic-older-photo:" + id, added);
+        new PhotoIdentity(PhotoKeyDigest.sha256(id), "synthetic-older-photo:" + id, added);
     return new PhotoRepository.Photo(
             current.uri,
             current.name,
@@ -2790,7 +2814,8 @@ final class LegacyArchiveMoveChecks {
               && labels.tagSource().equals(interrupted.identity().tagSource())
               && history.importDestinations().equals(Set.of(target.toString()))
               && java.util.Objects.equals(predecessor, journal.completed(seed.history().getId())),
-          "Interrupt with the locally mapped replacement as the sole copy before changing the prior completed proof");
+          "Interrupt with the locally mapped replacement as the sole copy before changing the prior"
+              + " completed proof");
       history.resetHistory(MODEL, f.id);
       try (PhotoMove reopened = f.move(ledger, history, ignored -> {})) {
         var ended = reopened.abandon();
@@ -2803,7 +2828,8 @@ final class LegacyArchiveMoveChecks {
                 && ledger.receiptCount() == 0
                 && archiveBefore.equals(archive.get(seed.archiveKey()).toString())
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "End keeps the sole exact copy, removes any predecessor proof and leaves the erased import history empty");
+            "End keeps the sole exact copy, removes any predecessor proof and leaves the erased"
+                + " import history empty");
       }
       requireLogicalLabels(f, target, labels, tags, ranking, shares);
     }
@@ -2853,7 +2879,8 @@ final class LegacyArchiveMoveChecks {
       try (PhotoMove reopened = f.move(ledger, history, ignored -> {})) {
         expectMoveFailure(
             reopened::abandon,
-            "An occupied original URI with a different revision cannot justify discarding the preserved target mapping");
+            "An occupied original URI with a different revision cannot justify discarding the"
+                + " preserved target mapping");
         require(
             batch.equals(reopened.batch())
                 && item.equals(journal.next())
@@ -2983,7 +3010,8 @@ final class LegacyArchiveMoveChecks {
                 && journal.completed(seed.history().getId()) == null
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "With originals locked, abandon leaves both copies and the exact journal and history unchanged");
+            "With originals locked, abandon leaves both copies and the exact journal and history"
+                + " unchanged");
       } finally {
         originals.unlock();
         worker.join(5000);
@@ -2998,7 +3026,8 @@ final class LegacyArchiveMoveChecks {
                 && journal.completed(seed.history().getId()) == null
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                 && Arrays.equals(seed.bytes(), f.read(target)),
-            "Retry after releasing the lock safely restores the source reference and preserves both copies");
+            "Retry after releasing the lock safely restores the source reference and preserves both"
+                + " copies");
       }
     }
   }
@@ -3063,7 +3092,8 @@ final class LegacyArchiveMoveChecks {
             "履歴と一致した写真 2枚\n　内部ストレージ 2枚\n　うち内容の確認待ち 1枚"
                 + "\n\n履歴との照合待ち 2枚\n　うち内容の確認待ち 1枚\n　うちその他の参照先 1枚"
                 + "\n\n確認が必要な履歴 7件"),
-        "Matched and unmatched are disjoint photos, and unresolved histories count records separately");
+        "Matched and unmatched are disjoint photos, and unresolved histories count records"
+            + " separately");
   }
 
   private static void checkRoundTrip(Context base, String secondary) throws Exception {
@@ -3173,7 +3203,8 @@ final class LegacyArchiveMoveChecks {
               && proof
                   .historyFingerprint()
                   .equals(LegacyArchiveMoveProof.historyFingerprint(seed.history())),
-          "Completed proof is bound to exact current application-UID MediaStore identity and unchanged historical metadata");
+          "Completed proof is bound to exact current application-UID MediaStore identity and"
+              + " unchanged historical metadata");
       return proof;
     }
   }
@@ -3209,11 +3240,13 @@ final class LegacyArchiveMoveChecks {
       Context context = f.isolatedContext();
       try (SQLiteDatabase old = context.openOrCreateDatabase("photo-moves.db", 0, null)) {
         old.execSQL(
-            "CREATE TABLE batch(id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL, total INTEGER NOT NULL, skipped INTEGER NOT NULL)");
+            "CREATE TABLE batch(id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL, total"
+                + " INTEGER NOT NULL, skipped INTEGER NOT NULL)");
         old.execSQL(
-            "CREATE TABLE items(source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL, expected_sha TEXT, "
-                + "legacy_ids TEXT NOT NULL, bytes INTEGER NOT NULL, token TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, "
-                + "archive_key TEXT, tag_source TEXT, sort_time INTEGER)");
+            "CREATE TABLE items(source TEXT PRIMARY KEY, source_alias TEXT, version TEXT NOT NULL,"
+                + " expected_sha TEXT, legacy_ids TEXT NOT NULL, bytes INTEGER NOT NULL, token"
+                + " TEXT, target TEXT, sha TEXT, stage INTEGER NOT NULL DEFAULT 0, archive_key"
+                + " TEXT, tag_source TEXT, sort_time INTEGER)");
         old.execSQL("CREATE INDEX items_stage ON items(stage)");
         PhotoIdentityIndex.create(old);
         old.execSQL(
@@ -3233,7 +3266,8 @@ final class LegacyArchiveMoveChecks {
             store.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
                 && store.revision() == 12
                 && store.next().archiveProof() == null,
-            "Existing v2 journal upgrades to the current schema without inventing proof or changing the revision");
+            "Existing v2 journal upgrades to the current schema without inventing proof or changing"
+                + " the revision");
         require(
             mover.run(() -> false, ignored -> {}).done() == 1
                 && mover.batch() == null
@@ -3281,7 +3315,8 @@ final class LegacyArchiveMoveChecks {
                 && item.targetPin() == null
                 && item.target().equals(target.toString())
                 && !item.hasHistoricalProof(),
-            "v3 ordinary journal retains its exact pending target without inventing a historical pin");
+            "v3 ordinary journal retains its exact pending target without inventing a historical"
+                + " pin");
         require(
             reopened.run(() -> false, ignored -> {}).done() == 1
                 && reopened.batch() == null
@@ -3377,7 +3412,8 @@ final class LegacyArchiveMoveChecks {
                   && Arrays.equals(seed.bytes(), f.read(seed.uri()))
                   && history.moveEvidence().equals(List.of(seed.history()))
                   && upgraded.completed(seed.history().getId()) == null,
-              "Ending an old unpinned batch never deletes its pending target or changes the historical source");
+              "Ending an old unpinned batch never deletes its pending target or changes the"
+                  + " historical source");
         } else {
           Uri target = Uri.parse(item.target());
           require(
@@ -3437,7 +3473,7 @@ final class LegacyArchiveMoveChecks {
         "The isolated UI test requires clean import histories");
     try (PhotoMoveStore journal = new PhotoMoveStore(base)) {
       require(
-          journal.batch() == null && !PhotoMoveService.state().running(),
+          journal.batch() == null && !PhotoMoveStatus.current().running(),
           "The isolated UI test requires no active move");
     }
     File captures = new File(base.getCacheDir(), "photo-storage-checks");
@@ -3503,7 +3539,7 @@ final class LegacyArchiveMoveChecks {
         try (PhotoMoveStore journal = new PhotoMoveStore(base)) {
           require(
               journal.batch() == null
-                  && !PhotoMoveService.state().running()
+                  && !PhotoMoveStatus.current().running()
                   && f.rows(secondary).isEmpty()
                   && archive.indexRevision() == archiveRevision
                   && history.moveEvidence().equals(before)
@@ -3524,10 +3560,11 @@ final class LegacyArchiveMoveChecks {
       else restore.putString("photo_volume", previous);
       require(restore.commit(), "Restore the isolated UI storage selection");
     }
-    return "PASS archive count groups and preflight progress: one history match, two unmatched pending and one other reference, "
-        + "two eligible after preflight, one archive exclusion and one other exclusion, cancel and back without moving; "
-        + "indeterminate preparation, 1 MiB and 4 MiB inside one original, cancel/retry and pause without stale results; "
-        + "accessibility ranges "
+    return "PASS archive count groups and preflight progress: one history match, two unmatched"
+        + " pending and one other reference, two eligible after preflight, one archive"
+        + " exclusion and one other exclusion, cancel and back without moving; indeterminate"
+        + " preparation, 1 MiB and 4 MiB inside one original, cancel/retry and pause without"
+        + " stale results; accessibility ranges "
         + rangeChecks
         + "; "
         + test.photoStorageEffectiveWidth()
@@ -3769,7 +3806,8 @@ final class LegacyArchiveMoveChecks {
               && resumed.findAccessibilityNodeInfosByText("枚を確認").isEmpty()
               && resumed.findAccessibilityNodeInfosByText("読み取り ").isEmpty()
               && resumed.findAccessibilityNodeInfosByText("取り込み済みの写真を移動しますか？").isEmpty(),
-          "The resumed screen has no old phase, progress counts or confirmation after the cancelled worker exits");
+          "The resumed screen has no old phase, progress counts or confirmation after the cancelled"
+              + " worker exits");
       mover.set(() -> new PhotoMove(activity));
       click(retry);
       awaitStorageControl(automation, confirmed);

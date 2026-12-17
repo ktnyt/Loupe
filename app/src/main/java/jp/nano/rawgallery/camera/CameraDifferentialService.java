@@ -322,7 +322,7 @@ public final class CameraDifferentialService extends Service {
             public void onReceive(Context context, Intent event) {
               String uuid = MountedCameraCard.notifiedVolumeUuid(event);
               String destination = PhotoStorage.selected(context);
-              if (SdUsbReprobeController.suppressAutomaticMount(uuid, destination)) return;
+              if (SdMountAttribution.suppressAutomaticMount(uuid, destination)) return;
               Uri tree = MountedCameraCard.registeredMountSource(context, uuid, destination);
               if (tree == null || !SdSourceRegistrations.hasReadGrant(context, tree)) return;
               enqueue(sdRequest(context, tree, destination, MountedCameraCard.detachGeneration()));
@@ -478,7 +478,7 @@ public final class CameraDifferentialService extends Service {
     BooleanSupplier preparing =
         confirmation == null ? cancelled : () -> destroyed || !confirmation.isOpen();
     try {
-      CameraPhotoPublisher.check(preparing);
+      CameraImportStorage.checkCancellation(preparing);
       Uri tree = request.getData();
       boolean picked = confirmation != null && request.getBooleanExtra(SD_PICKED, false);
       boolean registerOnly =
@@ -797,7 +797,7 @@ public final class CameraDifferentialService extends Service {
       long start)
       throws IOException {
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-    CameraPhotoPublisher.check(sessionCancelled);
+    CameraImportStorage.checkCancellation(sessionCancelled);
     ImportProgress.INSTANCE.begin("E-P7 Wi-Fi");
     ImportProgress.INSTANCE.photoListing(0, -1);
     notifyProgress();
@@ -818,7 +818,7 @@ public final class CameraDifferentialService extends Service {
     runMetrics.content();
     notifyProgress();
     for (Ep7WifiClient.Entry e : listing.photos) {
-      CameraPhotoPublisher.check(sessionCancelled);
+      CameraImportStorage.checkCancellation(sessionCancelled);
       if (cm.getNetworkCapabilities(session.network) == null)
         throw new IOException("Camera disconnected");
       String currentIdentity = CameraSourceIdentity.wifi(this, session.network);
@@ -850,7 +850,7 @@ public final class CameraDifferentialService extends Service {
       ImportProgress.INSTANCE.update(++done, listing.photos.size());
       notifyProgress();
     }
-    CameraPhotoPublisher.check(sessionCancelled);
+    CameraImportStorage.checkCancellation(sessionCancelled);
     runMetrics.terminal("complete");
     logResult(added, done, bytes, start);
     ImportProgress.INSTANCE.finish(added + "枚追加・" + (done - added) + "枚取り込み済み");
@@ -875,15 +875,7 @@ public final class CameraDifferentialService extends Service {
       BooleanSupplier operationCancelled)
       throws IOException {
     return retry(
-        importer,
-        f,
-        copy,
-        stable,
-        verify,
-        operationCancelled,
-        false,
-        null,
-        CameraPhotoPublisher.NO_COMMIT_CHECK);
+        importer, f, copy, stable, verify, operationCancelled, false, null, CameraCommitCheck.NONE);
   }
 
   CameraPhotoImporter.Result retry(
@@ -894,8 +886,8 @@ public final class CameraDifferentialService extends Service {
       boolean verify,
       BooleanSupplier operationCancelled,
       boolean sdOriginal,
-      CameraPhotoPublisher.CommitCheck check,
-      CameraPhotoPublisher.CommitCheck beforeCommit)
+      CameraCommitCheck check,
+      CameraCommitCheck beforeCommit)
       throws IOException {
     IOException first = null;
     var attempt = new CameraPhotoImporter.Attempt();
@@ -1077,7 +1069,7 @@ public final class CameraDifferentialService extends Service {
       BooleanSupplier stopped,
       CameraImportMetrics metrics,
       Function<String, Map<String, CameraImportLedger.Content>> readHistory,
-      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraCommitCheck requireFreshSource,
       Runnable notifyProgress)
       throws IOException {
     return classifySd(
@@ -1097,7 +1089,7 @@ public final class CameraDifferentialService extends Service {
       BooleanSupplier stopped,
       CameraImportMetrics metrics,
       Function<String, Map<String, CameraImportLedger.Content>> readHistory,
-      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraCommitCheck requireFreshSource,
       Runnable notifyProgress,
       Function<CameraImportLedger.Content, CameraPhotoImporter.ReceiptStorage> receiptStorage)
       throws IOException {
@@ -1112,7 +1104,7 @@ public final class CameraDifferentialService extends Service {
               ? readHistory.apply(selected.get(0).file.sourceId)
               : Map.<String, CameraImportLedger.Content>of();
       for (CameraDocumentSource.Entry entry : selected) {
-        CameraPhotoPublisher.check(stopped);
+        CameraImportStorage.checkCancellation(stopped);
         CameraImportFile file = entry.file;
         var receipt =
             !history.isEmpty() && SdSavedPhotoRevision.eligibleSource(file)
@@ -1132,7 +1124,7 @@ public final class CameraDifferentialService extends Service {
         }
         metrics.checked++;
       }
-      CameraPhotoPublisher.check(stopped);
+      CameraImportStorage.checkCancellation(stopped);
       requireFreshSource.check();
       metrics.candidates = candidates.size();
       ImportProgress.INSTANCE.photoHistory(
@@ -1146,7 +1138,7 @@ public final class CameraDifferentialService extends Service {
 
   private static void deferUnindexed(
       CameraDocumentSource.OriginalAccessException failure,
-      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraCommitCheck requireFreshSource,
       CameraImportMetrics metrics)
       throws IOException {
     if (!isUnindexed(failure)) throw failure;
@@ -1170,13 +1162,13 @@ public final class CameraDifferentialService extends Service {
       BooleanSupplier stopped,
       CameraImportMetrics metrics,
       SdImport importer,
-      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraCommitCheck requireFreshSource,
       Runnable notifyProgress)
       throws IOException {
     metrics.content();
     notifyProgress.run();
     for (CameraDocumentSource.Entry entry : candidates) {
-      CameraPhotoPublisher.check(stopped);
+      CameraImportStorage.checkCancellation(stopped);
       try {
         CameraPhotoImporter.Result result = importer.importEntry(entry);
         if (result.imported) metrics.savedPhoto();
@@ -1209,14 +1201,14 @@ public final class CameraDifferentialService extends Service {
         new SdGrantCheck(
             () -> MountedCameraCard.requireGrant(this, tree), SystemClock::elapsedRealtime);
     BooleanSupplier stopped = () -> bindingStopped.getAsBoolean() || grant.stopped();
-    CameraPhotoPublisher.CommitCheck requireFreshSource =
+    CameraCommitCheck requireFreshSource =
         () -> {
-          CameraPhotoPublisher.check(bindingStopped);
+          CameraImportStorage.checkCancellation(bindingStopped);
           requireSdBinding(tree, sourceVolume, target, generation, latency);
           grant.requireFresh();
           CameraDocumentSource.requireOriginalPermission(this);
         };
-    CameraPhotoPublisher.CommitCheck requireDeferralAllowed =
+    CameraCommitCheck requireDeferralAllowed =
         () -> {
           requireFreshSource.check();
           requirePhotoLibraryPermission();
@@ -1237,7 +1229,7 @@ public final class CameraDifferentialService extends Service {
           listing = CameraDocumentSource.list(this, tree, stopped);
           requireFreshSource.check();
         } else {
-          CameraPhotoPublisher.CommitCheck requireFreshListingSource =
+          CameraCommitCheck requireFreshListingSource =
               () -> {
                 requireDeferralAllowed.check();
                 if (sourceVolume == null
@@ -1258,7 +1250,7 @@ public final class CameraDifferentialService extends Service {
       SdImportLatency.listing(runMetrics.latency, runMetrics.listed, runMetrics.listingMs);
       String noCandidates = noSdCandidates(listing, selected.size());
       if (noCandidates != null) {
-        CameraPhotoPublisher.check(stopped);
+        CameraImportStorage.checkCancellation(stopped);
         runMetrics.candidates = 0;
         runMetrics.terminal("no_candidates");
         ImportProgress.INSTANCE.finish(noCandidates);
@@ -1288,7 +1280,7 @@ public final class CameraDifferentialService extends Service {
       SdImport importOriginal =
           entry -> {
             boolean stableReceipt = stable && SdSavedPhotoRevision.eligibleSource(entry.file);
-            CameraPhotoPublisher.CommitCheck check =
+            CameraCommitCheck check =
                 () -> {
                   requireFreshSource.check();
                   if (sourceVolume != null)
@@ -1332,7 +1324,7 @@ public final class CameraDifferentialService extends Service {
       CameraDocumentSource.requireOriginalPermission(this);
       // Every item has already passed its last source check. A later grant change
       // belongs to the next import, not the outcome of this completed batch.
-      CameraPhotoPublisher.check(bindingStopped);
+      CameraImportStorage.checkCancellation(bindingStopped);
       requireSdBinding(tree, sourceVolume, target, generation, latency);
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
       return runMetrics.indexPending == 0;

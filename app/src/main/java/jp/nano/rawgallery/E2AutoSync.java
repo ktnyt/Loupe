@@ -115,7 +115,7 @@ final class E2AutoSync {
 
     void extendFallback(String hash) throws IOException {
       fallbackIdentity =
-          PhotoRepository.digest(fallbackIdentity + ":" + (hash == null ? "-" : hash));
+          PhotoKeyDigest.sha256(fallbackIdentity + ":" + (hash == null ? "-" : hash));
     }
 
     boolean shouldContinue(int total, int readyBefore) {
@@ -762,7 +762,7 @@ final class E2AutoSync {
 
   static String key(Candidate candidate, String bucket, String revision) throws IOException {
     PhotoRepository.Photo photo = candidate.photo();
-    return PhotoRepository.digest(
+    return PhotoKeyDigest.sha256(
             "e2-auto\n"
                 + bucket
                 + "\n"

@@ -132,8 +132,8 @@ public final class CameraPhotoImporter {
   boolean knownSdRevision(
       CameraImportFile source,
       BooleanSupplier stopped,
-      CameraPhotoPublisher.CommitCheck requireMappedSource,
-      CameraPhotoPublisher.CommitCheck requireFreshSource)
+      CameraCommitCheck requireMappedSource,
+      CameraCommitCheck requireFreshSource)
       throws IOException {
     if (!SdSavedPhotoRevision.eligibleSource(source)) return false;
     requireLibraryPermission();
@@ -152,7 +152,7 @@ public final class CameraPhotoImporter {
 
   private boolean available(CameraImportLedger.Content content, BooleanSupplier cancelled)
       throws IOException {
-    return available(content, cancelled, false, false, CameraPhotoPublisher.NO_COMMIT_CHECK);
+    return available(content, cancelled, false, false, CameraCommitCheck.NONE);
   }
 
   private boolean available(
@@ -160,7 +160,7 @@ public final class CameraPhotoImporter {
       BooleanSupplier cancelled,
       boolean seedSd,
       boolean clearSdOnMismatch,
-      CameraPhotoPublisher.CommitCheck beforeCommit)
+      CameraCommitCheck beforeCommit)
       throws IOException {
     Uri uri = Uri.parse(content.uri);
     CameraPhotoPublisher.SavedRevision before =
@@ -308,13 +308,7 @@ public final class CameraPhotoImporter {
       BooleanSupplier cancelled)
       throws IOException {
     return importPhoto(
-        source,
-        copy,
-        folderHint,
-        stableSource,
-        verifyAll,
-        cancelled,
-        CameraPhotoPublisher.NO_COMMIT_CHECK);
+        source, copy, folderHint, stableSource, verifyAll, cancelled, CameraCommitCheck.NONE);
   }
 
   Result importPhoto(
@@ -324,7 +318,7 @@ public final class CameraPhotoImporter {
       boolean stableSource,
       boolean verifyAll,
       BooleanSupplier cancelled,
-      CameraPhotoPublisher.CommitCheck beforeCommit)
+      CameraCommitCheck beforeCommit)
       throws IOException {
     return importPhoto(
         source, copy, folderHint, stableSource, verifyAll, cancelled, beforeCommit, new Attempt());
@@ -337,7 +331,7 @@ public final class CameraPhotoImporter {
       boolean stableSource,
       boolean verifyAll,
       BooleanSupplier cancelled,
-      CameraPhotoPublisher.CommitCheck beforeCommit,
+      CameraCommitCheck beforeCommit,
       Attempt attempt)
       throws IOException {
     return importPhoto(
@@ -366,7 +360,7 @@ public final class CameraPhotoImporter {
       boolean stableSource,
       boolean verifyAll,
       BooleanSupplier cancelled,
-      CameraPhotoPublisher.CommitCheck beforeCommit,
+      CameraCommitCheck beforeCommit,
       Attempt attempt,
       boolean sdProofs)
       throws IOException {

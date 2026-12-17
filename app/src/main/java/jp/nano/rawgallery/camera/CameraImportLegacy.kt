@@ -87,7 +87,7 @@ object CameraImportLegacy {
                 )?.use { cursor ->
                     if (cursor.count > 2048) throw IOException("Too many unverified existing candidates")
                     while (cursor.moveToNext()) {
-                        CameraPhotoPublisher.check(cancelled)
+                        CameraImportStorage.checkCancellation(cancelled)
                         val volume = cursor.getString(2) ?: continue
                         val id = cursor.getLong(0)
                         val uri =
@@ -106,7 +106,7 @@ object CameraImportLegacy {
                                         val buffer = ByteArray(65536)
                                         var count = 0L
                                         while (true) {
-                                            CameraPhotoPublisher.check(cancelled)
+                                            CameraImportStorage.checkCancellation(cancelled)
                                             val n = input.read(buffer)
                                             if (n <
                                                 0
@@ -126,7 +126,7 @@ object CameraImportLegacy {
                                     }
                                 } ?: throw IOException("Existing photo unavailable")
                             } catch (e: IOException) {
-                                CameraPhotoPublisher.check(cancelled)
+                                CameraImportStorage.checkCancellation(cancelled)
                                 unreadable = true
                                 continue
                             }
@@ -137,7 +137,7 @@ object CameraImportLegacy {
                                 comparison.outputStream().use { out ->
                                     val buf = ByteArray(65536)
                                     while (true) {
-                                        CameraPhotoPublisher.check(cancelled)
+                                        CameraImportStorage.checkCancellation(cancelled)
                                         val n = input.read(buf)
                                         if (n <
                                             0

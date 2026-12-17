@@ -180,7 +180,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
   private volatile int overviewRequest;
   private PlanRequest planRequest;
   private PhotoMoveStore.Batch unfinished;
-  private PhotoMoveService.State lastState;
+  private PhotoMoveStatus lastState;
   private String screenMessage;
 
   @Override
@@ -296,7 +296,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     if (!visible || selecting || isFinishing() || isDestroyed()) return;
     if (overviewLoad != null) overviewLoad.cancel(false);
     int request = ++overviewRequest;
-    PhotoMoveService.State moveState = PhotoMoveService.state();
+    PhotoMoveStatus moveState = PhotoMoveStatus.current();
     lastState = moveState;
     journalReady = false;
     display(storageSummary, moveState.running() ? "保存場所は移動の終了後に確認できます。" : "保存場所を確認しています。");
@@ -338,10 +338,10 @@ public final class PhotoStorageActivity extends AppCompatActivity {
     render();
   }
 
-  private void updateOverview(int request, PhotoMoveService.State moveState, Runnable update) {
+  private void updateOverview(int request, PhotoMoveStatus moveState, Runnable update) {
     runOnUiThread(
         () -> {
-          PhotoMoveService.State current = PhotoMoveService.state();
+          PhotoMoveStatus current = PhotoMoveStatus.current();
           if (request != overviewRequest
               || !visible
               || isFinishing()
@@ -354,7 +354,7 @@ public final class PhotoStorageActivity extends AppCompatActivity {
 
   private void render() {
     if (!visible || isFinishing() || isDestroyed()) return;
-    PhotoMoveService.State state = PhotoMoveService.state();
+    PhotoMoveStatus state = PhotoMoveStatus.current();
     boolean running = state.running();
     boolean refreshOverview = lastState != state && (!running || !lastState.running());
     lastState = state;

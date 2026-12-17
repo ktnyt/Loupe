@@ -1124,7 +1124,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
 
     public String fingerprint() throws java.io.IOException {
-      return jp.nano.rawgallery.PhotoRepository.digest(
+      return jp.nano.rawgallery.PhotoKeyDigest.sha256(
           field(sourceSha)
               + field(storedSha)
               + field(kind)

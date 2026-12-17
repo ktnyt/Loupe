@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import jp.nano.rawgallery.MediaStoreRow;
 
 /** Stages generated pictures through the real publication journal, without a camera SD. */
 public final class StagedLedgerChecks {
@@ -512,7 +513,7 @@ public final class StagedLedgerChecks {
     var args = new Bundle();
     args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
     try (var row = context.getContentResolver().query(uri, fields, args, null)) {
-      require(CameraPhotoPublisher.moveToOnlyMediaRow(row), "Exact synthesized ORI row exists");
+      require(MediaStoreRow.moveToOnlyRow(row), "Exact synthesized ORI row exists");
       var views = new ArrayList<OriProviderView>();
       snapshotOriProviderView(views, row, uri);
       return views.get(0);
@@ -663,7 +664,7 @@ public final class StagedLedgerChecks {
               () -> false,
               false,
               null,
-              CameraPhotoPublisher.NO_COMMIT_CHECK);
+              CameraCommitCheck.NONE);
       throw new AssertionError("An original larger than internal capacity started");
     } catch (jp.nano.rawgallery.PhotoStorage.Unavailable capacity) {
       require(
@@ -695,7 +696,7 @@ public final class StagedLedgerChecks {
                 () -> false,
                 false,
                 null,
-                CameraPhotoPublisher.NO_COMMIT_CHECK);
+                CameraCommitCheck.NONE);
     require(
         !output.imported
             && output.contentChecked

@@ -291,7 +291,7 @@ public final class ImportedPhotoPreviews {
     String volume = PhotoStorage.volumeOf(alias.canonical());
     try (Cursor row =
         context.getContentResolver().query(alias.canonical(), ROW_FIELDS, new Bundle(), signal)) {
-      if (!jp.nano.rawgallery.camera.CameraPhotoPublisher.moveToOnlyMediaRow(row)
+      if (!MediaStoreRow.moveToOnlyRow(row)
           || row.isNull(6)
           || row.isNull(7)
           || row.isNull(8)

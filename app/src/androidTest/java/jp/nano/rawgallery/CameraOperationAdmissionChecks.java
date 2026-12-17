@@ -193,9 +193,10 @@ final class CameraOperationAdmissionChecks {
               "Move accepted before delivery");
           requirePreparationBlocked("Pending move failed to block preparation");
           PhotoMoveService.stopMove();
-          require(!PhotoMoveService.state().running(), "Undelivered move left stale running state");
           require(
-              "移動を中断しました。".equals(PhotoMoveService.state().message()),
+              !PhotoMoveStatus.current().running(), "Undelivered move left stale running state");
+          require(
+              "移動を中断しました。".equals(PhotoMoveStatus.current().message()),
               "Move did not report cancellation");
           requirePreparationAvailable();
 
@@ -207,7 +208,7 @@ final class CameraOperationAdmissionChecks {
               "Deliver canceled move through Android while the fresh move is still pending");
         });
     test.waitForIdleSync();
-    require(PhotoMoveService.state().running(), "Stale delivery clobbered the fresh move state");
+    require(PhotoMoveStatus.current().running(), "Stale delivery clobbered the fresh move state");
     requirePreparationBlocked("Stale delivery closed the fresh move admission");
     require(
         CameraOperationDelivery.claim(
@@ -216,7 +217,7 @@ final class CameraOperationAdmissionChecks {
         "Canceled move could still be claimed");
     PhotoMoveService.stopMove();
     require(
-        !PhotoMoveService.state().running() && PhotoMoveService.state().batch() == null,
+        !PhotoMoveStatus.current().running() && PhotoMoveStatus.current().batch() == null,
         "Canceled move incorrectly reached journal handling");
     requirePreparationAvailable();
   }

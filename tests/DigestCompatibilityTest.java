@@ -13,7 +13,7 @@ public final class DigestCompatibilityTest {
       for (byte b :
           MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)))
         expected.append(String.format(Locale.ROOT, "%02x", b));
-      if (!PhotoRepository.digest(text).equals(expected.toString()))
+      if (!PhotoKeyDigest.sha256(text).equals(expected.toString()))
         throw new AssertionError("Changed persistent key");
     }
     System.out.println("Persistent photo keys: 100 compatibility cases passed");

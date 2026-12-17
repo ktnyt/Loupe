@@ -146,7 +146,7 @@ final class RankingPersistenceWaitChecks {
             prefs
                 .edit()
                 .putInt(
-                    "single-best-v1-" + PhotoRepository.digest(ArchiveStore.key(photos.get(0))), 2)
+                    "single-best-v1-" + PhotoKeyDigest.sha256(ArchiveStore.key(photos.get(0))), 2)
                 .commit(),
             "seed isolated malformed rating before opening owner");
       AtomicReference<Commit> next = new AtomicReference<>();
@@ -769,7 +769,7 @@ final class RankingPersistenceWaitChecks {
     require(
         write.get(1, TimeUnit.SECONDS).outcome() == RankingStore.Outcome.WRITE_FAILED
             && compensation.success
-            && !prefs.contains("single-best-v1-" + PhotoRepository.digest(key)),
+            && !prefs.contains("single-best-v1-" + PhotoKeyDigest.sha256(key)),
         "drained compensation restored absent durable value before deletion");
     return "PASS rankingCleanup writerDrained=true compensationHeld=true"
         + " restoredBeforeDelete=true\n";
@@ -1014,7 +1014,7 @@ final class RankingPersistenceWaitChecks {
       PhotoRepository.Photo photo,
       String profile)
       throws Exception {
-    String key = "single-best-v1-" + PhotoRepository.digest(ArchiveStore.key(photo));
+    String key = "single-best-v1-" + PhotoKeyDigest.sha256(ArchiveStore.key(photo));
     Commit fail = new Commit(true, true, CAPTURE_GATE_MS);
     next.set(fail);
     Bitmap busy;
@@ -1531,10 +1531,10 @@ final class RankingPersistenceWaitChecks {
     SharedPreferences.Editor editor = prefs.edit();
     for (int index = 0; index < entries / 2; index++) {
       editor.putString(
-          "single-best-v1-" + PhotoRepository.digest("rank-fixture-single-" + index),
+          "single-best-v1-" + PhotoKeyDigest.sha256("rank-fixture-single-" + index),
           index % 2 == 0 ? "0" : "1");
       editor.putString(
-          "v1-" + PhotoRepository.digest("rank-fixture-a-" + index + "|rank-fixture-b-" + index),
+          "v1-" + PhotoKeyDigest.sha256("rank-fixture-a-" + index + "|rank-fixture-b-" + index),
           switch (index % 3) {
             case 0 -> "B:0";
             case 1 -> "A:2";
@@ -1547,13 +1547,12 @@ final class RankingPersistenceWaitChecks {
   static PhotoRanking readSavedBurst(SharedPreferences prefs, List<String> ids) throws Exception {
     List<String> sorted = new ArrayList<>(ids);
     sorted.sort(String::compareTo);
-    String key = "v1-" + PhotoRepository.digest(String.join("|", sorted));
+    String key = "v1-" + PhotoKeyDigest.sha256(String.join("|", sorted));
     return new PhotoRanking(sorted, prefs.getString(key, ""));
   }
 
   static boolean readSavedSingle(SharedPreferences prefs, String archiveKey) throws Exception {
-    return "1"
-        .equals(prefs.getString("single-best-v1-" + PhotoRepository.digest(archiveKey), null));
+    return "1".equals(prefs.getString("single-best-v1-" + PhotoKeyDigest.sha256(archiveKey), null));
   }
 
   private static List<PhotoRepository.Photo> fixturePhotos(Context context, List<File> files)
@@ -1660,7 +1659,7 @@ final class RankingPersistenceWaitChecks {
     View startingRoot = (View) get(activity, "root");
     Frame oldFrame = new Frame(decor, () -> matchingStar(activity, startingRoot, false));
     Frame newFrame = new Frame(decor, () -> matchingStar(activity, startingRoot, true));
-    String storeKey = "single-best-v1-" + PhotoRepository.digest(ArchiveStore.key(photo));
+    String storeKey = "single-best-v1-" + PhotoKeyDigest.sha256(ArchiveStore.key(photo));
     require(!prefs.contains(storeKey), "fixture singleton starts without a saved row");
     next.set(held);
     ui(
@@ -1758,7 +1757,7 @@ final class RankingPersistenceWaitChecks {
     List<String> keys = new ArrayList<>();
     for (int member : BURST) keys.add(ArchiveStore.key(photos.get(member)));
     keys.sort(String::compareTo);
-    String key = "v1-" + PhotoRepository.digest(String.join("|", keys));
+    String key = "v1-" + PhotoKeyDigest.sha256(String.join("|", keys));
     require(!prefs.contains(key), "first comparison starts with an absent persisted row");
 
     ui(

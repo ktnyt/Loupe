@@ -130,7 +130,7 @@ public final class CameraDocumentSource {
       Uri tree,
       String volume,
       BooleanSupplier cancelled,
-      CameraPhotoPublisher.CommitCheck requireFreshSource)
+      CameraCommitCheck requireFreshSource)
       throws IOException {
     return listMounted(
         context.getContentResolver(),
@@ -160,7 +160,7 @@ public final class CameraDocumentSource {
       Supplier<String> identity,
       String volume,
       BooleanSupplier cancelled,
-      CameraPhotoPublisher.CommitCheck requireFreshSource,
+      CameraCommitCheck requireFreshSource,
       MountedPhotoRows photoRows,
       long retryDelayMs)
       throws IOException {
@@ -186,7 +186,7 @@ public final class CameraDocumentSource {
           requireFreshSource.check();
           long retryAt = SystemClock.elapsedRealtime() + retryDelayMs;
           while (SystemClock.elapsedRealtime() < retryAt) {
-            CameraPhotoPublisher.check(cancelled);
+            CameraImportStorage.checkCancellation(cancelled);
             try {
               Thread.sleep(Math.max(1, Math.min(100, retryAt - SystemClock.elapsedRealtime())));
             } catch (InterruptedException interrupted) {
@@ -254,7 +254,7 @@ public final class CameraDocumentSource {
       int folder = rows.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH);
       int name = rows.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME);
       for (int i = 0; i < MOUNTED_LISTING_HINT_LIMIT && rows.moveToNext(); i++) {
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         if (!volume.equals(rows.getString(source))) continue;
         String directory = rows.getString(folder);
         String filename = rows.getString(name);
@@ -283,7 +283,7 @@ public final class CameraDocumentSource {
     }
 
     for (String path : paths) {
-      CameraPhotoPublisher.check(cancelled);
+      CameraImportStorage.checkCancellation(cancelled);
       String id = treeId.substring(0, separator + 1) + path;
       Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, id);
       if (isCurrentPhoto(resolver, document, id, path.substring(path.lastIndexOf('/') + 1), signal))
@@ -363,7 +363,7 @@ public final class CameraDocumentSource {
       long timeoutMs,
       MetadataQuery<T> query)
       throws IOException {
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     CancellationSignal signal = new CancellationSignal();
     long deadline = SystemClock.elapsedRealtime() + timeoutMs;
     var read = CameraImportGate.tryBeginMetadataRead();
@@ -371,7 +371,7 @@ public final class CameraDocumentSource {
     FutureTask<T> pending =
         new FutureTask<>(
             () -> {
-              CameraPhotoPublisher.check(cancelled);
+              CameraImportStorage.checkCancellation(cancelled);
               if (SystemClock.elapsedRealtime() >= deadline)
                 throw new ListingException(ListingException.Reason.TIMEOUT);
               return query.query(signal);
@@ -388,14 +388,14 @@ public final class CameraDocumentSource {
       try {
         metadata.execute(pending);
       } catch (RejectedExecutionException notWaitingYet) {
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         long remaining = deadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) throw new ListingException(ListingException.Reason.TIMEOUT);
         // A completed worker may not be waiting for work yet. This synchronous queue keeps no work.
         if (!metadata
             .getQueue()
             .offer(pending, Math.min(remaining, METADATA_HANDOFF_MS), TimeUnit.MILLISECONDS)) {
-          CameraPhotoPublisher.check(cancelled);
+          CameraImportStorage.checkCancellation(cancelled);
           throw new ListingException(
               SystemClock.elapsedRealtime() >= deadline
                   ? ListingException.Reason.TIMEOUT
@@ -404,12 +404,12 @@ public final class CameraDocumentSource {
       }
       submitted = true;
       while (true) {
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         long remaining = deadline - SystemClock.elapsedRealtime();
         if (remaining <= 0) throw new ListingException(ListingException.Reason.TIMEOUT);
         try {
           T result = pending.get(Math.min(remaining, 100), TimeUnit.MILLISECONDS);
-          CameraPhotoPublisher.check(cancelled);
+          CameraImportStorage.checkCancellation(cancelled);
           if (SystemClock.elapsedRealtime() >= deadline)
             throw new ListingException(ListingException.Reason.TIMEOUT);
           return result;
@@ -421,7 +421,7 @@ public final class CameraDocumentSource {
       Thread.currentThread().interrupt();
       throw new InterruptedIOException("SD card listing cancelled");
     } catch (ExecutionException failed) {
-      CameraPhotoPublisher.check(cancelled);
+      CameraImportStorage.checkCancellation(cancelled);
       if (failed.getCause() instanceof android.os.OperationCanceledException)
         throw new InterruptedIOException("SD card metadata cancelled");
       if (failed.getCause() instanceof IOException failure) throw failure;
@@ -518,7 +518,7 @@ public final class CameraDocumentSource {
             signal);
     List<Entry> files = new ArrayList<>();
     reader.scan(DocumentsContract.getTreeDocumentId(tree), path, files, 0);
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     return new Listing(files, identity != null, reader.hasVideo);
   }
 
@@ -535,7 +535,7 @@ public final class CameraDocumentSource {
   }
 
   private void scan(String id, String path, List<Entry> files, int depth) throws IOException {
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     if (depth > 5 || ++visited > 1000) throw unavailable();
     String[] projection = {
       DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -562,7 +562,7 @@ public final class CameraDocumentSource {
           cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
       int count = cursor.getCount(), visitedRows = 0;
       while (cursor.moveToNext()) {
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         if (++rows > 20000 || ++visitedRows > count) throw unavailable();
         String name = cursor.getString(displayName);
         if (name == null
@@ -990,7 +990,7 @@ public final class CameraDocumentSource {
             cancelled,
             METADATA_TIMEOUT_MS,
             signal -> resolveOriginal(access, entry, expectedVolume, cancelled, signal));
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     requireOriginalPermission(access);
     return original;
   }
@@ -1002,7 +1002,7 @@ public final class CameraDocumentSource {
       BooleanSupplier cancelled,
       CancellationSignal signal)
       throws IOException {
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     requireOriginalPermission(access);
     Uri media;
     try {
@@ -1021,7 +1021,7 @@ public final class CameraDocumentSource {
         || !"media".equals(media.getAuthority())) {
       if (expectedVolume != null) {
         boolean missing = confirmedMissingRegistration(access, entry, expectedVolume, signal);
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         if (missing) {
           requireOriginalPermission(access);
           throw new OriginalAccessException(OriginalAccessException.Reason.INDEX_PENDING);
@@ -1043,7 +1043,7 @@ public final class CameraDocumentSource {
           || !expectedVolume.equals(MediaStore.getVolumeName(media)))
         throw new OriginalAccessException(OriginalAccessException.Reason.VOLUME);
     }
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     requireOriginalPermission(access);
     return MediaStore.setRequireOriginal(media);
   }
@@ -1072,7 +1072,7 @@ public final class CameraDocumentSource {
       InputStream in = input;
       long bytes = 0;
       while (true) {
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         requireOriginalPermission(access);
         int count;
         try {
@@ -1082,7 +1082,7 @@ public final class CameraDocumentSource {
         } catch (IOException | RuntimeException unavailable) {
           throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE);
         }
-        CameraPhotoPublisher.check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         requireOriginalPermission(access);
         if (count < 0) break;
         bytes += count;

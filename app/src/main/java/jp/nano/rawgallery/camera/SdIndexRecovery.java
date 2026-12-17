@@ -56,9 +56,9 @@ final class SdIndexRecovery {
   boolean recover(
       CameraDocumentSource.Entry entry,
       BooleanSupplier stopped,
-      CameraPhotoPublisher.CommitCheck requireFreshSource)
+      CameraCommitCheck requireFreshSource)
       throws IOException {
-    CameraPhotoPublisher.check(stopped);
+    CameraImportStorage.checkCancellation(stopped);
     if (remainingMs <= 0 || requested.contains(entry.uri)) return false;
     File file = tryCurrentTarget(entry, stopped, requireFreshSource);
     if (file == null) return false;
@@ -84,11 +84,11 @@ final class SdIndexRecovery {
         return false;
       }
       while (true) {
-        CameraPhotoPublisher.check(stopped);
+        CameraImportStorage.checkCancellation(stopped);
         long waitMs = deadline - SystemClock.elapsedRealtime();
         if (waitMs <= 0) return false;
         if (completed.await(Math.min(waitMs, CANCEL_POLL_MS), TimeUnit.MILLISECONDS)) {
-          CameraPhotoPublisher.check(stopped);
+          CameraImportStorage.checkCancellation(stopped);
           if (!registered[0] || SystemClock.elapsedRealtime() >= deadline) return false;
           break;
         }
@@ -105,7 +105,7 @@ final class SdIndexRecovery {
   private File tryCurrentTarget(
       CameraDocumentSource.Entry entry,
       BooleanSupplier stopped,
-      CameraPhotoPublisher.CommitCheck requireFreshSource)
+      CameraCommitCheck requireFreshSource)
       throws IOException {
     requireFreshSource.check();
     File current;
@@ -117,9 +117,9 @@ final class SdIndexRecovery {
       // Missing or inconclusive evidence only defers this candidate's optional scan.
       current = null;
     }
-    CameraPhotoPublisher.check(stopped);
+    CameraImportStorage.checkCancellation(stopped);
     requireFreshSource.check();
-    CameraPhotoPublisher.check(stopped);
+    CameraImportStorage.checkCancellation(stopped);
     return current;
   }
 

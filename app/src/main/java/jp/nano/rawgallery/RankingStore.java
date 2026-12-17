@@ -116,7 +116,7 @@ final class RankingStore {
       requireReady();
       List<String> sorted = new ArrayList<>(memberIds);
       Collections.sort(sorted);
-      String key = "v1-" + PhotoRepository.digest(String.join("|", sorted));
+      String key = "v1-" + PhotoKeyDigest.sha256(String.join("|", sorted));
       return new Burst(namespace, key, List.copyOf(sorted), raw(key));
     }
   }
@@ -148,7 +148,7 @@ final class RankingStore {
   }
 
   private static String singleBestKey(String archiveKey) throws IOException {
-    return "single-best-v1-" + PhotoRepository.digest(archiveKey);
+    return "single-best-v1-" + PhotoKeyDigest.sha256(archiveKey);
   }
 
   private static boolean decodeSingleBest(String value) throws IOException {

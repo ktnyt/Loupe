@@ -17,7 +17,6 @@ import android.widget.ListAdapter;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -87,7 +86,9 @@ final class MediaObserverLifecycleChecks {
               throw new AssertionError("destroyed activity accepts late media refresh");
             }
           });
-      return "PASS media-observer-lifecycle: refresh preserves unchanged grids, coalesces manual moves, renders relocated thumbnails, and ignores callbacks after destruction\n";
+      return "PASS media-observer-lifecycle: refresh preserves unchanged grids, coalesces manual"
+          + " moves, renders relocated thumbnails, and ignores callbacks after"
+          + " destruction\n";
     } finally {
       TagDetailChecks.ui(
           test,
@@ -167,13 +168,11 @@ final class MediaObserverLifecycleChecks {
       Runnable refresh,
       ThreadPoolExecutor scans)
       throws Exception {
-    Field state = PhotoMoveService.class.getDeclaredField("state");
-    state.setAccessible(true);
-    PhotoMoveService.State before = PhotoMoveService.state();
+    PhotoMoveStatus before = PhotoMoveStatus.current();
     TagDetailChecks.require(!before.running(), "manual move fixture starts idle");
     long indexVersion = (long) RankingResultChecks.get(activity, "indexUpdateVersion");
     try {
-      state.set(null, runningManualMove(0));
+      PhotoMoveStatus.publish(runningManualMove(0));
       TagDetailChecks.ui(
           test,
           () -> {
@@ -193,7 +192,7 @@ final class MediaObserverLifecycleChecks {
                 "album tab navigation and its list load stay available during a move");
           });
       assertSameManualMoveVersion(test, activity, handler, refresh, indexVersion);
-      state.set(null, runningManualMove(1));
+      PhotoMoveStatus.publish(runningManualMove(1));
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 1, true);
       TagDetailChecks.ui(
           test,
@@ -204,17 +203,17 @@ final class MediaObserverLifecycleChecks {
       assertSameManualMoveVersion(test, activity, handler, refresh, indexVersion + 1);
       // A slow file must not hide unrelated MediaStore changes until the file completes.
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 2, true);
-      state.set(null, runningManualMove(2));
+      PhotoMoveStatus.publish(runningManualMove(2));
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 3, true);
-      state.set(null, before);
+      PhotoMoveStatus.publish(before);
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 4, false);
     } finally {
-      state.set(null, before);
+      PhotoMoveStatus.publish(before);
     }
   }
 
-  private static PhotoMoveService.State runningManualMove(int completed) {
-    return new PhotoMoveService.State(
+  private static PhotoMoveStatus runningManualMove(int completed) {
+    return new PhotoMoveStatus(
         true, new PhotoMoveStore.Batch("fixture-volume", 3, 0, completed), null);
   }
 
@@ -242,7 +241,7 @@ final class MediaObserverLifecycleChecks {
     DiagnosticChecks.waitFor(
         test,
         () ->
-            PhotoMoveService.state().running() == running
+            PhotoMoveStatus.current().running() == running
                 && handler.hasCallbacks(refresh) == running
                 && (long) RankingResultChecks.get(activity, "indexUpdateVersion") == version
                 && !(boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"));

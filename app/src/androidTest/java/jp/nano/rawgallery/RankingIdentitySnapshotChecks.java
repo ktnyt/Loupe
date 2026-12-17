@@ -44,10 +44,7 @@ final class RankingIdentitySnapshotChecks {
       String mediaKey = ArchiveStore.key(media), displayKey = ArchiveStore.key(display);
       require(!mediaKey.equals(displayKey), "distinct historical representation keys");
       require(
-          prefs
-              .edit()
-              .putString("single-best-v1-" + PhotoRepository.digest(mediaKey), "1")
-              .commit(),
+          prefs.edit().putString("single-best-v1-" + PhotoKeyDigest.sha256(mediaKey), "1").commit(),
           "seed isolated legacy media rank before owner initialization");
       owner = new RankingStore(gate.wrap(prefs));
       RankingStore unboundOwner = owner;

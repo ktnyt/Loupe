@@ -7,9 +7,15 @@ import java.io.StringWriter;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.spi.ToolProvider;
+import jp.nano.rawgallery.camera.CameraDocumentSource;
+import jp.nano.rawgallery.camera.CameraImportLedger;
+import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
+import jp.nano.rawgallery.camera.MountedCameraCard;
+import jp.nano.rawgallery.camera.SdUsbReprobeController;
 import org.junit.jupiter.api.Test;
 
 /** Guard the direct references removed from the Android layer, including nested types. */
@@ -34,21 +40,35 @@ class DependencyBoundaryTest {
           .computeIfAbsent(outer(parts[0]), ignored -> new HashSet<>())
           .add(outer(parts[2]));
     }
-    var rules =
-        java.util.Map.of(
-            GalleryRemount.class, Set.of(StorageDiagnostics.class),
-            StorageDiagnostics.class, Set.of(GalleryRemount.class),
-            StorageChangeMonitor.class, Set.of(GalleryRemount.class, StorageDiagnostics.class),
-            PhotoRepository.class, Set.of(TagStore.class),
-            DiagnosticLog.class, Set.of(PhotoRepository.class),
-            SdImportLatency.class,
-                Set.of(
-                    PhotoRepository.class,
-                    PhotoMoveStore.class,
-                    jp.nano.rawgallery.camera.CameraImportLedger.class),
-            CameraPhotoPublisher.class, Set.of(jp.nano.rawgallery.camera.CameraPhotoImporter.class),
-            StagedPhotoTransfer.class,
-                Set.of(PhotoStorageActivity.class, StagedTransferNotification.class));
+    Map<Class<?>, Set<Class<?>>> rules =
+        Map.ofEntries(
+            Map.entry(GalleryRemount.class, Set.of(StorageDiagnostics.class)),
+            Map.entry(StorageDiagnostics.class, Set.of(GalleryRemount.class)),
+            Map.entry(
+                StorageChangeMonitor.class, Set.of(GalleryRemount.class, StorageDiagnostics.class)),
+            Map.entry(PhotoRepository.class, Set.of(TagStore.class, CameraPhotoPublisher.class)),
+            Map.entry(DiagnosticLog.class, Set.of(PhotoRepository.class)),
+            Map.entry(
+                SdImportLatency.class,
+                Set.of(PhotoRepository.class, PhotoMoveStore.class, CameraImportLedger.class)),
+            Map.entry(CameraPhotoPublisher.class, Set.of(CameraPhotoImporter.class)),
+            Map.entry(
+                StagedPhotoTransfer.class,
+                Set.of(PhotoStorageActivity.class, StagedTransferNotification.class)),
+            Map.entry(PhotoMove.class, Set.of(PhotoMoveService.class, CameraPhotoPublisher.class)),
+            Map.entry(PhotoMoveStatus.class, Set.of(PhotoMoveService.class)),
+            Map.entry(CameraImportLedger.class, Set.of(PhotoRepository.class)),
+            Map.entry(RankingStore.class, Set.of(PhotoRepository.class)),
+            Map.entry(
+                MountedCameraCard.class,
+                Set.of(SdUsbReprobeController.class, CameraPhotoPublisher.class)),
+            Map.entry(CameraDocumentSource.class, Set.of(CameraPhotoPublisher.class)),
+            Map.entry(
+                Class.forName(
+                    "jp.nano.rawgallery.camera.SdSavedPhotoRevision",
+                    false,
+                    getClass().getClassLoader()),
+                Set.of(CameraPhotoPublisher.class)));
     rules.forEach(
         (source, forbidden) -> {
           var actual = dependencies.get(source.getName());

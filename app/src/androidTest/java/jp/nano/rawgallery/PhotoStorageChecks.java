@@ -317,7 +317,7 @@ final class PhotoStorageChecks {
         "Service benchmark requires clean isolated import histories");
     try (PhotoMoveStore store = new PhotoMoveStore(base)) {
       require(
-          store.batch() == null && !PhotoMoveService.state().running(),
+          store.batch() == null && !PhotoMoveStatus.current().running(),
           "Service benchmark requires an idle journal");
     }
     if (Build.VERSION.SDK_INT >= 33) {
@@ -367,7 +367,7 @@ final class PhotoStorageChecks {
                 accepted.set(PhotoMoveService.launch(screen, plan));
               });
           require(accepted.get(), "Launch the foreground move service");
-          PhotoMoveService.State completion = awaitServiceCompletion(15 * 60 * 1000);
+          PhotoMoveStatus completion = awaitServiceCompletion(15 * 60 * 1000);
           completionObserved = completion != null;
           long serviceFinished = SystemClock.elapsedRealtimeNanos();
           require(completionObserved, "Foreground move service exceeded the benchmark deadline");
@@ -413,7 +413,7 @@ final class PhotoStorageChecks {
       // PhotoMoveService.launch uses this monitor. A new invocation must not race fixture cleanup.
       synchronized (PhotoMoveService.class) {
         require(
-            !PhotoMoveService.state().running(),
+            !PhotoMoveStatus.current().running(),
             "An active service prevents safe fixture cleanup; retain the fixture");
         clearFixtureJournal(base, fixtureSources, accepted.get());
         cleanupServicePerformance(base, fixture, ledger, history, settings, previous);
@@ -421,25 +421,25 @@ final class PhotoStorageChecks {
     }
   }
 
-  private static PhotoMoveService.State awaitServiceCompletion(long timeoutMillis) {
+  private static PhotoMoveStatus awaitServiceCompletion(long timeoutMillis) {
     long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
-    PhotoMoveService.State state = PhotoMoveService.state();
+    PhotoMoveStatus state = PhotoMoveStatus.current();
     while (state.running() && SystemClock.elapsedRealtime() < deadline) {
       SystemClock.sleep(10);
-      state = PhotoMoveService.state();
+      state = PhotoMoveStatus.current();
     }
     return state.running() ? null : state;
   }
 
   private static boolean stopFixtureService(Context base, Set<String> fixtureSources) {
     synchronized (PhotoMoveService.class) {
-      if (!PhotoMoveService.state().running()) return false;
+      if (!PhotoMoveStatus.current().running()) return false;
       try (PhotoMoveStore store = new PhotoMoveStore(base)) {
         require(
             store.batch() != null
                 && fixtureOwnsJournal(store.getReadableDatabase(), fixtureSources),
             "Cannot establish active service ownership; retain the fixture for safe cleanup");
-        if (!PhotoMoveService.state().running()) return false;
+        if (!PhotoMoveStatus.current().running()) return false;
         PhotoMoveService.stopMove();
         return true;
       }
@@ -695,14 +695,14 @@ final class PhotoStorageChecks {
     String sourceAlias = "content://media/external/images/media/501";
     String targetUri = "content://media/" + secondary + "/file/802";
     String targetLocation = targetUri + "\n42:12:8:0";
-    String archiveKey = PhotoRepository.digest("Move before upgrade");
+    String archiveKey = PhotoKeyDigest.sha256("Move before upgrade");
     String tagSource = "content://media/external/file/802\n42:12:8:0";
     String claimUri = "content://media/" + secondary + "/file/803";
     String claimLocation = claimUri + "\n43:14:11:0";
     String claimKey = "Pictures/CameraSync/Synthetic/CLAIM.JPG:43:14";
     String version =
         "SYNTHETIC.JPG\nPictures/CameraSync/Synthetic/\nimage/jpeg\n42\n12\n8\n0\n1\n1";
-    String checksum = PhotoRepository.digest("Synthetic camera file");
+    String checksum = PhotoKeyDigest.sha256("Synthetic camera file");
     int stage =
         switch (schema) {
           case MISSING_ACTIVE_IDENTITY -> PhotoMoveStore.UPDATING_HISTORY;
@@ -853,7 +853,7 @@ final class PhotoStorageChecks {
                   new String[] {claimLocation})) {
             require(
                 claim.moveToFirst()
-                    && PhotoRepository.digest(claimKey).equals(claim.getString(0))
+                    && PhotoKeyDigest.sha256(claimKey).equals(claim.getString(0))
                     && "content://media/external/file/803\n43:14:11:0".equals(claim.getString(1))
                     && claim.isNull(2),
                 "Later v1 archive claims migrate without replacing explicit moved aliases");
@@ -2953,7 +2953,7 @@ final class PhotoStorageChecks {
             secondBytes.length,
             CAPTURE,
             CAPTURE * 1000);
-    String legacy = PhotoRepository.digest(f.path + one.name + ":" + one.size + ":" + one.modified);
+    String legacy = PhotoKeyDigest.sha256(f.path + one.name + ":" + one.size + ":" + one.modified);
     RankingStore ranking = new RankingStore(f.context);
     long time = System.currentTimeMillis();
     try (TagStore tags = new TagStore(f.context);
@@ -3085,7 +3085,7 @@ final class PhotoStorageChecks {
       PhotoRepository.Photo photo, TagStore tags, RankingStore ranking, ShareHistoryStore shares)
       throws IOException {
     String key =
-        PhotoRepository.digest(photo.folder + photo.name + ":" + photo.size + ":" + photo.modified);
+        PhotoKeyDigest.sha256(photo.folder + photo.name + ":" + photo.size + ":" + photo.modified);
     String source =
         photo.uri
             + "\n"
@@ -3162,7 +3162,7 @@ final class PhotoStorageChecks {
         "Inventory capture requires clean isolated import histories");
     try (PhotoMoveStore journal = new PhotoMoveStore(base)) {
       require(
-          journal.batch() == null && !PhotoMoveService.state().running(),
+          journal.batch() == null && !PhotoMoveStatus.current().running(),
           "Inventory capture requires an idle journal");
     }
     File captures = new File(base.getCacheDir(), "photo-storage-checks");
@@ -3696,7 +3696,7 @@ final class PhotoStorageChecks {
         "UI confirmation test requires a clean isolated import history");
     try (PhotoMoveStore store = new PhotoMoveStore(base)) {
       require(
-          store.batch() == null && !PhotoMoveService.state().running(),
+          store.batch() == null && !PhotoMoveStatus.current().running(),
           "An unrelated move must not be pending");
     }
 
@@ -3917,7 +3917,7 @@ final class PhotoStorageChecks {
       SystemClock.sleep(25);
     }
     throw new CheckFailure(
-        "Move completion did not become visible: " + PhotoMoveService.state().message());
+        "Move completion did not become visible: " + PhotoMoveStatus.current().message());
   }
 
   static boolean hasText(AccessibilityNodeInfo node, String text) {

@@ -630,7 +630,7 @@ final class DiagnosticExportChecks {
             && !events.contains(SECRET)
             && !events.contains(PATH)
             && !events.contains(key)
-            && !events.contains(PhotoRepository.digest(key)));
+            && !events.contains(PhotoKeyDigest.sha256(key)));
     var actual = new ArrayList<List<String>>();
     for (String line : events.split("\n")) {
       var item = new JSONObject(line);

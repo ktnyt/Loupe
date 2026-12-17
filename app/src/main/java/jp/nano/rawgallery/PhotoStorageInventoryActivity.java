@@ -59,7 +59,7 @@ public final class PhotoStorageInventoryActivity extends AppCompatActivity {
   private InventoryRows rows;
   private AlertDialog openDialog;
   private Future<?> pendingLoad;
-  private PhotoMoveService.State observedMove;
+  private PhotoMoveStatus observedMove;
   private PhotoStorageInventory snapshot;
   private String filterKey = ALL.key();
   private boolean visible;
@@ -139,7 +139,7 @@ public final class PhotoStorageInventoryActivity extends AppCompatActivity {
   }
 
   private void checkMove() {
-    PhotoMoveService.State current = PhotoMoveService.state();
+    PhotoMoveStatus current = PhotoMoveStatus.current();
     if (current != observedMove && (!current.running() || !observedMove.running())) load();
     if (visible) handler.postDelayed(checkMove, 500);
   }
@@ -149,7 +149,7 @@ public final class PhotoStorageInventoryActivity extends AppCompatActivity {
     if (openDialog != null) openDialog.dismiss();
     if (pendingLoad != null) pendingLoad.cancel(false);
     int request = ++loadRequest;
-    PhotoMoveService.State moveState = PhotoMoveService.state();
+    PhotoMoveStatus moveState = PhotoMoveStatus.current();
     observedMove = moveState;
     snapshot = null;
     rows.replace(List.of(), List.of());
@@ -188,14 +188,14 @@ public final class PhotoStorageInventoryActivity extends AppCompatActivity {
   }
 
   private void finishLoad(
-      int request, PhotoMoveService.State moveState, PhotoStorageInventory result, String message) {
+      int request, PhotoMoveStatus moveState, PhotoStorageInventory result, String message) {
     runOnUiThread(
         () -> {
           if (request != loadRequest
               || !visible
               || isFinishing()
               || isDestroyed()
-              || PhotoMoveService.state() != moveState) return;
+              || PhotoMoveStatus.current() != moveState) return;
           reloadButton.setEnabled(true);
           snapshot = result;
           if (result == null) {
