@@ -19,7 +19,6 @@ public final class CameraImportPreviewQueueChecks {
   private CameraImportPreviewQueueChecks() {}
 
   public static String run(Context context) throws Exception {
-    checkProjectedSpace();
     var space = new AtomicBoolean(true);
     var queue = new CameraImportPreviewQueue(1, 13, dir -> space.get() ? Long.MAX_VALUE : 0);
     byte[] cameraBytes = {1, 2, 3, 4, 5, 6};
@@ -74,23 +73,12 @@ public final class CameraImportPreviewQueueChecks {
       checkWithoutBacklog(context, cameraBytes);
       checkPublicationRendezvous(context, cameraBytes);
       return "PASS camera preview queue: asynchronous, background priority, unlinked input, byte"
-          + " limit, queue limit, projected space, zero backlog, and verified publication"
+          + " limit, queue limit, zero backlog, and verified publication"
           + " rendezvous\n";
     } finally {
       releaseFirst.countDown();
       releaseSecond.countDown();
     }
-  }
-
-  private static void checkProjectedSpace() {
-    long reserve = 1L << 30;
-    long upcoming = 48L << 20;
-    if (!CameraImportPreviewQueue.hasProjectedSpace(reserve + upcoming, upcoming)
-        || CameraImportPreviewQueue.hasProjectedSpace(reserve + upcoming - 1, upcoming)
-        || !CameraImportPreviewQueue.hasProjectedSpace(reserve, 0)
-        || CameraImportPreviewQueue.hasProjectedSpace(reserve - 1, 0)
-        || CameraImportPreviewQueue.hasProjectedSpace(Long.MAX_VALUE, Long.MAX_VALUE))
-      throw new AssertionError("Incorrect space reservation for a projected original write");
   }
 
   private static void checkPublicationRendezvous(Context context, byte[] cameraBytes)

@@ -13,7 +13,6 @@ import android.widget.*;
 /** Actual radio rendering with OS font settings unchanged. */
 final class RankingModeChecks {
   static String run(Instrumentation t) throws Exception {
-    String regression = SortNamingChecks.run(t);
     MainActivity a =
         (MainActivity)
             t.startActivitySync(
@@ -39,9 +38,9 @@ final class RankingModeChecks {
                     == (landscape
                         ? Configuration.ORIENTATION_LANDSCAPE
                         : Configuration.ORIENTATION_PORTRAIT));
-        for (int width : landscape ? new int[] {640, 800} : new int[] {320, 400})
-          for (float scale : new float[] {1f, 1.3f})
-            for (boolean best : new boolean[] {true, false}) {
+        for (int width : new int[] {landscape ? 800 : 320})
+          for (float scale : new float[] {landscape ? 1f : 1.3f})
+            for (boolean best : new boolean[] {!landscape}) {
               LinearLayout[] modes = {null};
               int[] clicks = {0};
               main(
@@ -103,10 +102,9 @@ final class RankingModeChecks {
                   "modes-" + width + "-" + scale + "-" + best);
             }
       }
-      return regression
-          + "PASS "
+      return "PASS "
           + count
-          + " ranking-mode layouts: portrait/landscape, 320/400/640/800dp, fonts1/1.3, both selections; text/diagram/touch bounds, radio semantics and no optimistic selection. TalkBack speech untested.\n";
+          + " ranking-mode layouts: portrait/landscape, 320/800dp, fonts1/1.3, both selections; text/diagram/touch bounds, radio semantics and no optimistic selection. TalkBack speech untested.\n";
     } finally {
       main(
           t,

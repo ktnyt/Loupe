@@ -138,6 +138,8 @@ cleanup() {
     kill "$emulator_pid" 2>/dev/null || true
     wait "$emulator_pid" 2>/dev/null || true
   fi
+  echo "Shell and child CPU totals (includes adb and AVD setup)"
+  times
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -151,6 +153,10 @@ if [[ "$devices" == *"$serial"$'\t'* ]]; then
   exit 1
 fi
 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package "$image" --device pixel_6 < /dev/null
+# Preserve the logical display size while reducing the software renderer's pixel count.
+sed -i -e 's/^hw.lcd.width=.*/hw.lcd.width=540/' \
+  -e 's/^hw.lcd.height=.*/hw.lcd.height=1200/' \
+  -e 's/^hw.lcd.density=.*/hw.lcd.density=210/' "$work/$avd.avd/config.ini"
 "$sdk/emulator/emulator" -avd "$avd" -port "$port" \
   -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle >"$work/emulator.log" 2>&1 &
 emulator_pid=$!
@@ -338,12 +344,22 @@ run_instrumentation() {
             "$label" == 'tag-confidence (confidence_rebuild_delay_ms=12000)' ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true
     fi
+    # Keep collecting timings, then fail the whole measurement on any failed check.
+    if [[ -n "${benchmark_failures:-}" ]]; then
+      echo "BENCH_FAIL $label" >&2
+      printf '%s\n' "$label" >> "$benchmark_failures" || return 1
+      return 0
+    fi
     if (( status != 0 )); then return "$status"; fi
     echo "$label did not report PASS." >&2
     return 1
   fi
 }
 
+benchmark_failures="$work/failed-modes.txt"
+: > "$benchmark_failures"
+"$adb" -s "$serial" shell wm size
+"$adb" -s "$serial" shell wm density
 run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.txt" \
   "$work/completed-modes.txt"
 
@@ -362,4 +378,10 @@ if [[ "$segment" != before-camera ]]; then
     run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
   fi
+fi
+
+if [[ -s "$benchmark_failures" ]]; then
+  echo "Failed instrumentation checks:" >&2
+  cat "$benchmark_failures" >&2
+  exit 1
 fi

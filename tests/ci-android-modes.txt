@@ -54,6 +54,13 @@ e2-catalog-local
 e2-catalog-scale
 e2-transfer-dashboard
 
+sheets
+sync-controls
+consistency-layout
+dashboard
+dashboard-layout
+visual-status
+
 # Camera fixtures and USB resolver settings
 camera-pilot-usb-launch
 camera-pilot-operation-admission
@@ -102,12 +109,6 @@ system-insets
 material3
 
 # Settings, status and accessibility actions
-sheets
-sync-controls
-consistency-layout
-dashboard
-dashboard-layout
-visual-status
 job-state
 affordances
 ranking-modes

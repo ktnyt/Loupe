@@ -33,7 +33,6 @@ final class ActionLabelChecks {
   }
 
   static String run(Instrumentation t) throws Exception {
-    String regression = ComparisonLabelChecks.run(t);
     MainActivity a =
         (MainActivity)
             t.startActivitySync(
@@ -214,8 +213,7 @@ final class ActionLabelChecks {
               }
             return true;
           });
-      return regression
-          + "PASS "
+      return "PASS "
           + count
           + " ranking dock combinations (actual portrait/landscape, 320/400/640/800dp, 1/1.3 fonts, 2/3 actions, undo enabled/disabled), 24 full-width CTA checks, 8 navigation docks and 8 best-photo labels. Single-line, no ellipsis/clipping/overlap, touch bounds, full undo AX name/tooltip and action checked. TalkBack speech untested.\n";
     } finally {

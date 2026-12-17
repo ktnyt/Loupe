@@ -179,3 +179,14 @@ afterEvaluate {
         }
     }
 }
+
+android.testOptions.unitTests.includeAndroidResources = true
+dependencies {
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+    testImplementation 'junit:junit:4.13.2'
+    testRuntimeOnly 'org.junit.vintage:junit-vintage-engine'
+}
+tasks.withType(Test).configureEach {
+    systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+    maxHeapSize = '2g'
+}

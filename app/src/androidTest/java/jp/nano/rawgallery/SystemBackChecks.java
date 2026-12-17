@@ -92,7 +92,6 @@ final class SystemBackChecks {
   }
 
   static String run(Instrumentation t) throws Exception {
-    String result = SortNamingChecks.run(t) + ComparisonLabelChecks.run(t);
     TagActivity a =
         (TagActivity)
             t.startActivitySync(
@@ -247,7 +246,6 @@ final class SystemBackChecks {
     } finally {
       ui(t, sync::finish);
     }
-    return result
-        + "PASS system Back: tag photo/filter/scroll, selection cancellation, busy guard, detail/list/root chain, IDrive e2 exit. Generated private cache images; no tag writes/inference/sync.\n";
+    return "PASS system Back: tag photo/filter/scroll, selection cancellation, busy guard, detail/list/root chain, IDrive e2 exit. Generated private cache images; no tag writes/inference/sync.\n";
   }
 }
