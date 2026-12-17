@@ -39,6 +39,7 @@ class DependencyBoundaryTest {
             GalleryRemount.class, Set.of(StorageDiagnostics.class),
             StorageDiagnostics.class, Set.of(GalleryRemount.class),
             StorageChangeMonitor.class, Set.of(GalleryRemount.class, StorageDiagnostics.class),
+            PhotoRepository.class, Set.of(TagStore.class),
             DiagnosticLog.class, Set.of(PhotoRepository.class),
             SdImportLatency.class,
                 Set.of(
