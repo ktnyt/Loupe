@@ -4,13 +4,12 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.SystemClock;
+import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import jp.nano.rawgallery.camera.SdSourceRegistrations;
 
 /** Process-wide because the reader can remount after the import activity has closed. */
 public final class GalleryRemount {
@@ -23,8 +22,7 @@ public final class GalleryRemount {
   }
 
   static String key(String volume) {
-    String normalized = SdSourceRegistrations.normalizeVolumeUuid(volume);
-    return normalized == null ? volume.toLowerCase(Locale.ROOT) : normalized;
+    return StorageInventory.volumeKey(volume);
   }
 
   static Set<String> keys(Set<String> volumes) {
@@ -33,8 +31,13 @@ public final class GalleryRemount {
     return normalized;
   }
 
-  static void changed(String uuid, String status) {
-    state.change(uuid == null ? null : key(uuid), status, SystemClock.elapsedRealtime());
+  static void volumeChanged(StorageVolume volume) {
+    String uuid = volume.getUuid();
+    state.change(uuid == null ? null : key(uuid), volume.getState(), SystemClock.elapsedRealtime());
+  }
+
+  static void usbDetached() {
+    state.detached();
   }
 
   static boolean recovered(
@@ -82,7 +85,7 @@ public final class GalleryRemount {
 
   record Inventory(Set<String> mounted, Set<String> listed, boolean known) {
     static Inventory read(Context context) {
-      var mounts = StorageDiagnostics.mountInventory(context);
+      var mounts = StorageInventory.mountInventory(context);
       Set<String> mounted = new HashSet<>();
       for (var volume : mounts.details()) {
         if (volume.lookupKey() != null && readable(volume.state()))
@@ -92,7 +95,7 @@ public final class GalleryRemount {
         return new Inventory(
             mounted,
             keys(MediaStore.getExternalVolumeNames(context)),
-            mounts.outcome() == StorageDiagnostics.Outcome.complete
+            mounts.outcome() == StorageInventory.Outcome.complete
                 && mounts.count() == mounts.details().size());
       } catch (RuntimeException unavailable) {
         return new Inventory(mounted, Set.of(), false);

@@ -126,7 +126,8 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       String sourceVolume,
       String epoch,
       long added,
-      long modified) {}
+      long modified)
+      implements StagedTransferBinding {}
 
   public record StagedCounts(int pending, int moved) {}
 

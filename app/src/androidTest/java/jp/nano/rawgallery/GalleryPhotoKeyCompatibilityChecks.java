@@ -244,7 +244,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
       require(settings.edit().remove("record").commit(), "use implicit diagnostic preference");
       Bundle off = new Bundle();
       off.putString("record", "false");
-      String measured = GalleryPhotoKeyChecks.run(test, off, () -> DiagnosticLog.photo(noise));
+      String measured = GalleryPhotoKeyChecks.run(test, off, () -> DiagnosticLog.photo(noise.uri));
       require(
           measured.contains("\nfirst archive=1024 diagnostic=0 ranking=1024 ")
               && measured.contains("\nrepeat archive=0 diagnostic=0 ranking=1024 "),
@@ -358,7 +358,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
         }
         fields.record(results, "acquired", observedRecorder);
       }
-      long photoId = DiagnosticLog.photo(ordinary);
+      long photoId = DiagnosticLog.photo(ordinary.uri);
       Field sessionField = DiagnosticLog.class.getDeclaredField("SESSION");
       sessionField.setAccessible(true);
       String session = (String) sessionField.get(null);
@@ -372,7 +372,8 @@ final class GalleryPhotoKeyCompatibilityChecks {
               session,
               parent),
           "retained older-session event with a colliding parent is excluded");
-      require(photoId == DiagnosticLog.photo(rebound), "same URI in the same diagnostic session");
+      require(
+          photoId == DiagnosticLog.photo(rebound.uri), "same URI in the same diagnostic session");
       PhotoRepository repository = new PhotoRepository(context);
       fields.record(results, "after_repository", observedRecorder);
       for (PhotoRepository.Photo photo : List.of(ordinary, rebound)) {

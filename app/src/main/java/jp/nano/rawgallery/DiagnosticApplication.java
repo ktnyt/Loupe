@@ -79,12 +79,16 @@ public final class DiagnosticApplication extends Application implements RawEditL
     if (shouldTrimBitmaps(level)) PreviewPlaceholders.trimDecodedMemory();
   }
 
+  static void installStorageMonitoring(Context context) {
+    StorageDiagnostics.install(context, GalleryRemount::volumeChanged, GalleryRemount::usbDetached);
+  }
+
   @Override
   public void onCreate() {
     super.onCreate();
     DiagnosticProcessExit.registerBuild(this, DiagnosticBuild.current(BuildConfig.VERSION_CODE));
     DiagnosticLog.init(this);
-    StorageDiagnostics.install(this);
+    installStorageMonitoring(this);
     GenerationIndicator.install(this);
     registerActivityLifecycleCallbacks(
         new ActivityLifecycleCallbacks() {

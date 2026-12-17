@@ -622,7 +622,7 @@ final class ThumbnailCancellationChecks {
       Read read,
       int size)
       throws Exception {
-    long photoKey = DiagnosticLog.photo(photo);
+    long photoKey = DiagnosticLog.photo(photo.uri);
     File folder = new File(diagnosticsRoot, "diagnostics");
     long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(WAIT_SECONDS);
     do {

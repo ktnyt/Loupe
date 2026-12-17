@@ -8,11 +8,14 @@ import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
-/** Keeps recording storage changes when the gallery screen loses focus. */
-final class StorageDiagnosticObserver extends BroadcastReceiver {
+/** Delivers Android storage notifications for the application lifetime. */
+final class StorageChangeMonitor extends BroadcastReceiver {
   private final Context context;
-  private final StorageDiagnosticRetention history;
+  private final Consumer<StorageVolume> volumeChanged;
+  private final BiConsumer<Intent, Boolean> usbChanged;
   private volatile boolean active;
   private boolean usbRegistered;
   private StorageManager volumes;
@@ -20,19 +23,20 @@ final class StorageDiagnosticObserver extends BroadcastReceiver {
       new StorageManager.StorageVolumeCallback() {
         @Override
         public void onStateChanged(StorageVolume volume) {
-          if (active && volume.isRemovable() && !volume.isEmulated() && !volume.isPrimary()) {
-            GalleryRemount.changed(volume.getUuid(), volume.getState());
-            StorageDiagnostics.volumeChanged(history, volume);
-          }
+          if (active && StorageInventory.isRemovable(volume)) volumeChanged.accept(volume);
         }
       };
 
-  StorageDiagnosticObserver(Context context, StorageDiagnosticRetention history) {
+  StorageChangeMonitor(
+      Context context,
+      Consumer<StorageVolume> volumeChanged,
+      BiConsumer<Intent, Boolean> usbChanged) {
     this.context = context.getApplicationContext();
-    this.history = history;
+    this.volumeChanged = volumeChanged;
+    this.usbChanged = usbChanged;
   }
 
-  synchronized void start() {
+  synchronized void start(BiConsumer<Boolean, Boolean> listeners, Runnable initialInventory) {
     active = true;
     var filter = new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);
     filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -53,13 +57,13 @@ final class StorageDiagnosticObserver extends BroadcastReceiver {
     } catch (RuntimeException ignored) {
       // Current mount inventory remains available on export.
     }
-    StorageDiagnostics.listeners(history, usbRegistered, volumes != null);
+    listeners.accept(usbRegistered, volumes != null);
     // A device already connected at process start may never deliver an attach broadcast.
     // Leave both application startup and the persistence worker independent of storage services.
     Thread initial =
         new Thread(
             () -> {
-              if (active) StorageDiagnostics.initialInventory(context, history);
+              if (active) initialInventory.run();
             },
             "loupe-storage-initial");
     initial.setDaemon(true);
@@ -89,8 +93,8 @@ final class StorageDiagnosticObserver extends BroadcastReceiver {
   @Override
   public void onReceive(Context ignored, Intent intent) {
     if (!active) return;
-    if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction()))
-      GalleryRemount.state.detached();
-    StorageDiagnostics.usbChanged(context, history, intent);
+    String action = intent.getAction();
+    if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) usbChanged.accept(intent, true);
+    else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) usbChanged.accept(intent, false);
   }
 }

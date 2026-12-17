@@ -221,7 +221,7 @@ final class ImportLatencyChecks {
                 for (PhotoRepository.Photo p : photos)
                   ready[0] &= p.folder.equals(folder) && p.size == container.length();
                 if (ready[0])
-                  for (PhotoRepository.Photo p : photos) ids.add(DiagnosticLog.photo(p));
+                  for (PhotoRepository.Photo p : photos) ids.add(DiagnosticLog.photo(p.uri));
               } catch (Exception e) {
                 throw new RuntimeException(e);
               }

@@ -1,21 +1,21 @@
 package jp.nano.rawgallery;
 
+import static jp.nano.rawgallery.StorageInventory.VOLUME_STATES;
+
 import android.content.Context;
 import android.content.Intent;
-import android.hardware.usb.UsbConstants;
-import android.hardware.usb.UsbDevice;
-import android.hardware.usb.UsbManager;
-import android.os.Build;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import jp.nano.rawgallery.StorageInventory.Mount;
+import jp.nano.rawgallery.StorageInventory.MountInventory;
+import jp.nano.rawgallery.StorageInventory.UsbInventory;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -27,25 +27,43 @@ public final class StorageDiagnostics {
   private static final long REMOUNT_OBSERVATION_MS = 30_000;
   private static final ConcurrentHashMap<StorageDiagnosticRetention, RemountWatch> REMOUNTS =
       new ConcurrentHashMap<>();
-  private static final java.util.concurrent.ConcurrentHashMap<Context, StorageDiagnosticRetention>
-      HISTORIES = new java.util.concurrent.ConcurrentHashMap<>();
 
-  static void install(Context context) {
+  private record Installation(StorageDiagnosticRetention history, StorageChangeMonitor monitor) {}
+
+  private static final ConcurrentHashMap<Context, Installation> HISTORIES =
+      new ConcurrentHashMap<>();
+
+  static void install(
+      Context context, Consumer<StorageVolume> volumeChanged, Runnable usbDetached) {
     Context app = context.getApplicationContext();
     HISTORIES.computeIfAbsent(
         app,
         key -> {
           var history = new StorageDiagnosticRetention(key);
-          history.start();
-          return history;
+          var monitor =
+              new StorageChangeMonitor(
+                  key,
+                  volume -> {
+                    volumeChanged.accept(volume);
+                    volumeChanged(history, volume);
+                  },
+                  (intent, detached) -> {
+                    if (detached) usbDetached.run();
+                    usbChanged(key, history, intent, detached);
+                  });
+          monitor.start(
+              (usb, volumes) -> listeners(history, usb, volumes),
+              () -> initialInventory(key, history));
+          return new Installation(history, monitor);
         });
   }
 
   static void uninstall(Context context) {
-    var history = HISTORIES.remove(context.getApplicationContext());
-    if (history != null) {
-      REMOUNTS.remove(history);
-      history.stop();
+    var installation = HISTORIES.remove(context.getApplicationContext());
+    if (installation != null) {
+      REMOUNTS.remove(installation.history());
+      installation.monitor().stop();
+      installation.history().stop();
     }
   }
 
@@ -55,8 +73,10 @@ public final class StorageDiagnostics {
   }
 
   private static StorageDiagnosticRetention history(Context context) {
-    var history = HISTORIES.get(context.getApplicationContext());
-    return history != null && history.belongsTo(context) ? history : null;
+    var installation = HISTORIES.get(context.getApplicationContext());
+    if (installation == null) return null;
+    var history = installation.history();
+    return history.belongsTo(context) ? history : null;
   }
 
   enum Phase {
@@ -152,12 +172,13 @@ public final class StorageDiagnostics {
   static void volumeChanged(StorageDiagnosticRetention history, StorageVolume volume) {
     var observation = new StorageDiagnostics(history, 0);
     try {
-      Mount mount = mount(volume);
+      Mount mount = StorageInventory.mount(volume);
       observation.recordMount(mount, Phase.volume_callback);
       var watch = REMOUNTS.get(history);
       if (watch != null && SystemClock.elapsedRealtime() < watch.expiry()) {
         String uuid = volume.getUuid();
-        boolean admitted = uuid != null && watch.admitted().contains(GalleryRemount.key(uuid));
+        boolean admitted =
+            uuid != null && watch.admitted().contains(StorageInventory.volumeKey(uuid));
         watch
             .request()
             .record(
@@ -178,24 +199,13 @@ public final class StorageDiagnostics {
     observation.publish();
   }
 
-  static void usbChanged(Context context, StorageDiagnosticRetention history, Intent intent) {
-    String action = intent.getAction();
-    Phase phase;
-    if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) phase = Phase.usb_attach;
-    else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) phase = Phase.usb_detach;
-    else return;
-    int eventMassStorage = -1;
-    try {
-      UsbDevice device =
-          Build.VERSION.SDK_INT >= 33
-              ? intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class)
-              : intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-      if (device != null) eventMassStorage = isMassStorage(device) ? 1 : 0;
-    } catch (RuntimeException ignored) {
-      // The inventory can still be observed without a usable intent extra.
-    }
+  private static void usbChanged(
+      Context context, StorageDiagnosticRetention history, Intent intent, boolean detached) {
     var observation = new StorageDiagnostics(history, 0);
-    observation.inventory(context, phase, eventMassStorage);
+    observation.inventory(
+        context,
+        detached ? Phase.usb_detach : Phase.usb_attach,
+        StorageInventory.eventMassStorage(intent));
     observation.publish();
   }
 
@@ -269,7 +279,7 @@ public final class StorageDiagnostics {
   }
 
   private void inventory(Context context, Phase phase, int eventMassStorage) {
-    UsbInventory usb = usbInventory(context);
+    UsbInventory usb = StorageInventory.usbInventory(context);
     note(
         "storage.usb",
         "phase",
@@ -282,7 +292,7 @@ public final class StorageDiagnostics {
         usb.massStorage(),
         "event_mass_storage",
         eventMassStorage);
-    MountInventory mounts = mountInventory(context);
+    MountInventory mounts = StorageInventory.mountInventory(context);
     for (Mount mount : mounts.details()) recordMount(mount, phase);
     note(
         "storage.volume_inventory",
@@ -301,8 +311,6 @@ public final class StorageDiagnostics {
             phase, System.currentTimeMillis(), usb, mounts.outcome(), mounts.count(), null);
   }
 
-  record UsbInventory(Outcome outcome, int devices, int massStorage) {}
-
   private interface CrashObservation {}
 
   private record CrashQuery(long wallMillis, boolean primary, Outcome outcome, int visited)
@@ -312,7 +320,7 @@ public final class StorageDiagnostics {
       Phase phase,
       long wallMillis,
       UsbInventory usb,
-      Outcome mounts,
+      StorageInventory.Outcome mounts,
       int removableCount,
       String volumeState)
       implements CrashObservation {}
@@ -362,62 +370,6 @@ public final class StorageDiagnostics {
                 input, output, "usb_device_count", "usb_mass_storage_count", "removable_count")
         ? output
         : null;
-  }
-
-  static UsbInventory usbInventory(Context context) {
-    try {
-      var manager = context.getSystemService(UsbManager.class);
-      if (manager == null) return new UsbInventory(Outcome.state_unavailable, 0, 0);
-      var devices = manager.getDeviceList();
-      if (devices == null) return new UsbInventory(Outcome.state_unavailable, 0, 0);
-      int massStorage = 0;
-      for (UsbDevice device : devices.values()) if (isMassStorage(device)) massStorage++;
-      return new UsbInventory(Outcome.complete, devices.size(), massStorage);
-    } catch (RuntimeException ignored) {
-      return new UsbInventory(Outcome.failed, 0, 0);
-    }
-  }
-
-  record Mount(String lookupKey, String state, boolean mediaNamePresent) {}
-
-  record MountInventory(Outcome outcome, int count, java.util.List<Mount> details) {}
-
-  static MountInventory mountInventory(Context context) {
-    var details = new ArrayList<Mount>();
-    int count = 0;
-    Outcome outcome = Outcome.complete;
-    try {
-      var manager = context.getSystemService(StorageManager.class);
-      if (manager == null) outcome = Outcome.state_unavailable;
-      else
-        for (StorageVolume volume : manager.getStorageVolumes())
-          if (volume.isRemovable() && !volume.isEmulated() && !volume.isPrimary()) {
-            count++;
-            if (details.size() < 32) details.add(mount(volume));
-          }
-    } catch (RuntimeException ignored) {
-      outcome = Outcome.failed;
-    }
-    return new MountInventory(outcome, count, java.util.List.copyOf(details));
-  }
-
-  private static boolean isMassStorage(UsbDevice device) {
-    if (device.getDeviceClass() == UsbConstants.USB_CLASS_MASS_STORAGE) return true;
-    for (int i = 0; i < device.getInterfaceCount(); i++)
-      if (device.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_MASS_STORAGE)
-        return true;
-    return false;
-  }
-
-  private static Mount mount(StorageVolume volume) {
-    String name = volume.getMediaStoreVolumeName();
-    boolean mediaNamePresent = name != null && !name.isEmpty();
-    String key = mediaNamePresent ? name : volume.getUuid();
-    String state = volume.getState();
-    return new Mount(
-        key,
-        state != null && VOLUME_STATES.contains(state) ? state : Environment.MEDIA_UNKNOWN,
-        mediaNamePresent);
   }
 
   private void recordMount(Mount mount, Phase phase) {
@@ -522,20 +474,6 @@ public final class StorageDiagnostics {
     rows.clear();
     omitted = 0;
   }
-
-  private static final Set<String> VOLUME_STATES =
-      Set.of(
-          Environment.MEDIA_UNKNOWN,
-          Environment.MEDIA_REMOVED,
-          Environment.MEDIA_UNMOUNTED,
-          Environment.MEDIA_CHECKING,
-          Environment.MEDIA_NOFS,
-          Environment.MEDIA_MOUNTED,
-          Environment.MEDIA_MOUNTED_READ_ONLY,
-          Environment.MEDIA_SHARED,
-          Environment.MEDIA_BAD_REMOVAL,
-          Environment.MEDIA_UNMOUNTABLE,
-          Environment.MEDIA_EJECTING);
 
   static boolean copyFields(String event, JSONObject input, JSONObject output)
       throws org.json.JSONException {

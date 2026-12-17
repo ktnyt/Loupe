@@ -334,13 +334,12 @@ final class DiagnosticLog {
     return IDS.incrementAndGet();
   }
 
-  static long photo(PhotoRepository.Photo p) {
+  static long photo(android.net.Uri uri) {
     // Session-local pseudonym, never persist the URI or a stable cross-session identifier.
     try {
       byte[] bytes =
           java.security.MessageDigest.getInstance("SHA-256")
-              .digest(
-                  (SESSION + p.uri.toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+              .digest((SESSION + uri.toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
       return java.nio.ByteBuffer.wrap(bytes).getLong() & Long.MAX_VALUE;
     } catch (java.security.NoSuchAlgorithmException e) {
       throw new AssertionError(e);

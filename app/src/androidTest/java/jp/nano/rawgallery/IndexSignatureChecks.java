@@ -1097,7 +1097,7 @@ final class IndexSignatureChecks {
             }
 
             private boolean captureUsbObserver(BroadcastReceiver receiver) {
-              if (!(receiver instanceof StorageDiagnosticObserver)) return false;
+              if (!(receiver instanceof StorageChangeMonitor)) return false;
               check(provider.usbObserver == null, "at most one application storage observer");
               provider.usbObserver = receiver;
               return true;
@@ -1134,7 +1134,7 @@ final class IndexSignatureChecks {
               return context.getSharedPreferences(owned, mode);
             }
           };
-      StorageDiagnostics.install(fixture);
+      DiagnosticApplication.installStorageMonitoring(fixture);
       try {
         verify.run(fixture, provider, bytes);
       } finally {
@@ -1269,13 +1269,20 @@ final class IndexSignatureChecks {
           check(
               observer != null && DiagnosticLog.currentRecorder() == null,
               "application USB observer runs with detailed recording off");
+          long generation = GalleryRemount.state.generation();
           observer.onReceive(fixture, new Intent(UsbManager.ACTION_USB_DEVICE_DETACHED));
+          check(
+              GalleryRemount.state.generation() == generation + 1,
+              "default-off detach invalidates the gallery index");
           check(
               StorageDiagnostics.sanitizeCrashSnapshot(StorageDiagnostics.crashSnapshot())
                   .getString("phase")
                   .equals("usb_detach"),
               "default-off detach updates the crash snapshot");
           observer.onReceive(fixture, new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
+          check(
+              GalleryRemount.state.generation() == generation + 1,
+              "attach records diagnostics without changing remount generation");
           String restored = storageZip(fixture);
           check(
               restored.indexOf("\"phase\":\"usb_detach\"") >= 0
@@ -1284,7 +1291,11 @@ final class IndexSignatureChecks {
               "default-off export retains detach and restoration after the device state changes");
           StorageDiagnostics.uninstall(fixture);
           check(provider.usbObserver == null, "application observer removed at end of lifetime");
-          StorageDiagnostics.install(fixture);
+          observer.onReceive(fixture, new Intent(UsbManager.ACTION_USB_DEVICE_DETACHED));
+          check(
+              GalleryRemount.state.generation() == generation + 1,
+              "a late detach does not invalidate the gallery after the monitor stops");
+          DiagnosticApplication.installStorageMonitoring(fixture);
           check(
               storageZip(fixture).contains("\"phase\":\"usb_detach\""),
               "reattaching the application observer restores persisted storage history");

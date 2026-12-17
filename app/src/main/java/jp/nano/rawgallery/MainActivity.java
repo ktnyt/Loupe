@@ -978,7 +978,7 @@ public final class MainActivity extends DiagnosticActivity {
           "burst",
           burstRequest,
           "photo",
-          DiagnosticLog.photo(photo),
+          DiagnosticLog.photo(photo.uri),
           "size",
           size,
           "scrolling",

@@ -25,7 +25,27 @@ public final class PhotoRepository {
 
   record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
 
-  public static final class Photo {
+  public static final class Photo implements SdImportLatency.ObservedPhoto {
+    @Override
+    public Uri uri() {
+      return uri;
+    }
+
+    @Override
+    public MediaRevision mediaRevision() {
+      return mediaRevision;
+    }
+
+    @Override
+    public PhotoMoveStore.Identity movedIdentity() {
+      return movedIdentity;
+    }
+
+    @Override
+    public boolean isCameraSyncDocument() {
+      return cameraSyncDocumentPath(uri) != null;
+    }
+
     private static final Pattern JPEG_NAME = Pattern.compile(".*\\.(jpg|jpeg)$");
 
     private record FolderRule(String part, String group) {}
@@ -930,16 +950,16 @@ public final class PhotoRepository {
   boolean prepare(Photo p, BooleanSupplier cancelled) throws IOException {
     if (cancelled.getAsBoolean()) return false;
     if (DiagnosticLog.currentRecorder() != null)
-      DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p));
+      DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p.uri));
     try {
       preview(p, cancelled);
     } catch (InterruptedIOException e) {
       if (DiagnosticLog.currentRecorder() != null)
-        DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p));
+        DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p.uri));
       return false;
     }
     if (DiagnosticLog.currentRecorder() != null)
-      DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p));
+      DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p.uri));
     return true;
   }
 
