@@ -402,7 +402,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
     DiagnosticLog.init(c);
     // Only the single index executor retries. Leave no transaction or cursor open while waiting.
     int discarded = 0;
-    while (!cancelled.getAsBoolean()) {
+    do {
       long generation = GalleryRemount.state.generation();
       var inventory = GalleryRemount.Inventory.read(c);
       if (!GalleryRemount.state.waiting(inventory, android.os.SystemClock.elapsedRealtime())) {
@@ -417,8 +417,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
           force = true;
         }
       }
+      if (cancelled.getAsBoolean()) return false;
       Thread.sleep(250);
-    }
+    } while (!cancelled.getAsBoolean());
     return false;
   }
 
