@@ -378,7 +378,8 @@ final class GalleryPhotoKeyChecks {
         for (StackTraceElement element : Thread.currentThread().getStackTrace()) {
           String owner = element.getClassName();
           String method = element.getMethodName();
-          if (owner.equals(ArchiveStore.class.getName()) && method.equals("key")) {
+          if (owner.equals(PhotoRepository.Photo.class.getName())
+              && method.equals("legacyArchiveKey")) {
             counts[0]++;
             break;
           }
