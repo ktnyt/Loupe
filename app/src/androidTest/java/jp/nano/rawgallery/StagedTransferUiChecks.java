@@ -61,13 +61,13 @@ final class StagedTransferUiChecks {
           });
       for (var state :
           List.of(
-              state(3, 0, StagedPhotoTransfer.Phase.QUEUED),
-              state(2, 1, StagedPhotoTransfer.Phase.TRANSFERRING),
-              state(3, 0, StagedPhotoTransfer.Phase.WAITING_DESTINATION),
-              state(3, 0, StagedPhotoTransfer.Phase.PERMISSION_NEEDED),
-              state(2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT),
-              state(2, 1, StagedPhotoTransfer.Phase.PAUSED),
-              state(0, 3, StagedPhotoTransfer.Phase.COMPLETE))) {
+              state(3, 0, StagedTransferState.Phase.QUEUED),
+              state(2, 1, StagedTransferState.Phase.TRANSFERRING),
+              state(3, 0, StagedTransferState.Phase.WAITING_DESTINATION),
+              state(3, 0, StagedTransferState.Phase.PERMISSION_NEEDED),
+              state(2, 1, StagedTransferState.Phase.RETRY_WAIT),
+              state(2, 1, StagedTransferState.Phase.PAUSED),
+              state(0, 3, StagedTransferState.Phase.COMPLETE))) {
         test.runOnMainSync(
             () -> {
               view[0].render(state);
@@ -94,7 +94,7 @@ final class StagedTransferUiChecks {
                   .append('\n');
               Button retry = view[0].findViewWithTag("staged-transfer-retry");
               Button pause = view[0].findViewWithTag("staged-transfer-pause");
-              boolean active = state.phase() == StagedPhotoTransfer.Phase.TRANSFERRING;
+              boolean active = state.phase() == StagedTransferState.Phase.TRANSFERRING;
               require(
                   (retry.getVisibility() == View.VISIBLE) == (state.pending() > 0 && !active),
                   "Retry appears only for pending inactive work");
@@ -112,12 +112,12 @@ final class StagedTransferUiChecks {
                       .append('\n');
                 }
               }
-              if (state.phase() == StagedPhotoTransfer.Phase.PERMISSION_NEEDED)
+              if (state.phase() == StagedTransferState.Phase.PERMISSION_NEEDED)
                 require(
                     "USBアクセスを許可".contentEquals(retry.getText()), "Explicit USB permission action");
-              if (state.phase() == StagedPhotoTransfer.Phase.PAUSED)
+              if (state.phase() == StagedTransferState.Phase.PAUSED)
                 require("転送を再開".contentEquals(retry.getText()), "Explicit resume action");
-              if (state.phase() == StagedPhotoTransfer.Phase.QUEUED)
+              if (state.phase() == StagedTransferState.Phase.QUEUED)
                 require("転送を開始".contentEquals(retry.getText()), "Queued work has a start action");
             });
         CameraSdUsbReprobeChecks.capture(
@@ -143,8 +143,8 @@ final class StagedTransferUiChecks {
                 library.getWindow().getDecorView().findViewWithTag("staged-transfer-banner");
             require(banner != null, "Library transfer link");
             Button open = banner.findViewWithTag("staged-transfer-open");
-            for (var phase : StagedPhotoTransfer.Phase.values()) {
-              boolean idle = phase == StagedPhotoTransfer.Phase.IDLE;
+            for (var phase : StagedTransferState.Phase.values()) {
+              boolean idle = phase == StagedTransferState.Phase.IDLE;
               var fixture = state(idle ? 0 : 3, 0, phase);
               assertCompactDescription(banner, open, fixture, fixture.message(), operations);
             }
@@ -152,10 +152,10 @@ final class StagedTransferUiChecks {
             assertCompactDescription(
                 banner,
                 open,
-                new StagedPhotoTransfer.State(3, 0, StagedPhotoTransfer.Phase.QUEUED, unpunctuated),
+                new StagedTransferState(3, 0, StagedTransferState.Phase.QUEUED, unpunctuated),
                 unpunctuated + "。",
                 operations);
-            banner.render(state(3, 0, StagedPhotoTransfer.Phase.WAITING_DESTINATION));
+            banner.render(state(3, 0, StagedTransferState.Phase.WAITING_DESTINATION));
           });
       ConsistencyLayoutChecks.frame(test, library.getWindow().getDecorView());
       test.runOnMainSync(
@@ -206,7 +206,7 @@ final class StagedTransferUiChecks {
             StagedTransferStatusView transfer =
                 details.getWindow().getDecorView().findViewWithTag("staged-transfer-status");
             require(transfer != null, "Storage screen transfer details");
-            transfer.render(state(2, 1, StagedPhotoTransfer.Phase.RETRY_WAIT));
+            transfer.render(state(2, 1, StagedTransferState.Phase.RETRY_WAIT));
             transfer.requestRectangleOnScreen(
                 new Rect(0, 0, transfer.getWidth(), transfer.getHeight()), true);
           });
@@ -238,7 +238,7 @@ final class StagedTransferUiChecks {
   private static void assertCompactDescription(
       StagedTransferStatusView banner,
       Button open,
-      StagedPhotoTransfer.State state,
+      StagedTransferState state,
       String statusWithSeparator,
       StringBuilder operations) {
     String expected = statusWithSeparator + "転送状況を開く";
@@ -256,10 +256,9 @@ final class StagedTransferUiChecks {
         .append('\n');
   }
 
-  private static StagedPhotoTransfer.State state(
-      int pending, int moved, StagedPhotoTransfer.Phase phase) {
-    return StagedPhotoTransfer.presentation(
-        new jp.nano.rawgallery.camera.CameraImportLedger.StagedCounts(pending, moved), phase);
+  private static StagedTransferState state(
+      int pending, int moved, StagedTransferState.Phase phase) {
+    return StagedTransferState.of(pending, moved, phase);
   }
 
   private static void verifySelectionIdentity() throws Exception {

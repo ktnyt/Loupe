@@ -186,7 +186,7 @@ final class StagedTransferBackgroundChecks {
                   ledger.getWritableDatabase().update("staged_transfer_summary", count, null, null)
                       == 1,
                   "Restore previous transfer summary");
-              StagedPhotoTransfer.clearNotice(app);
+              StagedTransferNotification.clearWaiting(app);
             } finally {
               CameraImportGate.lock.unlock();
             }
@@ -431,7 +431,7 @@ final class StagedTransferBackgroundChecks {
       require(
           betweenFiles.pending() == 1
               && betweenFiles.moved() == 1
-              && betweenFiles.phase() == StagedPhotoTransfer.Phase.TRANSFERRING,
+              && betweenFiles.phase() == StagedTransferState.Phase.TRANSFERRING,
           "Keep the active phase while publishing the committed count between files");
       nextAttempt.finish(app);
       require(
@@ -442,7 +442,7 @@ final class StagedTransferBackgroundChecks {
       require(
           stopped.pending() == 1
               && stopped.moved() == 1
-              && stopped.phase() == StagedPhotoTransfer.Phase.QUEUED,
+              && stopped.phase() == StagedTransferState.Phase.QUEUED,
           "The owning attempt stopping returns pending work to the queued phase");
       require(
           nextAttempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
@@ -451,7 +451,7 @@ final class StagedTransferBackgroundChecks {
       require(
           complete.pending() == 0
               && complete.moved() == 2
-              && complete.phase() == StagedPhotoTransfer.Phase.COMPLETE,
+              && complete.phase() == StagedTransferState.Phase.COMPLETE,
           "The final acknowledgement publishes completion");
       first.requireMoved();
       second.requireMoved();
@@ -647,7 +647,7 @@ final class StagedTransferBackgroundChecks {
     String last = null;
     while (true) {
       var state = StagedPhotoTransfer.state(app);
-      if (state.phase() == StagedPhotoTransfer.Phase.WAITING_DESTINATION) return;
+      if (state.phase() == StagedTransferState.Phase.WAITING_DESTINATION) return;
       var scheduled = jobs(app);
       String reason = "none";
       long minLatencyMs = -1;

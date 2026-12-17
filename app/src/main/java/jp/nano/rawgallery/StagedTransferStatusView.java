@@ -117,44 +117,32 @@ final class StagedTransferStatusView extends LinearLayout {
     super.onDetachedFromWindow();
   }
 
-  void render(StagedPhotoTransfer.State state) {
-    boolean pending = state.pending() > 0;
-    setVisibility(pending || !compact && state.moved() > 0 ? VISIBLE : GONE);
-    if (state.phase() != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) permissionFailure = null;
+  void render(StagedTransferState state) {
+    setVisibility(state.showsStatus(compact) ? VISIBLE : GONE);
+    if (!state.needsPermission()) permissionFailure = null;
     String current = permissionFailure != null ? permissionFailure : state.message();
     if (!TextUtils.equals(message.getText(), current)) message.setText(current);
     if (compact) {
       if (!TextUtils.equals(openDetails.getText(), current)) openDetails.setText(current);
-      String separator = current.isEmpty() || current.endsWith("。") ? "" : "。";
-      String description = current + separator + "転送状況を開く";
+      String description = StagedTransferState.detailsDescription(current);
       if (!TextUtils.equals(openDetails.getContentDescription(), description))
         openDetails.setContentDescription(description);
       return;
     }
-    String count = "転送済み " + state.moved() + "枚 · 待ち " + state.pending() + "枚";
+    String count = state.countsLabel();
     if (!TextUtils.equals(counts.getText(), count)) counts.setText(count);
-    boolean active = state.phase() == StagedPhotoTransfer.Phase.TRANSFERRING;
-    progress.setVisibility(active ? VISIBLE : GONE);
-    retry.setVisibility(pending && !active ? VISIBLE : GONE);
+    progress.setVisibility(state.transferring() ? VISIBLE : GONE);
+    retry.setVisibility(state.showsRetry() ? VISIBLE : GONE);
     retry.setEnabled(!requestingPermission);
-    retry.setText(
-        requestingPermission
-            ? "確認しています"
-            : state.phase() == StagedPhotoTransfer.Phase.PERMISSION_NEEDED
-                ? "USBアクセスを許可"
-                : state.phase() == StagedPhotoTransfer.Phase.PAUSED
-                    ? "転送を再開"
-                    : state.phase() == StagedPhotoTransfer.Phase.QUEUED ? "転送を開始" : "再試行");
-    pause.setVisibility(
-        pending && state.phase() != StagedPhotoTransfer.Phase.PAUSED ? VISIBLE : GONE);
+    retry.setText(state.retryLabel(requestingPermission));
+    pause.setVisibility(state.showsPause() ? VISIBLE : GONE);
     pause.setEnabled(!requestingPermission);
   }
 
   private void retry() {
     if (requestingPermission || activity.isFinishing() || activity.isDestroyed()) return;
     permissionFailure = null;
-    if (StagedPhotoTransfer.state(activity).phase()
-        != StagedPhotoTransfer.Phase.PERMISSION_NEEDED) {
+    if (!StagedPhotoTransfer.state(activity).needsPermission()) {
       StagedPhotoTransfer.retry(activity);
       render(StagedPhotoTransfer.state(activity));
       return;

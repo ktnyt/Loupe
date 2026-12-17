@@ -1,9 +1,5 @@
 package jp.nano.rawgallery;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -30,6 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import jp.nano.rawgallery.StagedTransferState.Phase;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
@@ -40,19 +37,6 @@ import jp.nano.rawgallery.camera.StagedDestinationProbe;
 
 /** Durable queue for verified SD photos that have been saved to internal storage. */
 public final class StagedPhotoTransfer {
-  public enum Phase {
-    IDLE,
-    QUEUED,
-    TRANSFERRING,
-    WAITING_DESTINATION,
-    PERMISSION_NEEDED,
-    RETRY_WAIT,
-    PAUSED,
-    COMPLETE
-  }
-
-  public record State(int pending, int moved, Phase phase, String message) {}
-
   enum Step {
     EMPTY,
     CONTINUE,
@@ -63,14 +47,12 @@ public final class StagedPhotoTransfer {
   }
 
   private static final int JOB = 84;
-  private static final int WAITING_NOTICE = 2046;
-  private static final String CHANNEL = "staged_sd_transfer";
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
   private static final CopyOnWriteArrayList<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
   private static final ExecutorService STATUS = Executors.newSingleThreadExecutor();
   private static final AtomicBoolean REFRESHING = new AtomicBoolean();
   private static final ReentrantLock EXECUTION = new ReentrantLock();
-  private static volatile State state = new State(0, 0, Phase.IDLE, "");
+  private static volatile StagedTransferState state = StagedTransferState.of(0, 0, Phase.IDLE);
   // State publication and ownership changes use the same monitor across job/service handoffs.
   private static Attempt activeAttempt;
   private static final AtomicLong PAUSE_REVISION = new AtomicLong();
@@ -108,7 +90,7 @@ public final class StagedPhotoTransfer {
     }
   }
 
-  public static State state(Context context) {
+  public static StagedTransferState state(Context context) {
     return state;
   }
 
@@ -124,18 +106,12 @@ public final class StagedPhotoTransfer {
         () -> {
           try {
             var ledger = CameraImportLedger.get(app);
-            State previous = state;
+            StagedTransferState previous = state;
             var counts = ledger.stagedCounts();
             boolean paused;
             synchronized (StagedPhotoTransfer.class) {
               paused = paused(app);
-              if (state == previous) {
-                Phase phase = previous.phase();
-                if (paused) phase = Phase.PAUSED;
-                else if (phase == Phase.IDLE || phase == Phase.PAUSED || phase == Phase.COMPLETE)
-                  phase = Phase.QUEUED;
-                publish(counts, phase);
-              }
+              if (state == previous) publish(counts, previous.phaseAfterRefresh(paused));
             }
             if (ledger.hasStagedPublication() || !paused && counts.pending() != 0)
               schedule(app, false);
@@ -251,24 +227,8 @@ public final class StagedPhotoTransfer {
     return PAUSE_REVISION.get();
   }
 
-  static State presentation(CameraImportLedger.StagedCounts counts, Phase phase) {
-    if (counts.pending() == 0) phase = counts.moved() == 0 ? Phase.IDLE : Phase.COMPLETE;
-    String message =
-        switch (phase) {
-          case IDLE -> "";
-          case QUEUED -> "内部に保存した写真の転送を待っています。";
-          case TRANSFERRING -> "取り込んだ写真を外部ストレージに転送しています。";
-          case WAITING_DESTINATION -> "転送先のmicroSDカードを接続してください。";
-          case PERMISSION_NEEDED -> "カードリーダーへのアクセスを許可してください。";
-          case RETRY_WAIT -> "内部ストレージの写真を保持しています。後でもう一度転送します。";
-          case PAUSED -> "外部ストレージへの転送を一時停止しました。";
-          case COMPLETE -> "外部ストレージへの転送が完了しました。";
-        };
-    return new State(counts.pending(), counts.moved(), phase, message);
-  }
-
   private static CameraImportLedger.StagedCounts currentCounts() {
-    State current = state;
+    StagedTransferState current = state;
     return new CameraImportLedger.StagedCounts(current.pending(), current.moved());
   }
 
@@ -288,7 +248,7 @@ public final class StagedPhotoTransfer {
   }
 
   private static synchronized void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
-    State updated = presentation(counts, phase);
+    StagedTransferState updated = StagedTransferState.of(counts.pending(), counts.moved(), phase);
     if (updated.phase() != Phase.TRANSFERRING) activeAttempt = null;
     if (updated.equals(state)) return;
     state = updated;
@@ -453,41 +413,5 @@ public final class StagedPhotoTransfer {
       publishActive(context, ledger.stagedCounts(), attempt);
       return Step.CONTINUE;
     }
-  }
-
-  static Notification notification(Context context, boolean foreground) {
-    NotificationManager manager = context.getSystemService(NotificationManager.class);
-    manager.createNotificationChannel(
-        new NotificationChannel(CHANNEL, "外部ストレージへの写真転送", NotificationManager.IMPORTANCE_LOW));
-    State current = state;
-    Intent intent = new Intent(context, PhotoStorageActivity.class);
-    PendingIntent open =
-        PendingIntent.getActivity(
-            context,
-            WAITING_NOTICE,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    Notification.Builder notice =
-        new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("外部ストレージへの写真転送")
-            .setContentText(current.message().isEmpty() ? "転送を準備しています。" : current.message())
-            .setContentIntent(open)
-            .setOngoing(foreground)
-            .setOnlyAlertOnce(true);
-    if (foreground || current.phase() == Phase.TRANSFERRING)
-      notice.setProgress(
-          current.pending() + current.moved(), current.moved(), current.pending() == 0);
-    return notice.build();
-  }
-
-  static void notice(Context context) {
-    NotificationManager manager = context.getSystemService(NotificationManager.class);
-    if (state.pending() == 0) manager.cancel(WAITING_NOTICE);
-    else manager.notify(WAITING_NOTICE, notification(context, false));
-  }
-
-  static void clearNotice(Context context) {
-    context.getSystemService(NotificationManager.class).cancel(WAITING_NOTICE);
   }
 }

@@ -46,7 +46,7 @@ public final class StagedPhotoTransferJob extends JobService {
             this,
             () -> {
               if (current == attempt && !StagedPhotoTransferService.isForeground())
-                StagedPhotoTransfer.notice(this);
+                StagedTransferNotification.showWaiting(this);
             });
     worker.execute(() -> run(attempt));
     return true;
@@ -58,7 +58,8 @@ public final class StagedPhotoTransferJob extends JobService {
       while (!attempt.cancelled() && result == StagedPhotoTransfer.Step.CONTINUE) {
         result = attempt.transfer.step(this, attempt::cancelled, () -> {});
         if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
-            && !StagedPhotoTransferService.isForeground()) StagedPhotoTransfer.notice(this);
+            && !StagedPhotoTransferService.isForeground())
+          StagedTransferNotification.showWaiting(this);
       }
     } finally {
       attempt.transfer.finish(this);
