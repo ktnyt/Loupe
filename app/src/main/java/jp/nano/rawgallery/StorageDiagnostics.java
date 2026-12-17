@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import jp.nano.rawgallery.StorageInventory.Mount;
 import jp.nano.rawgallery.StorageInventory.MountInventory;
@@ -23,7 +24,7 @@ import org.json.JSONObject;
 public final class StorageDiagnostics {
   static final String FILE = "storage.jsonl";
   private static final int MAX_BATCH = 128;
-  private static volatile CrashObservation recentStorage;
+  private static final AtomicReference<CrashObservation> recentStorage = new AtomicReference<>();
   private static final long REMOUNT_OBSERVATION_MS = 30_000;
   private static final ConcurrentHashMap<StorageDiagnosticRetention, RemountWatch> REMOUNTS =
       new ConcurrentHashMap<>();
@@ -189,9 +190,9 @@ public final class StorageDiagnostics {
                 "admitted",
                 admitted);
       }
-      recentStorage =
+      recentStorage.set(
           new CrashStorage(
-              Phase.volume_callback, System.currentTimeMillis(), null, null, 0, mount.state());
+              Phase.volume_callback, System.currentTimeMillis(), null, null, 0, mount.state()));
     } catch (RuntimeException ignored) {
       return;
     }
@@ -305,9 +306,12 @@ public final class StorageDiagnostics {
   }
 
   static void observedInventory(Phase phase, UsbInventory usb, MountInventory mounts) {
-    recentStorage =
+    var observation =
         new CrashStorage(
             phase, System.currentTimeMillis(), usb, mounts.outcome(), mounts.count(), null);
+    // Startup runs asynchronously. Its baseline must never replace a later live event.
+    if (phase == Phase.process_start) recentStorage.compareAndSet(null, observation);
+    else recentStorage.set(observation);
   }
 
   private interface CrashObservation {}
@@ -325,7 +329,7 @@ public final class StorageDiagnostics {
       implements CrashObservation {}
 
   static JSONObject crashSnapshot() throws JSONException {
-    CrashObservation recent = recentStorage;
+    CrashObservation recent = recentStorage.get();
     if (recent instanceof CrashQuery query)
       return new JSONObject()
           .put("phase", Phase.media_query.name())
@@ -416,7 +420,7 @@ public final class StorageDiagnostics {
     }
 
     void record() {
-      recentStorage = new CrashQuery(System.currentTimeMillis(), primary, query, visited);
+      recentStorage.set(new CrashQuery(System.currentTimeMillis(), primary, query, visited));
       note(
           "storage.media_query",
           "primary",

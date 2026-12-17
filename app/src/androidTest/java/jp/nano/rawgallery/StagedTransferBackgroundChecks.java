@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -109,7 +110,8 @@ final class StagedTransferBackgroundChecks {
         fixtures = List.of(second, first, thumbnail);
         verifyThumbnailContinuity(test, thumbnail);
         verifyBatchProgress(first, second);
-        return "visible thumbnail retained across the real transfer, stable batch progress across files";
+        return "visible thumbnail retained across the real transfer, stable batch progress across"
+            + " files";
       }
 
       Fixture moved = new Fixture(app, ledger, destination, destination, 0xff3b79af);
@@ -118,10 +120,7 @@ final class StagedTransferBackgroundChecks {
       fixtures = List.of(waiting, handoff, moved);
       activity = launchStorage(test, app);
       Activity visible = activity;
-      await("storage activity in front", 5000, () -> focused(test, visible));
-
-      try (var capture = CameraImportGate.tryReservePreparation()) {
-        require(capture != null, "Hold transfer until the activity moves to background");
+      try (var capture = reserveWithStorageVisible(test, visible)) {
         moved.stage();
         require(persistedJob(app), "Durable recovery was scheduled before publication");
         require(StagedPhotoTransfer.paused(app), "Publishing does not resume paused work");
@@ -292,6 +291,11 @@ final class StagedTransferBackgroundChecks {
       require(rows.size() == 1, "Exactly one destination row for the thumbnail fixture");
       Uri destination = rows.get(0).uri();
       var destinationPhoto = new AtomicReference<PhotoRepository.Photo>();
+      var recaptured = new AtomicReference<Map<?, ?>>();
+      var observation = new AtomicReference<ThumbnailObservation>();
+      var visibleThumbnails =
+          MainActivity.class.getDeclaredMethod("visibleThumbnails", ScrollingGrid.class);
+      visibleThumbnails.setAccessible(true);
       await(
           "destination draws the same visible bitmap before decoding",
           20_000,
@@ -303,17 +307,73 @@ final class StagedTransferBackgroundChecks {
                         (Map<?, ?>) RankingResultChecks.get(activity, "relocatedThumbnails");
                     var cell = GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView());
                     var photo = cell == null ? null : boundIndexedPhoto(activity, cell);
+                    var photos = (List<?>) RankingResultChecks.get(activity, "photos");
+                    var proofs = (Map<?, ?>) RankingResultChecks.get(activity, "thumbnailProofs");
+                    boolean exactDestination =
+                        photo != null
+                            && photo.mediaRevision != null
+                            && destination.equals(photo.mediaRevision.canonical());
+                    boolean visible = cell != null && cell.image.getLocalVisibleRect(new Rect());
+                    boolean sameBitmap =
+                        cell != null
+                            && cell.image.getDrawable() instanceof BitmapDrawable shown
+                            && shown.getBitmap() == previous.get();
+                    boolean inRelocations = relocated.containsValue(previous.get());
+                    observation.set(
+                        new ThumbnailObservation(
+                            photos.size(),
+                            cell != null,
+                            photo != null,
+                            exactDestination,
+                            visible,
+                            sameBitmap,
+                            inRelocations,
+                            proofs.containsKey(previous.get())));
+                    if (!(exactDestination && visible && sameBitmap && inRelocations)) return false;
                     destinationPhoto.set(photo);
-                    return relocated.containsValue(previous.get())
-                        && photo != null
-                        && photo.mediaRevision != null
-                        && destination.equals(photo.mediaRevision.canonical())
-                        && cell.image.getLocalVisibleRect(new Rect())
-                        && cell.image.getDrawable() instanceof BitmapDrawable shown
-                        && shown.getBitmap() == previous.get();
-                  }));
-      var repository = new PhotoRepository(app);
+                    try {
+                      recaptured.set(
+                          (Map<?, ?>)
+                              visibleThumbnails.invoke(
+                                  activity, RankingResultChecks.get(activity, "grid")));
+                    } catch (ReflectiveOperationException failed) {
+                      throw new AssertionError(
+                          "Capture the provisional destination thumbnail", failed);
+                    }
+                    return true;
+                  }),
+          () -> String.valueOf(observation.get()));
       var photo = destinationPhoto.get();
+      var verifyRelocations =
+          MainActivity.class.getDeclaredMethod(
+              "verifiedRelocatedThumbnails", Map.class, Iterable.class, int.class);
+      verifyRelocations.setAccessible(true);
+      var verified =
+          (Map<?, ?>) verifyRelocations.invoke(activity, recaptured.get(), List.of(photo), 400);
+      require(
+          verified.size() == 1 && verified.containsValue(previous.get()),
+          "A further refresh re-verifies the same visible bitmap at the unchanged destination");
+      var revision = photo.mediaRevision;
+      var edited =
+          new PhotoRepository.Photo(
+              photo.uri,
+              photo.name,
+              photo.folder,
+              photo.size,
+              photo.modified,
+              photo.taken,
+              photo.added,
+              photo.created,
+              photo.movedIdentity,
+              new MediaRevision(
+                  revision.canonical(),
+                  revision.epoch(),
+                  revision.added(),
+                  revision.modified() + 1));
+      var rejected =
+          (Map<?, ?>) verifyRelocations.invoke(activity, recaptured.get(), List.of(edited), 400);
+      require(rejected.isEmpty(), "A changed destination revision cannot retain the older bitmap");
+      var repository = new PhotoRepository(app);
       var tile = repository.importedThumbnailForDisplay(photo, 400, () -> false, null);
       require(tile != null && tile.proof() != null, "Reuse the prepared tile after relocation");
       tile.bitmap().recycle();
@@ -326,6 +386,16 @@ final class StagedTransferBackgroundChecks {
       cancelJobs(app);
     }
   }
+
+  private record ThumbnailObservation(
+      int indexedPhotos,
+      boolean cellPresent,
+      boolean currentPhotoBound,
+      boolean exactDestination,
+      boolean visible,
+      boolean sameBitmap,
+      boolean inRelocations,
+      boolean sourceProofPresent) {}
 
   private static void prepareImportedPreview(Fixture fixture) throws Exception {
     var resolver = fixture.app.getContentResolver();
@@ -462,6 +532,23 @@ final class StagedTransferBackgroundChecks {
     }
   }
 
+  // onResume starts an inventory read that can still own admission after the window gains focus.
+  private static CameraImportGate.Reservation reserveWithStorageVisible(
+      Instrumentation test, Activity activity) {
+    long deadline = SystemClock.elapsedRealtime() + 5000;
+    while (true) {
+      boolean visible = focused(test, activity);
+      if (visible) {
+        var reservation = CameraImportGate.tryReservePreparation();
+        if (reservation != null) return reservation;
+      }
+      require(
+          SystemClock.elapsedRealtime() < deadline,
+          visible ? "Storage inventory did not release admission" : "Storage activity not focused");
+      SystemClock.sleep(50);
+    }
+  }
+
   private static Activity launchStorage(Instrumentation test, Context app) {
     var monitor = test.addMonitor(PhotoStorageActivity.class.getName(), null, false);
     try {
@@ -484,14 +571,12 @@ final class StagedTransferBackgroundChecks {
     StagedPhotoTransfer.pause(app);
     require(
         StagedPhotoTransfer.paused(app), "Pause while installing the synthetic handoff fixture");
-    await("handoff retry activity in front", 5000, () -> focused(test, activity));
     var field = StagedPhotoTransfer.class.getDeclaredField("EXECUTION");
     field.setAccessible(true);
     var execution = (ReentrantLock) field.get(null);
     boolean held = false;
     try {
-      try (var capture = CameraImportGate.tryReservePreparation()) {
-        require(capture != null, "Admit synthetic handoff fixture publication");
+      try (var capture = reserveWithStorageVisible(test, activity)) {
         held = execution.tryLock();
         require(held, "Synthetic handoff needs exclusive ownership of the execution lock");
         fixture.stage();
@@ -756,9 +841,17 @@ final class StagedTransferBackgroundChecks {
   }
 
   private static void await(String label, long timeout, BooleanSupplier condition) {
+    await(label, timeout, condition, () -> "");
+  }
+
+  private static void await(
+      String label, long timeout, BooleanSupplier condition, Supplier<String> diagnostics) {
     long deadline = SystemClock.elapsedRealtime() + timeout;
     while (!condition.getAsBoolean()) {
-      require(SystemClock.elapsedRealtime() < deadline, "Timed out: " + label);
+      if (SystemClock.elapsedRealtime() >= deadline) {
+        String details = diagnostics.get();
+        require(false, "Timed out: " + label + (details.isEmpty() ? "" : ". " + details));
+      }
       SystemClock.sleep(50);
     }
   }

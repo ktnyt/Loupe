@@ -82,6 +82,8 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 | `report-context.json` | ZIP作成時点のアプリ版、Android API、ABI、メディア権限、アプリ保存領域の空き、メモリとネットワークの状態。 |
 | `storage-now.json` | ZIP作成時点のUSB機器数・マスストレージ機器数、取り外し可能なボリュームの状態と、MediaStoreが返す対象メディアの行数。取得失敗や時間切れも記録する。`matching_rows`は指定したボリュームへの問い合わせにプロバイダーが返す行数。各行の所属はこの集計では検証しない。 |
 
+起動時の機器確認は別スレッドで行う。完了を待つ間にUSB切断などの新しい観測があれば、`last-crash.json` の `last_storage` はその観測を保持する。起動時の確認結果も `storage.jsonl` の履歴には残す。
+
 詳細記録がオフでも、`storage.jsonl`には、起動直後に確認できた機器とボリュームの構成、Loupeのプロセスが受け取ったUSBの接続・取り外し、マウント状態の変化、写真索引を実際に走査した際のボリューム別の結果と件数が残る。詳細記録をオンにすると、走査の前後に観測した機器・ボリュームの構成も確認できる。カードは匿名の番号で示す。番号は履歴ではセッション内、`storage-now.json`ではそのスナップショット内で有効。両者の番号やUSBとの物理的な対応は同一視できない。実際の走査で見つかったボリュームの不一致は `rows_wrong_volume` に記録する。写真一覧が扱う動画も件数に含む。最新384行・128 KiB以内をイベントログとは別に保持する。アプリが停止していた間の接続や、終了直前で保存が間に合わなかった観測は欠ける場合がある。
 
 取り込み画面を開くと `storage.reprobe.open`、再認識を要求すると `storage.reprobe.request` を記録する。再試行は新しい `request` を使い、`import_open` で元の操作と結ぶ。同じセッションと要求番号で `claim_start`、`claim_result`、`release`、`finish` を照合する。取得開始から30秒間は画面を閉じた後も最新の要求に `storage.reprobe.mount` を関連付ける。`admitted` は開始時に確認したカードとの一致を示す。時間内の通知だけでは再認識との因果関係は確定できない。詳細記録の `index.storage_changed` は索引更新を取り消したことを示す。再走査の確定は後続の `index.published` で確認する。

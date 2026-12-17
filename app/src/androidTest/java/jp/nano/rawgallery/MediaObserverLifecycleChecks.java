@@ -23,6 +23,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -108,7 +109,7 @@ final class MediaObserverLifecycleChecks {
       ThreadPoolExecutor scans,
       String gridField)
       throws Exception {
-    long[] previousTasks = new long[1];
+    long[] previousVersion = new long[1];
     int[] redraws = new int[1];
     ScrollingGrid grid = (ScrollingGrid) RankingResultChecks.get(activity, gridField);
     ListAdapter adapter = grid.getAdapter();
@@ -124,39 +125,103 @@ final class MediaObserverLifecycleChecks {
             redraws[0]++;
           }
         };
+    CountDownLatch releaseIndex = new CountDownLatch(1), releaseScans = new CountDownLatch(1);
+    TagDetailChecks.ui(test, () -> adapter.registerDataSetObserver(changes));
+    try {
+      // Keep each read visible in the queue until the test has checked its ordering.
+      holdWorker(GalleryIndex.WORKER, releaseIndex, "index worker");
+      holdWorker(scans, releaseScans, "list reader");
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            handler.removeCallbacks(refresh);
+            observer.onChange(false);
+            observer.onChange(false);
+            TagDetailChecks.require(
+                handler.hasCallbacks(refresh), "live media notifications schedule refresh");
+            handler.removeCallbacks(refresh);
+            previousVersion[0] = (long) RankingResultChecks.get(activity, "indexUpdateVersion");
+            TagDetailChecks.require(
+                scans.getQueue().isEmpty(), gridField + " starts without reads");
+            refresh.run();
+          });
+      TagDetailChecks.ui(
+          test,
+          () ->
+              TagDetailChecks.require(
+                  scans.getQueue().isEmpty(), gridField + " refresh does not read the old index"));
+      releaseIndex.countDown();
+      awaitQueuedRead(test, activity, scans, gridField, previousVersion[0]);
+      releaseScans.countDown();
+      scans.submit(() -> {}).get(15, TimeUnit.SECONDS);
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            StatusView status = (StatusView) RankingResultChecks.get(activity, "listStatus");
+            TagDetailChecks.require(
+                grid == RankingResultChecks.get(activity, gridField)
+                    && adapter == grid.getAdapter()
+                    && redraws[0] == 0
+                    && !status.isClickable()
+                    && !(boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
+                "unchanged " + gridField + " keeps its adapter and does not redraw");
+          });
+    } finally {
+      releaseIndex.countDown();
+      releaseScans.countDown();
+      TagDetailChecks.ui(test, () -> adapter.unregisterDataSetObserver(changes));
+    }
+  }
+
+  private static void awaitQueuedRead(
+      Instrumentation test,
+      MainActivity activity,
+      ThreadPoolExecutor scans,
+      String gridField,
+      long previousVersion) {
+    long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(30);
+    boolean[] ready = {false};
+    do {
+      TagDetailChecks.ui(
+          test,
+          () ->
+              ready[0] =
+                  (long) RankingResultChecks.get(activity, "indexUpdateVersion") > previousVersion
+                      && (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate")
+                      && !scans.getQueue().isEmpty());
+      if (ready[0]) return;
+      SystemClock.sleep(20);
+    } while (SystemClock.uptimeMillis() < deadline);
     TagDetailChecks.ui(
         test,
+        () ->
+            PhotoStorageChecks.require(
+                false,
+                gridField
+                    + " refresh timeout: previousVersion="
+                    + previousVersion
+                    + ", currentVersion="
+                    + (long) RankingResultChecks.get(activity, "indexUpdateVersion")
+                    + ", pending="
+                    + (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate")
+                    + ", queuedReads="
+                    + scans.getQueue().size()));
+  }
+
+  private static void holdWorker(Executor executor, CountDownLatch release, String name)
+      throws InterruptedException {
+    CountDownLatch entered = new CountDownLatch(1);
+    executor.execute(
         () -> {
-          adapter.registerDataSetObserver(changes);
-          handler.removeCallbacks(refresh);
-          observer.onChange(false);
-          observer.onChange(false);
-          TagDetailChecks.require(
-              handler.hasCallbacks(refresh), "live media notifications schedule refresh");
-          handler.removeCallbacks(refresh);
-          previousTasks[0] = scans.getTaskCount();
-          refresh.run();
-          TagDetailChecks.require(
-              scans.getTaskCount() == previousTasks[0], "refresh does not read the old index");
+          entered.countDown();
+          try {
+            release.await();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
         });
-    GalleryIndex.WORKER.submit(() -> {}).get(30, TimeUnit.SECONDS);
-    test.waitForIdleSync();
     TagDetailChecks.require(
-        scans.getTaskCount() > previousTasks[0], "live refresh reads the index");
-    GalleryScreenChecks.settle(test, activity);
-    TagDetailChecks.ui(
-        test,
-        () -> {
-          adapter.unregisterDataSetObserver(changes);
-          StatusView status = (StatusView) RankingResultChecks.get(activity, "listStatus");
-          TagDetailChecks.require(
-              grid == RankingResultChecks.get(activity, gridField)
-                  && adapter == grid.getAdapter()
-                  && redraws[0] == 0
-                  && !status.isClickable()
-                  && !(boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
-              "unchanged " + gridField + " keeps its adapter and does not redraw");
-        });
+        entered.await(15, TimeUnit.SECONDS), name + " did not reach the barrier");
   }
 
   /** Simulates service state transitions without starting a move or touching an original. */
@@ -171,7 +236,9 @@ final class MediaObserverLifecycleChecks {
     PhotoMoveStatus before = PhotoMoveStatus.current();
     TagDetailChecks.require(!before.running(), "manual move fixture starts idle");
     long indexVersion = (long) RankingResultChecks.get(activity, "indexUpdateVersion");
+    CountDownLatch releaseScans = new CountDownLatch(1);
     try {
+      holdWorker(scans, releaseScans, "list reader during manual move");
       PhotoMoveStatus.publish(runningManualMove(0));
       TagDetailChecks.ui(
           test,
@@ -183,14 +250,15 @@ final class MediaObserverLifecycleChecks {
                 handler.hasCallbacks(refresh), "manual move delays media refresh");
             observer.onChange(false);
             observer.onChange(false);
-            long tasks = scans.getTaskCount();
+            int queuedReads = scans.getQueue().size();
             View root = (View) RankingResultChecks.get(activity, "root");
             ExpressiveUiChecks.find(root, LibraryTabs.class).destinationView(1).performClick();
             TagDetailChecks.require(
                 (boolean) RankingResultChecks.get(activity, "albumHome")
-                    && scans.getTaskCount() > tasks,
+                    && scans.getQueue().size() > queuedReads,
                 "album tab navigation and its list load stay available during a move");
           });
+      releaseScans.countDown();
       assertSameManualMoveVersion(test, activity, handler, refresh, indexVersion);
       PhotoMoveStatus.publish(runningManualMove(1));
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 1, true);
@@ -208,6 +276,7 @@ final class MediaObserverLifecycleChecks {
       PhotoMoveStatus.publish(before);
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 4, false);
     } finally {
+      releaseScans.countDown();
       PhotoMoveStatus.publish(before);
     }
   }

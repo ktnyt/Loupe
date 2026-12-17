@@ -1205,7 +1205,12 @@ public final class MainActivity extends DiagnosticActivity {
     }
   }
 
-  private record VisibleThumbnail(Uri location, Bitmap image, PhotoMove.StagedRead proof) {}
+  private record VisibleThumbnail(
+      Uri location,
+      MediaRevision revision,
+      Bitmap image,
+      PhotoMove.StagedRead proof,
+      boolean provisional) {}
 
   private Map<String, VisibleThumbnail> visibleThumbnails(ScrollingGrid shown) {
     Map<String, VisibleThumbnail> thumbnails = new HashMap<>();
@@ -1222,7 +1227,14 @@ public final class MainActivity extends DiagnosticActivity {
       Bitmap bitmap = drawable.getBitmap();
       var proof = thumbnailProofs.get(bitmap);
       if (identity != null && proof != null)
-        thumbnails.put(identity.archiveKey(), new VisibleThumbnail(load.photo.uri, bitmap, proof));
+        thumbnails.put(
+            identity.archiveKey(),
+            new VisibleThumbnail(
+                load.photo.uri,
+                load.photo.mediaRevision,
+                bitmap,
+                proof,
+                load.relocationProvisional));
     } else if (view instanceof ViewGroup group) {
       for (int i = 0; i < group.getChildCount(); i++)
         collectVisibleThumbnails(group.getChildAt(i), thumbnails);
@@ -1236,7 +1248,9 @@ public final class MainActivity extends DiagnosticActivity {
     for (PhotoRepository.Photo photo : incoming) {
       if (photo.movedIdentity == null || photo.mediaRevision == null) continue;
       VisibleThumbnail prior = visible.get(photo.movedIdentity.archiveKey());
-      if (prior == null || prior.location().equals(photo.uri)) continue;
+      if (prior == null) continue;
+      if (prior.location().equals(photo.uri)
+          && (!prior.provisional() || !photo.mediaRevision.equals(prior.revision()))) continue;
       try {
         var destination = repository.readProof(photo);
         if (!verifiedRelocation(prior.proof(), destination, photo.mediaRevision)) continue;
