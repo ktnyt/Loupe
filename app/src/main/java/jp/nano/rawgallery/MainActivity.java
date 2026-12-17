@@ -704,7 +704,7 @@ public final class MainActivity extends DiagnosticActivity {
     restoreGallery();
     grid.onCellClick(
         (p, v, pos, id) -> {
-          if (!requireCurrentBurstGrouping()) return;
+          if (remounting(pos) || !requireCurrentBurstGrouping()) return;
           if (selecting) {
             root.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             toggleSelection(pos);
@@ -725,6 +725,7 @@ public final class MainActivity extends DiagnosticActivity {
     grid.setHapticFeedbackEnabled(false);
     grid.onCellLongClick(
         (parent, view, pos, id) -> {
+          if (remounting(pos)) return true;
           if (photos.get(displayed.get(pos).get(0)).isVideo()) {
             feedback(StatusView.Symbol.PAUSED, "動画はタップして再生できます", null, "");
             return true;
@@ -1823,6 +1824,16 @@ public final class MainActivity extends DiagnosticActivity {
     return !members.isEmpty();
   }
 
+  private boolean remounting(int pos) {
+    for (int member : displayed.get(pos)) {
+      if (GalleryRemount.pending(photos.get(member).uri)) {
+        refreshIndex(false);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void toggleSelection(int pos) {
     showShareSelectionNotice(false);
     List<Integer> members = displayed.get(pos);
@@ -1906,7 +1917,19 @@ public final class MainActivity extends DiagnosticActivity {
     return false;
   }
 
+  private boolean selectionRemounting() {
+    if (!GalleryRemount.state.pending()) return false;
+    for (String selected : selectedPhotos) {
+      if (GalleryRemount.pending(Uri.parse(selected))) {
+        refreshIndex(false);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void tagSelectedPhotos() {
+    if (selectionRemounting()) return;
     LinkedHashMap<String, PhotoRepository.Photo> chosen = new LinkedHashMap<>();
     for (PhotoRepository.Photo photo : photos)
       if (selectedPhotos.contains(photo.uri.toString()) && !photo.isVideo())
@@ -1925,7 +1948,8 @@ public final class MainActivity extends DiagnosticActivity {
     boolean remove = allVisibleSelected();
     for (List<Integer> members : displayed)
       for (int member : members) {
-        if (photos.get(member).isVideo()) continue;
+        if (photos.get(member).isVideo() || GalleryRemount.pending(photos.get(member).uri))
+          continue;
         String key = photos.get(member).uri.toString();
         if (remove) selectedPhotos.remove(key);
         else selectedPhotos.add(key);
@@ -2081,6 +2105,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void confirmBulkBest() {
+    if (selectionRemounting()) return;
     List<Integer> members = List.copyOf(burstMembers);
     List<Integer> targets = selectedBurstMembers();
     if (targets.isEmpty()) return;
@@ -2245,6 +2270,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void shareSelection(boolean sorting) {
+    if (selectionRemounting()) return;
     DiagnosticLog.event("screen.shareSelection", 0);
     SelectionResult result = selectionResult();
     if (result.retryRanking) {
@@ -2680,6 +2706,10 @@ public final class MainActivity extends DiagnosticActivity {
       albumGridView.onCellClick(
           (p, v, pos, id) -> {
             if (pos < 0 || pos >= shownAlbums.size() || shownAlbums.get(pos).cover == null) return;
+            if (GalleryRemount.pending(shownAlbums.get(pos).cover.uri)) {
+              refreshIndex(false);
+              return;
+            }
             rememberAlbums();
             albumFolder = shownAlbums.get(pos).folder;
             filter = "すべて";
@@ -3333,6 +3363,10 @@ public final class MainActivity extends DiagnosticActivity {
   private void showPhoto(int position, boolean fromRanking, String origin) {
     PhotoRepository.Photo photo =
         position >= 0 && position < photos.size() ? photos.get(position) : null;
+    if (photo != null && GalleryRemount.pending(photo.uri)) {
+      refreshIndex(false);
+      return;
+    }
     boolean video = photo != null && photo.isVideo();
     ViewerTrace trace = photo != null && !video ? ViewerTrace.open(origin) : null;
     watchRankings();

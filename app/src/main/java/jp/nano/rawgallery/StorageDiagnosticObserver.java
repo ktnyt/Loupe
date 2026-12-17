@@ -20,8 +20,10 @@ final class StorageDiagnosticObserver extends BroadcastReceiver {
       new StorageManager.StorageVolumeCallback() {
         @Override
         public void onStateChanged(StorageVolume volume) {
-          if (active && volume.isRemovable() && !volume.isEmulated() && !volume.isPrimary())
+          if (active && volume.isRemovable() && !volume.isEmulated() && !volume.isPrimary()) {
+            GalleryRemount.changed(volume.getUuid(), volume.getState());
             StorageDiagnostics.volumeChanged(history, volume);
+          }
         }
       };
 
@@ -86,6 +88,9 @@ final class StorageDiagnosticObserver extends BroadcastReceiver {
 
   @Override
   public void onReceive(Context ignored, Intent intent) {
-    if (active) StorageDiagnostics.usbChanged(context, history, intent);
+    if (!active) return;
+    if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction()))
+      GalleryRemount.state.detached();
+    StorageDiagnostics.usbChanged(context, history, intent);
   }
 }

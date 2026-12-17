@@ -7,19 +7,26 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Observes the same storage APIs as the gallery without opening a device or probing for files. */
-final class StorageDiagnostics {
+public final class StorageDiagnostics {
   static final String FILE = "storage.jsonl";
   private static final int MAX_BATCH = 128;
   private static volatile CrashObservation recentStorage;
+  private static final long REMOUNT_OBSERVATION_MS = 30_000;
+  private static final ConcurrentHashMap<StorageDiagnosticRetention, RemountWatch> REMOUNTS =
+      new ConcurrentHashMap<>();
   private static final java.util.concurrent.ConcurrentHashMap<Context, StorageDiagnosticRetention>
       HISTORIES = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -36,7 +43,10 @@ final class StorageDiagnostics {
 
   static void uninstall(Context context) {
     var history = HISTORIES.remove(context.getApplicationContext());
-    if (history != null) history.stop();
+    if (history != null) {
+      REMOUNTS.remove(history);
+      history.stop();
+    }
   }
 
   static byte[] snapshot(Context context) {
@@ -144,6 +154,21 @@ final class StorageDiagnostics {
     try {
       Mount mount = mount(volume);
       observation.recordMount(mount, Phase.volume_callback);
+      var watch = REMOUNTS.get(history);
+      if (watch != null && SystemClock.elapsedRealtime() < watch.expiry()) {
+        String uuid = volume.getUuid();
+        boolean admitted = uuid != null && watch.admitted().contains(uuid.toLowerCase(Locale.ROOT));
+        watch
+            .request()
+            .record(
+                "storage.reprobe.mount",
+                "state",
+                mount.state(),
+                "volume",
+                observation.ordinal(mount.lookupKey()),
+                "admitted",
+                admitted);
+      }
       recentStorage =
           new CrashStorage(
               Phase.volume_callback, System.currentTimeMillis(), null, null, 0, mount.state());
@@ -172,6 +197,75 @@ final class StorageDiagnostics {
     var observation = new StorageDiagnostics(history, 0);
     observation.inventory(context, phase, eventMassStorage);
     observation.publish();
+  }
+
+  private record RemountWatch(Reprobe request, Set<String> admitted, long expiry) {}
+
+  /** An import opening supplies the first reprobe ID. Retries link back to that opening. */
+  public static final class Reprobe {
+    public enum Mode {
+      manual,
+      automatic,
+      retry
+    }
+
+    public enum Result {
+      accepted,
+      rejected,
+      failed
+    }
+
+    private final StorageDiagnosticRetention history;
+    private final long request;
+    private boolean requested;
+
+    public static Reprobe open(Context context) {
+      var result = new Reprobe(history(context), DiagnosticLog.id());
+      result.record("storage.reprobe.open");
+      return result;
+    }
+
+    private Reprobe(StorageDiagnosticRetention history, long request) {
+      this.history = history;
+      this.request = request;
+    }
+
+    public Reprobe request(Mode mode) {
+      var attempt = requested ? new Reprobe(history, DiagnosticLog.id()) : this;
+      requested = true;
+      attempt.record("storage.reprobe.request", "import_open", request, "mode", mode);
+      return attempt;
+    }
+
+    public void claimStart(Set<String> admitted) {
+      record("storage.reprobe.claim_start", "volumes", admitted.size());
+      if (history == null) return;
+      var watch =
+          new RemountWatch(
+              this, Set.copyOf(admitted), SystemClock.elapsedRealtime() + REMOUNT_OBSERVATION_MS);
+      REMOUNTS.put(history, watch);
+      new Handler(Looper.getMainLooper())
+          .postDelayed(() -> REMOUNTS.remove(history, watch), REMOUNT_OBSERVATION_MS);
+    }
+
+    public void claimResult(Result result) {
+      record("storage.reprobe.claim_result", "result", result);
+    }
+
+    public void release(Result result) {
+      record("storage.reprobe.release", "result", result);
+    }
+
+    public void finish(String outcome) {
+      if (REPROBE_OUTCOMES.contains(outcome)) record("storage.reprobe.finish", "outcome", outcome);
+    }
+
+    private void record(String event, Object... fields) {
+      if (history == null) return;
+      var observation = new StorageDiagnostics(history, request);
+      observation.note(event, fields);
+      observation.publish();
+    }
   }
 
   private void inventory(Context context, Phase phase, int eventMassStorage) {
@@ -484,12 +578,49 @@ final class StorageDiagnostics {
       case "storage.scan" ->
           label(input, output, "outcome", OUTCOMES)
               && counts(input, output, "gallery_media_entries", "omitted");
+      case "storage.reprobe.open" -> true;
+      case "storage.reprobe.request" ->
+          positiveId(input, output, "import_open") && label(input, output, "mode", REPROBE_MODES);
+      case "storage.reprobe.claim_start" -> integer(input, output, "volumes", 1, 2);
+      case "storage.reprobe.claim_result", "storage.reprobe.release" ->
+          label(input, output, "result", REPROBE_RESULTS);
+      case "storage.reprobe.finish" -> label(input, output, "outcome", REPROBE_OUTCOMES);
+      case "storage.reprobe.mount" ->
+          label(input, output, "state", VOLUME_STATES)
+              && counts(input, output, "volume")
+              && flag(input, output, "admitted");
       default -> false;
     };
   }
 
   private static final Set<String> PHASES = labels(Phase.values());
   private static final Set<String> OUTCOMES = labels(Outcome.values());
+
+  private static final Set<String> REPROBE_MODES = labels(Reprobe.Mode.values());
+  private static final Set<String> REPROBE_RESULTS = labels(Reprobe.Result.values());
+  private static final Set<String> REPROBE_OUTCOMES =
+      Set.of(
+          "UNSUPPORTED",
+          "UNAVAILABLE",
+          "OBSERVER_UNAVAILABLE",
+          "SOURCE_REQUIRED",
+          "READY",
+          "BUSY",
+          "CHANGED",
+          "DENIED",
+          "PERMISSION",
+          "TIMEOUT",
+          "FAILED",
+          "CANCELLED");
+
+  private static boolean positiveId(JSONObject in, JSONObject out, String key)
+      throws JSONException {
+    Object value = in.opt(key);
+    if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() <= 0)
+      return false;
+    out.put(key, value);
+    return true;
+  }
 
   private static Set<String> labels(Enum<?>[] values) {
     var names = new java.util.HashSet<String>();

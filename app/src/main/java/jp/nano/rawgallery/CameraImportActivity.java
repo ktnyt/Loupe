@@ -547,6 +547,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     sdReprobe =
         new SdUsbReprobeController(
             this, this::canStartSdReprobe, this::renderSdReprobe, this::discardSdStatusForReprobe);
+    sdReprobe.importOpened();
     sdReprobeButton = button(sd, "SDカードを再認識", this::retrySdReprobe);
     sdReprobeButton.setTag("sd-reprobe-start");
     MaterialUi.outlined(sdReprobeButton);
@@ -900,6 +901,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     super.onNewIntent(intent);
     setIntent(intent);
     readManualEntry(intent, true);
+    sdReprobe.importOpened();
   }
 
   @Override
