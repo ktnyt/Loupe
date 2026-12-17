@@ -131,6 +131,38 @@ final class RemovableGalleryAlbums {
                       Math.max(saved.position(), incoming.position())));
   }
 
+  /** Compare only currently authorized, live sources. A removed grant must not delay refresh. */
+  static boolean recovered(
+      SQLiteDatabase db,
+      PhotoRepository.Scan scan,
+      GalleryRemount.Access access,
+      Set<String> expected) {
+    if (expected.isEmpty()) return true;
+    Map<String, String> trees = new HashMap<>();
+    for (String tree : access.trees())
+      trees.put(tree, SdSourceRegistrations.volumeUuid(Uri.parse(tree)));
+    Map<String, Integer> previous = new HashMap<>();
+    try (Cursor rows =
+        db.rawQuery(
+            "SELECT volume,grant_uri,SUM(count) FROM removable_albums WHERE unavailable_since IS NULL GROUP BY volume,grant_uri",
+            null)) {
+      while (rows.moveToNext()) {
+        String grant = rows.getString(1);
+        if (grant.isEmpty() ? access.retain() : trees.containsKey(grant))
+          previous.merge(rows.getString(0), rows.getInt(2), Integer::sum);
+      }
+    }
+    Map<Album, Map<String, Count>> albums = new HashMap<>();
+    for (PhotoRepository.Photo photo : scan.photos())
+      add(albums, access.retain(), access.trees(), photo.uri, "", 0);
+    Map<String, Integer> found = new HashMap<>();
+    for (var album : albums.entrySet())
+      for (Count count : album.getValue().values())
+        found.merge(album.getKey().volume(), count.total(), Integer::sum);
+    return GalleryRemount.recovered(
+        expected, previous, found, trees, scan.completedRemovableTrees());
+  }
+
   static void reconcile(
       SQLiteDatabase db,
       PhotoRepository.Scan scan,

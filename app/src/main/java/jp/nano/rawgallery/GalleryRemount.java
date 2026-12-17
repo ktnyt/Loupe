@@ -8,7 +8,9 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import jp.nano.rawgallery.camera.SdSourceRegistrations;
 
 /** Process-wide because the reader can remount after the import activity has closed. */
 public final class GalleryRemount {
@@ -20,9 +22,33 @@ public final class GalleryRemount {
     state.begin(volumes, SystemClock.elapsedRealtime());
   }
 
+  static String key(String volume) {
+    String normalized = SdSourceRegistrations.normalizeVolumeUuid(volume);
+    return normalized == null ? volume.toLowerCase(Locale.ROOT) : normalized;
+  }
+
+  static Set<String> keys(Set<String> volumes) {
+    Set<String> normalized = new HashSet<>();
+    for (String volume : volumes) normalized.add(key(volume));
+    return normalized;
+  }
+
   static void changed(String uuid, String status) {
-    state.change(
-        uuid == null ? null : uuid.toLowerCase(Locale.ROOT), status, SystemClock.elapsedRealtime());
+    state.change(uuid == null ? null : key(uuid), status, SystemClock.elapsedRealtime());
+  }
+
+  static boolean recovered(
+      Set<String> expected,
+      Map<String, Integer> previous,
+      Map<String, Integer> found,
+      Map<String, String> readableTrees,
+      Set<String> completeTrees) {
+    for (var tree : readableTrees.entrySet())
+      if (expected.contains(tree.getValue()) && !completeTrees.contains(tree.getKey()))
+        return false;
+    for (String volume : expected)
+      if (found.getOrDefault(volume, 0) < previous.getOrDefault(volume, 0)) return false;
+    return true;
   }
 
   static boolean pending(Uri uri) {
@@ -60,12 +86,12 @@ public final class GalleryRemount {
       Set<String> mounted = new HashSet<>();
       for (var volume : mounts.details()) {
         if (volume.lookupKey() != null && readable(volume.state()))
-          mounted.add(volume.lookupKey().toLowerCase(Locale.ROOT));
+          mounted.add(key(volume.lookupKey()));
       }
       try {
         return new Inventory(
             mounted,
-            Set.copyOf(MediaStore.getExternalVolumeNames(context)),
+            keys(MediaStore.getExternalVolumeNames(context)),
             mounts.outcome() == StorageDiagnostics.Outcome.complete
                 && mounts.count() == mounts.details().size());
       } catch (RuntimeException unavailable) {
@@ -132,6 +158,10 @@ public final class GalleryRemount {
           || !current.known
           || !current.mounted.containsAll(expected)
           || !current.listed.containsAll(expected);
+    }
+
+    synchronized Set<String> recovering(long started) {
+      return started < deadline ? Set.copyOf(expected) : Set.of();
     }
 
     synchronized boolean withinDeadline(long now) {

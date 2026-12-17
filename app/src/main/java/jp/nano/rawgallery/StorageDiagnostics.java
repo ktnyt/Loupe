@@ -157,7 +157,7 @@ public final class StorageDiagnostics {
       var watch = REMOUNTS.get(history);
       if (watch != null && SystemClock.elapsedRealtime() < watch.expiry()) {
         String uuid = volume.getUuid();
-        boolean admitted = uuid != null && watch.admitted().contains(uuid.toLowerCase(Locale.ROOT));
+        boolean admitted = uuid != null && watch.admitted().contains(GalleryRemount.key(uuid));
         watch
             .request()
             .record(

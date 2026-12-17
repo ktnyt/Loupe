@@ -2,6 +2,7 @@ package jp.nano.rawgallery;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -59,5 +60,28 @@ class GalleryRemountTest {
   void inventoryChangesWithoutCallbacksAlsoInvalidateTheScan() {
     assertFalse(state.valid(state.generation(), one, full, Set.of("b"), 0));
     assertFalse(state.valid(state.generation(), full, internal, both, 0));
+  }
+
+  @Test
+  void partialCountsAndIncompleteGrantsNeedAnotherScan() {
+    var previous = Map.of("a", 100, "b", 20);
+    var grants = Map.of("tree", "a");
+    assertFalse(GalleryRemount.recovered(both, previous, Map.of("b", 20), grants, Set.of("tree")));
+    assertFalse(
+        GalleryRemount.recovered(
+            both, previous, Map.of("a", 20, "b", 100), grants, Set.of("tree")));
+    assertFalse(GalleryRemount.recovered(both, previous, previous, grants, Set.of()));
+    assertTrue(GalleryRemount.recovered(both, previous, previous, grants, Set.of("tree")));
+    assertTrue(GalleryRemount.recovered(both, previous, previous, Map.of(), Set.of()));
+  }
+
+  @Test
+  void normalizeFatKeysAndUseScanStartForRecoveryDeadline() {
+    assertEquals("1234-abcd", GalleryRemount.key("1234ABCD"));
+    state.begin(both, 0);
+    state.change("a", "ejecting", 1);
+    assertEquals(both, state.recovering(11_999));
+    assertTrue(state.recovering(12_000).isEmpty());
+    assertFalse(state.valid(state.generation(), full, full, Set.of("b"), 11_999));
   }
 }

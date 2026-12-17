@@ -439,6 +439,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
     DiagnosticLog.event("index.start", request, "force", force);
     try (GalleryIndex index = new GalleryIndex(c)) {
       int burstGapMillis = BurstGapSettings.readMillis(SettingsRepository.open(c));
+      long scanStarted = android.os.SystemClock.elapsedRealtime();
+      var recovering = GalleryRemount.state.recovering(scanStarted);
       var access = GalleryRemount.Access.read(c);
       String before = signature(c, burstGapMillis);
       var previous = OriGalleryCapture.Previous.parse(null);
@@ -496,8 +498,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
           generation,
           inventory,
           GalleryRemount.Inventory.read(c),
-          scan.completedRemovableVolumes(),
-          android.os.SystemClock.elapsedRealtime())) throw new StorageChanged();
+          GalleryRemount.keys(scan.completedRemovableVolumes()),
+          scanStarted)) throw new StorageChanged();
+      if (!RemovableGalleryAlbums.recovered(index.getReadableDatabase(), scan, access, recovering))
+        throw new StorageChanged();
       DiagnosticLog.event("index.metadata_start", request);
       Map<String, ArchiveStore.RawMetadata> metadata;
       Set<Uri> noPreviews = new HashSet<>();
@@ -629,8 +633,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
           generation,
           inventory,
           GalleryRemount.Inventory.read(c),
-          scan.completedRemovableVolumes(),
-          android.os.SystemClock.elapsedRealtime())) throw new StorageChanged();
+          GalleryRemount.keys(scan.completedRemovableVolumes()),
+          scanStarted)) throw new StorageChanged();
       DiagnosticLog.event("index.publish_start", request, "groups", groups.size());
       SQLiteDatabase db = index.getWritableDatabase();
       db.beginTransaction();
