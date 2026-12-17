@@ -22,6 +22,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -30,7 +31,9 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import jp.nano.rawgallery.GalleryRemount;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.StorageDiagnostics.Reprobe;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Reader;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Snapshot;
 import jp.nano.rawgallery.camera.SdUsbReprobe.State;
@@ -102,6 +105,7 @@ public final class SdUsbReprobeController {
   private Consumer<Restoration> onRestored;
   private Request pending;
   private Run running;
+  private Reprobe importOpen;
 
   interface Platform extends SdUsbReprobe.Platform {
     Closeable requestPermission(Activity activity, Reader reader, Consumer<Boolean> callback)
@@ -111,14 +115,16 @@ public final class SdUsbReprobeController {
   private static final class Request {
     final Snapshot snapshot;
     final CameraImportGate.Reservation reservation;
+    final Reprobe diagnostic;
     final long mediaGeneration = MountedCameraCard.mediaGeneration();
     Closeable registration;
     Boolean granted;
     Runnable onMediaChanged;
 
-    Request(Snapshot snapshot, CameraImportGate.Reservation reservation) {
+    Request(Snapshot snapshot, CameraImportGate.Reservation reservation, Reprobe diagnostic) {
       this.snapshot = snapshot;
       this.reservation = reservation;
+      this.diagnostic = diagnostic;
     }
   }
 
@@ -164,6 +170,10 @@ public final class SdUsbReprobeController {
             connectionChanged();
           }
         };
+  }
+
+  public void importOpened() {
+    importOpen = Reprobe.open(activity);
   }
 
   public boolean busy() {
@@ -268,22 +278,34 @@ public final class SdUsbReprobeController {
       boolean activityObserverAvailable,
       Consumer<Restoration> restored,
       Runnable onMediaChanged) {
-    if (!foreground || destroyed) return true;
-    if (busy()) return true;
+    if (importOpen == null) importOpened();
+    Reprobe diagnostic =
+        importOpen.request(
+            explicitRetry
+                ? Reprobe.Mode.retry
+                : requestPermission ? Reprobe.Mode.manual : Reprobe.Mode.automatic);
+    if (!foreground || destroyed) {
+      diagnostic.finish(State.CANCELLED.name());
+      return true;
+    }
+    if (busy()) {
+      diagnostic.finish(State.BUSY.name());
+      return true;
+    }
     if (!activityObserverAvailable) {
       discardSourceStatus.run();
-      show(
-          activityObserverAvailable && observersReady()
-              ? State.UNAVAILABLE
-              : State.OBSERVER_UNAVAILABLE);
+      diagnostic.finish(State.OBSERVER_UNAVAILABLE.name());
+      show(State.OBSERVER_UNAVAILABLE);
       return true;
     }
     if (!idle.getAsBoolean()) {
+      diagnostic.finish(State.BUSY.name());
       show(State.BUSY);
       return true;
     }
     var reservation = CameraImportGate.tryReservePreparation();
     if (reservation == null) {
+      diagnostic.finish(State.BUSY.name());
       show(State.BUSY);
       return true;
     }
@@ -292,33 +314,40 @@ public final class SdUsbReprobeController {
       if (!usbObserved.getAsBoolean()) {
         reservation.close();
         discardSourceStatus.run();
-        show(observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE);
+        State outcome = observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE;
+        diagnostic.finish(outcome.name());
+        show(outcome);
         return true;
       }
       snapshot = platform.snapshot();
     } catch (RuntimeException unavailable) {
       reservation.close();
       discardSourceStatus.run();
+      diagnostic.finish(State.UNAVAILABLE.name());
       show(State.UNAVAILABLE);
       return true;
     }
     State admission = snapshot.admission();
     if (admission == State.UNSUPPORTED) {
       reservation.close();
+      diagnostic.finish(State.UNSUPPORTED.name());
       if (explicitRetry) show(State.UNSUPPORTED);
       return explicitRetry;
     }
     if (admission == State.PERMISSION && !requestPermission) {
       reservation.close();
+      diagnostic.finish(State.PERMISSION.name());
       return false;
     }
     if (admission == State.UNAVAILABLE || !observersReady()) {
       reservation.close();
       discardSourceStatus.run();
-      show(observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE);
+      State outcome = observersReady() ? State.UNAVAILABLE : State.OBSERVER_UNAVAILABLE;
+      diagnostic.finish(outcome.name());
+      show(outcome);
       return true;
     }
-    Request request = new Request(snapshot, reservation);
+    Request request = new Request(snapshot, reservation, diagnostic);
     request.onMediaChanged = onMediaChanged;
     pending = request;
     onRestored = restored;
@@ -387,6 +416,7 @@ public final class SdUsbReprobeController {
       endPermission();
       var reservation = request.reservation.handoffToWorker();
       if (reservation == null) {
+        request.diagnostic.finish(State.BUSY.name());
         onRestored = null;
         show(State.BUSY);
         return;
@@ -399,12 +429,14 @@ public final class SdUsbReprobeController {
               request.mediaGeneration,
               reservation,
               now,
-              request.onMediaChanged);
+              request.onMediaChanged,
+              request.diagnostic);
       running = attempt;
       show(State.REDETECTING);
       try {
         worker.execute(attempt);
       } catch (RuntimeException failure) {
+        request.diagnostic.finish(State.FAILED.name());
         reservation.close();
         running = null;
         onRestored = null;
@@ -418,6 +450,7 @@ public final class SdUsbReprobeController {
     Request request = pending;
     endPermission();
     request.reservation.close();
+    request.diagnostic.finish(outcome.name());
     onRestored = null;
     show(outcome);
   }
@@ -471,6 +504,7 @@ public final class SdUsbReprobeController {
     private final SdUsbReprobe.ClaimAuthorization authorization =
         new SdUsbReprobe.ClaimAuthorization();
     private final String previousSource;
+    private final Reprobe diagnostic;
     private volatile boolean claimStarted, connectionChanged;
     private volatile Snapshot snapshotOnSourceDetach;
     private SdUsbReprobe.MountCycle mountCycle;
@@ -507,7 +541,8 @@ public final class SdUsbReprobeController {
         long mediaGeneration,
         CameraImportGate.Reservation reservation,
         LongSupplier now,
-        Runnable onMediaChanged) {
+        Runnable onMediaChanged,
+        Reprobe diagnostic) {
       this.platform = platform;
       this.owner = owner;
       this.admitted = admitted;
@@ -516,6 +551,7 @@ public final class SdUsbReprobeController {
       this.reservation = reservation;
       this.now = now;
       this.onMediaChanged = onMediaChanged;
+      this.diagnostic = diagnostic;
     }
 
     private boolean stopped() {
@@ -559,7 +595,21 @@ public final class SdUsbReprobeController {
                         ownMounts.set(new OwnMounts(android::snapshot, mountCycle, false));
                       }
                       claimStarted = true;
+                      var expectedVolumes = new HashSet<String>();
+                      for (var volume : admitted.volumes()) expectedVolumes.add(volume.uuid());
+                      diagnostic.claimStart(expectedVolumes);
+                      if (platform instanceof AndroidUsb) GalleryRemount.begin(expectedVolumes);
                       return true;
+                    }
+
+                    @Override
+                    public void claimResult(Boolean claimed) {
+                      diagnostic.claimResult(operationResult(claimed));
+                    }
+
+                    @Override
+                    public void releaseResult(Boolean released) {
+                      diagnostic.release(operationResult(released));
                     }
 
                     @Override
@@ -602,8 +652,14 @@ public final class SdUsbReprobeController {
         }
       }
       State terminal = result;
+      diagnostic.finish(terminal.name());
       android.util.Log.i(LOG, "outcome=" + terminal.name());
       MAIN.post(() -> finish(terminal));
+    }
+
+    private static Reprobe.Result operationResult(Boolean result) {
+      if (result == null) return Reprobe.Result.failed;
+      return result ? Reprobe.Result.accepted : Reprobe.Result.rejected;
     }
 
     private void finish(State terminal) {

@@ -301,6 +301,10 @@ final class SdUsbReprobe {
   interface Observer {
     boolean startingClaim();
 
+    default void claimResult(Boolean claimed) {}
+
+    default void releaseResult(Boolean released) {}
+
     void waiting();
 
     Snapshot snapshotOnSourceDetach();
@@ -336,7 +340,7 @@ final class SdUsbReprobe {
         if (!current.permitted()) return State.DENIED;
         if (cancelled.getAsBoolean()) return State.CANCELLED;
         if (!observer.startingClaim()) return State.CANCELLED;
-        if (!claimAndRelease(usb)) return State.FAILED;
+        if (!claimAndRelease(usb, observer)) return State.FAILED;
       }
       observer.waiting();
       long deadline = now.getAsLong() + waitMillis;
@@ -397,13 +401,21 @@ final class SdUsbReprobe {
     return writableTarget ? source : null;
   }
 
-  private static boolean claimAndRelease(Session usb) {
-    boolean released;
-    boolean claimed;
+  private static boolean claimAndRelease(Session usb, Observer observer) {
+    Boolean claimed = null;
+    Boolean released = null;
     try {
       claimed = usb.claim();
     } finally {
-      released = usb.release();
+      try {
+        observer.claimResult(claimed);
+      } finally {
+        try {
+          released = usb.release();
+        } finally {
+          observer.releaseResult(released);
+        }
+      }
     }
     return claimed && released;
   }

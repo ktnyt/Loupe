@@ -131,6 +131,7 @@ final class DiagnosticExport {
           "index.metadata_start",
           "index.publish_start",
           "index.published",
+          "index.storage_changed",
           "index.scan_end",
           "index.scan_start",
           "index.start",

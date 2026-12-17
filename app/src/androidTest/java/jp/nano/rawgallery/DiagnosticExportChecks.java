@@ -88,6 +88,41 @@ final class DiagnosticExportChecks {
             && !exported.has("unknown_numeric_identity"));
   }
 
+  static void checkReprobeTelemetry() throws Exception {
+    var rows =
+        List.of(
+            event("storage.reprobe.open", 1),
+            event("storage.reprobe.request", 2).put("import_open", 1).put("mode", "manual"),
+            event("storage.reprobe.claim_start", 3).put("volumes", 2),
+            event("storage.reprobe.claim_result", 4).put("result", "accepted"),
+            event("storage.reprobe.release", 5).put("result", "accepted"),
+            event("storage.reprobe.finish", 6).put("outcome", "CANCELLED"),
+            event("storage.reprobe.mount", 7)
+                .put("state", "mounted")
+                .put("volume", 2)
+                .put("admitted", true));
+    var log = new StringBuilder();
+    for (JSONObject row : rows) {
+      log.append(row.put("request", 1).put("wall_ms", 100).put("uuid", SECRET)).append('\n');
+    }
+    log.append(new JSONObject(rows.get(6).toString()).put("state", PATH)).append('\n');
+    String exported =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of(
+                        StorageDiagnostics.FILE, log.toString().getBytes(StandardCharsets.UTF_8))))
+            .get(StorageDiagnostics.FILE);
+    require(exported != null && !exported.contains(SECRET) && !exported.contains(PATH));
+    String[] safeRows = exported.split("\n");
+    require(safeRows.length == rows.size());
+    for (int i = 0; i < safeRows.length; i++) {
+      var safe = new JSONObject(safeRows[i]);
+      require(safe.getString("event").equals(rows.get(i).getString("event")));
+      require(safe.getLong("request") == 1 && !safe.has("uuid"));
+    }
+    require(new JSONObject(safeRows[6]).getBoolean("admitted"));
+  }
+
   static void checkPreparationTelemetry() throws Exception {
     JSONObject phase =
         event("preparation.phase", 10)

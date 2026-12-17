@@ -400,11 +400,49 @@ final class GalleryIndex extends SQLiteOpenHelper {
       throws Exception {
     Context c = context.getApplicationContext();
     DiagnosticLog.init(c);
+    // Only the single index executor retries. Leave no transaction or cursor open while waiting.
+    int discarded = 0;
+    do {
+      long generation = GalleryRemount.state.generation();
+      var inventory = GalleryRemount.Inventory.read(c);
+      if (!GalleryRemount.state.waiting(inventory, android.os.SystemClock.elapsedRealtime())) {
+        try {
+          return rebuildStable(
+              c, force, cancelled, ledger, oriFullRead, inspectMetadata, generation, inventory);
+        } catch (StorageChanged retry) {
+          // A single large scan can span several mount cycles. Always allow a fresh attempt.
+          if (GalleryRemount.state.withinDeadline(android.os.SystemClock.elapsedRealtime()))
+            discarded = 0;
+          else if (++discarded >= 4) throw retry;
+          force = true;
+        }
+      }
+      if (cancelled.getAsBoolean()) return false;
+      Thread.sleep(250);
+    } while (!cancelled.getAsBoolean());
+    return false;
+  }
+
+  private static final class StorageChanged extends Exception {}
+
+  private static boolean rebuildStable(
+      Context c,
+      boolean force,
+      BooleanSupplier cancelled,
+      CameraImportLedger ledger,
+      Runnable oriFullRead,
+      MetadataInspector inspectMetadata,
+      long generation,
+      GalleryRemount.Inventory inventory)
+      throws Exception {
     var sdRebuild = SdImportLatency.rebuildStarted();
     long request = DiagnosticLog.id();
     DiagnosticLog.event("index.start", request, "force", force);
     try (GalleryIndex index = new GalleryIndex(c)) {
       int burstGapMillis = BurstGapSettings.readMillis(SettingsRepository.open(c));
+      long scanStarted = android.os.SystemClock.elapsedRealtime();
+      var recovering = GalleryRemount.state.recovering(scanStarted);
+      var access = GalleryRemount.Access.read(c);
       String before = signature(c, burstGapMillis);
       var previous = OriGalleryCapture.Previous.parse(null);
       long previousUpdate = 0;
@@ -436,6 +474,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       }
       boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetainMedia(c);
       if (!force
+          && !GalleryRemount.state.pending()
           && !previous.deferred()
           && !RemovableGalleryAlbums.needsReconciliation(index.getReadableDatabase())
           && before.equals(previous.base())
@@ -443,6 +482,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         var priorCandidates =
             OriGalleryCapture.candidates(ledger, List.copyOf(previousOri.values()));
         if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates())) {
+          if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           if (sdRebuild != null) sdRebuild.unchanged();
           return false;
         }
@@ -455,6 +495,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
       List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
+      if (!GalleryRemount.state.valid(
+          generation,
+          inventory,
+          GalleryRemount.Inventory.read(c),
+          GalleryRemount.keys(scan.completedRemovableVolumes()),
+          scanStarted)) throw new StorageChanged();
+      if (!RemovableGalleryAlbums.recovered(index.getReadableDatabase(), scan, access, recovering))
+        throw new StorageChanged();
       DiagnosticLog.event("index.metadata_start", request);
       Map<String, ArchiveStore.RawMetadata> metadata;
       Set<Uri> noPreviews = new HashSet<>();
@@ -582,6 +630,12 @@ final class GalleryIndex extends SQLiteOpenHelper {
       List<List<Integer>> groups = BurstGroups.group(entries, burstGapMillis);
       int[] membership = new int[photos.size()];
       for (int i = 0; i < groups.size(); i++) for (int item : groups.get(i)) membership[item] = i;
+      if (!GalleryRemount.state.valid(
+          generation,
+          inventory,
+          GalleryRemount.Inventory.read(c),
+          GalleryRemount.keys(scan.completedRemovableVolumes()),
+          scanStarted)) throw new StorageChanged();
       DiagnosticLog.event("index.publish_start", request, "groups", groups.size());
       SQLiteDatabase db = index.getWritableDatabase();
       db.beginTransaction();
@@ -652,13 +706,19 @@ final class GalleryIndex extends SQLiteOpenHelper {
         state.put("signature", before + captureSignature);
         state.put("updated", System.currentTimeMillis());
         db.insertWithOnConflict("state", null, state, SQLiteDatabase.CONFLICT_REPLACE);
+        if (generation != GalleryRemount.state.generation()
+            || !access.equals(GalleryRemount.Access.read(c))) throw new StorageChanged();
         db.setTransactionSuccessful();
       } finally {
         db.endTransaction();
       }
+      GalleryRemount.state.published(generation);
       if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
       return true;
+    } catch (StorageChanged retry) {
+      DiagnosticLog.event("index.storage_changed", request);
+      throw retry;
     } finally {
       if (sdRebuild != null) sdRebuild.finished();
       DiagnosticLog.event("index.end", request);
