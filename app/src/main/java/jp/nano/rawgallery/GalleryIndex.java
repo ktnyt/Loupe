@@ -125,11 +125,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
         c.getLong(o + 7),
         c.isNull(o + 8)
             ? null
-            : new PhotoMoveStore.Identity(
-                c.getString(o + 8), c.getString(o + 9), c.getLong(o + 10)),
+            : new PhotoIdentity(c.getString(o + 8), c.getString(o + 9), c.getLong(o + 10)),
         c.isNull(o + 11)
             ? null
-            : new PhotoRepository.MediaRevision(
+            : new MediaRevision(
                 Uri.parse(c.getString(o + 11)),
                 c.getString(o + 12),
                 c.getLong(o + 13),
@@ -278,7 +277,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         }
         if (rows.isNull(0)) continue;
         PhotoRepository.Photo photo = photo(rows, 0);
-        if (tagEligible(photo)) sources.add(TagStore.source(photo));
+        if (tagEligible(photo)) sources.add(photo.tagSource());
       }
       if (verifyPublication) {
         try (Cursor state =
@@ -518,7 +517,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           int end = Math.min(first + METADATA_BATCH_SIZE, photos.size());
           for (PhotoRepository.Photo p : photos.subList(first, end)) {
             if (cancelled.getAsBoolean()) return false;
-            String key = ArchiveStore.key(p);
+            String key = p.archiveKey();
             ArchiveStore.RawMetadata meta = metadata.get(key);
             boolean insert = false;
             if (meta == null) {
@@ -613,7 +612,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       for (int i = 0; i < photos.size(); i++) {
         if (cancelled.getAsBoolean()) return false;
         PhotoRepository.Photo p = photos.get(i);
-        ArchiveStore.RawMetadata meta = metadata.get(ArchiveStore.key(p));
+        ArchiveStore.RawMetadata meta = metadata.get(p.archiveKey());
         String model = burstCamera(meta);
         RawPreview.BurstFrame frame = burstFrame(p, meta);
         entries.add(
@@ -765,7 +764,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       throws java.io.IOException {
     for (int i = 0; i < photos.size(); i++) {
       PhotoRepository.Photo photo = photos.get(i);
-      ArchiveStore.RawMetadata capture = metadata.get(ArchiveStore.key(photo));
+      ArchiveStore.RawMetadata capture = metadata.get(photo.archiveKey());
       if (capture != null && capture.taken > 0 && capture.taken != photo.taken)
         photos.set(
             i,

@@ -294,7 +294,7 @@ final class StagedTransferUiChecks {
                 60,
                 70)
             .withIdentity(
-                new PhotoMoveStore.Identity(
+                new PhotoIdentity(
                     ArchiveStore.key(before), TagStore.source(before), before.sortTime()));
     var replacement =
         new PhotoRepository.Photo(

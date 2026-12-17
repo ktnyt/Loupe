@@ -680,8 +680,8 @@ final class SdImportLatencyChecks {
     Uri document =
         android.provider.DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents", "primary:" + media.folder + media.name);
-    var correct = new PhotoMoveStore.Identity("fixture-archive", "fixture-identity");
-    var wrong = new PhotoMoveStore.Identity("different-archive", "different-identity");
+    var correct = new PhotoIdentity("fixture-archive", "fixture-identity");
+    var wrong = new PhotoIdentity("different-archive", "different-identity");
     var same = documentPhoto(media, document, correct);
     var replacement = documentPhoto(media, document, wrong);
     require(
@@ -706,7 +706,7 @@ final class SdImportLatencyChecks {
   }
 
   private static PhotoRepository.Photo documentPhoto(
-      PhotoRepository.Photo media, Uri document, PhotoMoveStore.Identity identity) {
+      PhotoRepository.Photo media, Uri document, PhotoIdentity identity) {
     return new PhotoRepository.Photo(
         document,
         media.name,
@@ -757,7 +757,7 @@ final class SdImportLatencyChecks {
               photo.added,
               photo.created,
               null,
-              new PhotoRepository.MediaRevision(
+              new MediaRevision(
                   revision.canonical(),
                   revision.epoch(),
                   revision.added() + 1,
@@ -958,7 +958,7 @@ final class SdImportLatencyChecks {
           0,
           0,
           null,
-          new PhotoRepository.MediaRevision(
+          new MediaRevision(
               uri,
               MediaStore.getVersion(fixture.isolatedContext(), volume),
               row.getLong(5),
@@ -1478,8 +1478,8 @@ final class SdImportLatencyChecks {
     require(publication != null, "create exact proof binding");
     SdImportLatency.published(publication);
     SdImportLatency.verified(publication);
-    var revision = new PhotoRepository.MediaRevision(canonical, "proof-epoch", 7, 8);
-    var identity = new PhotoMoveStore.Identity("proof-archive", "proof-tags");
+    var revision = new MediaRevision(canonical, "proof-epoch", 7, 8);
+    var identity = new PhotoIdentity("proof-archive", "proof-tags");
     Uri document =
         android.provider.DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents",

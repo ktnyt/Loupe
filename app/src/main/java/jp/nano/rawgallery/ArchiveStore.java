@@ -403,12 +403,7 @@ final class ArchiveStore extends SQLiteOpenHelper {
   }
 
   static String key(PhotoRepository.Photo p) throws IOException {
-    if (p.movedIdentity != null) return p.movedIdentity.archiveKey();
-    return p.legacyArchiveKey();
-  }
-
-  static String legacyIdentity(PhotoRepository.Photo p) {
-    return p.folder + p.name + ":" + p.size + ":" + p.modified;
+    return p.archiveKey();
   }
 
   static JSONObject base(PhotoRepository.Photo p) throws Exception {
@@ -502,7 +497,7 @@ final class ArchiveStore extends SQLiteOpenHelper {
         j.getLong("taken"),
         j.optLong("added", 0),
         j.optLong("created", 0),
-        new PhotoMoveStore.Identity(j.getString("key"), j.optString("uri")));
+        new PhotoIdentity(j.getString("key"), j.optString("uri")));
   }
 
   PhotoRepository.Preview preview(String key) throws Exception {

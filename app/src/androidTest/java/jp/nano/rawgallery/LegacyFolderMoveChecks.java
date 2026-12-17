@@ -1525,8 +1525,8 @@ final class LegacyFolderMoveChecks {
     }
   }
 
-  private static final PhotoMoveStore.Identity FOREIGN_BINDING =
-      new PhotoMoveStore.Identity("fixture-other-archive", "fixture-other-tag", 719L);
+  private static final PhotoIdentity FOREIGN_BINDING =
+      new PhotoIdentity("fixture-other-archive", "fixture-other-tag", 719L);
 
   private static PhotoRepository.Photo fixtureMediaPhoto(Run run, Uri uri) throws IOException {
     String[] columns = {DISPLAY_NAME, RELATIVE_PATH, SIZE, DATE_MODIFIED, DATE_TAKEN, DATE_ADDED};
@@ -1546,7 +1546,7 @@ final class LegacyFolderMoveChecks {
     }
   }
 
-  private static PhotoMoveStore.Identity readBinding(Run run, PhotoRepository.Photo photo) {
+  private static PhotoIdentity readBinding(Run run, PhotoRepository.Photo photo) {
     try (Cursor row =
         run.journal
             .getReadableDatabase()
@@ -1556,7 +1556,7 @@ final class LegacyFolderMoveChecks {
                   PhotoIdentityIndex.location(photo), PhotoIdentityIndex.mediaVersion(photo)
                 })) {
       return row.moveToFirst()
-          ? new PhotoMoveStore.Identity(row.getString(0), row.getString(1), row.getLong(2))
+          ? new PhotoIdentity(row.getString(0), row.getString(1), row.getLong(2))
           : null;
     }
   }

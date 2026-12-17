@@ -32,9 +32,9 @@ public final class SdImportLatency {
   interface ObservedPhoto {
     Uri uri();
 
-    PhotoRepository.MediaRevision mediaRevision();
+    MediaRevision mediaRevision();
 
-    PhotoMoveStore.Identity movedIdentity();
+    PhotoIdentity movedIdentity();
 
     boolean isCameraSyncDocument();
 
@@ -137,7 +137,7 @@ public final class SdImportLatency {
 
   private record Key(String volume, long id) {}
 
-  private record DocumentProof(Uri uri, PhotoMoveStore.Identity identity) {}
+  private record DocumentProof(Uri uri, PhotoIdentity identity) {}
 
   record ImageObservation(Publication publication, long proofGeneration) {
     static ImageObservation direct(Publication publication) {
@@ -401,8 +401,7 @@ public final class SdImportLatency {
     }
   }
 
-  private static Publication matchingRevision(
-      Attempt attempt, PhotoRepository.MediaRevision revision) {
+  private static Publication matchingRevision(Attempt attempt, MediaRevision revision) {
     if (revision == null) return null;
     Publication found = attempt.keys.get(media(revision.canonical(), false));
     return found != null
@@ -431,20 +430,16 @@ public final class SdImportLatency {
 
   /** Accept only the successful file-descriptor witness from the existing move identity check. */
   static void documentVerified(
-      ObservedPhoto display,
-      PhotoRepository.MediaRevision revision,
-      PhotoMoveStore.Identity identity) {
+      ObservedPhoto display, MediaRevision revision, PhotoIdentity identity) {
     updateDocument(display, revision, identity);
   }
 
-  static void documentUnproved(ObservedPhoto display, PhotoRepository.MediaRevision revision) {
+  static void documentUnproved(ObservedPhoto display, MediaRevision revision) {
     updateDocument(display, revision, null);
   }
 
   private static void updateDocument(
-      ObservedPhoto display,
-      PhotoRepository.MediaRevision revision,
-      PhotoMoveStore.Identity identity) {
+      ObservedPhoto display, MediaRevision revision, PhotoIdentity identity) {
     var recorder = DiagnosticLog.currentRecorder();
     if (recorder == null || !display.isCameraSyncDocument()) return;
     synchronized (DiagnosticLog.class) {

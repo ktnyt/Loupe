@@ -182,12 +182,11 @@ final class GalleryPhotoKeyChecks {
       List<List<Integer>> groups = new ArrayList<>(count);
       for (int i = 0; i < count; i++) {
         String name = i + ".jpg";
-        PhotoMoveStore.Identity identity = null;
+        PhotoIdentity identity = null;
         if (resolved) {
           String suffix = Integer.toHexString(i);
           String storedKey = KEY_PADDING.substring(suffix.length()) + suffix;
-          identity =
-              new PhotoMoveStore.Identity(storedKey, "gallery-photo-key-fixture:" + i, 1_000_000L);
+          identity = new PhotoIdentity(storedKey, "gallery-photo-key-fixture:" + i, 1_000_000L);
         }
         photos.add(
             new PhotoRepository.Photo(

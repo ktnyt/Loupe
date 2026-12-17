@@ -2526,7 +2526,7 @@ final class LegacyArchiveMoveChecks {
       var currentBinding =
           new GalleryBinding(
               PhotoIdentityIndex.location(current),
-              TagStore.locationSource(current),
+              current.tagLocationSource(),
               active.identity(),
               moveUri);
       require(
@@ -2554,7 +2554,7 @@ final class LegacyArchiveMoveChecks {
       require(
           !currentBinding.location().equals(PhotoIdentityIndex.location(priorLocation))
               && currentBinding.location().equals(PhotoIdentityIndex.location(priorVersion))
-              && !currentBinding.mediaVersion().equals(TagStore.locationSource(priorVersion))
+              && !currentBinding.mediaVersion().equals(priorVersion.tagLocationSource())
               && !locationLabels.key().equals(versionLabels.key()),
           "Older rows share the target URI but represent two distinct logical histories");
       Set<GalleryBinding> before = new HashSet<>(earlier);
@@ -2690,8 +2690,7 @@ final class LegacyArchiveMoveChecks {
   private static PhotoRepository.Photo priorGalleryPhoto(
       PhotoRepository.Photo current, long modified, long added, String id) throws IOException {
     var identity =
-        new PhotoMoveStore.Identity(
-            PhotoRepository.digest(id), "synthetic-older-photo:" + id, added);
+        new PhotoIdentity(PhotoRepository.digest(id), "synthetic-older-photo:" + id, added);
     return new PhotoRepository.Photo(
             current.uri,
             current.name,
@@ -2705,12 +2704,12 @@ final class LegacyArchiveMoveChecks {
   }
 
   private record GalleryBinding(
-      String location, String mediaVersion, PhotoMoveStore.Identity identity, String moveUri) {}
+      String location, String mediaVersion, PhotoIdentity identity, String moveUri) {}
 
   private static GalleryBinding binding(PhotoRepository.Photo photo, String moveUri) {
     return new GalleryBinding(
         PhotoIdentityIndex.location(photo),
-        TagStore.locationSource(photo),
+        photo.tagLocationSource(),
         photo.movedIdentity,
         moveUri);
   }
@@ -2729,7 +2728,7 @@ final class LegacyArchiveMoveChecks {
             new GalleryBinding(
                 rows.getString(0),
                 rows.getString(1),
-                new PhotoMoveStore.Identity(rows.getString(2), rows.getString(3), rows.getLong(4)),
+                new PhotoIdentity(rows.getString(2), rows.getString(3), rows.getLong(4)),
                 rows.getString(5)));
       require(
           rows.getCount() == bindings.size(),

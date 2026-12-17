@@ -800,7 +800,7 @@ final class StagedTransferBackgroundChecks {
     Uri original;
     CameraImportLedger.StagedTransfer item;
     Media initial;
-    PhotoMoveStore.Identity identity;
+    PhotoIdentity identity;
 
     Fixture(Context app, CameraImportLedger ledger, String mounted, String pinned, int color)
         throws Exception {
@@ -921,7 +921,7 @@ final class StagedTransferBackgroundChecks {
       require(
           fresh.movedIdentity != null
               && identity.equals(
-                  new PhotoMoveStore.Identity(
+                  new PhotoIdentity(
                       ArchiveStore.key(fresh), TagStore.source(fresh), fresh.sortTime())),
           "Archive, tag and sorting identity are unchanged");
     }

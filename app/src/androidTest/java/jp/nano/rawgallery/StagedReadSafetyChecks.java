@@ -474,8 +474,7 @@ final class StagedReadSafetyChecks {
     String archiveKey = ArchiveStore.key(retained), sourceKey = TagStore.source(retained);
     var chosen = MainActivity.selectionKeys(List.of(retained.uri.toString()), List.of(retained));
     var sameBirth =
-        new PhotoRepository.MediaRevision(
-            pin.canonical(), pin.epoch(), pin.added(), pin.modified() + 1);
+        new MediaRevision(pin.canonical(), pin.epoch(), pin.added(), pin.modified() + 1);
     var samePhoto =
         resolveObservedIdentity(
             context, store, observedRevision(retained, retained.modified + 1, sameBirth));
@@ -488,13 +487,12 @@ final class StagedReadSafetyChecks {
 
     for (var different :
         List.of(
-            new PhotoRepository.MediaRevision(
-                pin.canonical(), pin.epoch(), pin.added() + 1, pin.modified() + 2),
-            new PhotoRepository.MediaRevision(
+            new MediaRevision(pin.canonical(), pin.epoch(), pin.added() + 1, pin.modified() + 2),
+            new MediaRevision(
                 pin.canonical(), pin.epoch() + "-fixture-new", pin.added(), pin.modified()))) {
       var recycled = observedRevision(retained, retained.modified, different);
       require(
-          TagStore.locationSource(recycled).equals(TagStore.locationSource(retained)),
+          recycled.tagLocationSource().equals(retained.tagLocationSource()),
           "New physical row deliberately collides on every legacy identity field");
       var fresh = resolveObservedIdentity(context, store, recycled);
       require(
@@ -516,7 +514,7 @@ final class StagedReadSafetyChecks {
   }
 
   private static PhotoRepository.Photo observedRevision(
-      PhotoRepository.Photo base, long modified, PhotoRepository.MediaRevision revision) {
+      PhotoRepository.Photo base, long modified, MediaRevision revision) {
     return new PhotoRepository.Photo(
         base.uri,
         base.name,

@@ -67,7 +67,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
             .equals(ArchiveStore.key(new PhotoRepository.Photo(null, null, null, 0, 0, 0))),
         "null metadata keeps historical string concatenation");
 
-    PhotoMoveStore.Identity persisted = new PhotoMoveStore.Identity("stored-key", "fixture-tag");
+    PhotoIdentity persisted = new PhotoIdentity("stored-key", "fixture-tag");
     PhotoRepository.Photo rebound = ordinary.withIdentity(persisted);
     require(
         "stored-key".equals(ArchiveStore.key(rebound)), "stored identity overrides a warmed key");
@@ -87,14 +87,10 @@ final class GalleryPhotoKeyCompatibilityChecks {
                         persisted))),
         "moved metadata cannot overwrite the stored key");
     require(
-        ArchiveStore.key(ordinary.withIdentity(new PhotoMoveStore.Identity(null, "fixture-tag")))
-            == null,
+        ArchiveStore.key(ordinary.withIdentity(new PhotoIdentity(null, "fixture-tag"))) == null,
         "null stored key has no legacy fallback");
     require(
-        ""
-            .equals(
-                ArchiveStore.key(
-                    ordinary.withIdentity(new PhotoMoveStore.Identity("", "fixture-tag")))),
+        "".equals(ArchiveStore.key(ordinary.withIdentity(new PhotoIdentity("", "fixture-tag")))),
         "empty stored key has no legacy fallback");
     require(
         LEGACY.equals(ArchiveStore.key(rebound.withIdentity(null))),

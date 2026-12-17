@@ -37,7 +37,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       String target,
       String sha,
       int stage,
-      Identity identity,
+      PhotoIdentity identity,
       ArchiveProof archiveProof,
       CompletedProof sourceProof,
       CompletedProof pendingCompletion,
@@ -119,7 +119,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String target,
         String sha,
         int stage,
-        Identity identity,
+        PhotoIdentity identity,
         ArchiveProof archiveProof,
         CompletedProof sourceProof,
         CompletedProof pendingCompletion,
@@ -156,7 +156,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String target,
         String sha,
         int stage,
-        Identity identity,
+        PhotoIdentity identity,
         ArchiveProof archiveProof,
         CompletedProof sourceProof,
         CompletedProof pendingCompletion,
@@ -191,7 +191,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String target,
         String sha,
         int stage,
-        Identity identity,
+        PhotoIdentity identity,
         ArchiveProof archiveProof,
         CompletedProof sourceProof,
         CompletedProof pendingCompletion) {
@@ -224,7 +224,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String target,
         String sha,
         int stage,
-        Identity identity,
+        PhotoIdentity identity,
         ArchiveProof archiveProof) {
       this(
           source,
@@ -254,7 +254,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String target,
         String sha,
         int stage,
-        Identity identity) {
+        PhotoIdentity identity) {
       this(
           source,
           sourceAlias,
@@ -445,12 +445,6 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   record Batch(String volume, int total, int skipped, int done) {}
 
-  record Identity(String archiveKey, String tagSource, long sortTime) {
-    Identity(String archiveKey, String tagSource) {
-      this(archiveKey, tagSource, 0);
-    }
-  }
-
   private final String batches;
   private final String items;
 
@@ -600,7 +594,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
           db.execSQL(
               "INSERT INTO local_photos VALUES(?,'',?,?,0,NULL)",
               new Object[] {
-                source, PhotoRepository.digest(rows.getString(0)), TagStore.legacySource(source)
+                source, PhotoRepository.digest(rows.getString(0)), PhotoTagKey.legacySource(source)
               });
           expected++;
         }
@@ -740,7 +734,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
           row.getInt(9),
           row.isNull(10)
               ? null
-              : new Identity(row.getString(10), row.getString(11), row.getLong(12)),
+              : new PhotoIdentity(row.getString(10), row.getString(11), row.getLong(12)),
           archiveProof(row),
           decode(row.getString(19)),
           decode(row.getString(20)),
@@ -1118,11 +1112,11 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     update(item, values);
   }
 
-  void updatingHistory(Item item, Identity identity) {
+  void updatingHistory(Item item, PhotoIdentity identity) {
     updatingHistory(item, identity, null);
   }
 
-  void updatingHistory(Item item, Identity identity, TargetPin pin) {
+  void updatingHistory(Item item, PhotoIdentity identity, TargetPin pin) {
     ContentValues values = new ContentValues();
     values.put("archive_key", identity.archiveKey());
     values.put("tag_source", identity.tagSource());
@@ -1192,7 +1186,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         witness);
   }
 
-  void remapped(Item item, PhotoRepository.Photo target, Identity identity)
+  void remapped(Item item, PhotoRepository.Photo target, PhotoIdentity identity)
       throws PhotoMove.Failure {
     remapped(item, target, identity, List.of(), null, 0);
   }
@@ -1266,7 +1260,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   void remapped(
       Item item,
       PhotoRepository.Photo target,
-      Identity identity,
+      PhotoIdentity identity,
       List<PhotoRepository.Photo> stagedSources,
       jp.nano.rawgallery.camera.CameraImportLedger.StagedTransfer staged,
       long fileModified)
@@ -1320,7 +1314,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   boolean stagedBindingCurrent(Item item) {
     BindingWitness witness = item.targetPin() == null ? null : item.targetPin().binding();
-    Identity identity = item.identity();
+    PhotoIdentity identity = item.identity();
     if (witness == null || identity == null) return false;
     try (Cursor row =
         getReadableDatabase()
@@ -1430,7 +1424,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         BindingWitness witness =
             rollback.targetPin() == null ? null : rollback.targetPin().binding();
         if (witness != null) {
-          Identity identity = rollback.identity();
+          PhotoIdentity identity = rollback.identity();
           int removed =
               db.delete(
                   "local_photos",
@@ -1477,7 +1471,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   private static void detachOrdinarySource(
       SQLiteDatabase db, Item item, PhotoRepository.Photo source) throws IOException {
-    Identity expected = item.identity();
+    PhotoIdentity expected = item.identity();
     if (!PhotoMove.galleryUri(Uri.parse(item.source())).equals(source.uri))
       throw PhotoMove.bindingChanged();
     String location = PhotoIdentityIndex.location(source);
@@ -1491,10 +1485,8 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       if (!row.moveToFirst()) throw PhotoMove.bindingChanged();
       rowId = row.getLong(0);
       sortTime = row.getLong(1);
-      if (source
-              .withIdentity(new Identity(expected.archiveKey(), expected.tagSource(), sortTime))
-              .sortTime()
-          != expected.sortTime()) throw PhotoMove.bindingChanged();
+      if (PhotoIdentity.sortTime(source.taken, sortTime, source.modified) != expected.sortTime())
+        throw PhotoMove.bindingChanged();
     }
     if (db.update(
             "local_photos",

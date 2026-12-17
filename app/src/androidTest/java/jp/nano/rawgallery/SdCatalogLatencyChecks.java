@@ -335,7 +335,7 @@ final class SdCatalogLatencyChecks {
             && SdImportLatency.match(unproved) == null,
         "wrong birth or unproved SAF locator credited a positive match");
 
-    var identity = new PhotoMoveStore.Identity("fixture-archive", "fixture-tag");
+    var identity = new PhotoIdentity("fixture-archive", "fixture-tag");
     var proved =
         new PhotoRepository.Photo(
             unproved.uri,
@@ -799,7 +799,7 @@ final class SdCatalogLatencyChecks {
         0,
         0,
         null,
-        canonical == null ? null : new PhotoRepository.MediaRevision(canonical, EPOCH, added, 8));
+        canonical == null ? null : new MediaRevision(canonical, EPOCH, added, 8));
   }
 
   private static Uri document(String volume) {
