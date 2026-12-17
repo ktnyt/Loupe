@@ -154,6 +154,7 @@ android {
 kotlin { jvmToolchain(17) }
 
 dependencies {
+    implementation project(':photo-core')
     implementation libs.mediapipe.tasks.vision
     implementation libs.protobuf.javalite
     implementation libs.material

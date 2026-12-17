@@ -403,7 +403,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
     int discarded = 0;
     do {
       long generation = GalleryRemount.state.generation();
-      var inventory = GalleryRemount.Inventory.read(c);
+      var inventory = GalleryRemount.inventory(c);
       if (!GalleryRemount.state.waiting(inventory, android.os.SystemClock.elapsedRealtime())) {
         try {
           return rebuildStable(
@@ -432,7 +432,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       Runnable oriFullRead,
       MetadataInspector inspectMetadata,
       long generation,
-      GalleryRemount.Inventory inventory)
+      RemountState.Inventory inventory)
       throws Exception {
     var sdRebuild = SdImportLatency.rebuildStarted();
     long request = DiagnosticLog.id();
@@ -497,7 +497,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (!GalleryRemount.state.valid(
           generation,
           inventory,
-          GalleryRemount.Inventory.read(c),
+          GalleryRemount.inventory(c),
           GalleryRemount.keys(scan.completedRemovableVolumes()),
           scanStarted)) throw new StorageChanged();
       if (!RemovableGalleryAlbums.recovered(index.getReadableDatabase(), scan, access, recovering))
@@ -632,7 +632,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (!GalleryRemount.state.valid(
           generation,
           inventory,
-          GalleryRemount.Inventory.read(c),
+          GalleryRemount.inventory(c),
           GalleryRemount.keys(scan.completedRemovableVolumes()),
           scanStarted)) throw new StorageChanged();
       DiagnosticLog.event("index.publish_start", request, "groups", groups.size());

@@ -39,7 +39,7 @@ subprojects {
 spotless {
     lineEndings = com.diffplug.spotless.LineEnding.UNIX
     java {
-        target 'app/src/**/*.java', 'raw-experiment/src/**/*.java', 'tests/**/*.java'
+        target 'photo-core/src/**/*.java', 'app/src/**/*.java', 'raw-experiment/src/**/*.java', 'tests/**/*.java'
         googleJavaFormat('1.28.0')
     }
     kotlin {

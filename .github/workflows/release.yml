@@ -56,7 +56,7 @@ jobs:
       - name: Android build, host JUnit, lint and formatting
         run: |
           python3 scripts/ci_gradle.py \
-            spotlessCheck :app:testDebugUnitTest \
+            spotlessCheck :photo-core:test :app:testDebugUnitTest \
             :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug \
             :raw-experiment:assembleDebug :raw-experiment:assembleDebugAndroidTest :raw-experiment:lintDebug
       - name: Build and inspect non-debuggable distribution variant

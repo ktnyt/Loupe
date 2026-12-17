@@ -27,17 +27,23 @@ branchは `18/development-workflow` のように作成する。先行issueにも
 
 ## ホスト回帰テスト
 
-JDK 17 と Android SDK を用意し、`./gradlew testDebugUnitTest` で合成入力の JVM 回帰を実行する。Android Studio では `HostRegressionTest` のクラスまたはテストメソッドを Gradle で実行できる。CLI で個別に実行する例は `./gradlew :app:testDebugUnitTest --tests HostRegressionTest.indexRefreshRequests`。結果は `app/build/reports/tests/testDebugUnitTest/` に出る。
+JDK 17 と Android SDK を用意し、`./gradlew testDebugUnitTest` と `./gradlew :photo-core:test` で合成入力の JVM 回帰を実行する。Android Studio では `HostRegressionTest` のクラスまたはテストメソッドを Gradle で実行できる。CLI で個別に実行する例は `./gradlew :app:testDebugUnitTest --tests HostRegressionTest.indexRefreshRequests`。結果は `app/build/reports/tests/testDebugUnitTest/` に出る。
 
 チェック本体は既存の `tests/` に置き、Gradle から実行する場合は `HostRegressionTest` から同じ本体を呼ぶ。新しい standalone Java チェックを Gradle に追加する場合は `app/build.gradle` の `hostJavaChecks` に登録する。既存シェルからも実行できる。外部 RAW コーパス（`tests/run.sh`、`tests/raw-corpus.sh`）と Android SQLite を使う検査は、それぞれ専用の実行環境を使う。
 
 Gradle と併用する `sh tests/host-regression.sh --junit-in-gradle` では、JUnit から実行する検査だけで構成されたシェルを省略する。省略対象のシェルに検査を追加したときは、追加分も含めてすべて JUnit から実行できることを確認する。
 
+### 写真処理とAndroidの依存方向
+
+`:app` から Java 17 の `:photo-core` を参照する。写真の識別、ボリューム名の正規化、再マウントの待機と完了判定、取り込み時の内容照合、転送状態と表示条件はAndroidに依存させない。端末時刻、接続状態、MediaStoreの照会結果、権限と保存先の情報はアプリ側で取得する。診断の保存可否にかかわらず、切断時は先に再認識状態を更新する。
+
+`DependencyBoundaryTest` はJDKの `jdeps` でアプリのコンパイル結果を調べ、診断、ストレージ監視、取り込み、通知で分離した直接参照が復活した場合に失敗する。DBやIntentを経由する連携はAndroidの全件検査で確認する。JVM側のテスト結果は `photo-core/build/reports/tests/test/` に出る。
+
 ## Android Lintとソースの整形
 
 `./gradlew :app:lintDebug :raw-experiment:lintDebug` で各モジュールを検査する。既存の指摘はモジュール別の `lint-baseline.xml` に記録する。新しい警告は修正し、通常の修正で baseline に加えない。依存ライブラリ・ビルドツールの新バージョン案内（`GradleDependency`、`AndroidGradlePluginVersion`）は公開状況で変わるため、Lint の情報として表示する。既存の targetSdk 35 とインストール済み SDK の差による案内（`OldTargetApi`）も、targetSdk が 35 の場合に限って情報として表示する。Lint の実行時は、各 variant の実効 targetSdk が 35 未満であれば失敗する。
 
-`./gradlew spotlessCheck` は `app/src/`、`raw-experiment/src/`、`tests/` にあるすべてのJavaとKotlinファイルを検査する。Gitに追加する前のファイルも対象になる。`./gradlew spotlessApply` は同じ対象を整形する。Javaにはgoogle-java-format 1.28.0、Kotlinにはktlint 1.8.0を使う。一括整形コミットは `.git-blame-ignore-revs` に記録する。変更の履歴を確認するときは `git blame --ignore-revs-file .git-blame-ignore-revs` を使える。
+`./gradlew spotlessCheck` は `app/src/`、`photo-core/src/`、`raw-experiment/src/`、`tests/` にあるすべてのJavaとKotlinファイルを検査する。Gitに追加する前のファイルも対象になる。`./gradlew spotlessApply` は同じ対象を整形する。Javaにはgoogle-java-format 1.28.0、Kotlinにはktlint 1.8.0を使う。一括整形コミットは `.git-blame-ignore-revs` に記録する。変更の履歴を確認するときは `git blame --ignore-revs-file .git-blame-ignore-revs` を使える。
 
 ## APKとmainの照合
 
@@ -123,7 +129,7 @@ TalkBackの有効化を許可されたこと自体は、検証の必須要件を
 
 ## CIで実行する回帰テスト
 
-GitHub Actionsの `verify` は `:app:testDebugUnitTest` でexFATを含むJVM回帰を実行し、Spotless、APKのビルドとLint、合成データによるAndroid計測も実行する。手元で同じホスト検査を実行するには、JDK 17とAndroid SDKを設定し、仮想環境に `scripts/requirements-cnt-calibration.txt` をインストールして、`./gradlew :app:testDebugUnitTest spotlessCheck` と `sh tests/host-regression.sh --junit-in-gradle` を実行する。シェルはGitで追跡中のPython検査とJUnitに含まれないシェル検査を実行する。単独のシェル検査もまとめて起動する場合は、引数なしの `sh tests/host-regression.sh` を使う。
+GitHub Actionsの `verify` は `:photo-core:test :app:testDebugUnitTest` でexFATを含むJVM回帰を実行し、Spotless、APKのビルドとLint、合成データによるAndroid計測も実行する。手元で同じホスト検査を実行するには、JDK 17とAndroid SDKを設定し、仮想環境に `scripts/requirements-cnt-calibration.txt` をインストールして、`./gradlew :photo-core:test :app:testDebugUnitTest spotlessCheck` と `sh tests/host-regression.sh --junit-in-gradle` を実行する。シェルはGitで追跡中のPython検査とJUnitに含まれないシェル検査を実行する。単独のシェル検査もまとめて起動する場合は、引数なしの `sh tests/host-regression.sh` を使う。
 
 | 検査 | 入口と実行条件 |
 | --- | --- |

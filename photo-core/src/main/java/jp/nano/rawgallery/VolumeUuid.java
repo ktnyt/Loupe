@@ -11,6 +11,11 @@ public final class VolumeUuid {
   private static final Pattern UUID =
       Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
+  static String key(String volume) {
+    String normalized = normalize(volume);
+    return normalized == null ? volume.toLowerCase(Locale.ROOT) : normalized;
+  }
+
   public static String normalize(String uuid) {
     if (uuid == null) return null;
     String lower = uuid.toLowerCase(Locale.ROOT);

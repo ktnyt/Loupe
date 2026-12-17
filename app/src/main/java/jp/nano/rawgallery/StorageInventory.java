@@ -11,7 +11,6 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /** Reads Android storage state without probing files or recording diagnostics. */
@@ -25,11 +24,6 @@ final class StorageInventory {
   }
 
   record UsbInventory(Outcome outcome, int devices, int massStorage) {}
-
-  static String volumeKey(String volume) {
-    String normalized = VolumeUuid.normalize(volume);
-    return normalized == null ? volume.toLowerCase(Locale.ROOT) : normalized;
-  }
 
   static boolean isRemovable(StorageVolume volume) {
     return volume.isRemovable() && !volume.isEmulated() && !volume.isPrimary();

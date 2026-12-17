@@ -159,8 +159,7 @@ final class RemovableGalleryAlbums {
     for (var album : albums.entrySet())
       for (Count count : album.getValue().values())
         found.merge(album.getKey().volume(), count.total(), Integer::sum);
-    return GalleryRemount.recovered(
-        expected, previous, found, trees, scan.completedRemovableTrees());
+    return RemountState.recovered(expected, previous, found, trees, scan.completedRemovableTrees());
   }
 
   static void reconcile(
