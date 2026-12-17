@@ -76,7 +76,7 @@ final class ArchiveScanChecks {
             moves.getWritableDatabase(),
             original,
             new PhotoIdentity(
-                PhotoRepository.digest("original:" + folder), TagStore.source(original)),
+                PhotoKeyDigest.sha256("original:" + folder), TagStore.source(original)),
             localFile.toString());
       }
 
@@ -178,7 +178,7 @@ final class ArchiveScanChecks {
   }
 
   private static String receiptKey(String folder, String caseName) throws Exception {
-    String digest = PhotoRepository.digest(folder + caseName);
+    String digest = PhotoKeyDigest.sha256(folder + caseName);
     // E2 record keys are 32 hex digits; retained Amazon keys use the full digest.
     return caseName.startsWith("amazon-") ? digest : digest.substring(0, 32);
   }

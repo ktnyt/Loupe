@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
-import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -16,6 +15,7 @@ import java.security.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.MediaStoreRow;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.SdImportLatency;
 
@@ -113,23 +113,12 @@ public final class CameraPhotoPublisher {
     this.stagingTarget = stagingTarget;
   }
 
-  static void check(BooleanSupplier cancelled) throws IOException {
-    CameraImportStorage.checkCancellation(cancelled);
-  }
-
   public static String folder(String value, boolean raw) {
     String clean = value == null ? "Camera" : value.trim().replaceAll("[/\\\\\\p{Cntrl}]", "_");
     if (clean.isEmpty() || clean.equals(".") || clean.equals("..")) clean = "Camera";
     if (clean.length() > 80) clean = clean.substring(0, 80);
     return "Pictures/CameraSync/" + clean + (raw ? "-RAW" : "") + "/";
   }
-
-  @FunctionalInterface
-  interface CommitCheck {
-    void check() throws IOException;
-  }
-
-  static final CommitCheck NO_COMMIT_CHECK = () -> {};
 
   private SdImportLatency.Attempt latency;
 
@@ -146,7 +135,8 @@ public final class CameraPhotoPublisher {
       String group,
       BooleanSupplier cancelled)
       throws IOException {
-    return publish(source, staged, originalSha, kind, folder, group, cancelled, NO_COMMIT_CHECK);
+    return publish(
+        source, staged, originalSha, kind, folder, group, cancelled, CameraCommitCheck.NONE);
   }
 
   Uri publish(
@@ -157,7 +147,7 @@ public final class CameraPhotoPublisher {
       String folder,
       String group,
       BooleanSupplier cancelled,
-      CommitCheck beforeCommit)
+      CameraCommitCheck beforeCommit)
       throws IOException {
     return publish(source, staged, originalSha, kind, folder, group, cancelled, beforeCommit, null);
   }
@@ -170,7 +160,7 @@ public final class CameraPhotoPublisher {
       String folder,
       String group,
       BooleanSupplier cancelled,
-      CommitCheck beforeCommit,
+      CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement)
       throws IOException {
     return publish(
@@ -196,7 +186,7 @@ public final class CameraPhotoPublisher {
       String folder,
       String group,
       BooleanSupplier cancelled,
-      CommitCheck beforeCommit,
+      CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement)
       throws IOException {
     return publish(
@@ -220,11 +210,11 @@ public final class CameraPhotoPublisher {
       String folder,
       String group,
       BooleanSupplier cancelled,
-      CommitCheck beforeCommit,
+      CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement,
       boolean prepareEarlyPreview)
       throws IOException {
-    check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
     String savedSha = CameraImportCopy.sha256(staged, cancelled);
     long stagedBytes = staged.length();
@@ -272,7 +262,7 @@ public final class CameraPhotoPublisher {
         int n;
         long total = 0;
         while ((n = input.read(buf)) != -1) {
-          check(cancelled);
+          CameraImportStorage.checkCancellation(cancelled);
           total += n;
           if (total > p.storedBytes) throw new IOException("Staged photo changed");
           out.write(buf, 0, n);
@@ -280,7 +270,7 @@ public final class CameraPhotoPublisher {
         if (total != p.storedBytes) throw new IOException("Staged photo is incomplete");
         out.getFD().sync();
       }
-      check(cancelled);
+      CameraImportStorage.checkCancellation(cancelled);
       Revision verified = verify(p, target, true, cancelled);
       requirePublicationContent(p);
       // READY is the durable admission to publication. A refused source check must leave
@@ -377,32 +367,11 @@ public final class CameraPhotoPublisher {
     }
   }
 
-  private static void requireComplete(Cursor cursor) throws IOException {
-    if (cursor == null) throw new IOException("Photo status could not be read");
-    Bundle extras = cursor.getExtras();
-    if (extras == null
-        || extras.getBoolean(DocumentsContract.EXTRA_LOADING)
-        || extras.containsKey(DocumentsContract.EXTRA_ERROR))
-      throw new IOException("Photo status is incomplete");
-  }
-
   private static void requireColumns(Cursor cursor, String[] columns) throws IOException {
-    requireComplete(cursor);
+    MediaStoreRow.requireComplete(cursor);
     for (String column : columns)
       if (cursor.getColumnIndex(column) < 0)
         throw new IOException("Photo status lacks required metadata");
-  }
-
-  /** The only authoritative absence is a complete, consistent zero-row result. */
-  public static boolean moveToOnlyMediaRow(Cursor cursor) throws IOException {
-    requireComplete(cursor);
-    int count = cursor.getCount();
-    if (count != 0 && count != 1) throw new IOException("Photo status is ambiguous");
-    boolean hasRow = cursor.moveToFirst();
-    if (count != cursor.getCount() || hasRow != (count == 1))
-      throw new IOException("Photo status changed during lookup");
-    requireComplete(cursor);
-    return hasRow;
   }
 
   private static long id(Cursor row) throws IOException {
@@ -444,13 +413,13 @@ public final class CameraPhotoPublisher {
     if (ori) fields = withOriMetadata(fields);
     try (Cursor row = query.query(uri, fields, includeAllPhotos())) {
       requireColumns(row, fields);
-      if (!moveToOnlyMediaRow(row)) {
+      if (!MediaStoreRow.moveToOnlyRow(row)) {
         PhotoStorage.requireMounted(context, uri);
         if (MediaStore.VOLUME_EXTERNAL.equals(MediaStore.getVolumeName(uri))
             && !MediaStore.getExternalVolumeNames(context)
                 .containsAll(MediaStore.getRecentExternalVolumeNames(context)))
           throw new IOException("Saved photo volume unavailable");
-        requireComplete(row);
+        MediaStoreRow.requireComplete(row);
         return false;
       }
       if (id(row) != expectedId
@@ -458,7 +427,7 @@ public final class CameraPhotoPublisher {
           || flag(row, MediaStore.MediaColumns.IS_TRASHED)
           || ori && !publishedOri(context, row))
         throw new IOException("Saved photo identity or status changed");
-      requireComplete(row);
+      MediaStoreRow.requireComplete(row);
       return true;
     }
   }
@@ -514,13 +483,13 @@ public final class CameraPhotoPublisher {
     if (ori) fields = withOriMetadata(fields);
     try (Cursor row = context.getContentResolver().query(uri, fields, includeAllPhotos(), signal)) {
       requireColumns(row, fields);
-      if (!moveToOnlyMediaRow(row)) {
+      if (!MediaStoreRow.moveToOnlyRow(row)) {
         PhotoStorage.requireMounted(context, uri);
         if (MediaStore.VOLUME_EXTERNAL.equals(collection)
             && !MediaStore.getExternalVolumeNames(context)
                 .containsAll(MediaStore.getRecentExternalVolumeNames(context)))
           throw new IOException("Saved photo volume unavailable");
-        requireComplete(row);
+        MediaStoreRow.requireComplete(row);
         return null;
       }
       String volume = row.getString(3);
@@ -549,7 +518,7 @@ public final class CameraPhotoPublisher {
               nonnegative(row, fields[7]),
               added,
               modified);
-      requireComplete(row);
+      MediaStoreRow.requireComplete(row);
       return revision;
     }
   }
@@ -653,9 +622,9 @@ public final class CameraPhotoPublisher {
     }
     try (Cursor row = metadataQuery.query(uri, fields, includeAllPhotos())) {
       requireColumns(row, fields);
-      if (!moveToOnlyMediaRow(row)) {
+      if (!MediaStoreRow.moveToOnlyRow(row)) {
         PhotoStorage.requireMounted(context, uri);
-        requireComplete(row);
+        MediaStoreRow.requireComplete(row);
         return null;
       }
       if (id(row) != ContentUris.parseId(uri)) throw new IOException("Unexpected photo identity");
@@ -677,7 +646,7 @@ public final class CameraPhotoPublisher {
               ? OriMediaStore.pending(result.name(), result.folder(), result.mime())
               : OriMediaStore.published(result.name(), result.folder(), result.mime())))
         throw new IOException("Unexpected ORI row");
-      requireComplete(row);
+      MediaStoreRow.requireComplete(row);
       return result;
     }
   }
@@ -727,9 +696,9 @@ public final class CameraPhotoPublisher {
     };
     try (Cursor row = metadataQuery.query(collection, fields, args)) {
       requireColumns(row, fields);
-      if (!moveToOnlyMediaRow(row)) {
+      if (!MediaStoreRow.moveToOnlyRow(row)) {
         PhotoStorage.requireMounted(context, collection);
-        requireComplete(row);
+        MediaStoreRow.requireComplete(row);
         return null;
       }
       if (!p.pendingName.equals(
@@ -747,7 +716,7 @@ public final class CameraPhotoPublisher {
       long id = id(row);
       Uri uri =
           ori(p) ? OriMediaStore.uri(p.volume, id) : ContentUris.withAppendedId(collection, id);
-      requireComplete(row);
+      MediaStoreRow.requireComplete(row);
       ledger.attach(p.token, uri.toString());
       return uri;
     }
@@ -795,7 +764,7 @@ public final class CameraPhotoPublisher {
             || opened.st_dev != current.st_dev
             || opened.st_ino != current.st_ino) throw new IOException("Pending photo file changed");
         requirePendingRevision(p, target, expected);
-        check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         Os.ftruncate(writable.getFileDescriptor(), 0);
       }
       accepted = true;
@@ -829,7 +798,7 @@ public final class CameraPhotoPublisher {
       int n;
       long count = 0;
       while ((n = in.read(buf)) != -1) {
-        check(cancelled);
+        CameraImportStorage.checkCancellation(cancelled);
         count += n;
         readCounter.accept(n);
         if (count > p.storedBytes) throw new IOException("Saved photo length mismatch");
@@ -841,7 +810,7 @@ public final class CameraPhotoPublisher {
       throw new AssertionError(impossible);
     }
     State after = requirePublicationRow(p, uri, pending);
-    if (readyOri) check(cancelled);
+    if (readyOri) CameraImportStorage.checkCancellation(cancelled);
     boolean sameEpoch = version.equals(epoch(p.volume));
     if (!before.equals(after) || !sameEpoch) {
       if (readyOri && sameEpoch && before.onlyModificationAdvanced(after))
@@ -868,7 +837,7 @@ public final class CameraPhotoPublisher {
     try {
       return verify(p, uri, true, cancelled);
     } catch (OriPendingRevisionAdvanced advanced) {
-      check(cancelled);
+      CameraImportStorage.checkCancellation(cancelled);
       return verify(p, uri, true, cancelled);
     }
   }
@@ -1041,7 +1010,7 @@ public final class CameraPhotoPublisher {
   private void recover(BooleanSupplier cancelled, boolean stagedOnly) throws IOException {
     for (CameraImportLedger.Pending initial : ledger.pending()) {
       if (stagedOnly && initial.stagingTarget == null) continue;
-      check(cancelled);
+      CameraImportStorage.checkCancellation(cancelled);
       // A detached card is not missing media. Leave its journal for the same card.
       if (!MediaStore.getExternalVolumeNames(context).contains(initial.volume)) continue;
       Uri uri = locate(initial);

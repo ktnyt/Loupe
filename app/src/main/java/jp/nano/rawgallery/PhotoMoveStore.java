@@ -594,7 +594,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
           db.execSQL(
               "INSERT INTO local_photos VALUES(?,'',?,?,0,NULL)",
               new Object[] {
-                source, PhotoRepository.digest(rows.getString(0)), PhotoTagKey.legacySource(source)
+                source, PhotoKeyDigest.sha256(rows.getString(0)), PhotoTagKey.legacySource(source)
               });
           expected++;
         }
@@ -1506,7 +1506,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   private static ContentValues retainedCopyIdentity() throws IOException {
     String duplicate = "retained-copy:" + UUID.randomUUID();
     ContentValues replacement = new ContentValues();
-    replacement.put("archive_key", PhotoRepository.digest(duplicate));
+    replacement.put("archive_key", PhotoKeyDigest.sha256(duplicate));
     replacement.put("tag_source", duplicate);
     replacement.put("sort_time", 0);
     replacement.putNull("move_uri");
@@ -1526,7 +1526,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
         String sourceUri = PhotoMove.galleryUri(Uri.parse(item.source())).toString();
         String duplicate = "retained-copy:" + UUID.randomUUID();
         ContentValues replacement = new ContentValues();
-        replacement.put("archive_key", PhotoRepository.digest(duplicate));
+        replacement.put("archive_key", PhotoKeyDigest.sha256(duplicate));
         replacement.put("tag_source", duplicate);
         replacement.put("sort_time", 0);
         replacement.putNull("move_uri");

@@ -463,7 +463,7 @@ final class AmazonRetirementUpgradeChecks {
   }
 
   private static String key(boolean jpeg) throws Exception {
-    return PhotoRepository.digest(jpeg ? FIXTURE + "-jpeg" : FIXTURE);
+    return PhotoKeyDigest.sha256(jpeg ? FIXTURE + "-jpeg" : FIXTURE);
   }
 
   private static boolean emptyDirectory(File directory) {
@@ -536,7 +536,7 @@ final class AmazonRetirementUpgradeChecks {
   }
 
   private static String e2Key(boolean cached) throws Exception {
-    return PhotoRepository.digest(FIXTURE + "-e2-" + cached).substring(0, 32);
+    return PhotoKeyDigest.sha256(FIXTURE + "-e2-" + cached).substring(0, 32);
   }
 
   private static JSONObject e2FixtureRecord(boolean cached) throws Exception {

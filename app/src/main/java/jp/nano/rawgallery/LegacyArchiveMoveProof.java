@@ -435,7 +435,7 @@ final class LegacyArchiveMoveProof {
   }
 
   static String historyFingerprint(HistoryDb.MoveEvidence history) throws IOException {
-    return PhotoRepository.digest(
+    return PhotoKeyDigest.sha256(
         field(history.getCameraModel())
             + field(history.getCameraSerial())
             + field(history.getName())
@@ -466,7 +466,7 @@ final class LegacyArchiveMoveProof {
   }
 
   private static String key(String prefix, long generation) throws IOException {
-    return PhotoRepository.digest(prefix + generation).substring(0, 32);
+    return PhotoKeyDigest.sha256(prefix + generation).substring(0, 32);
   }
 
   static void check(BooleanSupplier stopped) throws InterruptedIOException {

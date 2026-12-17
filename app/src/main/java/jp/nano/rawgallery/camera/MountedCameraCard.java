@@ -176,7 +176,7 @@ public final class MountedCameraCard {
   private static void publishMountChange(MountChange change) {
     mediaGeneration.incrementAndGet();
     if (change.detached()) detachGeneration.incrementAndGet();
-    SdUsbReprobeController.observeMountCycle(change);
+    SdMountAttribution.observeMountCycle(change.detached(), change.volumeUuid());
     for (Consumer<MountChange> listener : mountListeners) listener.accept(change);
   }
 
@@ -212,7 +212,7 @@ public final class MountedCameraCard {
       boolean requireRegistered,
       BooleanSupplier cancelled)
       throws IOException {
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     if (PhotoStorage.PRIMARY.equals(expectedTarget) || !expectedTarget.equals(selectedTarget))
       throw new Unavailable(TARGET_CHANGED);
     String source = mountedSourceVolume(context, tree);
@@ -225,7 +225,7 @@ public final class MountedCameraCard {
     if (requireRegistered) requireGrant(context, tree);
     if (!CameraDocumentSource.isReachableDirectory(context.getContentResolver(), tree, cancelled))
       throw new Unavailable(CHOOSE_SOURCE, true);
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     return source;
   }
 

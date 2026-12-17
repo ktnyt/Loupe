@@ -12,7 +12,6 @@ import android.system.*;
 import androidx.exifinterface.media.ExifInterface;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -145,7 +144,8 @@ public final class PhotoRepository {
       synchronized (this) {
         key = cachedLegacyArchiveKey;
         if (key == null) {
-          key = digest(PhotoIdentity.legacyArchiveInput(folder, name, size, modified));
+          key =
+              PhotoKeyDigest.sha256(PhotoIdentity.legacyArchiveInput(folder, name, size, modified));
           cachedLegacyArchiveKey = key;
         }
         return key;
@@ -853,7 +853,7 @@ public final class PhotoRepository {
   static boolean currentDocumentMatches(Context context, Photo photo) throws IOException {
     requireReadableLibraryUri(photo.uri);
     try (Cursor row = queryDocument(context, photo.uri)) {
-      return jp.nano.rawgallery.camera.CameraPhotoPublisher.moveToOnlyMediaRow(row)
+      return MediaStoreRow.moveToOnlyRow(row)
           && row.getType(0) == Cursor.FIELD_TYPE_INTEGER
           && row.getType(1) == Cursor.FIELD_TYPE_INTEGER
           && photo.size > 0
@@ -926,23 +926,8 @@ public final class PhotoRepository {
     }
   }
 
-  public static String digest(String text) throws IOException {
-    try {
-      byte[] b = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-      char[] hex = "0123456789abcdef".toCharArray();
-      char[] result = new char[b.length * 2];
-      for (int i = 0; i < b.length; i++) {
-        result[i * 2] = hex[(b[i] & 255) >>> 4];
-        result[i * 2 + 1] = hex[b[i] & 15];
-      }
-      return new String(result);
-    } catch (Exception e) {
-      throw new IOException(e);
-    }
-  }
-
   static String previewKey(Photo p) throws IOException {
-    return digest("raw-preview-v2:" + p.snapshotCacheKey());
+    return PhotoKeyDigest.sha256("raw-preview-v2:" + p.snapshotCacheKey());
   }
 
   boolean prepared(Photo p) throws IOException {
@@ -1653,7 +1638,9 @@ public final class PhotoRepository {
   }
 
   void removePreparedPreview(Photo photo) throws IOException {
-    String key = digest("raw-preview-v2:" + photo.uri + ":" + photo.size + ":" + photo.modified);
+    String key =
+        PhotoKeyDigest.sha256(
+            "raw-preview-v2:" + photo.uri + ":" + photo.size + ":" + photo.modified);
     synchronized (PUBLISH_LOCK) {
       for (File root : new File[] {prepared, legacyPreviews}) {
         new File(root, key + ".webp").delete();

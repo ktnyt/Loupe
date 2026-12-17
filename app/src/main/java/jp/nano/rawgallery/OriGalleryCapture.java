@@ -75,7 +75,7 @@ final class OriGalleryCapture {
                     .append('\n')
                     .append(value.seconds())
                     .append('\n'));
-    return PhotoRepository.digest(canonical.toString());
+    return PhotoKeyDigest.sha256(canonical.toString());
   }
 
   static String apply(
@@ -110,7 +110,7 @@ final class OriGalleryCapture {
       var candidate = candidates.get(revision.canonical().toString());
       if (candidate == null || candidate.bytes() != photo.size) continue;
       String proof =
-          PhotoRepository.digest(
+          PhotoKeyDigest.sha256(
               photo.snapshotCacheKey() + "\n" + candidate.sha256() + "\n" + candidate.seconds());
       var previous = previousPhotos.get(photo.uri.toString());
       long taken = candidate.seconds() * 1000;

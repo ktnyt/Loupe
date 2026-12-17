@@ -26,11 +26,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 import jp.nano.rawgallery.GalleryRemount;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.StorageDiagnostics.Reprobe;
@@ -45,46 +43,17 @@ public final class SdUsbReprobeController {
   private static final long REMOUNT_WAIT_MS = 12_000;
   private static final long PERMISSION_WAIT_MS = 60_000;
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
-  private static final AtomicReference<OwnMounts> ownMounts = new AtomicReference<>();
-
-  private record OwnMounts(
-      Supplier<Snapshot> snapshot, SdUsbReprobe.MountCycle cycle, boolean pinned) {}
 
   static SdUsbReprobe.MountCycle attributeStagedClaim(
       Context app, Snapshot initial, String source, LongSupplier now, long unresolvedUntil) {
     var platform = new AndroidUsb(app);
     var cycle = new SdUsbReprobe.MountCycle(initial, source, now, unresolvedUntil);
     String pinned = initial.destination();
-    ownMounts.set(
-        new OwnMounts(
-            () ->
-                Snapshot.observe(() -> platform.observeReader(pinned), Snapshot.unobserved(pinned)),
-            cycle,
-            true));
+    SdMountAttribution.track(
+        () -> Snapshot.observe(() -> platform.observeReader(pinned), Snapshot.unobserved(pinned)),
+        cycle,
+        true);
     return cycle;
-  }
-
-  static boolean suppressAutomaticMount(String uuid, String target) {
-    var mounts = ownMounts.get();
-    if (mounts == null) return false;
-    if (!mounts.pinned()
-        && !mounts.cycle().matchesDestination(SdSourceRegistrations.normalizeVolumeUuid(target))) {
-      ownMounts.compareAndSet(mounts, null);
-      return false;
-    }
-    var current = mounts.snapshot().get();
-    if (mounts.cycle().expired(current, false, null)) {
-      ownMounts.compareAndSet(mounts, null);
-      return false;
-    }
-    return mounts.cycle().suppresses(uuid, current);
-  }
-
-  static void observeMountCycle(MountedCameraCard.MountChange change) {
-    var mounts = ownMounts.get();
-    if (mounts == null) return;
-    if (mounts.cycle().expired(mounts.snapshot().get(), change.detached(), change.volumeUuid()))
-      ownMounts.compareAndSet(mounts, null);
   }
 
   private final Activity activity;
@@ -378,7 +347,7 @@ public final class SdUsbReprobeController {
   }
 
   private void connectionChanged() {
-    observeMountCycle(new MountedCameraCard.MountChange(null, false, null));
+    SdMountAttribution.observeMountCycle(false, null);
     cancelPending(State.CHANGED);
     if (running != null) {
       running.invalidateBeforeClaim();
@@ -592,7 +561,7 @@ public final class SdUsbReprobeController {
                       }
                       if (platform instanceof AndroidUsb android) {
                         mountCycle = new SdUsbReprobe.MountCycle(admitted);
-                        ownMounts.set(new OwnMounts(android::snapshot, mountCycle, false));
+                        SdMountAttribution.track(android::snapshot, mountCycle, false);
                       }
                       claimStarted = true;
                       var expectedVolumes = new HashSet<String>();

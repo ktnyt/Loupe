@@ -95,7 +95,7 @@ public final class RankingStoreTest {
     check(
         store.load(requested).bestOnly(), "best-only history still reads after full-rank history");
     String photoKey = "singleton-photo";
-    String singleKey = "single-best-v1-" + PhotoRepository.digest(photoKey);
+    String singleKey = "single-best-v1-" + PhotoKeyDigest.sha256(photoKey);
     check(!store.singleBest(photoKey), "singleton defaults to false");
     check(store.saveSingleBest(photoKey, false, true), "singleton mark saved");
     check(store.singleBest(photoKey), "singleton mark reads true");
@@ -108,7 +108,7 @@ public final class RankingStoreTest {
     check(store.singleBest(photoKey), "stale singleton write leaves current state intact");
     file.steps.add(Step.FAIL_AFTER);
     String unmarkedKey = "failed-singleton-photo";
-    String unmarkedStorageKey = "single-best-v1-" + PhotoRepository.digest(unmarkedKey);
+    String unmarkedStorageKey = "single-best-v1-" + PhotoKeyDigest.sha256(unmarkedKey);
     check(!store.saveSingleBest(unmarkedKey, false, true), "failed singleton commit reported");
     check(
         !memory.containsKey(unmarkedStorageKey),
@@ -193,7 +193,7 @@ public final class RankingStoreTest {
 
   private static void initialLoadAndRetry() throws Exception {
     Preferences file = new Preferences();
-    String markedKey = "single-best-v1-" + PhotoRepository.digest("marked");
+    String markedKey = "single-best-v1-" + PhotoKeyDigest.sha256("marked");
     file.seed(markedKey, "1");
     file.loadGate = new Gate();
     file.failLoad = true;
@@ -421,10 +421,10 @@ public final class RankingStoreTest {
   }
 
   private static void repairBeforeOtherOperations() throws Exception {
-    String original = "single-best-v1-" + PhotoRepository.digest("original");
-    String unrelated = "single-best-v1-" + PhotoRepository.digest("unrelated");
-    String badType = "v1-" + PhotoRepository.digest("X|Y");
-    String badJournal = "v1-" + PhotoRepository.digest("M|N");
+    String original = "single-best-v1-" + PhotoKeyDigest.sha256("original");
+    String unrelated = "single-best-v1-" + PhotoKeyDigest.sha256("unrelated");
+    String badType = "v1-" + PhotoKeyDigest.sha256("X|Y");
+    String badJournal = "v1-" + PhotoKeyDigest.sha256("M|N");
     Preferences file = new Preferences();
     file.seed(original, "0");
     file.seed(badType, 123);
@@ -481,7 +481,7 @@ public final class RankingStoreTest {
             && file.disk.get("future-schema").equals(Set.of("unrelated", "typed")),
         "complete map flush preserves prior exact rows");
 
-    String fresh = "single-best-v1-" + PhotoRepository.digest("new");
+    String fresh = "single-best-v1-" + PhotoKeyDigest.sha256("new");
     file.steps.addAll(List.of(Step.FAIL_AFTER, Step.FAIL_AFTER));
     check(
         done(store.submitSingleBest("new", false, true)).outcome() == Outcome.REPAIR_REQUIRED,

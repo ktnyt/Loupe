@@ -299,7 +299,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void refreshAfterMediaChange() {
     if (mediaRefreshClosed) return;
-    var move = PhotoMoveService.state();
+    var move = PhotoMoveStatus.current();
     if (!move.running()) {
       refreshedManualMoveItems = 0;
       pendingMediaChangeSince = -1;
@@ -2930,7 +2930,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
-      return PhotoRepository.digest(photo.tagSource());
+      return PhotoKeyDigest.sha256(photo.tagSource());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }

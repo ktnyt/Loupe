@@ -685,7 +685,7 @@ object MtpImporter {
     ): SavedTransfer {
         val source =
             CameraImportFile("mtp:${camera.model}:${camera.serial}", key.fileName, key.fileSize, key.shotAt.toString(), key.shotAt)
-        CameraPhotoPublisher.check(cancelled)
+        CameraImportStorage.checkCancellation(cancelled)
         val temporary = File.createTempFile("camimport", ".part", context.cacheDir)
         try {
             temporary.outputStream().use { copyOri(reader, source.bytes, it, cancelled) }
@@ -721,17 +721,17 @@ object MtpImporter {
         val buffer = ByteArray(minOf(ORI_CHUNK_BYTES.toLong(), bytes).toInt())
         var offset = 0L
         while (offset < bytes) {
-            CameraPhotoPublisher.check(cancelled)
+            CameraImportStorage.checkCancellation(cancelled)
             val requested = minOf(bytes - offset, buffer.size.toLong())
             val received = reader.read(offset, requested, buffer)
-            CameraPhotoPublisher.check(cancelled)
+            CameraImportStorage.checkCancellation(cancelled)
             if (received != requested) throw IOException("MTP ORI transfer size changed")
             out.write(buffer, 0, received.toInt())
             offset += received
         }
-        CameraPhotoPublisher.check(cancelled)
+        CameraImportStorage.checkCancellation(cancelled)
         val trailing = reader.read(bytes, 1, buffer)
-        CameraPhotoPublisher.check(cancelled)
+        CameraImportStorage.checkCancellation(cancelled)
         if (trailing != 0L) throw IOException("MTP ORI end could not be verified")
     }
 }

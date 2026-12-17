@@ -24,7 +24,7 @@ import jp.nano.rawgallery.PhotoStorage;
  * Scoped emulator fixtures. Source receipts are synthetic; saved targets are owned MediaStore rows.
  */
 public final class SdSavedRevisionChecks {
-  private static final CameraPhotoPublisher.CommitCheck CHECK = () -> {};
+  private static final CameraCommitCheck CHECK = () -> {};
   private static final int JPEG = 293;
   private static final int RAW = 34;
 

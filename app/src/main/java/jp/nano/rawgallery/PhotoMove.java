@@ -43,7 +43,6 @@ import jp.nano.rawgallery.PhotoStorageInventory.Reason;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraImportLedger;
-import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.MediaSaver;
 import jp.nano.rawgallery.camera.MediaTypes;
@@ -982,7 +981,7 @@ final class PhotoMove implements AutoCloseable {
       var gate = CameraImportGate.lock;
       if (!gate.tryLock()) throw new Failure(busy);
       try {
-        if (PhotoMoveService.state().running()) throw new Failure("移動が終わってから保存場所を確認してください。");
+        if (PhotoMoveStatus.current().running()) throw new Failure("移動が終わってから保存場所を確認してください。");
         if (store.batch() != null) throw new Failure("移動を再開または終了してから保存場所を確認してください。");
         String selected = volume == null ? PhotoStorage.selected(context) : volume;
         ImportEvidence evidence = readImportEvidence(() -> false);
@@ -3441,7 +3440,7 @@ final class PhotoMove implements AutoCloseable {
 
   static boolean moveToOnlyMediaRow(Cursor rows, FailureReason reason) throws Failure {
     try {
-      boolean found = CameraPhotoPublisher.moveToOnlyMediaRow(rows);
+      boolean found = MediaStoreRow.moveToOnlyRow(rows);
       for (String column : COLUMNS)
         if (rows.getColumnIndex(column) < 0) throw new IOException("Photo row lacks metadata");
       return found;

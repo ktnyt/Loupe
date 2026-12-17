@@ -128,7 +128,7 @@ final class E2MixedMediaChecks {
             .findFirst()
             .orElseThrow();
     String syntheticKey =
-        PhotoRepository.digest("catalog-gate-test:" + saved.getString("key")).substring(0, 32);
+        PhotoKeyDigest.sha256("catalog-gate-test:" + saved.getString("key")).substring(0, 32);
     JSONObject foreign =
         new JSONObject(saved.toString())
             .put("key", syntheticKey)

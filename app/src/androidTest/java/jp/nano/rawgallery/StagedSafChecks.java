@@ -742,7 +742,7 @@ final class StagedSafChecks {
       MediaStore.MediaColumns.IS_PENDING
     };
     try (var row = fixture.resolver.query(staged, fields, args, null)) {
-      require(CameraPhotoPublisher.moveToOnlyMediaRow(row), "Synthetic READY row is present");
+      require(MediaStoreRow.moveToOnlyRow(row), "Synthetic READY row is present");
       return new ReadyRevision(
           MediaStore.getVersion(fixture.context, PhotoStorage.PRIMARY),
           row.getLong(0),

@@ -16,6 +16,7 @@ import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import jp.nano.rawgallery.MediaStoreRow;
 
 /**
  * Synthetic originals and isolated journals; publication fixtures write only their own emulator
@@ -2028,7 +2029,7 @@ public final class CameraDocumentSourceChecks {
             true,
             false,
             () -> false,
-            CameraPhotoPublisher.NO_COMMIT_CHECK,
+            CameraCommitCheck.NONE,
             attempt);
         throw new AssertionError("fixture read did not fail");
       } catch (IOException expected) {
@@ -2044,7 +2045,7 @@ public final class CameraDocumentSourceChecks {
             true,
             false,
             () -> false,
-            CameraPhotoPublisher.NO_COMMIT_CHECK,
+            CameraCommitCheck.NONE,
             attempt);
         throw new AssertionError("Retried copy replaced the second absent destination");
       } catch (SavedPhotoConflict expected) {
@@ -2127,7 +2128,7 @@ public final class CameraDocumentSourceChecks {
             true,
             true,
             () -> false,
-            CameraPhotoPublisher.NO_COMMIT_CHECK,
+            CameraCommitCheck.NONE,
             strictAttempt);
         throw new AssertionError("explicit retry reselected the newer absent row");
       } catch (SavedPhotoConflict expected) {
@@ -2186,7 +2187,7 @@ public final class CameraDocumentSourceChecks {
             CameraPhotoPublisher.folder("camera-cas-fixture", false),
             "fixture",
             () -> false,
-            CameraPhotoPublisher.NO_COMMIT_CHECK,
+            CameraCommitCheck.NONE,
             old);
         throw new AssertionError("Fixture did not stop at FILE_VERIFIED");
       } catch (ProcessLoss expected) {
@@ -2309,7 +2310,7 @@ public final class CameraDocumentSourceChecks {
               CameraPhotoPublisher.folder("camera-unready-replacement", false),
               "fixture",
               () -> false,
-              CameraPhotoPublisher.NO_COMMIT_CHECK,
+              CameraCommitCheck.NONE,
               expected);
           throw new AssertionError("UNREADY replacement accepted a different comparison row");
         } catch (ProcessLoss expectedLoss) {
@@ -2517,7 +2518,7 @@ public final class CameraDocumentSourceChecks {
     String name;
     long added, modified;
     try (Cursor row = resolver.query(uri, fields, args, null)) {
-      if (!CameraPhotoPublisher.moveToOnlyMediaRow(row)) return;
+      if (!MediaStoreRow.moveToOnlyRow(row)) return;
       name = row.getString(3);
       require(
           row.getLong(0) == ContentUris.parseId(uri)
@@ -2550,9 +2551,7 @@ public final class CameraDocumentSourceChecks {
         });
     require(resolver.delete(uri, exact) == 1, "verified race fixture cleanup deletes one row");
     try (Cursor row = resolver.query(uri, fields, args, null)) {
-      require(
-          !CameraPhotoPublisher.moveToOnlyMediaRow(row),
-          "verified race fixture row no longer exists");
+      require(!MediaStoreRow.moveToOnlyRow(row), "verified race fixture row no longer exists");
     }
   }
 
@@ -2611,7 +2610,7 @@ public final class CameraDocumentSourceChecks {
             folder,
             "fixture",
             () -> false,
-            CameraPhotoPublisher.NO_COMMIT_CHECK,
+            CameraCommitCheck.NONE,
             former);
         throw new AssertionError("returned old destination allowed a new receipt");
       } catch (ProcessLoss interrupted) {

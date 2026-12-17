@@ -12,6 +12,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import java.io.IOException;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.MediaStoreRow;
 import jp.nano.rawgallery.PhotoStorage;
 
 /** Previously verified destination metadata used only for SD duplicate suppression. */
@@ -118,8 +119,7 @@ record SdSavedPhotoRevision(
       String owner,
       String epoch)
       throws IOException {
-    if (epoch == null || epoch.isEmpty() || !CameraPhotoPublisher.moveToOnlyMediaRow(row))
-      return null;
+    if (epoch == null || epoch.isEmpty() || !MediaStoreRow.moveToOnlyRow(row)) return null;
     int[] columns = new int[FIELDS.length];
     for (int i = 0; i < FIELDS.length; i++) {
       int index = row.getColumnIndex(FIELDS[i]);

@@ -355,7 +355,7 @@ final class PhotoIdentityIndex {
       }
     }
     if (claimed("archive_key", archiveKeys, archive))
-      archive = PhotoRepository.digest("location\n" + versionedLocation);
+      archive = PhotoKeyDigest.sha256("location\n" + versionedLocation);
     if (claimed("tag_source", tagSources, tag)) tag = "location\n" + versionedLocation;
     return new PhotoIdentity(archive, tag);
   }
