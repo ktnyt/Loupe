@@ -10,6 +10,7 @@ import android.os.CancellationSignal;
 import android.provider.MediaStore;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.ToLongBiFunction;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 
 /** Rebuildable browsing index; never participates in backup or deletion decisions. */
@@ -311,6 +312,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
   }
 
   private static String signature(Context c, int burstGapMillis) {
+    return signature(c, burstGapMillis, MediaStore::getGeneration);
+  }
+
+  private static String signature(
+      Context c, int burstGapMillis, ToLongBiFunction<Context, String> mediaGeneration) {
     String media;
     try {
       StringBuilder versions = new StringBuilder();
@@ -320,7 +326,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
             .append(':')
             .append(MediaStore.getVersion(c, volume))
             .append(':')
-            .append(MediaStore.getGeneration(c, volume))
+            .append(mediaGeneration.applyAsLong(c, volume))
             .append(';');
       }
       media = versions.toString();
@@ -397,6 +403,18 @@ final class GalleryIndex extends SQLiteOpenHelper {
       Runnable oriFullRead,
       MetadataInspector inspectMetadata)
       throws Exception {
+    return rebuild(context, force, cancelled, ledger, oriFullRead, inspectMetadata, null);
+  }
+
+  static boolean rebuild(
+      Context context,
+      boolean force,
+      BooleanSupplier cancelled,
+      CameraImportLedger ledger,
+      Runnable oriFullRead,
+      MetadataInspector inspectMetadata,
+      ToLongBiFunction<Context, String> mediaGeneration)
+      throws Exception {
     Context c = context.getApplicationContext();
     DiagnosticLog.init(c);
     // Only the single index executor retries. Leave no transaction or cursor open while waiting.
@@ -407,7 +425,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (!GalleryRemount.state.waiting(inventory, android.os.SystemClock.elapsedRealtime())) {
         try {
           return rebuildStable(
-              c, force, cancelled, ledger, oriFullRead, inspectMetadata, generation, inventory);
+              c,
+              force,
+              cancelled,
+              ledger,
+              oriFullRead,
+              inspectMetadata,
+              mediaGeneration,
+              generation,
+              inventory);
         } catch (StorageChanged retry) {
           // A single large scan can span several mount cycles. Always allow a fresh attempt.
           if (GalleryRemount.state.withinDeadline(android.os.SystemClock.elapsedRealtime()))
@@ -431,6 +457,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       CameraImportLedger ledger,
       Runnable oriFullRead,
       MetadataInspector inspectMetadata,
+      ToLongBiFunction<Context, String> mediaGeneration,
       long generation,
       RemountState.Inventory inventory)
       throws Exception {
@@ -442,7 +469,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
       long scanStarted = android.os.SystemClock.elapsedRealtime();
       var recovering = GalleryRemount.state.recovering(scanStarted);
       var access = GalleryRemount.Access.read(c);
-      String before = signature(c, burstGapMillis);
+      String before =
+          mediaGeneration == null
+              ? signature(c, burstGapMillis)
+              : signature(c, burstGapMillis, mediaGeneration);
       var previous = OriGalleryCapture.Previous.parse(null);
       long previousUpdate = 0;
       try (Cursor state =

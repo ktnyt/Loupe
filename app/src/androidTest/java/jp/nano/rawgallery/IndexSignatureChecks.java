@@ -1269,6 +1269,9 @@ final class IndexSignatureChecks {
           check(
               observer != null && DiagnosticLog.currentRecorder() == null,
               "application USB observer runs with detailed recording off");
+          // The startup worker may finish reporting an earlier inventory after the detach.
+          var startupUsb = StorageInventory.usbInventory(fixture);
+          var startupMounts = StorageInventory.mountInventory(fixture);
           long generation = GalleryRemount.state.generation();
           observer.onReceive(fixture, new Intent(UsbManager.ACTION_USB_DEVICE_DETACHED));
           check(
@@ -1279,7 +1282,19 @@ final class IndexSignatureChecks {
                   .getString("phase")
                   .equals("usb_detach"),
               "default-off detach updates the crash snapshot");
+          StorageDiagnostics.observedInventory(
+              StorageDiagnostics.Phase.process_start, startupUsb, startupMounts);
+          check(
+              StorageDiagnostics.sanitizeCrashSnapshot(StorageDiagnostics.crashSnapshot())
+                  .getString("phase")
+                  .equals("usb_detach"),
+              "late startup inventory does not replace the detach in the crash snapshot");
           observer.onReceive(fixture, new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
+          check(
+              StorageDiagnostics.sanitizeCrashSnapshot(StorageDiagnostics.crashSnapshot())
+                  .getString("phase")
+                  .equals("usb_attach"),
+              "a subsequent attach still advances the crash snapshot");
           check(
               GalleryRemount.state.generation() == generation + 1,
               "attach records diagnostics without changing remount generation");

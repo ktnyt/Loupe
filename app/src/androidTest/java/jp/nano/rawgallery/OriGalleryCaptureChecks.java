@@ -10,10 +10,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.ToLongBiFunction;
 import jp.nano.rawgallery.camera.CameraImportFile;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -250,6 +253,10 @@ final class OriGalleryCaptureChecks {
 
       var deny = new AtomicBoolean(true);
       var inspections = new AtomicInteger();
+      // Keep unrelated MediaStore writes out of the no-change check while scanning real rows.
+      var generation = new AtomicLong(1);
+      ToLongBiFunction<Context, String> mediaGeneration =
+          (unusedContext, unusedVolume) -> generation.get();
       GalleryIndex.MetadataInspector inspector =
           (archive, selected) -> {
             if (selected.uri.equals(photo.uri)) {
@@ -262,23 +269,37 @@ final class OriGalleryCaptureChecks {
           () -> {
             throw new AssertionError("Missing metadata cannot start a capture proof");
           };
+      Callable<Boolean> refresh =
+          () ->
+              GalleryIndex.rebuild(
+                  isolated, false, () -> false, ledger, unexpectedHash, inspector, mediaGeneration);
       require(
-          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+          refresh.call()
               && inspections.get() == 1
               && deferredIndex(isolated)
               && indexedTaken(isolated, photo.uri) <= 0,
           "An unavailable original leaves an ordinary retry, with no receipt date");
       deny.set(false);
       require(
-          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
+          refresh.call()
               && inspections.get() == 2
               && !deferredIndex(isolated)
               && indexedTaken(isolated, photo.uri) <= 0,
           "An ordinary retry completes the actual scan and settles the previewless revision");
       require(
-          !GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
-              && inspections.get() == 2,
-          "A second ordinary refresh neither rebuilds the index nor inspects the same original");
+          !refresh.call(), "An ordinary refresh with the same media generation skips the rebuild");
+      require(inspections.get() == 2, "Skipping the rebuild also skips original inspection");
+
+      generation.incrementAndGet();
+      require(
+          refresh.call()
+              && inspections.get() == 3
+              && !deferredIndex(isolated)
+              && indexedTaken(isolated, photo.uri) <= 0,
+          "A changed media generation rebuilds and settles without a receipt date");
+      require(!refresh.call(), "The next ordinary refresh skips the published media generation");
+      require(
+          inspections.get() == 3, "The generation change caused only one additional inspection");
 
       var repository = new PhotoRepository(isolated);
       try {
@@ -304,8 +325,8 @@ final class OriGalleryCaptureChecks {
               "previewless:unknown", source.relativePath, bytes.length, source.sourceStamp, 0),
           ledger.known(source));
       require(
-          GalleryIndex.rebuild(isolated, false, () -> false, ledger, unexpectedHash, inspector)
-              && inspections.get() == 3
+          refresh.call()
+              && inspections.get() == 4
               && !deferredIndex(isolated)
               && indexedTaken(isolated, photo.uri) <= 0,
           "Changed receipt still invalidates the fresh index without supplying a fallback date");
