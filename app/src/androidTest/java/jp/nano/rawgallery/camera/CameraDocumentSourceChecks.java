@@ -2047,7 +2047,7 @@ public final class CameraDocumentSourceChecks {
             CameraPhotoPublisher.NO_COMMIT_CHECK,
             attempt);
         throw new AssertionError("Retried copy replaced the second absent destination");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
       }
       require(
           ledger.relocate(movedUri.toString(), null, oldUri.toString(), sha),
@@ -2066,7 +2066,7 @@ public final class CameraDocumentSourceChecks {
             false,
             () -> false);
         throw new AssertionError("Completed copy replaced the second absent destination");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
       }
       require(
           ledger.known(source).uri.equals(movedUri.toString())
@@ -2088,7 +2088,7 @@ public final class CameraDocumentSourceChecks {
             () -> false);
         throw new AssertionError(
             "Different bytes overwrote the old receipt with the same source tuple");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
       }
       require(
           old.sameRow(ledger.known(source))
@@ -2130,7 +2130,7 @@ public final class CameraDocumentSourceChecks {
             CameraPhotoPublisher.NO_COMMIT_CHECK,
             strictAttempt);
         throw new AssertionError("explicit retry reselected the newer absent row");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
       }
       require(
           ledger.known(source).uri.equals(movedUri.toString())
@@ -2205,7 +2205,7 @@ public final class CameraDocumentSourceChecks {
       try {
         recovery.recover(() -> false);
         throw new AssertionError("Recovery replaced a newer absent saved row");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
       }
       require(
           ledger.pending(pending.token).ready
@@ -2222,7 +2222,7 @@ public final class CameraDocumentSourceChecks {
       try {
         recovery.recover(() -> false);
         throw new AssertionError("A legacy READY journal inferred replacement authority");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
         require(
             ledger.pending(pending.token).ready && countNamedMedia(context, name) == 0,
             "legacy READY retains pending bytes without replacing existing history");
@@ -2314,7 +2314,7 @@ public final class CameraDocumentSourceChecks {
           throw new AssertionError("UNREADY replacement accepted a different comparison row");
         } catch (ProcessLoss expectedLoss) {
           require(interrupt, "only the reopen fixture interrupts at URI_RECORDED");
-        } catch (CameraPhotoImporter.SavedPhotoConflict conflict) {
+        } catch (SavedPhotoConflict conflict) {
           require(!interrupt, "normal publication rejects the changed witness without retry");
         }
         var pending = ledger.pending().get(0);
@@ -2327,7 +2327,7 @@ public final class CameraDocumentSourceChecks {
         try {
           new CameraPhotoImporter(context, reopened, volume).recover(() -> false);
           throw new AssertionError("UNREADY recovery discarded a changed replacement witness");
-        } catch (CameraPhotoImporter.SavedPhotoConflict conflict) {
+        } catch (SavedPhotoConflict conflict) {
         }
         var pending = reopened.pending(token);
         require(
@@ -2616,7 +2616,7 @@ public final class CameraDocumentSourceChecks {
         throw new AssertionError("returned old destination allowed a new receipt");
       } catch (ProcessLoss interrupted) {
         require(recover, "only the recovery fixture stops after READY");
-      } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+      } catch (SavedPhotoConflict expected) {
         require(
             !recover && returned.get(),
             "old destination reappeared during normal visible verification");
@@ -2641,7 +2641,7 @@ public final class CameraDocumentSourceChecks {
           recovery.recover(() -> false);
           throw new AssertionError(
               "recovery replaced the old destination that reappeared during verification");
-        } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+        } catch (SavedPhotoConflict expected) {
           require(
               returned.get(), "old destination reappeared during recovery visible verification");
         }
@@ -2883,7 +2883,7 @@ public final class CameraDocumentSourceChecks {
             try {
               new CameraPhotoImporter(context, migrated, volume).recover(() -> false);
               throw new AssertionError("legacy cleanup discarded an unproven replacement");
-            } catch (CameraPhotoImporter.SavedPhotoConflict expected) {
+            } catch (SavedPhotoConflict expected) {
             }
             require(
                 migrated.pending("legacy") != null

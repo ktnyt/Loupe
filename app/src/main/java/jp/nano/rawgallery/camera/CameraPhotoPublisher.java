@@ -114,8 +114,7 @@ public final class CameraPhotoPublisher {
   }
 
   static void check(BooleanSupplier cancelled) throws IOException {
-    if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
-      throw new InterruptedIOException("Import cancelled");
+    CameraImportStorage.checkCancellation(cancelled);
   }
 
   public static String folder(String value, boolean raw) {
@@ -230,7 +229,7 @@ public final class CameraPhotoPublisher {
     String savedSha = CameraImportCopy.sha256(staged, cancelled);
     long stagedBytes = staged.length();
     if (MediaTypes.INSTANCE.isOri(source.name)
-        && (stagedBytes != source.bytes || !savedSha.equals(originalSha)))
+        && !CameraImportStorage.sameContent(stagedBytes, savedSha, source.bytes, originalSha))
       throw new IOException("Staged ORI differs from the camera original");
     CameraImportLedger.Pending p =
         ledger.allocate(
@@ -299,7 +298,7 @@ public final class CameraPhotoPublisher {
       if (current != null && !current.ready) {
         try {
           discardUnpublished(current);
-        } catch (CameraPhotoImporter.SavedPhotoConflict conflict) {
+        } catch (SavedPhotoConflict conflict) {
           conflict.addSuppressed(failure);
           throw conflict;
         } catch (Exception cleanup) {
@@ -836,7 +835,7 @@ public final class CameraPhotoPublisher {
         if (count > p.storedBytes) throw new IOException("Saved photo length mismatch");
         sha.update(buf, 0, n);
       }
-      if (count != p.storedBytes || !hex(sha.digest()).equals(p.storedSha))
+      if (!CameraImportStorage.sameContent(p.storedBytes, p.storedSha, count, hex(sha.digest())))
         throw new IOException("Saved photo fingerprint mismatch");
     } catch (NoSuchAlgorithmException impossible) {
       throw new AssertionError(impossible);
@@ -859,8 +858,7 @@ public final class CameraPhotoPublisher {
         || p.stagingRevision == null
         || !p.stagingRevision.sameBirth(seen.publication())
         || seen.row().generationModified() < p.stagingRevision.modified()
-        || !p.sourceSha.equals(p.storedSha)
-        || p.source.bytes != p.storedBytes
+        || !CameraImportStorage.sameContent(p.source.bytes, p.sourceSha, p.storedBytes, p.storedSha)
         || seen.row().taken() != null && seen.row().taken() != p.source.captureSeconds * 1000)
       throw new IOException("Pending ORI does not match its authorized original");
   }
@@ -1015,20 +1013,18 @@ public final class CameraPhotoPublisher {
     CameraImportLedger.Content current = ledger.find(p.sourceSha, p.source.bytes);
     if (current != null
         && (!current.uri.equals(targetUri)
-            || !p.storedSha.equals(current.storedSha)
-            || p.storedBytes != current.storedBytes))
-      throw new CameraPhotoImporter.SavedPhotoConflict("以前の取り込み先が変わりました。保存先を確認してください。");
+            || !CameraImportStorage.sameContent(
+                p.storedBytes, p.storedSha, current.storedBytes, current.storedSha)))
+      throw SavedPhotoConflict.destinationChanged();
   }
 
   private void requireReplacementWitness(CameraImportLedger.Pending p) throws IOException {
     if (p.replacement == null) return;
-    if (ledger.hasStagedContent(p.sourceSha))
-      throw new CameraPhotoImporter.SavedPhotoConflict("外部ストレージへの転送記録が残っています。保存先を確認してください。");
+    ledger.requireNoStagedTransfer(p.sourceSha);
     CameraImportLedger.Content current = ledger.find(p.sourceSha, p.source.bytes);
-    if (!p.replacement.sameRow(current))
-      throw new CameraPhotoImporter.SavedPhotoConflict("以前の取り込み先が変わりました。保存先を確認してください。");
+    if (!p.replacement.sameRow(current)) throw SavedPhotoConflict.destinationChanged();
     if (savedPhotoExists(context, Uri.parse(p.replacement.uri), metadataQuery))
-      throw new CameraPhotoImporter.SavedPhotoConflict("以前の取り込み先に写真があります。保存先を確認してください。");
+      throw SavedPhotoConflict.destinationExists();
   }
 
   /** Run under CameraImportGate before accepting another file. Never deletes a published photo. */

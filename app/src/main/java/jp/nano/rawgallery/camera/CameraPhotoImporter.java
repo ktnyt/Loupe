@@ -17,13 +17,6 @@ import jp.nano.rawgallery.PhotoStorage;
  * The photo import contract shared by Wi-Fi, SAF/SD and USB readers. Call under CameraImportGate.
  */
 public final class CameraPhotoImporter {
-  /** Retrying within the same import must not select a newer missing destination. */
-  static final class SavedPhotoConflict extends IOException {
-    SavedPhotoConflict(String message) {
-      super(message);
-    }
-  }
-
   /** One file's initial absent destination, retained across in-operation read retries. */
   static final class Attempt {
     private CameraImportLedger.Content firstMissing;
@@ -191,7 +184,7 @@ public final class CameraPhotoImporter {
           new ParcelFileDescriptor.AutoCloseInputStream(
               ParcelFileDescriptor.dup(file.getFileDescriptor()))) {
         while ((n = in.read(buf)) != -1) {
-          CameraPhotoPublisher.check(cancelled);
+          CameraImportStorage.checkCancellation(cancelled);
           size += n;
           if (metrics != null) metrics.destinationBytes += n;
           savedReadObserver.accept(n);
@@ -202,7 +195,8 @@ public final class CameraPhotoImporter {
       StringBuilder sha = new StringBuilder();
       for (byte b : digest.digest())
         sha.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-      if (size != content.storedBytes || !sha.toString().equals(content.storedSha))
+      if (!CameraImportStorage.sameContent(
+          content.storedBytes, content.storedSha, size, sha.toString()))
         throw savedPhotoChanged(content, clearSdOnMismatch);
       try (ParcelFileDescriptor current = resolver.openFileDescriptor(original, "r")) {
         if (current == null) throw savedPhotoChanged(content, clearSdOnMismatch);
@@ -352,9 +346,8 @@ public final class CameraPhotoImporter {
 
   private static void requireExactOriMatch(
       CameraImportFile source, CameraImportLedger.Content content) throws SavedPhotoConflict {
-    if (MediaTypes.INSTANCE.isOri(source.name)
-        && content != null
-        && !content.preservesOriginalBytes()) throw new SavedPhotoConflict("以前の保存版とORIの原本が一致しません。");
+    if (content != null && !content.preservesRequiredOriginal(source))
+      throw SavedPhotoConflict.originalMismatch();
   }
 
   private void requireLibraryPermission() throws IOException {
@@ -377,7 +370,7 @@ public final class CameraPhotoImporter {
       Attempt attempt,
       boolean sdProofs)
       throws IOException {
-    CameraPhotoPublisher.check(cancelled);
+    CameraImportStorage.checkCancellation(cancelled);
     requireLibraryPermission();
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
@@ -417,9 +410,9 @@ public final class CameraPhotoImporter {
       CameraImportLedger.Content firstMissing = attempt.firstMissing;
       if (firstMissing != null) {
         if (!firstMissing.sourceSha.equals(prepared.sourceSha256))
-          throw new SavedPhotoConflict("カード上の写真の内容が以前の取り込みと異なります。取り込み元を確認してください。");
+          throw SavedPhotoConflict.sourceChanged();
         if (!firstMissing.sameRow(existing) || available(firstMissing, cancelled))
-          throw new SavedPhotoConflict("以前の取り込み先が変わりました。保存先を確認してください。");
+          throw SavedPhotoConflict.destinationChanged();
         missing = firstMissing;
         existing = null;
       } else if (existing != null
@@ -428,8 +421,7 @@ public final class CameraPhotoImporter {
         attempt.firstMissing = existing;
         existing = null;
       }
-      if (missing != null && ledger.hasStagedContent(missing.sourceSha))
-        throw new SavedPhotoConflict("外部ストレージへの転送記録が残っています。保存先を確認してください。");
+      if (missing != null) ledger.requireNoStagedTransfer(missing.sourceSha);
       CameraImportLegacy.Evidence adopted =
           existing == null
               ? CameraImportLegacy.existing(

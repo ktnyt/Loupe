@@ -609,7 +609,7 @@ public final class CameraDifferentialService extends Service {
           failure instanceof CameraPairedSession.MissingWifiException
                   || failure instanceof CameraDocumentSource.OriginalAccessException
                   || failure instanceof CameraDocumentSource.ListingException
-                  || failure instanceof CameraPhotoImporter.SavedPhotoConflict
+                  || failure instanceof SavedPhotoConflict
                   || failure instanceof MountedCameraCard.Unavailable
                   || failure instanceof PhotoStorage.Unavailable
               ? failure.getMessage()
@@ -913,17 +913,10 @@ public final class CameraDifferentialService extends Service {
             beforeCommit,
             attempt,
             sdOriginal && stable);
-      } catch (InterruptedIOException e) {
-        throw e;
-      } catch (CameraDocumentSource.OriginalAccessException
-          | CameraDocumentSource.ListingException
-          | MountedCameraCard.Unavailable
-          | CameraPhotoImporter.SavedPhotoConflict e) {
-        throw e;
       } catch (IOException e) {
-        if (importer.staged() && e instanceof PhotoStorage.Capacity) throw e;
+        if (!CameraImportRetry.canRetry(e, importer.staged())) throw e;
         if (first == null) first = e;
-        CameraPhotoPublisher.check(operationCancelled);
+        CameraImportStorage.checkCancellation(operationCancelled);
         if (sdOriginal) CameraDocumentSource.requireOriginalPermission(this);
         importer.recover(operationCancelled);
       }
@@ -1128,7 +1121,7 @@ public final class CameraDifferentialService extends Service {
         // A source receipt records an import. The old destination's current state is independent.
         if (receipt != null
             && receipt.sourceBytes == file.bytes
-            && (!MediaTypes.INSTANCE.isOri(file.name) || receipt.preservesOriginalBytes())) {
+            && receipt.preservesRequiredOriginal(file)) {
           switch (receiptStorage.apply(receipt)) {
             case ABSENT -> metrics.savedOffline++;
             case HISTORY -> metrics.known++;
