@@ -139,12 +139,38 @@ final class StagedTransferBackgroundChecks {
         require(capture != null, "Admit isolated offline fixture publication");
         waiting.stage();
         fixtureReadyMs = SystemClock.elapsedRealtime() - offlineStarted;
-        require(persistedJob(app), "Offline fixture has a persisted recovery Job");
+        var recovery = jobs(app);
+        require(
+            recovery.size() == 1 && recovery.get(0).isPersisted(),
+            "Offline fixture has a persisted recovery Job");
+        var noDeadline =
+            new JobInfo.Builder(recovery.get(0).getId(), recovery.get(0).getService())
+                .setMinimumLatency(3_000)
+                .build();
+        require(
+            recovery.get(0).getMaxExecutionDelayMillis() == noDeadline.getMaxExecutionDelayMillis(),
+            "Publication recovery has no override deadline");
         StagedPhotoTransfer.intakeFinished(app);
         handoffRequestedMs = SystemClock.elapsedRealtime() - offlineStarted;
       }
       long reservationReleasedMs = SystemClock.elapsedRealtime() - offlineStarted;
-      awaitOfflineJob(app, ledger, fixtureReadyMs, handoffRequestedMs, reservationReleasedMs);
+      awaitStatusRefresh();
+      var initial = jobs(app);
+      require(
+          initial.size() == 1
+              && initial.get(0).isPersisted()
+              && initial.get(0).getMinLatencyMillis() == 3_000
+              && initial.get(0).getMaxExecutionDelayMillis() == 10_000
+              && initial.get(0).getInitialBackoffMillis() == 30_000
+              && initial.get(0).getBackoffPolicy() == JobInfo.BACKOFF_POLICY_EXPONENTIAL,
+          "Completed intake requests a prompt first wake and preserves retry backoff");
+      awaitOfflineJob(
+          app,
+          ledger,
+          fixtureReadyMs,
+          handoffRequestedMs,
+          reservationReleasedMs,
+          offlineStarted + reservationReleasedMs);
       require(
           !focused(test, handoffActivity) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
@@ -726,8 +752,8 @@ final class StagedTransferBackgroundChecks {
       CameraImportLedger ledger,
       long fixtureReadyMs,
       long handoffRequestedMs,
-      long reservationReleasedMs) {
-    long start = SystemClock.elapsedRealtime();
+      long reservationReleasedMs,
+      long start) {
     long firstExecutingMs = -1;
     String last = null;
     while (true) {

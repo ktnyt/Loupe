@@ -114,7 +114,7 @@ public final class StagedPhotoTransfer {
               if (state == previous) publish(counts, previous.phaseAfterRefresh(paused));
             }
             if (ledger.hasStagedPublication() || !paused && counts.pending() != 0)
-              schedule(app, false);
+              schedule(app, Wake.ENSURE);
           } catch (RuntimeException unavailable) {
             Log.w("LoupeStagedTransfer", "Could not refresh transfer state", unavailable);
           } finally {
@@ -130,7 +130,7 @@ public final class StagedPhotoTransfer {
           try {
             if (!paused(app)
                 && CameraImportLedger.get(app).stagedCounts().pending() != 0
-                && !StagedPhotoTransferService.isForeground()) schedule(app, true);
+                && !StagedPhotoTransferService.isForeground()) schedule(app, Wake.INTAKE_FINISHED);
           } finally {
             kick(app);
           }
@@ -157,7 +157,8 @@ public final class StagedPhotoTransfer {
                       item ->
                           mounted == null
                               ? PhotoStorage.directoryIfWritable(app, item.volume()) != null
-                              : mounted.equalsIgnoreCase(item.volume()))) schedule(app, true);
+                              : mounted.equalsIgnoreCase(item.volume())))
+                schedule(app, Wake.REPLACE);
             } catch (RuntimeException unavailable) {
               Log.w("LoupeStagedTransfer", "Could not refresh storage after mount", unavailable);
             } finally {
@@ -194,21 +195,29 @@ public final class StagedPhotoTransfer {
 
   /** Commit the durable wake before MediaStore may expose the first staged original. */
   public static void prepareIntake(Context context) throws IOException {
-    if (!schedule(context, true))
+    if (!schedule(context, Wake.REPLACE))
       throw new IOException("Could not schedule recovery for staged SD import");
   }
 
-  private static boolean schedule(Context context, boolean replace) {
+  private enum Wake {
+    ENSURE,
+    REPLACE,
+    INTAKE_FINISHED
+  }
+
+  private static boolean schedule(Context context, Wake wake) {
     try {
       JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-      if (!replace && scheduler.getPendingJob(JOB) != null) return true;
-      return scheduler.schedule(
-              new JobInfo.Builder(JOB, new ComponentName(context, StagedPhotoTransferJob.class))
-                  .setPersisted(true)
-                  .setMinimumLatency(replace ? 3_000 : 0)
-                  .setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                  .build())
-          == JobScheduler.RESULT_SUCCESS;
+      if (wake == Wake.ENSURE && scheduler.getPendingJob(JOB) != null) return true;
+      var job =
+          new JobInfo.Builder(JOB, new ComponentName(context, StagedPhotoTransferJob.class))
+              .setPersisted(true)
+              .setMinimumLatency(wake == Wake.ENSURE ? 0 : 3_000)
+              .setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+      // Ask for prompt feedback on the destination after intake. A minimum latency alone
+      // permits prolonged batching. Leave publication recovery and mount wakes unconstrained.
+      if (wake == Wake.INTAKE_FINISHED) job.setOverrideDeadline(10_000);
+      return scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
     } catch (IllegalArgumentException | IllegalStateException | SecurityException unavailable) {
       Log.w("LoupeStagedTransfer", "Could not schedule transfer recovery", unavailable);
       return false;
