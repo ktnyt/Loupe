@@ -17,8 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import jp.nano.rawgallery.camera.CameraImportLedger;
-import jp.nano.rawgallery.camera.SdSourceRegistrations;
+import jp.nano.rawgallery.camera.StagedTransferBinding;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,6 +27,19 @@ public final class SdImportLatency {
   static final String FILE = "sd-import-latency.json";
   static final int LIMIT = 32 * 1024;
   static final int PHOTO_LIMIT = 32;
+
+  /** Values read synchronously from a photo. Never retain the gallery object in the recorder. */
+  interface ObservedPhoto {
+    Uri uri();
+
+    MediaRevision mediaRevision();
+
+    PhotoIdentity movedIdentity();
+
+    boolean isCameraSyncDocument();
+
+    boolean isArchived();
+  }
 
   enum Storage {
     PERSISTED,
@@ -125,7 +137,7 @@ public final class SdImportLatency {
 
   private record Key(String volume, long id) {}
 
-  private record DocumentProof(Uri uri, PhotoMoveStore.Identity identity) {}
+  private record DocumentProof(Uri uri, PhotoIdentity identity) {}
 
   record ImageObservation(Publication publication, long proofGeneration) {
     static ImageObservation direct(Publication publication) {
@@ -202,7 +214,7 @@ public final class SdImportLatency {
     if ("primary".equalsIgnoreCase(volume)
         || "external".equalsIgnoreCase(volume)
         || PhotoStorage.PRIMARY.equalsIgnoreCase(volume)) return PhotoStorage.PRIMARY;
-    return SdSourceRegistrations.normalizeVolumeUuid(volume);
+    return VolumeUuid.normalize(volume);
   }
 
   /** Running rebuilds observed under one consent, including rebuilds before any import input. */
@@ -389,8 +401,7 @@ public final class SdImportLatency {
     }
   }
 
-  private static Publication matchingRevision(
-      Attempt attempt, PhotoRepository.MediaRevision revision) {
+  private static Publication matchingRevision(Attempt attempt, MediaRevision revision) {
     if (revision == null) return null;
     Publication found = attempt.keys.get(media(revision.canonical(), false));
     return found != null
@@ -400,9 +411,9 @@ public final class SdImportLatency {
         : null;
   }
 
-  private static Publication matching(Attempt attempt, PhotoRepository.Photo photo) {
-    Key direct = media(photo.uri, true);
-    var revision = photo.mediaRevision;
+  private static Publication matching(Attempt attempt, ObservedPhoto photo) {
+    Key direct = media(photo.uri(), true);
+    var revision = photo.mediaRevision();
     if (direct != null) {
       if (revision == null) return attempt.keys.get(direct);
       if (!direct.equals(media(revision.canonical(), false))) return null;
@@ -411,42 +422,37 @@ public final class SdImportLatency {
     Publication found = matchingRevision(attempt, revision);
     DocumentProof proof = found == null ? null : found.documentProof;
     return proof != null
-            && proof.uri.equals(photo.uri)
-            && proof.identity.equals(photo.movedIdentity)
+            && proof.uri.equals(photo.uri())
+            && proof.identity.equals(photo.movedIdentity())
         ? found
         : null;
   }
 
   /** Accept only the successful file-descriptor witness from the existing move identity check. */
   static void documentVerified(
-      PhotoRepository.Photo display,
-      PhotoRepository.MediaRevision revision,
-      PhotoMoveStore.Identity identity) {
+      ObservedPhoto display, MediaRevision revision, PhotoIdentity identity) {
     updateDocument(display, revision, identity);
   }
 
-  static void documentUnproved(
-      PhotoRepository.Photo display, PhotoRepository.MediaRevision revision) {
+  static void documentUnproved(ObservedPhoto display, MediaRevision revision) {
     updateDocument(display, revision, null);
   }
 
   private static void updateDocument(
-      PhotoRepository.Photo display,
-      PhotoRepository.MediaRevision revision,
-      PhotoMoveStore.Identity identity) {
+      ObservedPhoto display, MediaRevision revision, PhotoIdentity identity) {
     var recorder = DiagnosticLog.currentRecorder();
-    if (recorder == null || PhotoRepository.cameraSyncDocumentPath(display.uri) == null) return;
+    if (recorder == null || !display.isCameraSyncDocument()) return;
     synchronized (DiagnosticLog.class) {
       Attempt attempt = recorder.sdImport;
       if (!active(attempt)) return;
       Publication found = matchingRevision(attempt, revision);
       if (found == null) return;
       if (identity == null) {
-        if (found.documentProof != null && found.documentProof.uri.equals(display.uri))
+        if (found.documentProof != null && found.documentProof.uri.equals(display.uri()))
           found.documentProof = null;
         return;
       }
-      var proof = new DocumentProof(display.uri, identity);
+      var proof = new DocumentProof(display.uri(), identity);
       if (!proof.equals(found.documentProof)) {
         found.documentProof = proof;
         found.documentProofGeneration++;
@@ -502,7 +508,7 @@ public final class SdImportLatency {
   }
 
   static Publication destination(
-      CameraImportLedger.StagedTransfer staged,
+      StagedTransferBinding staged,
       Uri target,
       String targetVolume,
       boolean publishing,
@@ -551,12 +557,12 @@ public final class SdImportLatency {
     }
   }
 
-  static Publication match(PhotoRepository.Photo photo) {
+  static Publication match(ObservedPhoto photo) {
     var observation = observe(photo);
     return observation == null ? null : observation.publication;
   }
 
-  static ImageObservation observe(PhotoRepository.Photo photo) {
+  static ImageObservation observe(ObservedPhoto photo) {
     var recorder = DiagnosticLog.currentRecorder();
     if (recorder == null) return null;
     synchronized (DiagnosticLog.class) {
@@ -564,12 +570,12 @@ public final class SdImportLatency {
     }
   }
 
-  private static ImageObservation observation(Attempt attempt, PhotoRepository.Photo photo) {
+  private static ImageObservation observation(Attempt attempt, ObservedPhoto photo) {
     if (!active(attempt) || attempt.keys.isEmpty()) return null;
     Publication found = matching(attempt, photo);
     if (found == null) return null;
     return new ImageObservation(
-        found, "media".equals(photo.uri.getAuthority()) ? 0 : found.documentProofGeneration);
+        found, "media".equals(photo.uri().getAuthority()) ? 0 : found.documentProofGeneration);
   }
 
   /**
@@ -595,13 +601,13 @@ public final class SdImportLatency {
       weak = aggregateAtRead ? new Publication[PHOTO_LIMIT * 2] : null;
     }
 
-    void read(PhotoRepository.Photo photo) {
+    void read(ObservedPhoto photo) {
       Attempt current = recorder.sdImport;
       if (current == null) return;
       if (destinationAtRead && current == readAttempt) {
         String destination = current.expectedDestination;
         if (destination != null && !photo.isArchived()) {
-          String volume = localVolume(photo.uri);
+          String volume = localVolume(photo.uri());
           if (volume == null) unknownLocalRows++;
           else if (volume.equals(destination)) destinationRows++;
         }
@@ -619,9 +625,9 @@ public final class SdImportLatency {
         var observation = observation(attempt, photo);
         if (observation != null) loaded[observation.publication.slot] = observation;
         else if (aggregate && latest.hasKeys) {
-          Key key = media(photo.uri, true);
-          if (key == null && photo.mediaRevision != null)
-            key = media(photo.mediaRevision.canonical(), false);
+          Key key = media(photo.uri(), true);
+          if (key == null && photo.mediaRevision() != null)
+            key = media(photo.mediaRevision().canonical(), false);
           Publication candidate = latest.keys.get(key);
           if (candidate != null) weak[candidate.slot] = candidate;
         }

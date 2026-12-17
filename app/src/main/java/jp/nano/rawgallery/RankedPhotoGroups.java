@@ -28,14 +28,14 @@ final class RankedPhotoGroups {
       if (members.size() == 1) {
         PhotoRepository.Photo photo = photos.get(members.get(0));
         if (photo.isVideo()) continue;
-        boolean chosen = ranks.singleBest(ArchiveStore.key(photo));
+        boolean chosen = ranks.singleBest(photo.archiveKey());
         if (chosen && (filter == 1 || filter == 3) || !chosen && filter == 2) result.add(members);
       } else {
         PhotoRanking saved = load.get(members);
         if (filter == 1 && saved.done()) {
           Set<String> best = new HashSet<>(saved.best());
           for (int member : members)
-            if (best.contains(ArchiveStore.key(photos.get(member)))) result.add(List.of(member));
+            if (best.contains(photos.get(member).archiveKey())) result.add(List.of(member));
         } else if (filter == 2 && !saved.done() || filter == 3 && saved.done())
           add(result, members, expanded);
       }

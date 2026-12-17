@@ -67,7 +67,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
             .equals(ArchiveStore.key(new PhotoRepository.Photo(null, null, null, 0, 0, 0))),
         "null metadata keeps historical string concatenation");
 
-    PhotoMoveStore.Identity persisted = new PhotoMoveStore.Identity("stored-key", "fixture-tag");
+    PhotoIdentity persisted = new PhotoIdentity("stored-key", "fixture-tag");
     PhotoRepository.Photo rebound = ordinary.withIdentity(persisted);
     require(
         "stored-key".equals(ArchiveStore.key(rebound)), "stored identity overrides a warmed key");
@@ -87,14 +87,10 @@ final class GalleryPhotoKeyCompatibilityChecks {
                         persisted))),
         "moved metadata cannot overwrite the stored key");
     require(
-        ArchiveStore.key(ordinary.withIdentity(new PhotoMoveStore.Identity(null, "fixture-tag")))
-            == null,
+        ArchiveStore.key(ordinary.withIdentity(new PhotoIdentity(null, "fixture-tag"))) == null,
         "null stored key has no legacy fallback");
     require(
-        ""
-            .equals(
-                ArchiveStore.key(
-                    ordinary.withIdentity(new PhotoMoveStore.Identity("", "fixture-tag")))),
+        "".equals(ArchiveStore.key(ordinary.withIdentity(new PhotoIdentity("", "fixture-tag")))),
         "empty stored key has no legacy fallback");
     require(
         LEGACY.equals(ArchiveStore.key(rebound.withIdentity(null))),
@@ -244,7 +240,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
       require(settings.edit().remove("record").commit(), "use implicit diagnostic preference");
       Bundle off = new Bundle();
       off.putString("record", "false");
-      String measured = GalleryPhotoKeyChecks.run(test, off, () -> DiagnosticLog.photo(noise));
+      String measured = GalleryPhotoKeyChecks.run(test, off, () -> DiagnosticLog.photo(noise.uri));
       require(
           measured.contains("\nfirst archive=1024 diagnostic=0 ranking=1024 ")
               && measured.contains("\nrepeat archive=0 diagnostic=0 ranking=1024 "),
@@ -358,7 +354,7 @@ final class GalleryPhotoKeyCompatibilityChecks {
         }
         fields.record(results, "acquired", observedRecorder);
       }
-      long photoId = DiagnosticLog.photo(ordinary);
+      long photoId = DiagnosticLog.photo(ordinary.uri);
       Field sessionField = DiagnosticLog.class.getDeclaredField("SESSION");
       sessionField.setAccessible(true);
       String session = (String) sessionField.get(null);
@@ -372,7 +368,8 @@ final class GalleryPhotoKeyCompatibilityChecks {
               session,
               parent),
           "retained older-session event with a colliding parent is excluded");
-      require(photoId == DiagnosticLog.photo(rebound), "same URI in the same diagnostic session");
+      require(
+          photoId == DiagnosticLog.photo(rebound.uri), "same URI in the same diagnostic session");
       PhotoRepository repository = new PhotoRepository(context);
       fields.record(results, "after_repository", observedRecorder);
       for (PhotoRepository.Photo photo : List.of(ordinary, rebound)) {

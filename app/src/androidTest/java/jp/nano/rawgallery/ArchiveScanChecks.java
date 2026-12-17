@@ -75,7 +75,7 @@ final class ArchiveScanChecks {
         PhotoIdentityIndex.save(
             moves.getWritableDatabase(),
             original,
-            new PhotoMoveStore.Identity(
+            new PhotoIdentity(
                 PhotoRepository.digest("original:" + folder), TagStore.source(original)),
             localFile.toString());
       }

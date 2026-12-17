@@ -10,11 +10,10 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
+import jp.nano.rawgallery.VolumeUuid;
 
 /** Removable SAF source registrations keyed by filesystem UUID. */
 public final class SdSourceRegistrations {
@@ -22,9 +21,6 @@ public final class SdSourceRegistrations {
   private static final String PREFIX = "sd_tree_uri_volume_";
   private static final String LEGACY = "sd_tree_uri_legacy";
   private static final String AUTHORITY = "com.android.externalstorage.documents";
-  private static final Pattern FAT = Pattern.compile("[0-9a-f]{4}-?[0-9a-f]{4}");
-  private static final Pattern UUID =
-      Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
   private SdSourceRegistrations() {}
 
@@ -33,11 +29,7 @@ public final class SdSourceRegistrations {
   }
 
   public static String normalizeVolumeUuid(String uuid) {
-    if (uuid == null) return null;
-    String lower = uuid.toLowerCase(Locale.ROOT);
-    if (UUID.matcher(lower).matches()) return lower;
-    if (!FAT.matcher(lower).matches()) return null;
-    return lower.length() == 9 ? lower : lower.substring(0, 4) + "-" + lower.substring(4);
+    return VolumeUuid.normalize(uuid);
   }
 
   public static String volumeUuid(Uri tree) {

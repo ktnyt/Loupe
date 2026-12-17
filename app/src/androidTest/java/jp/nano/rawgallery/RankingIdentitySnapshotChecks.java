@@ -107,7 +107,7 @@ final class RankingIdentitySnapshotChecks {
           owner.snapshot().revision() == 0 && gate.reads.get() == 1 && prefs.getAll().size() == 1,
           "identity read does not save or reload ranking");
 
-      PhotoMoveStore.Identity first = visible.get("first").movedIdentity;
+      PhotoIdentity first = visible.get("first").movedIdentity;
       verifyBoundWhileHeld(context, moves, scans, first);
 
       SharedPreferences failedPrefs = context.getSharedPreferences("failed-ranking-proof", 0);
@@ -168,7 +168,7 @@ final class RankingIdentitySnapshotChecks {
   }
 
   private static void verifyBoundWhileHeld(
-      Context context, PhotoMoveStore moves, ExecutorService scans, PhotoMoveStore.Identity first)
+      Context context, PhotoMoveStore moves, ExecutorService scans, PhotoIdentity first)
       throws Exception {
     LoadGate held = new LoadGate();
     RankingStore owner =
@@ -198,15 +198,15 @@ final class RankingIdentitySnapshotChecks {
   }
 
   private static void verifyBoundWithFailedLoad(
-      Context context, PhotoMoveStore moves, RankingStore failed, PhotoMoveStore.Identity first)
+      Context context, PhotoMoveStore moves, RankingStore failed, PhotoIdentity first)
       throws Exception {
     var v1File = media(24903, "OLD-PATH.JPG");
     var v1Display = document("OLD-PATH.JPG");
     var versionlessFile = media(24904, "OLD-VERSION.JPG");
-    var v1 = new PhotoMoveStore.Identity("old-path-archive", "old-path-tag", 42);
-    var versionless = new PhotoMoveStore.Identity("old-version-archive", "old-version-tag", 43);
+    var v1 = new PhotoIdentity("old-path-archive", "old-path-tag", 42);
+    var versionless = new PhotoIdentity("old-version-archive", "old-version-tag", 43);
     SQLiteDatabase db = moves.getWritableDatabase();
-    seedOldBinding(db, TagStore.locationSource(v1Display), v1);
+    seedOldBinding(db, v1Display.tagLocationSource(), v1);
     seedOldBinding(db, PhotoIdentityIndex.location(versionlessFile), versionless);
     Map<String, PhotoRepository.Photo> visible =
         new HashMap<>(
@@ -244,8 +244,7 @@ final class RankingIdentitySnapshotChecks {
     }
   }
 
-  private static void seedOldBinding(
-      SQLiteDatabase db, String location, PhotoMoveStore.Identity identity) {
+  private static void seedOldBinding(SQLiteDatabase db, String location, PhotoIdentity identity) {
     db.execSQL(
         "INSERT INTO local_photos VALUES(?,?,?,?,?,?)",
         new Object[] {

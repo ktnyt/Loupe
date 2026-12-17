@@ -23,9 +23,27 @@ public final class PhotoRepository {
   private static final String EXTERNAL_DOCUMENTS = "com.android.externalstorage.documents";
   private static final Pattern PENDING_FILE = Pattern.compile("\\.pending-[0-9]+-[^/]+");
 
-  record MediaRevision(Uri canonical, String epoch, long added, long modified) {}
+  public static final class Photo implements SdImportLatency.ObservedPhoto {
+    @Override
+    public Uri uri() {
+      return uri;
+    }
 
-  public static final class Photo {
+    @Override
+    public MediaRevision mediaRevision() {
+      return mediaRevision;
+    }
+
+    @Override
+    public PhotoIdentity movedIdentity() {
+      return movedIdentity;
+    }
+
+    @Override
+    public boolean isCameraSyncDocument() {
+      return cameraSyncDocumentPath(uri) != null;
+    }
+
     private static final Pattern JPEG_NAME = Pattern.compile(".*\\.(jpg|jpeg)$");
 
     private record FolderRule(String part, String group) {}
@@ -40,7 +58,7 @@ public final class PhotoRepository {
     public final Uri uri;
     public final String name, folder;
     public final long size, modified, taken, added, created;
-    final PhotoMoveStore.Identity movedIdentity;
+    final PhotoIdentity movedIdentity;
     final MediaRevision mediaRevision;
     private volatile String cachedLegacyArchiveKey;
 
@@ -61,7 +79,7 @@ public final class PhotoRepository {
         long t,
         long a,
         long birth,
-        PhotoMoveStore.Identity movedIdentity) {
+        PhotoIdentity movedIdentity) {
       this(u, n, f, s, m, t, a, birth, movedIdentity, null);
     }
 
@@ -74,7 +92,7 @@ public final class PhotoRepository {
         long t,
         long a,
         long birth,
-        PhotoMoveStore.Identity movedIdentity,
+        PhotoIdentity movedIdentity,
         MediaRevision mediaRevision) {
       uri = u;
       name = n;
@@ -108,31 +126,45 @@ public final class PhotoRepository {
           uri, name, folder, size, modified, capture, added, created, movedIdentity, mediaRevision);
     }
 
-    Photo withIdentity(PhotoMoveStore.Identity identity) {
+    Photo withIdentity(PhotoIdentity identity) {
       return new Photo(
           uri, name, folder, size, modified, taken, added, created, identity, mediaRevision);
+    }
+
+    String archiveKey() throws IOException {
+      if (movedIdentity != null) return movedIdentity.archiveKey();
+      return legacyArchiveKey();
     }
 
     /**
      * Caches the successful legacy digest of this immutable snapshot; failures remain retryable.
      */
-    String legacyArchiveKey() throws IOException {
+    private String legacyArchiveKey() throws IOException {
       String key = cachedLegacyArchiveKey;
       if (key != null) return key;
       synchronized (this) {
         key = cachedLegacyArchiveKey;
         if (key == null) {
-          key = digest(ArchiveStore.legacyIdentity(this));
+          key = digest(PhotoIdentity.legacyArchiveInput(folder, name, size, modified));
           cachedLegacyArchiveKey = key;
         }
         return key;
       }
     }
 
+    /** Location and observed version. */
+    String tagSource() {
+      if (movedIdentity != null) return movedIdentity.tagSource();
+      return PhotoTagKey.legacySource(tagLocationSource());
+    }
+
+    String tagLocationSource() {
+      return PhotoIdentity.tagLocationVersion(String.valueOf(uri), size, modified, added, created);
+    }
+
     long sortTime() {
-      if (taken > 0) return taken;
-      if (movedIdentity != null && movedIdentity.sortTime() > 0) return movedIdentity.sortTime();
-      return modified * 1000;
+      long storedSortTime = movedIdentity == null ? 0 : movedIdentity.sortTime();
+      return PhotoIdentity.sortTime(taken, storedSortTime, modified);
     }
 
     public boolean isVideo() {
@@ -846,15 +878,14 @@ public final class PhotoRepository {
     }
   }
 
-  static PhotoMoveStore.Identity moveIdentity(Context context, PhotoMoveStore store, Photo media)
+  static PhotoIdentity moveIdentity(Context context, PhotoMoveStore store, Photo media)
       throws IOException {
     String path = PhotoIdentityIndex.path(media);
     Map<String, Photo> visible = new HashMap<>();
     visible.put(path, preferredDocument(context, media));
     PhotoIdentityIndex.resolve(context, store, visible, Map.of(path, media));
     Photo photo = visible.get(path);
-    return new PhotoMoveStore.Identity(
-        ArchiveStore.key(photo), TagStore.source(photo), photo.sortTime());
+    return new PhotoIdentity(photo.archiveKey(), photo.tagSource(), photo.sortTime());
   }
 
   private static String hiddenMoveLocation(Map<String, Photo> photos, PhotoMoveStore.Item move) {
@@ -930,16 +961,16 @@ public final class PhotoRepository {
   boolean prepare(Photo p, BooleanSupplier cancelled) throws IOException {
     if (cancelled.getAsBoolean()) return false;
     if (DiagnosticLog.currentRecorder() != null)
-      DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p));
+      DiagnosticLog.event("preparation.item_start", 0, "photo", DiagnosticLog.photo(p.uri));
     try {
       preview(p, cancelled);
     } catch (InterruptedIOException e) {
       if (DiagnosticLog.currentRecorder() != null)
-        DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p));
+        DiagnosticLog.event("preparation.item_cancel", 0, "photo", DiagnosticLog.photo(p.uri));
       return false;
     }
     if (DiagnosticLog.currentRecorder() != null)
-      DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p));
+      DiagnosticLog.event("preparation.item_end", 0, "photo", DiagnosticLog.photo(p.uri));
     return true;
   }
 

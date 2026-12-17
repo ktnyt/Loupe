@@ -87,7 +87,7 @@ final class StorageSnapshot {
   }
 
   private JSONObject read(Context context) throws JSONException {
-    var usbInventory = StorageDiagnostics.usbInventory(context);
+    var usbInventory = StorageInventory.usbInventory(context);
     usb =
         new JSONObject()
             .put("outcome", usbInventory.outcome().name())
@@ -95,7 +95,7 @@ final class StorageSnapshot {
             .put("mass_storage_device_count", usbInventory.massStorage());
     if (interrupted()) return result("interrupted");
 
-    var mounts = StorageDiagnostics.mountInventory(context);
+    var mounts = StorageInventory.mountInventory(context);
     StorageDiagnostics.observedInventory(StorageDiagnostics.Phase.export_now, usbInventory, mounts);
     var details = new JSONArray();
     for (var mount : mounts.details())

@@ -22,7 +22,7 @@ final class PhotoIdentityIndex {
   private static final String STAGED_BIRTH = "staged-birth\n";
   private static final String UNPROVED_DOCUMENT = "staged-document\n";
 
-  private record Binding(PhotoMoveStore.Identity identity, String moveUri) {}
+  private record Binding(PhotoIdentity identity, String moveUri) {}
 
   /** A previous location is present only when the binding needs to be migrated. */
   private record Existing(Binding binding, String previousLocation) {}
@@ -87,7 +87,7 @@ final class PhotoIdentityIndex {
   }
 
   static String mediaVersion(PhotoRepository.Photo photo) {
-    return "media".equals(photo.uri.getAuthority()) ? TagStore.locationSource(photo) : "";
+    return "media".equals(photo.uri.getAuthority()) ? photo.tagLocationSource() : "";
   }
 
   static String stagedBirth(Uri canonical, String epoch, long birth) {
@@ -102,28 +102,21 @@ final class PhotoIdentityIndex {
   }
 
   static void save(
-      SQLiteDatabase db,
-      PhotoRepository.Photo media,
-      PhotoMoveStore.Identity identity,
-      String moveUri) {
+      SQLiteDatabase db, PhotoRepository.Photo media, PhotoIdentity identity, String moveUri) {
     save(db, media, identity, moveUri, mediaVersion(media));
   }
 
   static void save(
       SQLiteDatabase db,
       PhotoRepository.Photo media,
-      PhotoMoveStore.Identity identity,
+      PhotoIdentity identity,
       String moveUri,
       String mediaVersion) {
     write(db, location(media), mediaVersion, identity, moveUri);
   }
 
   private static void write(
-      SQLiteDatabase db,
-      String location,
-      String version,
-      PhotoMoveStore.Identity identity,
-      String moveUri) {
+      SQLiteDatabase db, String location, String version, PhotoIdentity identity, String moveUri) {
     db.execSQL(
         "INSERT OR REPLACE INTO local_photos VALUES(?,?,?,?,?,?)",
         new Object[] {
@@ -213,7 +206,7 @@ final class PhotoIdentityIndex {
       if (file == null || file == display || file.size != display.size) continue;
       if (probe == null) probe = new PhotoIdentityIndex(db, visible.size() > 1, null);
       if (probe.existing(display, file, location(file), mediaVersion(file)) == null
-          && !ArchiveStore.key(display).equals(ArchiveStore.key(file))) return true;
+          && !display.archiveKey().equals(file.archiveKey())) return true;
     }
     return false;
   }
@@ -238,8 +231,8 @@ final class PhotoIdentityIndex {
             null,
             null)) {
       while (rows.moveToNext()) {
-        PhotoMoveStore.Identity identity =
-            new PhotoMoveStore.Identity(rows.getString(2), rows.getString(3), rows.getLong(4));
+        PhotoIdentity identity =
+            new PhotoIdentity(rows.getString(2), rows.getString(3), rows.getLong(4));
         remember(rows.getString(0), rows.getString(1), new Binding(identity, rows.getString(5)));
       }
     }
@@ -254,7 +247,7 @@ final class PhotoIdentityIndex {
 
   private Existing existing(
       PhotoRepository.Photo display, PhotoRepository.Photo file, String location, String version) {
-    String oldFile = TagStore.locationSource(file), oldDisplay = TagStore.locationSource(display);
+    String oldFile = file.tagLocationSource(), oldDisplay = display.tagLocationSource();
     String birth = stagedBirth(file);
     if (!bulk) {
       if (birth == null) load("location IN (?,?,?)", new String[] {location, oldFile, oldDisplay});
@@ -290,7 +283,7 @@ final class PhotoIdentityIndex {
     return false;
   }
 
-  private PhotoMoveStore.Identity resolve(
+  private PhotoIdentity resolve(
       Context context, PhotoRepository.Photo display, PhotoRepository.Photo file)
       throws IOException {
     String location = location(file), version = mediaVersion(file);
@@ -311,7 +304,7 @@ final class PhotoIdentityIndex {
         SdImportLatency.documentVerified(display, file.mediaRevision, match.binding().identity());
     }
     if (unproved) {
-      version = UNPROVED_DOCUMENT + TagStore.locationSource(display);
+      version = UNPROVED_DOCUMENT + display.tagLocationSource();
       Binding observed = byLocation.getOrDefault(location, Map.of()).get(version);
       if (observed != null) return observed.identity();
       match = null;
@@ -319,7 +312,7 @@ final class PhotoIdentityIndex {
     Binding binding;
     if (match == null) {
       if (!unproved && hasStagedBirth(byLocation.getOrDefault(location, Map.of()))) {
-        version = birth == null ? UNPROVED_DOCUMENT + TagStore.locationSource(file) : birth;
+        version = birth == null ? UNPROVED_DOCUMENT + file.tagLocationSource() : birth;
       }
       binding =
           new Binding(initialIdentity(context, display, file, location + "\n" + version), null);
@@ -335,17 +328,17 @@ final class PhotoIdentityIndex {
     return binding.identity();
   }
 
-  private PhotoMoveStore.Identity initialIdentity(
+  private PhotoIdentity initialIdentity(
       Context context,
       PhotoRepository.Photo display,
       PhotoRepository.Photo file,
       String versionedLocation)
       throws IOException {
-    String archive = ArchiveStore.key(display), tag = TagStore.source(display);
+    String archive = display.archiveKey(), tag = display.tagSource();
     if (display != file) {
       // A persisted grant may already exist on the first scan after upgrading from the aggregate
       // gallery.
-      String mediaTag = TagStore.source(file), mediaArchive = ArchiveStore.key(file);
+      String mediaTag = file.tagSource(), mediaArchive = file.archiveKey();
       boolean differentKeys = !archive.equals(mediaArchive);
       if (differentKeys && rankings == null) throw new RankingPreparationRequired();
       try (TagStore tags = new TagStore(context)) {
@@ -364,7 +357,7 @@ final class PhotoIdentityIndex {
     if (claimed("archive_key", archiveKeys, archive))
       archive = PhotoRepository.digest("location\n" + versionedLocation);
     if (claimed("tag_source", tagSources, tag)) tag = "location\n" + versionedLocation;
-    return new PhotoMoveStore.Identity(archive, tag);
+    return new PhotoIdentity(archive, tag);
   }
 
   private boolean claimed(String column, Set<String> known, String value) {

@@ -72,7 +72,7 @@ final class OriGalleryCaptureChecks {
           ledger.oriCaptures(List.of(result.uri.toString())).equals(candidates),
           "Duplicate matching capture receipts are allowed");
 
-      var staleIdentity = new PhotoMoveStore.Identity("old-archive", "old-tag", capture + 2000);
+      var staleIdentity = new PhotoIdentity("old-archive", "old-tag", capture + 2000);
       var withOldHint = photo.withIdentity(staleIdentity);
       assertRejected(
           isolated, withOldHint, null, candidates, () -> {}, false, "Missing inspection");
@@ -113,17 +113,17 @@ final class OriGalleryCaptureChecks {
       var revision = photo.mediaRevision;
       for (var stale :
           List.of(
-              new PhotoRepository.MediaRevision(
+              new MediaRevision(
                   revision.canonical(),
                   revision.epoch() + "-changed",
                   revision.added(),
                   revision.modified()),
-              new PhotoRepository.MediaRevision(
+              new MediaRevision(
                   revision.canonical(),
                   revision.epoch(),
                   revision.added() + 1,
                   revision.modified()),
-              new PhotoRepository.MediaRevision(
+              new MediaRevision(
                   revision.canonical(),
                   revision.epoch(),
                   revision.added(),

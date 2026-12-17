@@ -71,7 +71,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private List<ShareHistoryUi.Item> historyFor(PhotoRepository.Photo photo) {
     try {
-      return shareHistory.getOrDefault(ArchiveStore.key(photo), Collections.emptyList());
+      return shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
     } catch (IOException unavailable) {
       return Collections.emptyList();
     }
@@ -978,7 +978,7 @@ public final class MainActivity extends DiagnosticActivity {
           "burst",
           burstRequest,
           "photo",
-          DiagnosticLog.photo(photo),
+          DiagnosticLog.photo(photo.uri),
           "size",
           size,
           "scrolling",
@@ -1253,9 +1253,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   static boolean verifiedRelocation(
-      PhotoMove.StagedRead previous,
-      PhotoMove.StagedRead next,
-      PhotoRepository.MediaRevision revision) {
+      PhotoMove.StagedRead previous, PhotoMove.StagedRead next, MediaRevision revision) {
     return next != null
         && next.reason() == PhotoMove.FailureReason.TARGET_PIN
         && revision.canonical().equals(next.canonical())
@@ -1403,14 +1401,14 @@ public final class MainActivity extends DiagnosticActivity {
               List<String> positions = new ArrayList<>();
               int[] ranks = new int[burstMembers.size()];
               for (int i = 0; i < burstMembers.size(); i++) {
-                ranks[i] = saved.rankOf(ArchiveStore.key(photos.get(burstMembers.get(i))));
+                ranks[i] = saved.rankOf(photos.get(burstMembers.get(i)).archiveKey());
                 if (ranks[i] == 1) positions.add(Integer.toString(i + 1));
               }
               winners = String.join("・", positions);
               bestPosition = Integer.parseInt(positions.get(0));
               tied = positions.size() > 1;
               previews.ranks(ranks);
-              int number = saved.rankOf(ArchiveStore.key(photo));
+              int number = saved.rankOf(photo.archiveKey());
               rankNumber = (number == 1 && tied ? "同率" : "") + number + "位";
               rankDescription = rankNumber + "、順位決定済み";
               rankSymbol = StatusView.Symbol.COMPLETE;
@@ -1525,12 +1523,12 @@ public final class MainActivity extends DiagnosticActivity {
       RankingStore.Burst basis = rankingBasis(snapshot, burstMembers);
       PhotoRanking saved = basis.ranking();
       List<Integer> members = List.copyOf(burstMembers);
-      String current = ArchiveStore.key(photos.get(members.get(burstPosition)));
+      String current = photos.get(members.get(burstPosition)).archiveKey();
       int position = burstPosition, screen = generation;
       List<String> winners = new ArrayList<>();
       if (saved.done())
         for (int i = 0; i < members.size(); i++)
-          if (saved.best().contains(ArchiveStore.key(photos.get(members.get(i)))))
+          if (saved.best().contains(photos.get(members.get(i)).archiveKey()))
             winners.add((i + 1) + "枚目");
       boolean canAdd = saved.done() && !saved.best().contains(current);
       boolean tiedWinner =
@@ -1644,7 +1642,7 @@ public final class MainActivity extends DiagnosticActivity {
   private RankingStore.Burst rankingBasis(RankingStore.Snapshot snapshot, List<Integer> members)
       throws IOException {
     List<String> ids = new ArrayList<>();
-    for (int i : members) ids.add(ArchiveStore.key(photos.get(i)));
+    for (int i : members) ids.add(photos.get(i).archiveKey());
     return snapshot.burst(ids);
   }
 
@@ -1806,7 +1804,7 @@ public final class MainActivity extends DiagnosticActivity {
                 Set<String> best = new HashSet<>(r.best());
                 Set<Integer> winners = new HashSet<>();
                 for (int member : group)
-                  if (best.contains(ArchiveStore.key(photos.get(member)))) winners.add(member);
+                  if (best.contains(photos.get(member).archiveKey())) winners.add(member);
                 return winners;
               } catch (IllegalArgumentException | IOException e) {
                 result.retryRanking = true;
@@ -2076,7 +2074,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private Set<String> rankingIds(List<Integer> targets) throws IOException {
     Set<String> ids = new HashSet<>();
-    for (int member : targets) ids.add(ArchiveStore.key(photos.get(member)));
+    for (int member : targets) ids.add(photos.get(member).archiveKey());
     return ids;
   }
 
@@ -2390,7 +2388,7 @@ public final class MainActivity extends DiagnosticActivity {
                                   members -> {
                                     List<String> ids = new ArrayList<>();
                                     for (int member : members)
-                                      ids.add(ArchiveStore.key(matching.get(member)));
+                                      ids.add(matching.get(member).archiveKey());
                                     return ranks.burst(ids).ranking();
                                   })) count += group.size();
                         } catch (Exception unavailable) {
@@ -2932,7 +2930,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
-      return PhotoRepository.digest(TagStore.source(photo));
+      return PhotoRepository.digest(photo.tagSource());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }
@@ -3129,7 +3127,7 @@ public final class MainActivity extends DiagnosticActivity {
           PhotoRanking saved = rankingFor(snapshot, members);
           if (saved.done())
             for (int member : members)
-              if (saved.best().contains(ArchiveStore.key(photos.get(member)))) {
+              if (saved.best().contains(photos.get(member).archiveKey())) {
                 representative = member;
                 break;
               }
@@ -3173,7 +3171,7 @@ public final class MainActivity extends DiagnosticActivity {
       List<Integer> group = photoBundles.get(members.get(0));
       if (group != null && group.size() == 1 && !p.isVideo()) {
         try {
-          if (snapshot.singleBest(ArchiveStore.key(p))) cell.badges.rank = "1位";
+          if (snapshot.singleBest(p.archiveKey())) cell.badges.rank = "1位";
         } catch (Exception e) {
           rankReadDescription(cell, snapshot);
         }
@@ -3181,9 +3179,7 @@ public final class MainActivity extends DiagnosticActivity {
         try {
           PhotoRanking saved = rankingFor(snapshot, group);
           cell.badges.rank =
-              saved.done()
-                  ? (members.size() > 1 ? "1位" : saved.rankOf(ArchiveStore.key(p)) + "位")
-                  : "";
+              saved.done() ? (members.size() > 1 ? "1位" : saved.rankOf(p.archiveKey()) + "位") : "";
         } catch (Exception e) {
           rankReadDescription(cell, snapshot);
         }
@@ -3224,7 +3220,7 @@ public final class MainActivity extends DiagnosticActivity {
     SingleBestRecovery recovery = new SingleBestRecovery(viewer);
     final String key;
     try {
-      key = ArchiveStore.key(photo);
+      key = photo.archiveKey();
     } catch (IOException e) {
       Button retry =
           viewer.action("1位", "1位", "順位を読み込めませんでした。押すと再試行", () -> showPhoto(index, false));
@@ -3647,7 +3643,7 @@ public final class MainActivity extends DiagnosticActivity {
     RankingStore.Snapshot snapshot = rankingStore.snapshot();
     try {
       Map<String, Integer> members = new HashMap<>();
-      for (int member : burstMembers) members.put(ArchiveStore.key(photos.get(member)), member);
+      for (int member : burstMembers) members.put(photos.get(member).archiveKey(), member);
       RankingStore.Burst basis = snapshot.burst(new ArrayList<>(members.keySet()));
       PhotoRanking displayed = displayRanking(basis);
       rankingMembers.clear();
@@ -4207,11 +4203,11 @@ public final class MainActivity extends DiagnosticActivity {
       if (group != null && snapshot.phase() == RankingStore.Phase.READY)
         try {
           if (group.size() == 1) {
-            if (!photo.isVideo() && snapshot.singleBest(ArchiveStore.key(photo)))
+            if (!photo.isVideo() && snapshot.singleBest(photo.archiveKey()))
               best.add(photo.uri.toString());
           } else {
             PhotoRanking rank = rankingFor(snapshot, group);
-            if (rank.done() && rank.best().contains(ArchiveStore.key(photo)))
+            if (rank.done() && rank.best().contains(photo.archiveKey()))
               best.add(photo.uri.toString());
           }
         } catch (Exception ignored) {
@@ -4280,8 +4276,7 @@ public final class MainActivity extends DiagnosticActivity {
                 for (File file : prepared.files)
                   uris.add(Uri.parse("content://jp.nano.rawgallery.share/" + file.getName()));
                 ArrayList<String> historyKeys = new ArrayList<>();
-                for (PhotoRepository.Photo photo : selection)
-                  historyKeys.add(ArchiveStore.key(photo));
+                for (PhotoRepository.Photo photo : selection) historyKeys.add(photo.archiveKey());
                 final String historySession =
                     ShareHistoryReceiver.begin(
                         getApplicationContext(), historyKeys, System.currentTimeMillis());

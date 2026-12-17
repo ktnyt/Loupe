@@ -874,8 +874,7 @@ final class PhotoStorageChecks {
                 "Finish closes the migrated all-DONE batch and retains its moved photo identity");
           }
         } else {
-          PhotoMoveStore.Identity identity =
-              new PhotoMoveStore.Identity(archiveKey, tagSource, 12000);
+          PhotoIdentity identity = new PhotoIdentity(archiveKey, tagSource, 12000);
           store.updatingHistory(store.next(), identity);
           require(
               store.historyUpdatePending() && identity.equals(store.next().identity()),
@@ -3802,7 +3801,7 @@ final class PhotoStorageChecks {
                 "local_photos",
                 "location=? AND media_version=?",
                 new String[] {
-                  PhotoIdentityIndex.location(synthetic), TagStore.locationSource(synthetic)
+                  PhotoIdentityIndex.location(synthetic), synthetic.tagLocationSource()
                 });
       }
     }

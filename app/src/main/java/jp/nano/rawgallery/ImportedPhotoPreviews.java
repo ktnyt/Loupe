@@ -86,7 +86,7 @@ public final class ImportedPhotoPreviews {
       return ImportedPhotoPreviews.contentKey(bytes, sha);
     }
 
-    boolean matches(PhotoRepository.MediaRevision revision) {
+    boolean matches(MediaRevision revision) {
       return revision == null
           || (canonical.equals(revision.canonical())
               && epoch.equals(revision.epoch())

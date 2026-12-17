@@ -29,7 +29,6 @@ final class StorageDiagnosticRetention {
           });
 
   private final File folder;
-  private final StorageDiagnosticObserver observer;
   private final ArrayDeque<String> rows = new ArrayDeque<>();
   private final HashMap<String, Integer> volumes = new HashMap<>();
   private int size;
@@ -39,16 +38,10 @@ final class StorageDiagnosticRetention {
 
   StorageDiagnosticRetention(android.content.Context app) {
     folder = new File(app.getFilesDir(), "diagnostics");
-    observer = new StorageDiagnosticObserver(app, this);
     schedule();
   }
 
-  void start() {
-    observer.start();
-  }
-
   void stop() {
-    observer.stop();
     // Isolated fixture contexts finish before their files are removed or reopened.
     try {
       WRITER.schedule(this::flush, 100, TimeUnit.MILLISECONDS).get(2, TimeUnit.SECONDS);

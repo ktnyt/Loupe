@@ -126,7 +126,8 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       String sourceVolume,
       String epoch,
       long added,
-      long modified) {}
+      long modified)
+      implements StagedTransferBinding {}
 
   public record StagedCounts(int pending, int moved) {}
 
@@ -202,7 +203,11 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     final long createdAt;
 
     boolean preservesOriginalBytes() {
-      return sourceBytes == storedBytes && sourceSha.equals(storedSha);
+      return CameraImportStorage.sameContent(sourceBytes, sourceSha, storedBytes, storedSha);
+    }
+
+    boolean preservesRequiredOriginal(CameraImportFile source) {
+      return !MediaTypes.INSTANCE.isOri(source.name) || preservesOriginalBytes();
     }
 
     Content(Cursor c) {
@@ -835,6 +840,10 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       }
       return new StagedReadSource(committed, List.copyOf(publishing));
     }
+  }
+
+  void requireNoStagedTransfer(String sourceSha) throws SavedPhotoConflict {
+    if (hasStagedContent(sourceSha)) throw SavedPhotoConflict.transferExists();
   }
 
   synchronized boolean hasStagedContent(String raw) {

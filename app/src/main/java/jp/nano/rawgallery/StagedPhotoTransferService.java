@@ -49,18 +49,18 @@ public final class StagedPhotoTransferService extends Service {
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
     latestStart = startId;
-    startForeground(NOTICE, StagedPhotoTransfer.notification(this, true));
+    startForeground(NOTICE, StagedTransferNotification.build(this, true));
     foreground = true;
     if (working) return START_NOT_STICKY;
     working = true;
-    StagedPhotoTransfer.clearNotice(this);
+    StagedTransferNotification.clearWaiting(this);
     unobserve =
         StagedPhotoTransfer.observe(
             this,
             () -> {
               if (!destroyed && working)
                 getSystemService(NotificationManager.class)
-                    .notify(NOTICE, StagedPhotoTransfer.notification(this, true));
+                    .notify(NOTICE, StagedTransferNotification.build(this, true));
             });
     long pauseRevision = StagedPhotoTransfer.pauseRevision();
     worker.execute(() -> drain(pauseRevision, startId));
@@ -111,7 +111,7 @@ public final class StagedPhotoTransferService extends Service {
             foreground = false;
             unobserve.run();
             stopForeground(STOP_FOREGROUND_REMOVE);
-            StagedPhotoTransfer.notice(this);
+            StagedTransferNotification.showWaiting(this);
             StagedPhotoTransfer.kick(this);
             stopSelf(latestStart);
           });

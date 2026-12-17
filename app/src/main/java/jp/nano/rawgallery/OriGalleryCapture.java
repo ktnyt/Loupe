@@ -99,11 +99,11 @@ final class OriGalleryCapture {
       if (photo.movedIdentity != null && photo.movedIdentity.sortTime() > 0) {
         photo =
             photo.withIdentity(
-                new PhotoMoveStore.Identity(
+                new PhotoIdentity(
                     photo.movedIdentity.archiveKey(), photo.movedIdentity.tagSource(), 0));
         photos.set(index, photo);
       }
-      var meta = metadata.get(ArchiveStore.key(photo));
+      var meta = metadata.get(photo.archiveKey());
       var revision = photo.mediaRevision;
       if (revision == null || noPreviews.contains(photo.uri) || meta != null && meta.taken > 0)
         continue;

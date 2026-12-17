@@ -247,7 +247,7 @@ final class PhotoMove implements AutoCloseable {
       return photo(null);
     }
 
-    PhotoRepository.Photo photo(PhotoRepository.MediaRevision revision) {
+    PhotoRepository.Photo photo(MediaRevision revision) {
       Uri root =
           MediaStore.Files.getContentUri(PhotoStorage.PRIMARY.equals(volume) ? "external" : volume);
       return new PhotoRepository.Photo(
@@ -1716,8 +1716,7 @@ final class PhotoMove implements AutoCloseable {
           requireSource(item);
           sortTime = capture.seconds() * 1000;
         }
-        identity =
-            new PhotoMoveStore.Identity(identity.archiveKey(), identity.tagSource(), sortTime);
+        identity = new PhotoIdentity(identity.archiveKey(), identity.tagSource(), sortTime);
       }
       store.updatingHistory(item, identity, pin);
       if (scoped) faults.after(Boundary.PUBLISHED);
@@ -1989,12 +1988,12 @@ final class PhotoMove implements AutoCloseable {
       throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
   }
 
-  private PhotoMoveStore.Identity logicalIdentity(Media media) throws IOException {
-    PhotoRepository.MediaRevision revision = null;
+  private PhotoIdentity logicalIdentity(Media media) throws IOException {
+    MediaRevision revision = null;
     if (!PhotoStorage.PRIMARY.equals(media.volume()) && media.hasGenerationIdentity()) {
       String epoch = LegacyArchiveMoveProof.epoch(context, media.volume());
       revision =
-          new PhotoRepository.MediaRevision(
+          new MediaRevision(
               media.uri(), epoch, media.generationAdded(), media.generationModified());
     }
     return PhotoRepository.moveIdentity(context, store, media.photo(revision));

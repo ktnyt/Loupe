@@ -282,8 +282,8 @@ final class MediaObserverLifecycleChecks {
               target.length(),
               "same",
               PhotoMove.FailureReason.TARGET_PIN);
-      var pin = new PhotoRepository.MediaRevision(relocatedUri, "sd", 5, 6);
-      var editedPin = new PhotoRepository.MediaRevision(relocatedUri, "sd", 5, 7);
+      var pin = new MediaRevision(relocatedUri, "sd", 5, 6);
+      var editedPin = new MediaRevision(relocatedUri, "sd", 5, 7);
       TagDetailChecks.require(
           MainActivity.verifiedRelocation(old, moved, pin), "verified relocation");
       TagDetailChecks.require(
