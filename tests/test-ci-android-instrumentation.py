@@ -180,9 +180,10 @@ run_instrumentation camera-pilot-staged-transfer
         self.assertEqual(modes.count("storage-contracts"), 1)
         self.assertTrue(set(names).isdisjoint(modes))
         for order in (names, names[:-1], names + names[:1], names[::-1], ["host"]):
-            with self.subTest(order=order):
-                stream = "INSTRUMENTATION_RESULT: stream=PASS " + " ".join(order) + "\n"
-                self.check_result("storage-contracts", stream + PASS_CODE, expected_status=0 if order == names else 1)
+            for label in ("storage-contracts", "storage-contracts (width=400)"):
+                with self.subTest(order=order, label=label):
+                    stream = "INSTRUMENTATION_RESULT: stream=PASS " + " ".join(order) + "\n"
+                    self.check_result(label, stream + PASS_CODE, expected_status=0 if order == names else 1)
 
     def test_accepted_output_variants(self):
         for name, stdout, stderr in (
