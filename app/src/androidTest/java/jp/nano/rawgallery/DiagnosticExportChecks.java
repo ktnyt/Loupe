@@ -312,6 +312,9 @@ final class DiagnosticExportChecks {
     Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));
     require((context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0);
+    // Instrumentation.start() can launch this thread before Application.onCreate installs
+    // the timeline. Queue behind startup without initializing the recorder from the test.
+    test.runOnMainSync(() -> {});
     require(DiagnosticLog.currentRecorder() == null);
 
     OperationBreadcrumbChecks.run(context);
