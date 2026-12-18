@@ -99,7 +99,7 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 
 詳細記録がオフでも、`storage.jsonl`には、起動直後に確認できた機器とボリュームの構成、Loupeのプロセスが受け取ったUSBの接続・取り外し、マウント状態の変化、写真索引を実際に走査した際のボリューム別の結果と件数が残る。詳細記録をオンにすると、走査の前後に観測した機器・ボリュームの構成も確認できる。カードは匿名の番号で示す。番号は履歴ではセッション内、`storage-now.json`ではそのスナップショット内で有効。両者の番号やUSBとの物理的な対応は同一視できない。実際の走査で見つかったボリュームの不一致は `rows_wrong_volume` に記録する。写真一覧が扱う動画も件数に含む。最新384行・128 KiB以内をイベントログとは別に保持する。アプリが停止していた間の接続や、終了直前で保存が間に合わなかった観測は欠ける場合がある。
 
-取り外し可能なボリュームの走査で、MediaStoreのバージョンが同じまま更新世代が変化し、行の取得に成功した場合は、そのボリュームを一度だけ読み直す。`storage.jsonl` の `storage.media_query` には試行ごとに結果を残す。`generation_changed` に続いて `complete` になれば、後の結果で削除を判定する。再び世代が変化した場合は走査完了と扱わない。バージョンの変更や再照会の失敗時には最初の行を再利用しない。
+取り外し可能なボリュームの走査で、MediaStoreのバージョンが同じまま更新世代が変化し、行の取得に成功した場合は、そのボリュームを一度だけ読み直す。`storage.jsonl` の `storage.media_query` には試行ごとに結果を残す。最初の `validation` が `generation_changed` で、再照会の `query`（行の取得）と `validation`（版と世代の照合）がともに `complete` なら、後の結果で削除を判定する。`validation` だけが `complete` でも、`query` が `null_cursor` や `wrong_volume` なら正常な0件とは扱わない。再び世代が変化した場合は走査完了と扱わない。バージョンの変更や再照会の失敗時には最初の行を再利用しない。
 
 取り込み画面を開くと `storage.reprobe.open`、再認識を要求すると `storage.reprobe.request` を記録する。再試行は新しい `request` を使い、`import_open` で元の操作と結ぶ。同じセッションと要求番号で `claim_start`、`claim_result`、`release`、`finish` を照合する。取得開始から30秒間は画面を閉じた後も最新の要求に `storage.reprobe.mount` を関連付ける。`admitted` は開始時に確認したカードとの一致を示す。時間内の通知だけでは再認識との因果関係は確定できない。詳細記録の `index.storage_changed` は索引更新を取り消したことを示す。再走査の確定は後続の `index.published` で確認する。
 

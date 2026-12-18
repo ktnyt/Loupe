@@ -323,7 +323,13 @@ final class RemovableAlbumChecks {
                       "SELECT (SELECT count(*) FROM photos WHERE album_folder=?1),"
                           + " (SELECT expires_at FROM removable_albums WHERE folder=?1 AND volume=?2)",
                       new String[] {folder, card.volume()})) {
-        detail.append(", provider rows=").append(mediaIds(activity, card.volume(), folder).size());
+        detail.append(", provider rows=");
+        try {
+          detail.append(mediaIds(activity, card.volume(), folder).size());
+        } catch (RuntimeException | AssertionError diagnosticFailure) {
+          failure.addSuppressed(diagnosticFailure);
+          detail.append("unavailable");
+        }
         if (summary.moveToFirst()) {
           detail.append(", indexed photos=").append(summary.getInt(0));
           detail.append(", summary remaining ms=");
@@ -340,13 +346,15 @@ final class RemovableAlbumChecks {
                 || !"storage.media_query".equals(row.optString("event"))
                 || row.optBoolean("primary")) continue;
             detail
+                .append(StorageDiagnostics.Outcome.valueOf(row.getString("query")))
+                .append('/')
                 .append(StorageDiagnostics.Outcome.valueOf(row.getString("validation")))
                 .append('/')
                 .append(row.getInt("gallery_media_entries"))
                 .append(' ');
           }
         }
-      } catch (Exception diagnosticFailure) {
+      } catch (Exception | AssertionError diagnosticFailure) {
         failure.addSuppressed(diagnosticFailure);
       }
       throw new DeletionFailure(detail.toString(), failure);
