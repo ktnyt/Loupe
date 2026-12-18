@@ -624,7 +624,7 @@ public final class CameraDifferentialService extends Service {
           "CameraDifferential", "Import failed: " + failure.getClass().getSimpleName());
     } finally {
       if (sdRequest && !PhotoStorage.PRIMARY.equals(queuedVolume))
-        StagedPhotoTransfer.intakeFinished(this);
+        StagedPhotoTransfer.intakeFinished(this, runMetrics.saved, runMetrics.indexPending);
     }
   }
 

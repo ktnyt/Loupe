@@ -31,6 +31,15 @@ class TimelineTest(unittest.TestCase):
         self.assertIsNone(result['images'][1]['tap_to_first_frame_ms'])
         self.assertEqual(result['viewers'], [])
 
+    def test_summary_sequences_do_not_replace_detailed_events(self):
+        detail = [dict(session=1, seq=seq, ns=seq*1000000, event=event, request=42)
+                  for seq, event in enumerate(('task.enqueue', 'task.start'), 1)]
+        summaries = [dict(row, event=name, request=0)
+                     for row, name in zip(detail, ('operation', 'transfer'))]
+        expected = self.run_timeline(detail)
+        self.assertEqual(self.run_timeline(detail + summaries), expected)
+        self.assertEqual(self.run_timeline(summaries + detail), expected)
+
     def test_missing_frame_stays_unknown(self):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d)/'events.jsonl'

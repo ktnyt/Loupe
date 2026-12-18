@@ -533,6 +533,9 @@ def analyze(paths, scroll_window_ms=2000):
                         or type(e['request']) is not int or type(e['event']) is not str
                         or type(e['ns']) not in (int, float) or not 0 <= e['ns'] <= MAX_DIAGNOSTIC_INT):
                     raise ValueError('invalid event envelope')
+                # Summary rows have their own sequence space within the same process.
+                if e['event'] in ('operation', 'transfer'):
+                    continue
                 prior = events.get(key)
                 if prior is not None and prior != e:
                     for row in (prior, e):

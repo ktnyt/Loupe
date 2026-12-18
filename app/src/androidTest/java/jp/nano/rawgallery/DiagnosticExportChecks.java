@@ -38,7 +38,45 @@ final class DiagnosticExportChecks {
   private static final String PATH = "/sdcard/DCIM/private-photo.JPG";
   private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
 
+  private static void checkTimeline() throws Exception {
+    JSONObject op =
+        event("operation", 1)
+            .put("wall_ms", 100)
+            .put("phase", "CLOUD_SYNC")
+            .put("result", "PARTIAL");
+    JSONObject transfer =
+        event("transfer", 2)
+            .put("wall_ms", 101)
+            .put("request", 123456789012345L)
+            .put("point", "PROBE_END")
+            .put("label", "READY")
+            .put("a", 0)
+            .put("b", 0);
+    String rows =
+        op
+            + "\n"
+            + transfer
+            + "\n"
+            + transfer.put("label", SECRET)
+            + "\n"
+            + op.put("phase", PATH)
+            + "\n";
+    var zip =
+        unzip(
+            DiagnosticExport.archive(
+                Map.of(OperationTimeline.FILE, rows.getBytes(StandardCharsets.UTF_8))));
+    String safe = zip.get(OperationTimeline.FILE);
+    require(
+        safe != null && !safe.contains(PATH) && !safe.contains(SECRET) && !safe.contains(SESSION));
+    var lines = safe.split("\n");
+    require(lines.length == 2 && "PARTIAL".equals(new JSONObject(lines[0]).getString("result")));
+    var probe = new JSONObject(lines[1]);
+    require(
+        probe.getLong("request") == 123456789012345L && "READY".equals(probe.getString("label")));
+  }
+
   static void checkStagedMetrics() throws Exception {
+    checkTimeline();
     JSONObject metrics =
         event("photo_move.run", 1)
             .put("result", "completed")
@@ -313,7 +351,11 @@ final class DiagnosticExportChecks {
                     DiagnosticReportContext.FILE,
                     StorageDiagnostics.FILE,
                     StorageSnapshot.FILE,
+                    OperationTimeline.FILE,
                     "recent-operations.json")));
+    String timeline = contents.get(OperationTimeline.FILE);
+    require(timeline.contains("CAMERA_SD_IMPORT") && timeline.contains("CLOUD_SYNC"));
+    require(timeline.contains("RAW_LOAD") && timeline.contains("SHARE_HANDOFF"));
     for (String value : contents.values()) {
       require(!value.contains(SECRET) && !value.contains(PATH) && !value.contains(SESSION));
     }

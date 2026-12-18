@@ -174,6 +174,31 @@ final class StagedTransferBackgroundChecks {
       require(
           !focused(test, handoffActivity) && !StagedPhotoTransferService.isForeground(),
           "Offline wait came from the real background Job without an active service");
+      long trace = initial.get(0).getExtras().getLong(OperationTimeline.EXTRA, 0);
+      require(trace != 0, "Trace assigned at intake");
+      String timeline =
+          DiagnosticExportChecks.unzip(DiagnosticExport.capture(app)).get(OperationTimeline.FILE);
+      require(timeline != null, "Transfer history exported");
+      var observed = new java.util.ArrayList<String>();
+      for (String line : timeline.split("\n")) {
+        var row = new org.json.JSONObject(line);
+        if (row.getLong("request") == trace) {
+          observed.add(row.getString("point"));
+          if ("PROBE_END".equals(row.getString("point")))
+            require(row.getLong("elapsed_ms") >= 0, "Probe duration");
+        }
+      }
+      require(
+          observed.containsAll(
+              List.of(
+                  "INTAKE_END",
+                  "SCHEDULE",
+                  "ACCEPTED",
+                  "JOB_START",
+                  "PROBE_START",
+                  "PROBE_END",
+                  "STATE")),
+          "One trace from intake to the offline destination state: " + observed);
       waiting.requireInternal();
       require(
           waiting.rows(destination).isEmpty(),
