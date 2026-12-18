@@ -91,8 +91,8 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 
 - `INTAKE_END` は外部保存を指定したSD処理の終了時点。保存枚数とAndroid登録待ち枚数を記録する。成否は前後の `CAMERA_SD_IMPORT` で確認する。`MOUNT` はマウント通知の受信で、転送先の確定前に記録する。`storage.jsonl` のUSB接続・マウント観測と照合する。
 - `SCHEDULE` から `ACCEPTED`、`EXISTING`、`REJECTED` までが予約処理。`SKIPPED` では見送った理由を確認する。`JOB_START` は実際の起動、`JOB_STOP` はシステムの停止通知、`SERVICE_START` は前景処理の開始を示す。
-- `PROBE_START` と `PROBE_END` は初回の転送先確認。連続する成功は省き、失敗は記録する。`STEP` は処理結果の変化、`MOVE_FAILURE` は移動時の失敗理由と段階、`FINISH` は実行単位の終了を示す。終了だけで転送成功とは判断できない。
-- `STATE` で状態の変化を、`BANNER_DRAW` と `DETAILS_DRAW` で各表示欄がその状態を最初に描画した時刻を確認する。画面に表示欄がない期間は描画記録がなく、描画はディスプレイへの反映を保証しない。
+- `PROBE_START` と `PROBE_END` は初回の転送先確認。連続する成功は省き、失敗は記録する。後続の確認が失敗した場合も `PROBE_END.elapsed_ms` でその確認の所要時間を読める。`STEP` は処理結果の変化、`MOVE_FAILURE` は移動時の失敗理由と段階、`FINISH` は実行単位の終了を示す。終了だけで転送成功とは判断できない。
+- 同じ表示内容を別の実行で再確認した場合は `UNCHANGED` とし、表示中の状態に元の番号を保つ。`STATE` で状態の変化を、`BANNER_DRAW` と `DETAILS_DRAW` で各表示欄がその状態を最初に描画した時刻を確認する。画面に表示欄がない期間は描画記録がなく、描画はディスプレイへの反映を保証しない。
 
 起動時の機器確認は別スレッドで行う。完了を待つ間にUSB切断などの新しい観測があれば、`last-crash.json` の `last_storage` はその観測を保持する。起動時の確認結果も `storage.jsonl` の履歴には残す。
 

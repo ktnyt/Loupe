@@ -81,7 +81,7 @@ final class StagedTransferStatusView extends LinearLayout {
     pause.setOnClickListener(
         v -> {
           StagedPhotoTransfer.pause(activity);
-          render(StagedPhotoTransfer.state(activity));
+          renderCurrent();
         });
     if (!compact) {
       // Stack actions so labels and 48dp targets also fit 320dp at enlarged font sizes.
@@ -90,7 +90,7 @@ final class StagedTransferStatusView extends LinearLayout {
       addView(retry, actions);
       addView(pause, new LayoutParams(-1, -2));
     }
-    render(StagedPhotoTransfer.state(activity));
+    renderCurrent();
   }
 
   @Override
@@ -102,9 +102,9 @@ final class StagedTransferStatusView extends LinearLayout {
             () ->
                 post(
                     () -> {
-                      if (isAttachedToWindow()) render(StagedPhotoTransfer.state(activity));
+                      if (isAttachedToWindow()) renderCurrent();
                     }));
-    render(StagedPhotoTransfer.state(activity));
+    renderCurrent();
   }
 
   @Override
@@ -119,26 +119,36 @@ final class StagedTransferStatusView extends LinearLayout {
 
   private StagedTransferState rendered;
   private long renderedTrace;
-  private StagedTransferState.Phase drawn;
+  private long revision, drawn = -1;
 
   @Override
   protected void dispatchDraw(android.graphics.Canvas canvas) {
     super.dispatchDraw(canvas);
-    if (rendered != null && drawn != rendered.phase() && isShown()) {
-      drawn = rendered.phase();
+    if (rendered != null && drawn != revision && isShown()) {
+      drawn = revision;
       OperationTimeline.mark(
           renderedTrace,
           compact ? OperationTimeline.Point.BANNER_DRAW : OperationTimeline.Point.DETAILS_DRAW,
-          drawn,
+          rendered.phase(),
           rendered.pending(),
           rendered.moved());
     }
   }
 
+  private void renderCurrent() {
+    var snapshot = StagedPhotoTransfer.presentation();
+    render(snapshot.state(), snapshot.trace(), snapshot.revision());
+  }
+
   void render(StagedTransferState state) {
+    render(state, 0, revision + 1);
+  }
+
+  private void render(StagedTransferState state, long trace, long version) {
     rendered = state;
-    renderedTrace = StagedPhotoTransfer.traceOf(state);
-    if (!state.showsStatus(compact)) drawn = null;
+    renderedTrace = trace;
+    revision = version;
+    if (!state.showsStatus(compact)) drawn = -1;
     setVisibility(state.showsStatus(compact) ? VISIBLE : GONE);
     if (!state.needsPermission()) permissionFailure = null;
     String current = permissionFailure != null ? permissionFailure : state.message();
@@ -165,12 +175,12 @@ final class StagedTransferStatusView extends LinearLayout {
     permissionFailure = null;
     if (!StagedPhotoTransfer.state(activity).needsPermission()) {
       StagedPhotoTransfer.retry(activity);
-      render(StagedPhotoTransfer.state(activity));
+      renderCurrent();
       return;
     }
     requestingPermission = true;
     int request = ++permissionRequest;
-    render(StagedPhotoTransfer.state(activity));
+    renderCurrent();
     try {
       permission =
           StagedDestinationProbe.requestPermission(
@@ -183,13 +193,13 @@ final class StagedTransferStatusView extends LinearLayout {
                         requestingPermission = false;
                         if (granted) StagedPhotoTransfer.retry(activity);
                         else permissionFailure = "USBへのアクセスが許可されていません。";
-                        render(StagedPhotoTransfer.state(activity));
+                        renderCurrent();
                       }));
     } catch (IOException | RuntimeException unavailable) {
       closePermission();
       requestingPermission = false;
       permissionFailure = "USBの許可を確認できませんでした。もう一度お試しください。";
-      render(StagedPhotoTransfer.state(activity));
+      renderCurrent();
     }
   }
 

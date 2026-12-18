@@ -182,7 +182,11 @@ final class StagedTransferBackgroundChecks {
       var observed = new java.util.ArrayList<String>();
       for (String line : timeline.split("\n")) {
         var row = new org.json.JSONObject(line);
-        if (row.getLong("request") == trace) observed.add(row.getString("point"));
+        if (row.getLong("request") == trace) {
+          observed.add(row.getString("point"));
+          if ("PROBE_END".equals(row.getString("point")))
+            require(row.getLong("elapsed_ms") >= 0, "Probe duration");
+        }
       }
       require(
           observed.containsAll(

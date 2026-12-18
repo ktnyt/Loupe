@@ -58,10 +58,13 @@ public final class StagedPhotoTransfer {
   private static volatile StagedTransferState state = StagedTransferState.of(0, 0, Phase.IDLE);
   // State publication and ownership changes use the same monitor across job/service handoffs.
   private static Attempt activeAttempt;
-  private static long stateTrace;
 
-  static synchronized long traceOf(StagedTransferState rendered) {
-    return state == rendered ? stateTrace : 0;
+  record Presentation(StagedTransferState state, long trace, long revision) {}
+
+  private static volatile Presentation presentation = new Presentation(state, 0, 0);
+
+  static Presentation presentation() {
+    return presentation;
   }
 
   private static final AtomicLong PAUSE_REVISION = new AtomicLong();
@@ -331,12 +334,20 @@ public final class StagedPhotoTransfer {
       CameraImportLedger.StagedCounts counts, Phase phase, long trace) {
     StagedTransferState updated = StagedTransferState.of(counts.pending(), counts.moved(), phase);
     if (updated.phase() != Phase.TRANSFERRING) activeAttempt = null;
-    if (updated.equals(state)) return;
-    if (state.phase() != updated.phase() || trace != stateTrace) {
-      stateTrace = trace;
+    boolean samePhase = state.phase() == updated.phase();
+    if (samePhase && trace == 0) trace = presentation.trace();
+    boolean transition = !samePhase || trace != presentation.trace();
+    if (updated.equals(state)) {
+      if (transition)
+        OperationTimeline.mark(
+            trace, Point.UNCHANGED, updated.phase(), updated.pending(), updated.moved());
+      return;
+    }
+    if (transition) {
       OperationTimeline.mark(
           trace, Point.STATE, updated.phase(), updated.pending(), updated.moved());
     }
+    presentation = new Presentation(updated, trace, presentation.revision() + (transition ? 1 : 0));
     state = updated;
     MAIN.post(
         () -> {
@@ -458,9 +469,15 @@ public final class StagedPhotoTransfer {
       try (reservation) {
         keepAwake.run();
         if (!attempt.probed) OperationTimeline.mark(attempt.trace, Point.PROBE_START);
+        long started = android.os.SystemClock.elapsedRealtime();
         result = probe.find(item.volume(), item.sourceVolume(), reservation, cancelled);
         if (!attempt.probed || result.state() != StagedDestinationProbe.State.READY)
-          OperationTimeline.mark(attempt.trace, Point.PROBE_END, result.state(), 0, 0);
+          OperationTimeline.mark(
+              attempt.trace,
+              Point.PROBE_END,
+              result.state(),
+              (int) Math.min(Integer.MAX_VALUE, android.os.SystemClock.elapsedRealtime() - started),
+              0);
         attempt.probed =
             result.state() == StagedDestinationProbe.State.READY && !reservation.shouldYield();
         if (result.state() != StagedDestinationProbe.State.READY || reservation.shouldYield()) {

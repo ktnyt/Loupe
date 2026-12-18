@@ -56,6 +56,7 @@ final class OperationTimeline {
     PROBE_END,
     STEP,
     STATE,
+    UNCHANGED,
     BANNER_DRAW,
     DETAILS_DRAW,
     MOVE_FAILURE,
@@ -95,7 +96,8 @@ final class OperationTimeline {
             case SKIPPED -> Skip.valueOf(value);
             case PROBE_END -> StagedDestinationProbe.State.valueOf(value);
             case STEP -> StagedPhotoTransfer.Step.valueOf(value);
-            case STATE, BANNER_DRAW, DETAILS_DRAW -> StagedTransferState.Phase.valueOf(value);
+            case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW ->
+                StagedTransferState.Phase.valueOf(value);
             case MOVE_FAILURE -> PhotoMove.FailureReason.valueOf(value);
             default -> null;
           };
@@ -103,8 +105,9 @@ final class OperationTimeline {
         return false;
       out.put("point", point.name());
       switch (point) {
+        case PROBE_END -> out.put("elapsed_ms", a);
         case INTAKE_END -> out.put("saved", a).put("index_pending", b);
-        case STATE, BANNER_DRAW, DETAILS_DRAW -> out.put("pending", a).put("moved", b);
+        case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW -> out.put("pending", a).put("moved", b);
         case MOVE_FAILURE -> out.put("stage", a).put("scan_attempts", b);
         default -> {}
       }
