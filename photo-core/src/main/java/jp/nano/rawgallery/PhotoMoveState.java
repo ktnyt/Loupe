@@ -34,6 +34,7 @@ final class PhotoMoveState {
 
   enum TargetDiagnostic {
     REVISION_MISMATCH,
+    READBACK_CHANGED,
     PUBLISH_SECURITY_EXCEPTION,
     PUBLISH_ZERO_ROWS
   }

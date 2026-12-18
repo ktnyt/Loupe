@@ -564,6 +564,54 @@ final class StagedTransferChecks {
       var verified = journal.next();
       Uri target = Uri.parse(verified.target());
       require(fixture.row(target).pending(), "VERIFIED target is still pending");
+      // Only the second query sees the simulated provider change. Leave the actual row untouched.
+      var opened = new AtomicBoolean();
+      long duringRead = OperationTimeline.id();
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              uri -> {
+                if (uri.equals(MediaStore.setRequireOriginal(target))) opened.set(true);
+                return fixture.resolver.openInputStream(uri);
+              },
+              fixture.resolver::openFileDescriptor,
+              () -> {},
+              (uri, columns, args) -> {
+                var rows = fixture.resolver.query(uri, columns, args, null);
+                if (rows == null || !opened.get() || !uri.equals(target)) return rows;
+                return new android.database.CursorWrapper(rows) {
+                  @Override
+                  public long getLong(int index) {
+                    long stored = super.getLong(index);
+                    return MediaStore.MediaColumns.DATE_MODIFIED.equals(getColumnName(index))
+                        ? stored + 1
+                        : stored;
+                  }
+                };
+              })) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {}, duringRead);
+          throw new AssertionError("Accepted a target changed during readback");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              opened.get()
+                  && PhotoMoveState.FailureReason.TARGET_PIN.code().equals(expected.reason)
+                  && mover.targetDiagnostic().contains("date_modified"),
+              "Changed timestamp during readback must block publication");
+        }
+      }
+      require(
+          verified.equals(journal.next())
+              && fixture.row(target).pending()
+              && Arrays.equals(bytes, fixture.read(origin))
+              && ledger.stagedCounts().pending() == 1,
+          "Readback mismatch preserves the pending journal and original");
+      verifyChangedTargetExport(context, duringRead, "READBACK_CHANGED", "date_modified");
       // A different saved revision models a stale pin without racing MediaProvider scans.
       var pin = verified.targetPin();
       String staleVersion = pin.version().replaceFirst("^[^\n]+", "SAVED-STALE-TARGET.JPG");
@@ -593,11 +641,12 @@ final class StagedTransferChecks {
       require(
           stale.equals(journal.next()) && fixture.row(target).pending(),
           "A changed VERIFIED target remains pending with no journal advancement");
-      verifyChangedTargetExport(context, trace);
+      verifyChangedTargetExport(context, trace, "REVISION_MISMATCH", "display_name");
     }
   }
 
-  private static void verifyChangedTargetExport(Context context, long trace) throws Exception {
+  private static void verifyChangedTargetExport(
+      Context context, long trace, String label, String field) throws Exception {
     String timeline =
         DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)).get(OperationTimeline.FILE);
     require(timeline != null, "The ZIP contains the transfer timeline");
@@ -608,9 +657,9 @@ final class StagedTransferChecks {
           || !"MOVE_TARGET_DIAGNOSTIC".equals(row.optString("point"))) continue;
       require(
           !found
-              && "REVISION_MISMATCH".equals(row.getString("label"))
+              && label.equals(row.getString("label"))
               && row.getInt("stage") == PhotoMoveState.VERIFIED
-              && row.getJSONArray("fields").toString().contains("\"display_name\""),
+              && row.getJSONArray("fields").toString().contains(JSONObject.quote(field)),
           "The ZIP gives the failing stage and changed field for the real move request");
       found = true;
     }

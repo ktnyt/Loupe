@@ -1470,7 +1470,7 @@ final class PhotoMove implements AutoCloseable {
               trace,
               OperationTimeline.Point.MOVE_TARGET_DIAGNOSTIC,
               targetDiagnostic,
-              PhotoMoveState.VERIFIED,
+              stage,
               targetRevisionChanges);
         OperationTimeline.mark(trace, OperationTimeline.Point.MOVE_FAILURE, safe, stage, scans);
       }
@@ -3691,8 +3691,16 @@ final class PhotoMove implements AutoCloseable {
         throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
     }
     Media current = requireOwned(uri, reason);
-    if (published == current.pending() || !media.version().equals(current.version()))
+    if (published == current.pending() || !media.version().equals(current.version())) {
+      if (staged != null && !published && reason == FailureReason.TARGET_PIN) {
+        targetDiagnostic = TargetDiagnostic.READBACK_CHANGED;
+        targetRevisionChanges =
+            current
+                .revision()
+                .readbackDifferences(media.revision(), media.pending() != current.pending());
+      }
       throw new Failure("照合中に写真が変更されました。", reason);
+    }
     return current;
   }
 

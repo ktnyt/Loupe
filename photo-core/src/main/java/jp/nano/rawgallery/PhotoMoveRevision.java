@@ -50,7 +50,8 @@ record PhotoMoveRevision(
     DATE_TAKEN,
     GENERATION_ADDED,
     GENERATION_MODIFIED,
-    VERSION_UNAVAILABLE;
+    VERSION_UNAVAILABLE,
+    IS_PENDING;
 
     int bit() {
       return 1 << ordinal();
@@ -69,7 +70,15 @@ record PhotoMoveRevision(
         Objects.equals(savedGeneration, generationModified)
             ? 0
             : Field.PIN_GENERATION_MODIFIED.bit();
-    if (savedVersion == null) return fields | Field.VERSION_UNAVAILABLE.bit();
+    return fields | versionDifferences(savedVersion);
+  }
+
+  int readbackDifferences(PhotoMoveRevision before, boolean pendingChanged) {
+    return versionDifferences(before.encode()) | (pendingChanged ? Field.IS_PENDING.bit() : 0);
+  }
+
+  private int versionDifferences(String savedVersion) {
+    if (savedVersion == null) return Field.VERSION_UNAVAILABLE.bit();
     String[] saved = savedVersion.split("\n", -1);
     long[] currentNumbers = {bytes, modified, added, taken, generationAdded, generationModified};
     Field[] numberFields = {
@@ -82,21 +91,19 @@ record PhotoMoveRevision(
     };
     // The last six fields are decimal numbers. The text prefix has no escaping for newlines.
     int prefixLength = saved.length - currentNumbers.length;
-    if (prefixLength < 3) return fields | Field.VERSION_UNAVAILABLE.bit();
-    int numberDifferences = 0;
+    if (prefixLength < 3) return Field.VERSION_UNAVAILABLE.bit();
+    int fields = 0;
     for (int i = 0; i < currentNumbers.length; i++) {
       String previous = saved[prefixLength + i];
       long previousNumber;
       try {
         previousNumber = Long.parseLong(previous);
       } catch (NumberFormatException malformed) {
-        return fields | Field.VERSION_UNAVAILABLE.bit();
+        return Field.VERSION_UNAVAILABLE.bit();
       }
-      if (!Long.toString(previousNumber).equals(previous))
-        return fields | Field.VERSION_UNAVAILABLE.bit();
-      if (previousNumber != currentNumbers[i]) numberDifferences |= numberFields[i].bit();
+      if (!Long.toString(previousNumber).equals(previous)) return Field.VERSION_UNAVAILABLE.bit();
+      if (previousNumber != currentNumbers[i]) fields |= numberFields[i].bit();
     }
-    fields |= numberDifferences;
     if (prefixLength == 3) {
       if (!saved[0].equals(String.valueOf(name))) fields |= Field.DISPLAY_NAME.bit();
       if (!saved[1].equals(String.valueOf(path))) fields |= Field.RELATIVE_PATH.bit();

@@ -114,9 +114,11 @@ final class OperationTimeline {
         case MOVE_TARGET_DIAGNOSTIC -> {
           var fields = PhotoMoveRevision.fieldNames(b);
           boolean revision = label == PhotoMoveState.TargetDiagnostic.REVISION_MISMATCH;
-          if (a != PhotoMoveState.VERIFIED
-              || Integer.bitCount(b) != fields.size()
-              || revision != !fields.isEmpty()) return false;
+          boolean readback = label == PhotoMoveState.TargetDiagnostic.READBACK_CHANGED;
+          if (a != PhotoMoveState.VERIFIED && !(readback && a == PhotoMoveState.COPYING))
+            return false;
+          if (Integer.bitCount(b) != fields.size() || (revision || readback) != !fields.isEmpty())
+            return false;
           out.put("stage", a).put("fields", new JSONArray(fields));
         }
         default -> {}

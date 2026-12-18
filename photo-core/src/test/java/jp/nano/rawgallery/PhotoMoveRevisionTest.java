@@ -63,6 +63,17 @@ class PhotoMoveRevisionTest {
   }
 
   @Test
+  void distinguishesReadbackFromJournalComparison() {
+    var before = new PhotoMoveRevision("a.jpg", "DCIM/", "image/jpeg", 123, 34, -1, 0, 51, 63);
+    assertEquals(
+        List.of("generation_modified", "is_pending"),
+        PhotoMoveRevision.fieldNames(current.readbackDifferences(before, true)));
+    assertEquals(
+        List.of("is_pending"),
+        PhotoMoveRevision.fieldNames(current.readbackDifferences(current, true)));
+  }
+
+  @Test
   void rejectsMalformedNumbersWithoutInventingChanges() {
     for (String version :
         List.of(
