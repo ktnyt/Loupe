@@ -173,7 +173,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       shareHistoryHandoffTest,
       shareHistoryCallbackTest;
   private boolean shareHistoryRestartSeed, shareHistoryRestartVerify;
-  private boolean cameraTabsTest, ep7WifiTest, cameraLedgerTest, cameraBenchmarkTest;
+  private boolean cameraTabsTest, ep7WifiTest, cameraBenchmarkTest;
   private String photoStorageMode;
   private int photoStorageEffectiveWidth;
 
@@ -209,7 +209,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemBackTest;
   private boolean burstTest, realBurstTest, burstGapTest;
   private boolean diagnosticTest, diagnosticFailureTest, sheetTest;
-  private boolean tagTest, lifecycleTest;
+  private boolean lifecycleTest;
   private boolean relatedTest;
   private boolean bulkWinnerTest,
       coWinnerTest,
@@ -219,7 +219,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       albumTagsTest,
       comparisonLabelsTest,
       actionLabelsTest;
-  private boolean automaticTest, confidenceStoreTest, confidenceUiTest;
+  private boolean confidenceUiTest;
   private int confidenceRebuildDelayMillis;
   private boolean e2ArchiveTest, e2BackgroundTest, e2CatalogLocalTest, e2CatalogScaleTest;
   private String e2MixedMediaOperation, e2MixedMediaToken, e2LargeOriginalToken;
@@ -236,7 +236,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       importInterruptionTest,
       importPauseTest,
       importDeferredTest,
-      indexSignatureTest,
       indexApplyRaceTest,
       archiveScanTest;
   private volatile long importPauses, importResumes;
@@ -338,9 +337,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
             default -> -1;
           };
     }
-    confidenceStoreTest = args != null && "confidence-store".equals(args.getString("mode"));
     archiveScanTest = args != null && "archive-scan".equals(args.getString("mode"));
-    indexSignatureTest = args != null && "index-signature".equals(args.getString("mode"));
     indexApplyRaceTest = args != null && "index-apply-race".equals(args.getString("mode"));
     importDeferredTest = args != null && "import-deferred".equals(args.getString("mode"));
     importPauseTest = args != null && "import-pause-interruption".equals(args.getString("mode"));
@@ -437,7 +434,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       tagFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     cameraBenchmarkTest = args != null && "camera-benchmark".equals(args.getString("mode"));
-    cameraLedgerTest = args != null && "camera-ledger".equals(args.getString("mode"));
     if (args != null
         && java.util.List.of(
                 "photo-storage",
@@ -480,9 +476,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     diagnosticTest = args != null && "diagnostics".equals(args.getString("mode"));
     diagnosticFailureTest = args != null && "diagnostic-failures".equals(args.getString("mode"));
     lifecycleTest = args != null && "tag-lifecycle".equals(args.getString("mode"));
-    tagTest = args != null && "tags".equals(args.getString("mode"));
     relatedTest = args != null && "related".equals(args.getString("mode"));
-    automaticTest = args != null && "automatic".equals(args.getString("mode"));
     jpegTest = args != null && "jpeg".equals(args.getString("mode"));
     e2LargeOriginalTest = args != null && "e2-large-original".equals(args.getString("mode"));
     e2LargeCacheTest = args != null && "e2-large-cache".equals(args.getString("mode"));
@@ -589,10 +583,9 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
-      if ("removable-album-persistence".equals(mode)) {
-        results.putString(
-            "stream",
-            "PASS removable album persistence: " + RemovableAlbumPersistenceChecks.run(context));
+      String storageReport = StorageContractChecks.runIfRequested(this, mode);
+      if (storageReport != null) {
+        results.putString("stream", storageReport);
         finish(-1, results);
         return;
       }
@@ -658,11 +651,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       if ("release-upgrade-seed".equals(mode) || "release-upgrade-verify".equals(mode)) {
         results.putString(
             "stream", ReleaseUpgradeChecks.run(context, "release-upgrade-seed".equals(mode)));
-        finish(-1, results);
-        return;
-      }
-      if ("camera-history-migration".equals(mode)) {
-        results.putString("stream", CameraSyncHistoryMigrationCheck.run(context));
         finish(-1, results);
         return;
       }
@@ -816,11 +804,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (confidenceStoreTest) {
-        results.putString("stream", ConfidenceStoreChecks.run(context));
-        finish(-1, results);
-        return;
-      }
       if (amazonRetirementUpgrade != null) {
         AmazonRetirementUpgradeChecks.requireDisposable(
             context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
@@ -846,11 +829,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       }
       if (archiveScanTest) {
         results.putString("stream", ArchiveScanChecks.run(context));
-        finish(-1, results);
-        return;
-      }
-      if (indexSignatureTest) {
-        results.putString("stream", IndexSignatureChecks.run(context));
         finish(-1, results);
         return;
       }
@@ -1150,16 +1128,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if ("camera-ledger-teardown".equals(cameraPilotArguments.getString("mode"))) {
-        results.putString("stream", CameraImportLedgerChecks.checkTeardown(this));
-        finish(-1, results);
-        return;
-      }
-      if (cameraLedgerTest) {
-        results.putString("stream", CameraImportLedgerChecks.run(this));
-        finish(-1, results);
-        return;
-      }
       if (photoStorageMode != null) {
         String secondary = cameraPilotArguments.getString("secondaryVolume");
         String photoStorageReport;
@@ -1341,19 +1309,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (automaticTest) {
-        results.putString(
-            "stream", "PASS " + AutomaticTagChecks.run(context) + BatchTagChecks.run(context));
-        finish(-1, results);
-        return;
-      }
       if (relatedTest) {
         results.putString("stream", RelatedPhotoChecks.run(context));
-        finish(-1, results);
-        return;
-      }
-      if (tagTest) {
-        results.putString("stream", "PASS " + TagStoreChecks.run(context));
         finish(-1, results);
         return;
       }

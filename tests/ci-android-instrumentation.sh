@@ -319,13 +319,14 @@ run_instrumentation() {
   if (( status != 0 )); then
     printf 'Instrumentation adb status: %s\n' "$status" >&2
   fi
-  case "$label" in
+  case "$timing_mode" in
+    storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
     raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
     confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
-    foreground-preview-lanes|foreground-preview-lanes\ \(expectedSerial=*\)) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
+    foreground-preview-lanes) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
   if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" '

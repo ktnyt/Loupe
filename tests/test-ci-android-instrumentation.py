@@ -174,6 +174,17 @@ run_instrumentation camera-pilot-staged-transfer
             with self.subTest(mode=mode):
                 self.check_result(mode, stream + PASS_CODE)
 
+    def test_storage_batch_requires_all_members_once_in_order(self):
+        names = "camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic".split()
+        modes = [row.split()[0] for row in MANIFEST.read_text().splitlines() if row.strip() and not row.startswith("#")]
+        self.assertEqual(modes.count("storage-contracts"), 1)
+        self.assertTrue(set(names).isdisjoint(modes))
+        for order in (names, names[:-1], names + names[:1], names[::-1], ["host"]):
+            for label in ("storage-contracts", "storage-contracts (width=400)"):
+                with self.subTest(order=order, label=label):
+                    stream = "INSTRUMENTATION_RESULT: stream=PASS " + " ".join(order) + "\n"
+                    self.check_result(label, stream + PASS_CODE, expected_status=0 if order == names else 1)
+
     def test_accepted_output_variants(self):
         for name, stdout, stderr in (
             (
@@ -302,6 +313,7 @@ if [[ "$3" == "${BLOCKING_MODE:-}" ]]; then
 fi
 [[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
 case "$3" in
+  storage-contracts) stream='camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic' ;;
   camera-history-migration) stream='CameraSync history migration' ;;
   confidence-store) stream='confidence SQLite: host dispatch' ;;
   camera-ledger) stream='camera ledger: host dispatch' ;;
