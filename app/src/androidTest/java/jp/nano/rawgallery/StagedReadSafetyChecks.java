@@ -238,7 +238,7 @@ final class StagedReadSafetyChecks {
           require(
               mutated.get()
                   && ledger.stagedCounts().pending() == 1
-                  && journal.next().stage() == PhotoMoveStore.REMAPPED
+                  && journal.next().stage() == PhotoMoveState.REMAPPED
                   && Arrays.equals(editedTarget ? bytes : edited, fixture.read(origin))
                   && Arrays.equals(edited, fixture.read(changingUri.get())),
               "The linked source remains after an unindexed source/target edit");
@@ -293,7 +293,7 @@ final class StagedReadSafetyChecks {
           require(false, "Valid overwritten image cannot be published under intake SHA");
         } catch (PhotoMove.Failure refused) {
           require(
-              PhotoMove.FailureReason.SHA_MISMATCH.code().equals(refused.reason)
+              PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(refused.reason)
                   && !derived.exists()
                   && !derivedMetadata.exists(),
               "Cold preview failure comes from original bytes and leaves no prepared output");

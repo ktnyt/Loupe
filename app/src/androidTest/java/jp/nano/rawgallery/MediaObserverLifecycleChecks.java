@@ -338,7 +338,7 @@ final class MediaObserverLifecycleChecks {
               "source",
               source.length(),
               "same",
-              PhotoMove.FailureReason.SOURCE_IDENTITY);
+              PhotoMoveState.FailureReason.SOURCE_IDENTITY);
       var moved =
           new PhotoMove.StagedRead(
               relocatedUri,
@@ -349,7 +349,7 @@ final class MediaObserverLifecycleChecks {
               "target",
               target.length(),
               "same",
-              PhotoMove.FailureReason.TARGET_PIN);
+              PhotoMoveState.FailureReason.TARGET_PIN);
       var pin = new MediaRevision(relocatedUri, "sd", 5, 6);
       var editedPin = new MediaRevision(relocatedUri, "sd", 5, 7);
       TagDetailChecks.require(
@@ -367,7 +367,7 @@ final class MediaObserverLifecycleChecks {
               "target",
               target.length(),
               "different",
-              PhotoMove.FailureReason.TARGET_PIN);
+              PhotoMoveState.FailureReason.TARGET_PIN);
       TagDetailChecks.require(
           !MainActivity.verifiedRelocation(old, different, pin),
           "different contents cannot reuse pixels");

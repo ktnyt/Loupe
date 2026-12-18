@@ -29,7 +29,10 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import jp.nano.rawgallery.StagedTransferState.DestinationState;
 import jp.nano.rawgallery.StagedTransferState.Phase;
+import jp.nano.rawgallery.StagedTransferState.Step;
+import jp.nano.rawgallery.StagedTransferState.Wake;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
@@ -40,15 +43,6 @@ import jp.nano.rawgallery.camera.StagedDestinationProbe;
 
 /** Durable queue for verified SD photos that have been saved to internal storage. */
 public final class StagedPhotoTransfer {
-  enum Step {
-    EMPTY,
-    CONTINUE,
-    PRIORITY_WAIT,
-    HANDOFF_WAIT,
-    RETRY,
-    PAUSED
-  }
-
   private static final int JOB = 84;
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
   private static final CopyOnWriteArrayList<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
@@ -248,12 +242,6 @@ public final class StagedPhotoTransfer {
   public static void prepareIntake(Context context) throws IOException {
     if (!schedule(context, Wake.REPLACE))
       throw new IOException("Could not schedule recovery for staged SD import");
-  }
-
-  enum Wake {
-    ENSURE,
-    REPLACE,
-    INTAKE_FINISHED
   }
 
   private static boolean schedule(Context context, Wake wake) {
@@ -471,18 +459,17 @@ public final class StagedPhotoTransfer {
         if (!attempt.probed) OperationTimeline.mark(attempt.trace, Point.PROBE_START);
         long started = android.os.SystemClock.elapsedRealtime();
         result = probe.find(item.volume(), item.sourceVolume(), reservation, cancelled);
-        if (!attempt.probed || result.state() != StagedDestinationProbe.State.READY)
+        if (!attempt.probed || result.state() != DestinationState.READY)
           OperationTimeline.mark(
               attempt.trace,
               Point.PROBE_END,
               result.state(),
               (int) Math.min(Integer.MAX_VALUE, android.os.SystemClock.elapsedRealtime() - started),
               0);
-        attempt.probed =
-            result.state() == StagedDestinationProbe.State.READY && !reservation.shouldYield();
-        if (result.state() != StagedDestinationProbe.State.READY || reservation.shouldYield()) {
+        attempt.probed = result.state() == DestinationState.READY && !reservation.shouldYield();
+        if (result.state() != DestinationState.READY || reservation.shouldYield()) {
           probe.close();
-          if (reservation.shouldYield() || result.state() == StagedDestinationProbe.State.CANCELLED)
+          if (reservation.shouldYield() || result.state() == DestinationState.CANCELLED)
             return Step.PRIORITY_WAIT;
           Phase wait =
               switch (result.state()) {

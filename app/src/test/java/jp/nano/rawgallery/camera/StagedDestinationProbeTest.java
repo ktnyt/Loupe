@@ -1,6 +1,6 @@
 package jp.nano.rawgallery.camera;
 
-import static jp.nano.rawgallery.camera.StagedDestinationProbe.State.*;
+import static jp.nano.rawgallery.StagedTransferState.DestinationState.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;

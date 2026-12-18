@@ -642,7 +642,7 @@ final class StagedSafChecks {
         require(false, "Actual published SAF pathname cannot bypass precommit staging proof");
       } catch (PhotoMove.Failure expected) {
         require(
-            PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+            PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
             "Refuse only the uncommitted actual staged row");
       }
     }
@@ -771,7 +771,8 @@ final class StagedSafChecks {
               && before.birth() == after.birth()
               && before.epoch().equals(after.epoch());
       boolean sameBytes = sameReady && advanced && Arrays.equals(stagedBytes, fixture.read(staged));
-      if (!PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(refused.reason) || !sameBytes) {
+      if (!PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(refused.reason)
+          || !sameBytes) {
         refused.addSuppressed(
             new PhotoStorageChecks.CheckFailure(
                 "Synthetic READY recheck: samePendingBirth="

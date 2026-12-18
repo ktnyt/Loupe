@@ -3,7 +3,7 @@ package jp.nano.rawgallery;
 import android.content.Context;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
-import jp.nano.rawgallery.camera.StagedDestinationProbe;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -60,6 +60,7 @@ final class OperationTimeline {
     BANNER_DRAW,
     DETAILS_DRAW,
     MOVE_FAILURE,
+    MOVE_TARGET_DIAGNOSTIC,
     FINISH
   }
 
@@ -92,13 +93,14 @@ final class OperationTimeline {
       String value = data.optString("label", "");
       Enum<?> label =
           switch (point) {
-            case SCHEDULE, ACCEPTED, REJECTED, EXISTING -> StagedPhotoTransfer.Wake.valueOf(value);
+            case SCHEDULE, ACCEPTED, REJECTED, EXISTING -> StagedTransferState.Wake.valueOf(value);
             case SKIPPED -> Skip.valueOf(value);
-            case PROBE_END -> StagedDestinationProbe.State.valueOf(value);
-            case STEP -> StagedPhotoTransfer.Step.valueOf(value);
+            case PROBE_END -> StagedTransferState.DestinationState.valueOf(value);
+            case STEP -> StagedTransferState.Step.valueOf(value);
             case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW ->
                 StagedTransferState.Phase.valueOf(value);
-            case MOVE_FAILURE -> PhotoMove.FailureReason.valueOf(value);
+            case MOVE_FAILURE -> PhotoMoveState.FailureReason.valueOf(value);
+            case MOVE_TARGET_DIAGNOSTIC -> PhotoMoveState.TargetDiagnostic.valueOf(value);
             default -> null;
           };
       if (!(data.opt("a") instanceof Integer a) || !(data.opt("b") instanceof Integer b))
@@ -109,6 +111,16 @@ final class OperationTimeline {
         case INTAKE_END -> out.put("saved", a).put("index_pending", b);
         case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW -> out.put("pending", a).put("moved", b);
         case MOVE_FAILURE -> out.put("stage", a).put("scan_attempts", b);
+        case MOVE_TARGET_DIAGNOSTIC -> {
+          var fields = PhotoMoveRevision.fieldNames(b);
+          boolean revision = label == PhotoMoveState.TargetDiagnostic.REVISION_MISMATCH;
+          boolean readback = label == PhotoMoveState.TargetDiagnostic.READBACK_CHANGED;
+          if (a != PhotoMoveState.VERIFIED && !(readback && a == PhotoMoveState.COPYING))
+            return false;
+          if (Integer.bitCount(b) != fields.size() || (revision || readback) != !fields.isEmpty())
+            return false;
+          out.put("stage", a).put("fields", new JSONArray(fields));
+        }
         default -> {}
       }
       if (label != null) out.put("label", label.name());

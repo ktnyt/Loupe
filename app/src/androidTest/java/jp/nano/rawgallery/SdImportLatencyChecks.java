@@ -882,7 +882,7 @@ final class SdImportLatencyChecks {
               mover.run(() -> false, batch -> {}).done() == 1 && !fail,
               "verified staged move result");
         } catch (PhotoMove.Failure failure) {
-          if (!fail || !PhotoMove.FailureReason.SHA_MISMATCH.code().equals(failure.reason))
+          if (!fail || !PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(failure.reason))
             throw failure;
           require(
               fixture.rows(PhotoStorage.PRIMARY).size() == 1, "failed verification removed intake");

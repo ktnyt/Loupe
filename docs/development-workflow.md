@@ -39,6 +39,8 @@ Gradle と併用する `sh tests/host-regression.sh --junit-in-gradle` では、
 
 写真移動の実行状態は `PhotoMoveService` が `PhotoMoveStatus` にまとめて公開し、保存処理と画面は同じ状態を参照する。SD再検出に伴うマウントの判定は `SdMountAttribution` が担当する。カメラの取り込み元と保存先は、確定前の検査、キャンセル、MediaStoreの行数と取得完了の確認を共有する。台帳や選抜履歴などの永続キーには `:photo-core` の `PhotoKeyDigest` を使う。
 
+写真移動の台帳で使う段階番号と失敗理由は `PhotoMoveState`、照合情報の組み立てと差分の判定は `PhotoMoveRevision` が担当する。診断履歴の書き出しは `:photo-core` のこれらの型と `StagedTransferState` を参照し、移動処理、台帳の読み書き、転送ジョブ、接続確認の実装には依存しない。
+
 `DependencyBoundaryTest` はJDKの `jdeps` でアプリのコンパイル結果を調べ、診断、ストレージ監視、取り込み、通知で分離した直接参照が復活した場合に失敗する。DBやIntentを経由する連携はAndroidの全件検査で確認する。JVM側のテスト結果は `photo-core/build/reports/tests/test/` に出る。
 
 ## Android Lintとソースの整形

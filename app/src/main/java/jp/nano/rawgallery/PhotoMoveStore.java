@@ -1,5 +1,7 @@
 package jp.nano.rawgallery;
 
+import static jp.nano.rawgallery.PhotoMoveState.*;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -19,13 +21,6 @@ import org.json.JSONObject;
 
 /** One confirmed batch and stable aliases for photos that have been moved. */
 final class PhotoMoveStore extends SQLiteOpenHelper {
-  static final int QUEUED = 0,
-      COPYING = 1,
-      VERIFIED = 2,
-      UPDATING_HISTORY = 3,
-      REMAPPED = 4,
-      DONE = 5;
-
   record Item(
       String source,
       String sourceAlias,

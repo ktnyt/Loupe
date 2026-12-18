@@ -893,7 +893,7 @@ public final class PhotoRepository {
     String source = findMovedPath(photos, move.source());
     String target = findMovedPath(photos, move.target());
     if (source == null || target == null) return null;
-    return move.stage() == PhotoMoveStore.REMAPPED ? source : target;
+    return move.stage() == PhotoMoveState.REMAPPED ? source : target;
   }
 
   private static String findMovedPath(Map<String, Photo> photos, String imageUri) {

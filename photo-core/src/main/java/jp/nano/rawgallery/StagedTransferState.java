@@ -2,6 +2,30 @@ package jp.nano.rawgallery;
 
 /** Immutable state shared by transfer scheduling, the status view, and notifications. */
 public record StagedTransferState(int pending, int moved, Phase phase, String message) {
+  public enum Step {
+    EMPTY,
+    CONTINUE,
+    PRIORITY_WAIT,
+    HANDOFF_WAIT,
+    RETRY,
+    PAUSED
+  }
+
+  public enum Wake {
+    ENSURE,
+    REPLACE,
+    INTAKE_FINISHED
+  }
+
+  public enum DestinationState {
+    READY,
+    WAITING,
+    PERMISSION_NEEDED,
+    WRONG_DEVICE,
+    CANCELLED,
+    RETRYABLE
+  }
+
   public enum Phase {
     IDLE,
     QUEUED,

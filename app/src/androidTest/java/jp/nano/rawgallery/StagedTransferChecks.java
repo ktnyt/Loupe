@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -22,6 +23,7 @@ import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
 import jp.nano.rawgallery.camera.HistoryDb;
 import jp.nano.rawgallery.camera.StagedLedgerChecks;
+import org.json.JSONObject;
 
 final class StagedTransferChecks {
   static final String MODE = "camera-pilot-staged-transfer";
@@ -65,6 +67,9 @@ final class StagedTransferChecks {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
         recoverPublication(fixture, boundary);
       }
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+      rejectsChangedVerifiedTarget(fixture);
     }
     for (var boundary : PhotoStorageChecks.BASE_MOVE_BOUNDARIES) {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
@@ -139,8 +144,12 @@ final class StagedTransferChecks {
     }
     StagedReadSafetyChecks.run(instrumentation, target);
     StagedSafChecks.run(instrumentation, target);
-    return "PASS staged transfer: pending RAW excluded from active SAF gallery and cached reads, old index refreshed; deterministic same-row READY reproof, bounded churn, stale pin, integrity and restart; publication/outbox restart, every move interruption, ORI identity/bytes/export,"
-        + " retained reference, offline receipt, capacity/cancellation, changed target, and manual batch isolation"
+    return "PASS staged transfer: pending RAW excluded from active SAF gallery and cached reads,"
+        + " old index refreshed; deterministic same-row READY reproof, bounded churn, stale"
+        + " pin, integrity and restart; publication/outbox restart, every move interruption,"
+        + " ORI identity/bytes/export, retained reference, offline receipt,"
+        + " capacity/cancellation, changed VERIFIED and published targets, and manual batch"
+        + " isolation"
         + (publicOriPath == null
             ? ""
             : "; verified public E-M5 Mark II original and embedded preview");
@@ -274,12 +283,14 @@ final class StagedTransferChecks {
     String[] columns = (String[]) projection.get(null);
     try (var empty = new android.database.MatrixCursor(columns)) {
       require(
-          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMove.FailureReason.TARGET_PIN),
+          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMoveState.FailureReason.TARGET_PIN),
           "Complete zero-row lookup proves absence");
     }
     for (boolean isSource : List.of(false, true)) {
-      PhotoMove.FailureReason reason =
-          isSource ? PhotoMove.FailureReason.SOURCE_IDENTITY : PhotoMove.FailureReason.TARGET_PIN;
+      PhotoMoveState.FailureReason reason =
+          isSource
+              ? PhotoMoveState.FailureReason.SOURCE_IDENTITY
+              : PhotoMoveState.FailureReason.TARGET_PIN;
       try (var incomplete = new android.database.MatrixCursor(new String[] {"_id"})) {
         rejectsAbsenceProof(incomplete, reason);
       }
@@ -307,7 +318,7 @@ final class StagedTransferChecks {
   }
 
   private static void rejectsAbsenceProof(
-      android.database.Cursor partial, PhotoMove.FailureReason reason) throws IOException {
+      android.database.Cursor partial, PhotoMoveState.FailureReason reason) throws IOException {
     try {
       PhotoMove.moveToOnlyMediaRow(partial, reason);
       require(false, "Incomplete or contradictory lookup cannot authorize staged absence");
@@ -340,7 +351,7 @@ final class StagedTransferChecks {
             require(false, "Visible publication without a committed outbox must fail closed");
           } catch (PhotoMove.Failure expected) {
             require(
-                PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+                PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
                 "Visible but uncommitted publication cannot fall back to ordinary reads");
           }
         }
@@ -389,12 +400,18 @@ final class StagedTransferChecks {
                 if (point == boundary) throw new SimulatedStop();
               })) {
         mover.prepareStaged(item, () -> true);
+        long started = SystemClock.elapsedRealtime();
         try {
           mover.run(() -> false, batch -> {});
           throw new AssertionError("Expected interruption at " + boundary);
         } catch (SimulatedStop expected) {
           require(
               ledger.stagedCounts().pending() == 1, "Queue must stay durable during interruption");
+        } catch (IOException | RuntimeException | AssertionError failure) {
+          failure.addSuppressed(
+              recoveryDiagnostic(
+                  "initial", boundary, started, fixture, ledger, origin, bytes, mover));
+          throw failure;
         }
       }
       if (boundary != PhotoMove.Boundary.DELETED) {
@@ -414,9 +431,17 @@ final class StagedTransferChecks {
                   context, ledger, history, new PhotoMoveStore(context, true), point -> {});
           var journal = new PhotoMoveStore(context, true)) {
         mover.prepareStaged(item, () -> true);
-        require(
-            mover.run(() -> false, batch -> {}).done() == 1 && journal.next() == null,
-            "Staged journal reaches DONE after " + boundary);
+        long started = SystemClock.elapsedRealtime();
+        try {
+          require(
+              mover.run(() -> false, batch -> {}).done() == 1 && journal.next() == null,
+              "Staged journal reaches DONE after " + boundary);
+        } catch (IOException | RuntimeException | AssertionError failure) {
+          failure.addSuppressed(
+              recoveryDiagnostic(
+                  "resume", boundary, started, fixture, ledger, origin, bytes, mover));
+          throw failure;
+        }
         Uri target = Uri.parse(ledger.known(source).uri);
         require(
             fixture.secondary.equals(PhotoStorage.volumeOf(target))
@@ -443,6 +468,202 @@ final class StagedTransferChecks {
         journal.finish();
       }
     }
+  }
+
+  private static RecoveryDiagnostic recoveryDiagnostic(
+      String phase,
+      PhotoMove.Boundary boundary,
+      long started,
+      PhotoStorageChecks.Fixture fixture,
+      CameraImportLedger ledger,
+      Uri origin,
+      byte[] bytes,
+      PhotoMove mover) {
+    long wallMs = System.currentTimeMillis();
+    long elapsedMs = SystemClock.elapsedRealtime() - started;
+    String sourceBytes = "unknown";
+    try {
+      sourceBytes = Arrays.equals(bytes, fixture.read(origin)) ? "intact" : "changed";
+    } catch (IOException | RuntimeException unavailable) {
+      // Keep the original failure and report only the probe's availability.
+    }
+    String pending = "unknown";
+    String moved = "unknown";
+    try {
+      var counts = ledger.stagedCounts();
+      pending = Integer.toString(counts.pending());
+      moved = Integer.toString(counts.moved());
+    } catch (RuntimeException unavailable) {
+      // The ledger may not be readable after the original failure.
+    }
+    String stage = "unknown";
+    try (var journal = new PhotoMoveStore(fixture.isolatedContext(), true)) {
+      var item = journal.next();
+      stage = item == null ? "none" : Integer.toString(item.stage());
+    } catch (RuntimeException unavailable) {
+      // The journal may not be readable after the original failure.
+    }
+    return new RecoveryDiagnostic(
+        "phase="
+            + phase
+            + " boundary="
+            + boundary.name()
+            + " wall_ms="
+            + wallMs
+            + " elapsed_ms="
+            + elapsedMs
+            + " source_bytes="
+            + sourceBytes
+            + " pending="
+            + pending
+            + " moved="
+            + moved
+            + " journal_stage="
+            + stage
+            + " target="
+            + mover.targetDiagnostic());
+  }
+
+  static final class RecoveryDiagnostic extends Exception {
+    final String detail;
+
+    private RecoveryDiagnostic(String detail) {
+      super(null, null, false, false);
+      this.detail = detail;
+    }
+  }
+
+  private static void rejectsChangedVerifiedTarget(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    var source = fixture.source("sd-usb:", "STALE-VERIFIED.JPG", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var transfer = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {
+                if (point == PhotoMove.Boundary.VERIFIED) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected interruption at VERIFIED");
+        } catch (SimulatedStop expected) {
+          require(journal.next().stage() == PhotoMoveState.VERIFIED, "Keep the VERIFIED target");
+        }
+      }
+      var verified = journal.next();
+      Uri target = Uri.parse(verified.target());
+      require(fixture.row(target).pending(), "VERIFIED target is still pending");
+      // Only the second query sees the simulated provider change. Leave the actual row untouched.
+      var opened = new AtomicBoolean();
+      long duringRead = OperationTimeline.id();
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              uri -> {
+                if (uri.equals(MediaStore.setRequireOriginal(target))) opened.set(true);
+                return fixture.resolver.openInputStream(uri);
+              },
+              fixture.resolver::openFileDescriptor,
+              () -> {},
+              (uri, columns, args) -> {
+                var rows = fixture.resolver.query(uri, columns, args, null);
+                if (rows == null || !opened.get() || !uri.equals(target)) return rows;
+                return new android.database.CursorWrapper(rows) {
+                  @Override
+                  public long getLong(int index) {
+                    long stored = super.getLong(index);
+                    return MediaStore.MediaColumns.DATE_MODIFIED.equals(getColumnName(index))
+                        ? stored + 1
+                        : stored;
+                  }
+                };
+              })) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {}, duringRead);
+          throw new AssertionError("Accepted a target changed during readback");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              opened.get()
+                  && PhotoMoveState.FailureReason.TARGET_PIN.code().equals(expected.reason)
+                  && mover.targetDiagnostic().contains("date_modified"),
+              "Changed timestamp during readback must block publication");
+        }
+      }
+      require(
+          verified.equals(journal.next())
+              && fixture.row(target).pending()
+              && Arrays.equals(bytes, fixture.read(origin))
+              && ledger.stagedCounts().pending() == 1,
+          "Readback mismatch preserves the pending journal and original");
+      verifyChangedTargetExport(context, duringRead, "READBACK_CHANGED", "date_modified");
+      // A different saved revision models a stale pin without racing MediaProvider scans.
+      var pin = verified.targetPin();
+      String staleVersion = pin.version().replaceFirst("^[^\n]+", "SAVED-STALE-TARGET.JPG");
+      journal.verified(
+          verified, verified.sha(), pin.verified(pin.generationModified(), staleVersion));
+      var stale = journal.next();
+      long trace = OperationTimeline.id();
+      try (var mover =
+          new PhotoMove(context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {}, trace);
+          throw new AssertionError("Expected refusal for the changed VERIFIED target revision");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              PhotoMoveState.FailureReason.TARGET_PIN.code().equals(expected.reason)
+                  && mover.targetDiagnostic().startsWith("REVISION_MISMATCH:"),
+              "The refusal identifies the mismatched target pin and records a diagnostic");
+        }
+      }
+      require(
+          Arrays.equals(bytes, fixture.read(origin))
+              && ledger.stagedCounts().pending() == 1
+              && ledger.stagedCounts().moved() == 0
+              && origin.toString().equals(ledger.known(source).uri),
+          "A changed VERIFIED target preserves the exact original and pending receipt");
+      require(
+          stale.equals(journal.next()) && fixture.row(target).pending(),
+          "A changed VERIFIED target remains pending with no journal advancement");
+      verifyChangedTargetExport(context, trace, "REVISION_MISMATCH", "display_name");
+    }
+  }
+
+  private static void verifyChangedTargetExport(
+      Context context, long trace, String label, String field) throws Exception {
+    String timeline =
+        DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)).get(OperationTimeline.FILE);
+    require(timeline != null, "The ZIP contains the transfer timeline");
+    boolean found = false;
+    for (String line : timeline.split("\n")) {
+      var row = new JSONObject(line);
+      if (row.getLong("request") != trace
+          || !"MOVE_TARGET_DIAGNOSTIC".equals(row.optString("point"))) continue;
+      require(
+          !found
+              && label.equals(row.getString("label"))
+              && row.getInt("stage") == PhotoMoveState.VERIFIED
+              && row.getJSONArray("fields").toString().contains(JSONObject.quote(field)),
+          "The ZIP gives the failing stage and changed field for the real move request");
+      found = true;
+    }
+    require(found, "The ZIP contains the target refusal for the real move request");
   }
 
   private static void refusesFalseAbsence(
@@ -507,8 +728,8 @@ final class StagedTransferChecks {
         } catch (PhotoMove.Failure expected) {
           var reason =
               remapped
-                  ? PhotoMove.FailureReason.SOURCE_IDENTITY
-                  : PhotoMove.FailureReason.TARGET_PIN;
+                  ? PhotoMoveState.FailureReason.SOURCE_IDENTITY
+                  : PhotoMoveState.FailureReason.TARGET_PIN;
           require(
               expected.reason.equals(reason.code()) && queried.get(),
               "Use the injected, incomplete lookup at the intended recovery boundary");
@@ -618,7 +839,7 @@ final class StagedTransferChecks {
           throw new AssertionError("Transfer ignored cancellation");
         } catch (InterruptedIOException expected) {
           require(
-              journal.next().stage() == PhotoMoveStore.COPYING
+              journal.next().stage() == PhotoMoveState.COPYING
                   && Arrays.equals(bytes, fixture.read(origin)),
               "Cancellation preserves the source and a resumable exact pending target");
         }
@@ -680,8 +901,8 @@ final class StagedTransferChecks {
           var partial = fixture.row(Uri.parse(journal.next().target()));
           int stage =
               interruptedAt == PhotoMove.Boundary.VERIFIED
-                  ? PhotoMoveStore.VERIFIED
-                  : PhotoMoveStore.COPYING;
+                  ? PhotoMoveState.VERIFIED
+                  : PhotoMoveState.COPYING;
           require(
               partial.pending() && journal.next().stage() == stage,
               "Only the expected unpublished target may be purged");
@@ -731,7 +952,7 @@ final class StagedTransferChecks {
           mover.run(() -> false, batch -> {});
           throw new AssertionError("Expected an interrupted copy");
         } catch (SimulatedStop expected) {
-          require(journal.next().stage() == PhotoMoveStore.COPYING, "Keep the unfinished copy");
+          require(journal.next().stage() == PhotoMoveState.COPYING, "Keep the unfinished copy");
         }
       }
       Uri pending = Uri.parse(journal.next().target());
