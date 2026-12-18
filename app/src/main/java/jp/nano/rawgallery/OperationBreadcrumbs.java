@@ -93,6 +93,7 @@ public final class OperationBreadcrumbs {
   private OperationBreadcrumbs() {}
 
   static void init(Context context) {
+    OperationTimeline.init(context);
     File directory = new File(context.getFilesDir(), "diagnostics");
     var worker =
         Executors.newSingleThreadScheduledExecutor(
@@ -167,7 +168,10 @@ public final class OperationBreadcrumbs {
       if (previous != 0 && now - previous < DEDUPLICATION_MS) return false;
       LAST[phase.ordinal()][result.ordinal()] = now;
       LIVE.add(now, phase, result);
-      if (major) MAJOR.add(now, phase, result);
+      if (major) {
+        MAJOR.add(now, phase, result);
+        OperationTimeline.operation(phase, result);
+      }
       return true;
     }
   }

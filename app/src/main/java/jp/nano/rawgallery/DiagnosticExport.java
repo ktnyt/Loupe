@@ -434,6 +434,8 @@ final class DiagnosticExport {
       }
     }
     byte[] sdImport = DiagnosticLog.activeSdImport(sdConsent);
+    byte[] timeline = OperationTimeline.snapshot(context);
+    if (timeline != null) snapshots.put(OperationTimeline.FILE, timeline);
     byte[] storage = StorageDiagnostics.snapshot(context);
     if (storage != null) snapshots.put(StorageDiagnostics.FILE, storage);
     if (!Objects.equals(sdConsent, DiagnosticLog.sdImportConsent(context))) {
@@ -489,9 +491,16 @@ final class DiagnosticExport {
       entries.add(new Entry(PreparationRetention.FILE, retained.toString() + "\n"));
     JSONObject sdImport = SdImportLatency.export(snapshots.get(SdImportLatency.FILE), sessions);
     if (sdImport != null) entries.add(new Entry(SdImportLatency.FILE, sdImport.toString() + "\n"));
+    byte[] timeline = snapshots.get(OperationTimeline.FILE);
+    if (timeline != null && timeline.length <= StorageDiagnosticRetention.LIMIT) {
+      String safe =
+          events(new String(timeline, StandardCharsets.UTF_8), sessions, OperationTimeline.FILE);
+      if (!safe.isEmpty()) entries.add(new Entry(OperationTimeline.FILE, safe));
+    }
     byte[] storage = snapshots.get(StorageDiagnostics.FILE);
     if (storage != null && storage.length <= StorageDiagnosticRetention.LIMIT) {
-      String retainedStorage = events(new String(storage, StandardCharsets.UTF_8), sessions, true);
+      String retainedStorage =
+          events(new String(storage, StandardCharsets.UTF_8), sessions, StorageDiagnostics.FILE);
       if (!retainedStorage.isEmpty())
         entries.add(new Entry(StorageDiagnostics.FILE, retainedStorage));
     }
@@ -523,10 +532,10 @@ final class DiagnosticExport {
   }
 
   private static String events(String source, Map<String, Integer> sessions) throws IOException {
-    return events(source, sessions, false);
+    return events(source, sessions, null);
   }
 
-  private static String events(String source, Map<String, Integer> sessions, boolean storage)
+  private static String events(String source, Map<String, Integer> sessions, String history)
       throws IOException {
     StringBuilder safe = new StringBuilder();
     try (BufferedReader reader = new BufferedReader(new StringReader(source))) {
@@ -545,7 +554,7 @@ final class DiagnosticExport {
               "index.scan_mediastore".equals(event) || "index.scan_saf".equals(event);
           boolean rawLoad =
               RawEditLoadTrace.START.equals(event) || RawEditLoadTrace.END.equals(event);
-          if ((!storage
+          if ((history == null
                   && !viewer
                   && !admission
                   && !preparation
@@ -563,9 +572,11 @@ final class DiagnosticExport {
                   .put("seq", data.get("seq"))
                   .put("ns", data.get("ns"))
                   .put("request", data.get("request"));
-          if (storage) {
+          if (history != null) {
             if (number(data.opt("wall_ms")) == null
-                || !StorageDiagnostics.copyFields(event, data, output)) continue;
+                || !(OperationTimeline.FILE.equals(history)
+                    ? OperationTimeline.copyFields(event, data, output)
+                    : StorageDiagnostics.copyFields(event, data, output))) continue;
             output.put("wall_ms", data.get("wall_ms"));
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));

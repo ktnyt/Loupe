@@ -20,11 +20,14 @@ public final class StagedPhotoTransferJob extends JobService {
     final JobParameters params;
     final long deadline = SystemClock.elapsedRealtime() + BUDGET_MS;
     final long pauseRevision = StagedPhotoTransfer.pauseRevision();
-    final StagedPhotoTransfer.Attempt transfer = new StagedPhotoTransfer.Attempt();
+    final StagedPhotoTransfer.Attempt transfer;
     volatile boolean stopped;
 
     Attempt(JobParameters params) {
       this.params = params;
+      transfer =
+          new StagedPhotoTransfer.Attempt(params.getExtras().getLong(OperationTimeline.EXTRA, 0));
+      OperationTimeline.mark(transfer.trace, OperationTimeline.Point.JOB_START);
     }
 
     boolean cancelled() {
@@ -78,6 +81,7 @@ public final class StagedPhotoTransferJob extends JobService {
   @Override
   public boolean onStopJob(JobParameters params) {
     if (current != null && current.params.getJobId() == params.getJobId()) {
+      OperationTimeline.mark(current.transfer.trace, OperationTimeline.Point.JOB_STOP);
       current.stopped = true;
       current = null;
       unobserve.run();

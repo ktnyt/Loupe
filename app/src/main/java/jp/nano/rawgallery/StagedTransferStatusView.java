@@ -117,7 +117,28 @@ final class StagedTransferStatusView extends LinearLayout {
     super.onDetachedFromWindow();
   }
 
+  private StagedTransferState rendered;
+  private long renderedTrace;
+  private StagedTransferState.Phase drawn;
+
+  @Override
+  protected void dispatchDraw(android.graphics.Canvas canvas) {
+    super.dispatchDraw(canvas);
+    if (rendered != null && drawn != rendered.phase() && isShown()) {
+      drawn = rendered.phase();
+      OperationTimeline.mark(
+          renderedTrace,
+          compact ? OperationTimeline.Point.BANNER_DRAW : OperationTimeline.Point.DETAILS_DRAW,
+          drawn,
+          rendered.pending(),
+          rendered.moved());
+    }
+  }
+
   void render(StagedTransferState state) {
+    rendered = state;
+    renderedTrace = StagedPhotoTransfer.traceOf(state);
+    if (!state.showsStatus(compact)) drawn = null;
     setVisibility(state.showsStatus(compact) ? VISIBLE : GONE);
     if (!state.needsPermission()) permissionFailure = null;
     String current = permissionFailure != null ? permissionFailure : state.message();

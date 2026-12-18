@@ -29,6 +29,7 @@ final class StorageDiagnosticRetention {
           });
 
   private final File folder;
+  private final String file;
   private final ArrayDeque<String> rows = new ArrayDeque<>();
   private final HashMap<String, Integer> volumes = new HashMap<>();
   private int size;
@@ -37,6 +38,11 @@ final class StorageDiagnosticRetention {
   private boolean loaded;
 
   StorageDiagnosticRetention(android.content.Context app) {
+    this(app, StorageDiagnostics.FILE);
+  }
+
+  StorageDiagnosticRetention(android.content.Context app, String file) {
+    this.file = file;
     folder = new File(app.getFilesDir(), "diagnostics");
     schedule();
   }
@@ -69,7 +75,7 @@ final class StorageDiagnosticRetention {
     }
     byte[] saved = null;
     try {
-      saved = DiagnosticExport.read(folder, StorageDiagnostics.FILE, LIMIT);
+      saved = DiagnosticExport.read(folder, file, LIMIT);
     } catch (IOException | SecurityException ignored) {
       // A new history can still be collected.
     }
@@ -93,7 +99,7 @@ final class StorageDiagnosticRetention {
     if (snapshot == null) return;
     try {
       Files.createDirectories(folder.toPath());
-      persist(folder, snapshot);
+      persist(folder, file, snapshot);
     } catch (IOException | SecurityException ignored) {
       // Live observations remain available even if the storage directory is unavailable.
     }
@@ -149,17 +155,21 @@ final class StorageDiagnosticRetention {
   }
 
   static void persist(File folder, byte[] bytes) throws IOException {
+    persist(folder, StorageDiagnostics.FILE, bytes);
+  }
+
+  private static void persist(File folder, String file, byte[] bytes) throws IOException {
     var directory = folder.toPath();
     if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS))
       throw new IOException("Storage retention directory");
-    var temporary = directory.resolve(StorageDiagnostics.FILE + ".tmp");
+    var temporary = directory.resolve(file + ".tmp");
     Files.deleteIfExists(temporary);
     Files.createFile(temporary);
     try {
       Files.write(temporary, bytes, LinkOption.NOFOLLOW_LINKS);
       Files.move(
           temporary,
-          directory.resolve(StorageDiagnostics.FILE),
+          directory.resolve(file),
           StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
     } finally {

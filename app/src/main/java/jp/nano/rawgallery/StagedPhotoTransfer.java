@@ -1,5 +1,8 @@
 package jp.nano.rawgallery;
 
+import static jp.nano.rawgallery.OperationTimeline.Point;
+import static jp.nano.rawgallery.OperationTimeline.Skip;
+
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -55,11 +58,29 @@ public final class StagedPhotoTransfer {
   private static volatile StagedTransferState state = StagedTransferState.of(0, 0, Phase.IDLE);
   // State publication and ownership changes use the same monitor across job/service handoffs.
   private static Attempt activeAttempt;
+  private static long stateTrace;
+
+  static synchronized long traceOf(StagedTransferState rendered) {
+    return state == rendered ? stateTrace : 0;
+  }
+
   private static final AtomicLong PAUSE_REVISION = new AtomicLong();
 
   private StagedPhotoTransfer() {}
 
   static final class Attempt {
+    final long trace;
+    private Step lastStep;
+    private boolean probed;
+
+    Attempt() {
+      this(OperationTimeline.id());
+    }
+
+    Attempt(long trace) {
+      this.trace = trace;
+    }
+
     static CameraImportLedger.StagedTransfer selectPending(
         List<CameraImportLedger.StagedTransfer> pending,
         Predicate<String> writable,
@@ -80,10 +101,14 @@ public final class StagedPhotoTransfer {
     }
 
     Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
-      return StagedPhotoTransfer.step(context, this, cancelled, keepAwake);
+      Step result = StagedPhotoTransfer.step(context, this, cancelled, keepAwake);
+      if (lastStep != result) OperationTimeline.mark(trace, Point.STEP, result, 0, 0);
+      lastStep = result;
+      return result;
     }
 
     void finish(Context context) {
+      OperationTimeline.mark(trace, Point.FINISH);
       synchronized (StagedPhotoTransfer.class) {
         if (activeAttempt == this) leaveActivePhase(context);
       }
@@ -124,13 +149,24 @@ public final class StagedPhotoTransfer {
   }
 
   public static void intakeFinished(Context context) {
+    intakeFinished(context, 0, 0);
+  }
+
+  public static void intakeFinished(Context context, int saved, int pendingIndex) {
+    long trace = OperationTimeline.id();
+    OperationTimeline.mark(trace, Point.INTAKE_END, null, saved, pendingIndex);
     Context app = context.getApplicationContext();
     STATUS.execute(
         () -> {
           try {
-            if (!paused(app)
-                && CameraImportLedger.get(app).stagedCounts().pending() != 0
-                && !StagedPhotoTransferService.isForeground()) schedule(app, Wake.INTAKE_FINISHED);
+            Skip skip =
+                paused(app)
+                    ? Skip.PAUSED
+                    : CameraImportLedger.get(app).stagedCounts().pending() == 0
+                        ? Skip.EMPTY
+                        : StagedPhotoTransferService.isForeground() ? Skip.FOREGROUND : null;
+            if (skip == null) schedule(app, Wake.INTAKE_FINISHED, trace);
+            else OperationTimeline.mark(trace, Point.SKIPPED, skip, 0, 0);
           } finally {
             kick(app);
           }
@@ -142,13 +178,23 @@ public final class StagedPhotoTransfer {
     @Override
     public void onReceive(Context context, Intent intent) {
       if (!Intent.ACTION_MEDIA_MOUNTED.equals(intent.getAction())) return;
+      long trace = OperationTimeline.id();
+      OperationTimeline.mark(trace, Point.MOUNT);
       var pendingResult = goAsync();
       Context app = context.getApplicationContext();
       STATUS.execute(
           () -> {
             try {
-              if (EXECUTION.isLocked() || paused(app) || StagedPhotoTransferService.isForeground())
+              Skip skip =
+                  EXECUTION.isLocked()
+                      ? Skip.ACTIVE
+                      : paused(app)
+                          ? Skip.PAUSED
+                          : StagedPhotoTransferService.isForeground() ? Skip.FOREGROUND : null;
+              if (skip != null) {
+                OperationTimeline.mark(trace, Point.SKIPPED, skip, 0, 0);
                 return;
+              }
               // The OS can announce a mounted card before MediaStore publishes its volume.
               // This event only wakes a worker; the worker verifies the destination before writing.
               String mounted = MountedCameraCard.notifiedVolumeUuid(intent);
@@ -158,8 +204,10 @@ public final class StagedPhotoTransfer {
                           mounted == null
                               ? PhotoStorage.directoryIfWritable(app, item.volume()) != null
                               : mounted.equalsIgnoreCase(item.volume())))
-                schedule(app, Wake.REPLACE);
+                schedule(app, Wake.REPLACE, trace);
+              else OperationTimeline.mark(trace, Point.SKIPPED, Skip.NO_MATCH, 0, 0);
             } catch (RuntimeException unavailable) {
+              OperationTimeline.mark(trace, Point.SKIPPED, Skip.UNAVAILABLE, 0, 0);
               Log.w("LoupeStagedTransfer", "Could not refresh storage after mount", unavailable);
             } finally {
               pendingResult.finish();
@@ -199,26 +247,40 @@ public final class StagedPhotoTransfer {
       throw new IOException("Could not schedule recovery for staged SD import");
   }
 
-  private enum Wake {
+  enum Wake {
     ENSURE,
     REPLACE,
     INTAKE_FINISHED
   }
 
   private static boolean schedule(Context context, Wake wake) {
+    return schedule(context, wake, OperationTimeline.id());
+  }
+
+  private static boolean schedule(Context context, Wake wake, long trace) {
+    OperationTimeline.mark(trace, Point.SCHEDULE, wake, 0, 0);
     try {
       JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-      if (wake == Wake.ENSURE && scheduler.getPendingJob(JOB) != null) return true;
+      if (wake == Wake.ENSURE && scheduler.getPendingJob(JOB) != null) {
+        OperationTimeline.mark(trace, Point.EXISTING, wake, 0, 0);
+        return true;
+      }
+      var extras = new android.os.PersistableBundle();
+      extras.putLong(OperationTimeline.EXTRA, trace);
       var job =
           new JobInfo.Builder(JOB, new ComponentName(context, StagedPhotoTransferJob.class))
+              .setExtras(extras)
               .setPersisted(true)
               .setMinimumLatency(wake == Wake.ENSURE ? 0 : 3_000)
               .setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
       // Ask for prompt feedback on the destination after intake. A minimum latency alone
       // permits prolonged batching. Leave publication recovery and mount wakes unconstrained.
       if (wake == Wake.INTAKE_FINISHED) job.setOverrideDeadline(10_000);
-      return scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
+      boolean accepted = scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
+      OperationTimeline.mark(trace, accepted ? Point.ACCEPTED : Point.REJECTED, wake, 0, 0);
+      return accepted;
     } catch (IllegalArgumentException | IllegalStateException | SecurityException unavailable) {
+      OperationTimeline.mark(trace, Point.REJECTED, wake, 0, 0);
       Log.w("LoupeStagedTransfer", "Could not schedule transfer recovery", unavailable);
       return false;
     }
@@ -256,10 +318,25 @@ public final class StagedPhotoTransfer {
     publish(counts, paused(context) ? Phase.PAUSED : phase);
   }
 
+  private static synchronized void publish(
+      Context context, CameraImportLedger.StagedCounts counts, Phase phase, Attempt attempt) {
+    publish(counts, paused(context) ? Phase.PAUSED : phase, attempt.trace);
+  }
+
   private static synchronized void publish(CameraImportLedger.StagedCounts counts, Phase phase) {
+    publish(counts, phase, activeAttempt == null ? 0 : activeAttempt.trace);
+  }
+
+  private static synchronized void publish(
+      CameraImportLedger.StagedCounts counts, Phase phase, long trace) {
     StagedTransferState updated = StagedTransferState.of(counts.pending(), counts.moved(), phase);
     if (updated.phase() != Phase.TRANSFERRING) activeAttempt = null;
     if (updated.equals(state)) return;
+    if (state.phase() != updated.phase() || trace != stateTrace) {
+      stateTrace = trace;
+      OperationTimeline.mark(
+          trace, Point.STATE, updated.phase(), updated.pending(), updated.moved());
+    }
     state = updated;
     MAIN.post(
         () -> {
@@ -274,7 +351,7 @@ public final class StagedPhotoTransfer {
     try {
       CameraImportLedger ledger = CameraImportLedger.get(context);
       if (CameraImportGate.hasAcceptedTransfer()) {
-        publish(context, ledger.stagedCounts(), Phase.QUEUED);
+        publish(context, ledger.stagedCounts(), Phase.QUEUED, attempt);
         return Step.PRIORITY_WAIT;
       }
       if (ledger.hasStagedPublication()) {
@@ -289,7 +366,7 @@ public final class StagedPhotoTransfer {
         }
       }
       if (paused(context)) {
-        publish(ledger.stagedCounts(), Phase.PAUSED);
+        publish(ledger.stagedCounts(), Phase.PAUSED, attempt.trace);
         return Step.PAUSED;
       }
 
@@ -308,7 +385,7 @@ public final class StagedPhotoTransfer {
         }
         if (pending.isEmpty()) {
           if (current != null) throw new IOException("Missing active staged receipt");
-          publish(ledger.stagedCounts(), Phase.IDLE);
+          publish(ledger.stagedCounts(), Phase.IDLE, attempt.trace);
           return Step.EMPTY;
         }
         CameraImportLedger.StagedTransfer next;
@@ -334,7 +411,7 @@ public final class StagedPhotoTransfer {
       return Step.PRIORITY_WAIT;
     } catch (IOException | RuntimeException failed) {
       Log.w("LoupeStagedTransfer", "Transfer retained: " + failed.getClass().getSimpleName());
-      publish(context, currentCounts(), Phase.RETRY_WAIT);
+      publish(context, currentCounts(), Phase.RETRY_WAIT, attempt);
       return Step.RETRY;
     } finally {
       EXECUTION.unlock();
@@ -380,7 +457,12 @@ public final class StagedPhotoTransfer {
       if (reservation == null) return Step.PRIORITY_WAIT;
       try (reservation) {
         keepAwake.run();
+        if (!attempt.probed) OperationTimeline.mark(attempt.trace, Point.PROBE_START);
         result = probe.find(item.volume(), item.sourceVolume(), reservation, cancelled);
+        if (!attempt.probed || result.state() != StagedDestinationProbe.State.READY)
+          OperationTimeline.mark(attempt.trace, Point.PROBE_END, result.state(), 0, 0);
+        attempt.probed =
+            result.state() == StagedDestinationProbe.State.READY && !reservation.shouldYield();
         if (result.state() != StagedDestinationProbe.State.READY || reservation.shouldYield()) {
           probe.close();
           if (reservation.shouldYield() || result.state() == StagedDestinationProbe.State.CANCELLED)
@@ -391,14 +473,14 @@ public final class StagedPhotoTransfer {
                 case WAITING, WRONG_DEVICE -> Phase.WAITING_DESTINATION;
                 default -> Phase.RETRY_WAIT;
               };
-          publish(context, ledger.stagedCounts(), wait);
+          publish(context, ledger.stagedCounts(), wait, attempt);
           return Step.RETRY;
         }
       }
       try (var lease = CameraImportGate.tryAcquireBackgroundTransfer()) {
         if (lease == null) return Step.PRIORITY_WAIT;
         if (!probe.stillWritable(result)) {
-          publish(context, ledger.stagedCounts(), Phase.WAITING_DESTINATION);
+          publish(context, ledger.stagedCounts(), Phase.WAITING_DESTINATION, attempt);
           return Step.RETRY;
         }
         BooleanSupplier stopped =
@@ -413,7 +495,7 @@ public final class StagedPhotoTransfer {
                 new PhotoMoveStore(context, true),
                 boundary -> {})) {
           mover.prepareStaged(item, () -> probe.stillWritable(result));
-          mover.run(stopped, batch -> {});
+          mover.run(stopped, batch -> {}, attempt.trace);
         }
         ledger.acknowledgeStaged(item);
         journal.finish();

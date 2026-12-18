@@ -69,6 +69,7 @@ public final class StagedPhotoTransferService extends Service {
 
   private void drain(long pauseRevision, int startId) {
     var attempt = new StagedPhotoTransfer.Attempt();
+    OperationTimeline.mark(attempt.trace, OperationTimeline.Point.SERVICE_START);
     java.util.function.BooleanSupplier stopped =
         () -> {
           if (destroyed || StagedPhotoTransfer.pauseRevision() != pauseRevision) return true;

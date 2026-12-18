@@ -1426,6 +1426,11 @@ final class PhotoMove implements AutoCloseable {
   }
 
   PhotoMoveStore.Batch run(BooleanSupplier stopped, Progress progress) throws IOException {
+    return run(stopped, progress, 0);
+  }
+
+  PhotoMoveStore.Batch run(BooleanSupplier stopped, Progress progress, long trace)
+      throws IOException {
     RunMetrics metrics = new RunMetrics();
     String result = "failed";
     int stage = -1;
@@ -1472,6 +1477,12 @@ final class PhotoMove implements AutoCloseable {
       String reason =
           failure instanceof Failure detail ? detail.reason : FailureReason.MOVE_FAILED.code();
       int scans = failure instanceof Failure detail ? detail.scanAttempts : 0;
+      if (staged != null) {
+        FailureReason safe = FailureReason.MOVE_FAILED;
+        for (var candidate : FailureReason.values())
+          if (candidate.code().equals(reason)) safe = candidate;
+        OperationTimeline.mark(trace, OperationTimeline.Point.MOVE_FAILURE, safe, stage, scans);
+      }
       Log.w("LoupePhotoMove", "reason=" + reason + " stage=" + stage + " scan_attempts=" + scans);
       throw failure;
     } finally {
