@@ -14,6 +14,8 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 import org.json.*;
@@ -354,34 +356,14 @@ public final class PhotoRepository {
       if (storage != null) storage.mediaVolumes(volumes, volumeOutcome);
       for (String volume : new TreeSet<>(volumes)) {
         if (PhotoStorage.PRIMARY.equals(volume)) continue;
-        var query = storage == null ? null : storage.mediaQuery(volume);
-        try {
-          MediaState before = mediaState(volume);
-          if (before == null) continue;
-          if (query != null) query.validation = StorageDiagnostics.Outcome.not_attempted;
-          Map<String, Photo> rows = scanMedia(volume, query);
-          if (query != null) query.validation = StorageDiagnostics.Outcome.state_unavailable;
-          MediaState after = mediaState(volume);
-          if (query != null && after != null) {
-            if (!before.version().equals(after.version()))
-              query.validation = StorageDiagnostics.Outcome.volume_changed;
-            else if (!before.equals(after))
-              query.validation = StorageDiagnostics.Outcome.generation_changed;
-            else query.validation = StorageDiagnostics.Outcome.complete;
-          }
-          if (rows == null || after == null || !before.version().equals(after.version())) continue;
-          result.putAll(rows);
-          if (before.equals(after)) completedRemovableVolumes.add(volume);
-        } catch (RuntimeException unavailable) {
-          if (query != null && query.validation == StorageDiagnostics.Outcome.state_unavailable)
-            query.validation =
-                unavailable instanceof SecurityException
-                    ? StorageDiagnostics.Outcome.denied
-                    : StorageDiagnostics.Outcome.failed;
-          DiagnosticLog.exception("index.scan_removable_media", "unavailable", unavailable);
-        } finally {
-          if (query != null) query.record();
-        }
+        var read =
+            readRemovableMedia(
+                () -> mediaState(volume),
+                observation -> scanMedia(volume, observation),
+                () -> storage == null ? null : storage.mediaQuery(volume));
+        if (read == null) continue;
+        result.putAll(read.photos());
+        if (read.complete()) completedRemovableVolumes.add(volume);
       }
     } finally {
       recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
@@ -465,7 +447,53 @@ public final class PhotoRepository {
         photos, Set.copyOf(completedRemovableVolumes), Set.copyOf(completedRemovableTrees));
   }
 
-  private record MediaState(String version, long generation) {}
+  record MediaState(String version, long generation) {}
+
+  record RemovableMediaRead(Map<String, Photo> photos, boolean complete) {}
+
+  static RemovableMediaRead readRemovableMedia(
+      Supplier<MediaState> state,
+      Function<StorageDiagnostics.MediaQuery, Map<String, Photo>> read,
+      Supplier<StorageDiagnostics.MediaQuery> observe) {
+    MediaState before = null;
+    for (int attempt = 0; ; attempt++) {
+      var query = observe.get();
+      try {
+        if (before == null) before = state.get();
+        if (before == null) return null;
+        if (query != null) query.validation = StorageDiagnostics.Outcome.not_attempted;
+        Map<String, Photo> rows = read.apply(query);
+        if (query != null) query.validation = StorageDiagnostics.Outcome.state_unavailable;
+        MediaState after = state.get();
+        if (after == null) return null;
+        if (!before.version().equals(after.version())) {
+          if (query != null) query.validation = StorageDiagnostics.Outcome.volume_changed;
+          return null;
+        }
+        boolean stable = before.equals(after);
+        if (query != null)
+          query.validation =
+              stable
+                  ? StorageDiagnostics.Outcome.complete
+                  : StorageDiagnostics.Outcome.generation_changed;
+        if (rows == null) return null;
+        if (stable || attempt > 0) return new RemovableMediaRead(rows, stable);
+        // A generation change can make a real deletion look like a disconnected card.
+        // Reread once in the same epoch before assigning unavailable albums their grace period.
+        before = after;
+      } catch (RuntimeException unavailable) {
+        if (query != null && query.validation == StorageDiagnostics.Outcome.state_unavailable)
+          query.validation =
+              unavailable instanceof SecurityException
+                  ? StorageDiagnostics.Outcome.denied
+                  : StorageDiagnostics.Outcome.failed;
+        DiagnosticLog.exception("index.scan_removable_media", "unavailable", unavailable);
+        return null;
+      } finally {
+        if (query != null) query.record();
+      }
+    }
+  }
 
   private MediaState mediaState(String volume) {
     String version = MediaStore.getVersion(context, volume);

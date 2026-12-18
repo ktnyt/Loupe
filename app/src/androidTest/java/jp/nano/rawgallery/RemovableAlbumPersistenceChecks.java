@@ -7,7 +7,9 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Exercises the published summary table without relying on device mount timing. */
@@ -42,6 +44,7 @@ final class RemovableAlbumPersistenceChecks {
               "content://com.android.externalstorage.documents/tree/1234-ABCD%3ATest/document/1234-ABCD%3ATest%2Ftest.jpg",
               "Test/");
       var archive = photo("archive://item", "Pictures/Archived/");
+      deletionDuringGenerationChange(db, card);
       publish(db, NOW, Set.of(CARD), true, card, second, primary, document, archive);
       check(placeholders(db, NOW).isEmpty(), "successful SD scan has no unavailable album");
 
@@ -195,7 +198,74 @@ final class RemovableAlbumPersistenceChecks {
             "saved album position is based on the original cover time");
       }
     }
-    return "v151 index migration, exact SD volume, incomplete/remounted scan, expiry, deletion, permissions";
+    return "v151 migration, exact SD volume, remount and expiry, deletion during generation change, permissions";
+  }
+
+  private static void deletionDuringGenerationChange(
+      SQLiteDatabase db, PhotoRepository.Photo card) {
+    publish(db, NOW, Set.of(CARD), true, card);
+    long miss = NOW + 1;
+    long confirmed = miss + RemovableGalleryAlbums.MOUNTED_RETRY_MILLIS;
+    publish(db, miss, Set.of(), true);
+    publish(db, confirmed, Set.of(CARD), true);
+    check(
+        placeholders(db, confirmed).equals(List.of(ALBUM + "1")),
+        "publishing a generation-changing deletion as incomplete leaves the long grace in place");
+
+    publish(db, confirmed + 1, Set.of(CARD), true, card);
+    var generations =
+        List.of(
+                new PhotoRepository.MediaState("epoch", 30),
+                new PhotoRepository.MediaState("epoch", 31),
+                new PhotoRepository.MediaState("epoch", 31))
+            .iterator();
+    var deletion =
+        PhotoRepository.readRemovableMedia(generations::next, unused -> Map.of(), () -> null);
+    check(deletion != null && deletion.photos().isEmpty(), "deleted rows stay absent");
+    long reread = confirmed + 2;
+    publish(db, reread, deletion.complete() ? Set.of(CARD) : Set.of(), true);
+    check(placeholders(db, reread).equals(List.of(ALBUM + "1")), "retain the short mounted grace");
+    long expiry = reread + RemovableGalleryAlbums.MOUNTED_RETRY_MILLIS;
+    publish(db, expiry, Set.of(CARD), true);
+    check(placeholders(db, expiry).isEmpty(), "stable reread confirms the deletion on time");
+
+    var changedEpoch =
+        List.of(
+                new PhotoRepository.MediaState("old", 30),
+                new PhotoRepository.MediaState("old", 31),
+                new PhotoRepository.MediaState("new", 0))
+            .iterator();
+    check(
+        PhotoRepository.readRemovableMedia(
+                changedEpoch::next, unused -> Map.of("stale", card), () -> null)
+            == null,
+        "a changed epoch during the reread discards both snapshots");
+
+    var churn =
+        List.of(
+                new PhotoRepository.MediaState("epoch", 30),
+                new PhotoRepository.MediaState("epoch", 31),
+                new PhotoRepository.MediaState("epoch", 32))
+            .iterator();
+    var snapshots =
+        List.of(Map.of("stale", card), Map.<String, PhotoRepository.Photo>of()).iterator();
+    var incomplete =
+        PhotoRepository.readRemovableMedia(churn::next, unused -> snapshots.next(), () -> null);
+    check(
+        incomplete != null && !incomplete.complete() && incomplete.photos().isEmpty(),
+        "continuous churn uses only the second snapshot and remains incomplete");
+
+    var stableEpoch =
+        List.of(
+                new PhotoRepository.MediaState("epoch", 30),
+                new PhotoRepository.MediaState("epoch", 31),
+                new PhotoRepository.MediaState("epoch", 31))
+            .iterator();
+    var failed = Arrays.asList(Map.of("stale", card), null).iterator();
+    check(
+        PhotoRepository.readRemovableMedia(stableEpoch::next, unused -> failed.next(), () -> null)
+            == null,
+        "a null cursor during the reread discards the first snapshot");
   }
 
   private static PhotoRepository.Photo photo(String uri, String folder) {
