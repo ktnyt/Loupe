@@ -71,6 +71,39 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
+  enum TargetDiagnostic {
+    REVISION_MISMATCH,
+    PUBLISH_SECURITY_EXCEPTION,
+    PUBLISH_ZERO_ROWS
+  }
+
+  // Append new fields so previously retained timeline rows keep the same bit assignments.
+  private enum TargetRevisionField {
+    PIN_GENERATION_MODIFIED,
+    DISPLAY_NAME,
+    RELATIVE_PATH,
+    MIME_TYPE,
+    VERSION_TEXT_AMBIGUOUS,
+    SIZE,
+    DATE_MODIFIED,
+    DATE_ADDED,
+    DATE_TAKEN,
+    GENERATION_ADDED,
+    GENERATION_MODIFIED,
+    VERSION_UNAVAILABLE;
+
+    int bit() {
+      return 1 << ordinal();
+    }
+  }
+
+  static List<String> targetDiagnosticFields(int fields) {
+    var names = new ArrayList<String>();
+    for (var field : TargetRevisionField.values())
+      if ((fields & field.bit()) != 0) names.add(field.name().toLowerCase(Locale.ROOT));
+    return names;
+  }
+
   static final class Failure extends IOException {
     final String reason;
     final int scanAttempts;
@@ -372,6 +405,16 @@ final class PhotoMove implements AutoCloseable {
   private final MediaQuery mediaQuery;
   private CameraImportLedger.StagedTransfer staged;
   private BooleanSupplier stagedTargetWritable;
+  private TargetDiagnostic targetDiagnostic;
+  private int targetRevisionChanges;
+
+  String targetDiagnostic() {
+    if (targetDiagnostic == null) return "none";
+    if (targetRevisionChanges == 0) return targetDiagnostic.name();
+    return targetDiagnostic.name()
+        + ":"
+        + String.join(",", targetDiagnosticFields(targetRevisionChanges));
+  }
 
   void prepareStaged(CameraImportLedger.StagedTransfer transfer, BooleanSupplier targetWritable)
       throws IOException {
@@ -1431,6 +1474,8 @@ final class PhotoMove implements AutoCloseable {
 
   PhotoMoveStore.Batch run(BooleanSupplier stopped, Progress progress, long trace)
       throws IOException {
+    targetDiagnostic = null;
+    targetRevisionChanges = 0;
     RunMetrics metrics = new RunMetrics();
     String result = "failed";
     int stage = -1;
@@ -1481,6 +1526,13 @@ final class PhotoMove implements AutoCloseable {
         FailureReason safe = FailureReason.MOVE_FAILED;
         for (var candidate : FailureReason.values())
           if (candidate.code().equals(reason)) safe = candidate;
+        if (targetDiagnostic != null)
+          OperationTimeline.mark(
+              trace,
+              OperationTimeline.Point.MOVE_TARGET_DIAGNOSTIC,
+              targetDiagnostic,
+              PhotoMoveStore.VERIFIED,
+              targetRevisionChanges);
         OperationTimeline.mark(trace, OperationTimeline.Point.MOVE_FAILURE, safe, stage, scans);
       }
       Log.w("LoupePhotoMove", "reason=" + reason + " stage=" + stage + " scan_attempts=" + scans);
@@ -1690,7 +1742,14 @@ final class PhotoMove implements AutoCloseable {
                     ? null
                     : SdImportLatency.destination(
                         staged, target, volume, true, pin.epoch(), checked.generationAdded());
-            changed = resolver.update(target, values, expected);
+            try {
+              changed = resolver.update(target, values, expected);
+            } catch (SecurityException refused) {
+              if (staged != null) targetDiagnostic = TargetDiagnostic.PUBLISH_SECURITY_EXCEPTION;
+              throw refused;
+            }
+            if (staged != null && changed == 0)
+              targetDiagnostic = TargetDiagnostic.PUBLISH_ZERO_ROWS;
             if (changed == 1) SdImportLatency.published(observation);
           } else {
             changed = resolver.update(target, values, null, null);
@@ -2980,7 +3039,69 @@ final class PhotoMove implements AutoCloseable {
     var pin = item.targetPin();
     if (pin.generationModified() == null
         || pin.generationModified() != target.generationModified()
-        || !target.version().equals(pin.version())) throw targetChanged();
+        || !target.version().equals(pin.version())) {
+      if (staged != null && item.stage() == PhotoMoveStore.VERIFIED && target.pending()) {
+        targetDiagnostic = TargetDiagnostic.REVISION_MISMATCH;
+        targetRevisionChanges = revisionDifferences(pin, target);
+      }
+      throw targetChanged();
+    }
+  }
+
+  private static int revisionDifferences(PhotoMoveStore.TargetPin pin, Media target) {
+    int fields =
+        Objects.equals(pin.generationModified(), target.generationModified())
+            ? 0
+            : TargetRevisionField.PIN_GENERATION_MODIFIED.bit();
+    if (pin.version() == null) return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
+    String[] saved = pin.version().split("\n", -1);
+    long[] currentNumbers = {
+      target.bytes(),
+      target.modified(),
+      target.added(),
+      target.taken(),
+      target.generationAdded(),
+      target.generationModified()
+    };
+    TargetRevisionField[] numberFields = {
+      TargetRevisionField.SIZE,
+      TargetRevisionField.DATE_MODIFIED,
+      TargetRevisionField.DATE_ADDED,
+      TargetRevisionField.DATE_TAKEN,
+      TargetRevisionField.GENERATION_ADDED,
+      TargetRevisionField.GENERATION_MODIFIED
+    };
+    // The last six fields are decimal numbers. The text prefix has no escaping for newlines.
+    int prefixLength = saved.length - currentNumbers.length;
+    if (prefixLength < 3) return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
+    int numberDifferences = 0;
+    for (int i = 0; i < currentNumbers.length; i++) {
+      String previous = saved[prefixLength + i];
+      long previousNumber;
+      try {
+        previousNumber = Long.parseLong(previous);
+      } catch (NumberFormatException malformed) {
+        return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
+      }
+      if (!Long.toString(previousNumber).equals(previous))
+        return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
+      if (previousNumber != currentNumbers[i]) numberDifferences |= numberFields[i].bit();
+    }
+    fields |= numberDifferences;
+    if (prefixLength == 3) {
+      if (!saved[0].equals(String.valueOf(target.name())))
+        fields |= TargetRevisionField.DISPLAY_NAME.bit();
+      if (!saved[1].equals(String.valueOf(target.path())))
+        fields |= TargetRevisionField.RELATIVE_PATH.bit();
+      if (!saved[2].equals(String.valueOf(target.mime())))
+        fields |= TargetRevisionField.MIME_TYPE.bit();
+    } else {
+      String currentText = target.name() + "\n" + target.path() + "\n" + target.mime();
+      String savedText = String.join("\n", Arrays.copyOf(saved, prefixLength));
+      if (!savedText.equals(currentText))
+        fields |= TargetRevisionField.VERSION_TEXT_AMBIGUOUS.bit();
+    }
+    return fields;
   }
 
   private void requirePinnedPending(

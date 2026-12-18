@@ -222,6 +222,29 @@ if [[ "$segment" != all ]]; then
   observation_boundary SETUP
 fi
 
+# Only expose scan timing for the disposable disk. Never forward MediaProvider text or IDs.
+staged_mount_scan() {
+  local uuid= scan=
+  if [[ -n "${virtual_volume:-}" ]]; then
+    uuid=$("$adb" -s "$serial" shell sm list-volumes public 2>/dev/null | tr -d '\r' |
+      awk -v wanted="$virtual_volume" '$1 == wanted && $2 == "mounted" {print tolower($3)}') || uuid=
+  fi
+  if [[ "$uuid" =~ ^[0-9a-f]{4}-[0-9a-f]{4}$ ]]; then
+    scan=$("$adb" -s "$serial" logcat -d -v epoch -s MediaProvider:I '*:S' 2>/dev/null |
+      LC_ALL=C awk -v uuid="$uuid" '
+        $1 ~ /^[0-9]+[.][0-9][0-9][0-9]$/ && $5 == "MediaProvider:" &&
+        $6 == "Scanned" && tolower($7) == uuid && $8 == "due" && $9 == "to" &&
+        $10 == "REASON_MOUNTED," && $14 == "in" && $15 ~ /^[0-9]+ms,$/ {
+          sub(/ms,$/, "", $15)
+          end = $1
+          duration = $15
+        }
+        END { if (end) printf "end_wall_ms=%.0f duration_ms=%.0f", end * 1000, duration }
+      ') || scan=
+  fi
+  printf 'staged_mount_scan %s\n' "${scan:-unavailable}"
+}
+
 staged_exit_reason() {
   local since=$1 result=$2 pid reason
   pid=$(LC_ALL=C awk '
@@ -331,6 +354,8 @@ run_instrumentation() {
       "$adb" -s "$serial" logcat -d -s LoupeLookFixture:I '*:S' || true
     elif [[ "$label" == viewer-screen ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeViewerTap:I '*:S' || true
+    elif [[ "$timing_mode" == camera-pilot-staged-transfer ]]; then
+      staged_mount_scan
     elif [[ "$label" == camera-pilot-staged-transfer-ui || "$label" == camera-pilot-staged-transfer-ui\ \(*\) ]] &&
         grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result"; then
       staged_exit_reason "$started" "$result"

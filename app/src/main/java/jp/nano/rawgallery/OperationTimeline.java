@@ -4,6 +4,7 @@ import android.content.Context;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import jp.nano.rawgallery.camera.StagedDestinationProbe;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -60,6 +61,7 @@ final class OperationTimeline {
     BANNER_DRAW,
     DETAILS_DRAW,
     MOVE_FAILURE,
+    MOVE_TARGET_DIAGNOSTIC,
     FINISH
   }
 
@@ -99,6 +101,7 @@ final class OperationTimeline {
             case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW ->
                 StagedTransferState.Phase.valueOf(value);
             case MOVE_FAILURE -> PhotoMove.FailureReason.valueOf(value);
+            case MOVE_TARGET_DIAGNOSTIC -> PhotoMove.TargetDiagnostic.valueOf(value);
             default -> null;
           };
       if (!(data.opt("a") instanceof Integer a) || !(data.opt("b") instanceof Integer b))
@@ -109,6 +112,14 @@ final class OperationTimeline {
         case INTAKE_END -> out.put("saved", a).put("index_pending", b);
         case STATE, UNCHANGED, BANNER_DRAW, DETAILS_DRAW -> out.put("pending", a).put("moved", b);
         case MOVE_FAILURE -> out.put("stage", a).put("scan_attempts", b);
+        case MOVE_TARGET_DIAGNOSTIC -> {
+          var fields = PhotoMove.targetDiagnosticFields(b);
+          boolean revision = label == PhotoMove.TargetDiagnostic.REVISION_MISMATCH;
+          if (a != PhotoMoveStore.VERIFIED
+              || Integer.bitCount(b) != fields.size()
+              || revision != !fields.isEmpty()) return false;
+          out.put("stage", a).put("fields", new JSONArray(fields));
+        }
         default -> {}
       }
       if (label != null) out.put("label", label.name());

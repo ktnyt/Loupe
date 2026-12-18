@@ -131,6 +131,39 @@ class InstrumentationResultTests(unittest.TestCase):
             stderr += f"{mode} did not report PASS.\n"
         self.assertEqual(result.stderr, stderr)
 
+    def test_staged_failure_reports_only_owned_disk_scan_timing(self):
+        helper = re.search(
+            r"^staged_mount_scan\(\) \{\n.*?^\}$", RUNNER.read_text(), re.MULTILINE | re.DOTALL
+        ).group()
+        script = INVOKE + helper + "\n" + self.function + """
+virtual_volume=public:7,1
+adb=adb
+adb() {
+  case "$3" in
+    shell) if [[ "$4" == sm ]]; then echo 'public:7,1 mounted AB12-CD34'; else return 7; fi ;;
+    logcat) cat scans ;;
+    *) exit 99 ;;
+  esac
+}
+run_instrumentation camera-pilot-staged-transfer
+"""
+        line = ("1797544285.318 1507 2064 I MediaProvider: Scanned ab12-cd34 due to "
+                "REASON_MOUNTED, found 22 items in 117ms, 2 inserts 0 updates 0 deletes\n")
+        noise = line.replace("ab12-cd34", "0000-1111") + line.replace("117ms", "private")
+        for rows, expected in [
+            (noise, "unavailable"),
+            (line + noise, "end_wall_ms=1797544285318 duration_ms=117"),
+        ]:
+            (self.work / "scans").write_text(rows)
+            result = subprocess.run(
+                ["bash", "-c", script], cwd=self.work, text=True, capture_output=True, timeout=10
+            )
+            self.assertEqual(result.returncode, 7)
+            self.assertEqual(result.stdout.splitlines()[-1], "staged_mount_scan " + expected)
+            self.assertEqual(result.stderr, "Instrumentation adb status: 7\n")
+            self.assertNotIn("private", result.stdout)
+            self.assertNotIn("cd34", result.stdout)
+
     def test_canonical_mode_results(self):
         for mode, stream in (
             ("camera-history-migration", HISTORY),

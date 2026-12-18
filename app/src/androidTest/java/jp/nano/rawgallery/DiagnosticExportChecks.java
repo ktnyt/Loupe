@@ -52,10 +52,31 @@ final class DiagnosticExportChecks {
             .put("label", "READY")
             .put("a", 0)
             .put("b", 0);
+    JSONObject target =
+        event("transfer", 3)
+            .put("wall_ms", 102)
+            .put("request", 123456789012345L)
+            .put("point", "MOVE_TARGET_DIAGNOSTIC")
+            .put("label", "REVISION_MISMATCH")
+            .put("fields", SECRET)
+            .put("a", PhotoMoveStore.VERIFIED)
+            .put("b", 1);
     String rows =
         op
             + "\n"
             + transfer
+            + "\n"
+            + target
+            + "\n"
+            + target.put("seq", 4).put("label", "PUBLISH_SECURITY_EXCEPTION").put("b", 0)
+            + "\n"
+            + target.put("seq", 5).put("label", "PUBLISH_ZERO_ROWS")
+            + "\n"
+            + target.put("seq", 6).put("b", 1)
+            + "\n"
+            + target.put("seq", 7).put("label", "REVISION_MISMATCH").put("b", Integer.MIN_VALUE)
+            + "\n"
+            + target.put("seq", 8).put("label", SECRET).put("b", 0)
             + "\n"
             + transfer.put("label", SECRET)
             + "\n"
@@ -69,7 +90,15 @@ final class DiagnosticExportChecks {
     require(
         safe != null && !safe.contains(PATH) && !safe.contains(SECRET) && !safe.contains(SESSION));
     var lines = safe.split("\n");
-    require(lines.length == 2 && "PARTIAL".equals(new JSONObject(lines[0]).getString("result")));
+    require(lines.length == 5 && "PARTIAL".equals(new JSONObject(lines[0]).getString("result")));
+    var mismatch = new JSONObject(lines[2]);
+    require(
+        mismatch.getInt("stage") == PhotoMoveStore.VERIFIED
+            && mismatch.getJSONArray("fields").length() == 1
+            && "pin_generation_modified".equals(mismatch.getJSONArray("fields").getString(0)));
+    require(
+        "PUBLISH_SECURITY_EXCEPTION".equals(new JSONObject(lines[3]).getString("label"))
+            && "PUBLISH_ZERO_ROWS".equals(new JSONObject(lines[4]).getString("label")));
     var probe = new JSONObject(lines[1]);
     require(
         probe.getLong("request") == 123456789012345L && "READY".equals(probe.getString("label")));
