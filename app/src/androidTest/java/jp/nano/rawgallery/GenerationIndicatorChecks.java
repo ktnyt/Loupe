@@ -298,8 +298,7 @@ final class GenerationIndicatorChecks {
       verifyBounds(t);
       capture(t, "generating-library-" + width);
       shortcut(t);
-      await(t, "keyboard status menu", () -> windowLabel("画像を生成中") != null);
-      t.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+      closeRunningMenu(t, main.getWindow().getDecorView());
 
       TagDetailChecks.ui(t, () -> invoke(main, "showPhoto", 0));
       await(
@@ -396,9 +395,9 @@ final class GenerationIndicatorChecks {
           });
       capture(t, "generating-modal-" + width);
       shortcut(t);
-      await(t, "modal keyboard status menu", () -> windowLabel("画像を生成中") != null);
-      t.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+      closeRunningMenu(t, modal[0].getWindow().getDecorView());
       TagDetailChecks.ui(t, () -> modal[0].dismiss());
+      await(t, "viewer focused before Home", main::hasWindowFocus);
       t.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_HOME);
       Thread.sleep(200);
       await(t, "hidden in background", () -> indicator() == null);
@@ -406,7 +405,7 @@ final class GenerationIndicatorChecks {
       context.startActivity(
           new Intent(context, MainActivity.class)
               .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
-      await(t, "returned running", () -> indicator() != null);
+      await(t, "returned running", () -> main.hasWindowFocus() && indicator() != null);
       release.countDown();
       await(
           t,
@@ -415,7 +414,6 @@ final class GenerationIndicatorChecks {
               !NanoBananaService.busy()
                   && indicator() != null
                   && indicator().getContentDescription().toString().contains("保存しました"));
-      Thread.sleep(350);
       verifyNotice(t, main);
       capture(t, "complete-" + width);
       Instrumentation.ActivityMonitor monitor =
@@ -455,7 +453,6 @@ final class GenerationIndicatorChecks {
               !NanoBananaService.busy()
                   && indicator() != null
                   && indicator().getContentDescription().toString().contains("確認が必要"));
-      Thread.sleep(350);
       verifyNotice(t, generated);
       capture(t, "attention-" + width);
       TagDetailChecks.ui(t, () -> indicator().performClick());
@@ -670,6 +667,19 @@ final class GenerationIndicatorChecks {
     return null;
   }
 
+  private static void closeRunningMenu(Instrumentation t, View owner) throws Exception {
+    // Back must go to the status menu, not the dialog or activity underneath it.
+    await(
+        t,
+        "keyboard status menu focused",
+        () -> {
+          View title = windowLabel("画像を生成中");
+          return title != null && title.hasWindowFocus();
+        });
+    t.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+    await(t, "status menu closed", () -> owner.hasWindowFocus() && windowLabel("画像を生成中") == null);
+  }
+
   private static void shortcut(Instrumentation t) {
     long now = SystemClock.uptimeMillis();
     int meta = android.view.KeyEvent.META_CTRL_ON | android.view.KeyEvent.META_SHIFT_ON;
@@ -691,22 +701,24 @@ final class GenerationIndicatorChecks {
   }
 
   private static void verifyNotice(Instrumentation t, MainActivity activity) throws Exception {
-    TagDetailChecks.ui(
+    await(
         t,
+        "status notice visible above viewer controls",
         () -> {
-          View actions = find(activity.getWindow().getDecorView(), "viewer-actions");
-          View notice =
-              activity
-                  .getWindow()
-                  .getDecorView()
-                  .findViewById(com.google.android.material.R.id.snackbar_text);
-          TagDetailChecks.require(
-              actions != null && notice != null, "viewer controls and status notice present");
+          View root = activity.getWindow().getDecorView();
+          View actions = find(root, "viewer-actions");
+          View notice = root.findViewById(com.google.android.material.R.id.snackbar_text);
+          if (!root.hasWindowFocus()
+              || actions == null
+              || notice == null
+              || !actions.isShown()
+              || !notice.isShown()
+              || actions.getHeight() == 0
+              || notice.getHeight() == 0) return false;
           int[] a = new int[2], b = new int[2];
           actions.getLocationOnScreen(a);
           notice.getLocationOnScreen(b);
-          TagDetailChecks.require(
-              b[1] + notice.getHeight() <= a[1], "status notice stays above viewer controls");
+          return b[1] >= 0 && b[1] + notice.getHeight() <= a[1];
         });
   }
 

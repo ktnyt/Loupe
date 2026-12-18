@@ -1370,6 +1370,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof LibraryMediaFixture.GuardFailure diagnostic)
       result.append(": ").append(diagnostic.detail);
+    if (failure instanceof RemovableAlbumChecks.DeletionFailure diagnostic)
+      result.append(": ").append(diagnostic.detail);
     if (failure instanceof StagedTransferChecks.RecoveryDiagnostic diagnostic)
       result.append(": ").append(diagnostic.detail);
     if (failure instanceof StagedTransferBackgroundChecks.OfflineJobTimeout diagnostic)
