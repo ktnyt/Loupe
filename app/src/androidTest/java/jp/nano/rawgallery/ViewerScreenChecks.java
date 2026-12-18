@@ -651,24 +651,44 @@ final class ViewerScreenChecks {
     point.y = center[1];
     MotionEvent.PointerProperties[] pointers = {pointer};
     MotionEvent.PointerCoords[] points = {point};
-    long down = android.os.SystemClock.uptimeMillis();
-    for (int i = 0; i <= 8; i++) {
-      point.x = center[0] + direction * (-distance[0] / 2 + distance[0] * i / 8);
-      touch(
-          t,
-          down,
+    UiAutomation input = t.getUiAutomation();
+    int steps = 12;
+    long sampleMillis = 12;
+    long started = SystemClock.uptimeMillis();
+    // End the sample timeline at current uptime so all events have past or current timestamps.
+    // Scheduling delays between injections must not turn the test fling into a slow release.
+    long down = started - steps * sampleMillis;
+    for (int i = 0; i <= steps; i++) {
+      point.x = center[0] + direction * (-distance[0] / 2 + distance[0] * i / steps);
+      int action =
           i == 0
               ? MotionEvent.ACTION_DOWN
-              : i == 8 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE,
-          1,
-          pointers,
-          points);
-      Thread.sleep(16);
+              : i == steps ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+      MotionEvent event =
+          MotionEvent.obtain(
+              down,
+              down + i * sampleMillis,
+              action,
+              1,
+              pointers,
+              points,
+              0,
+              0,
+              1,
+              1,
+              0,
+              0,
+              InputDevice.SOURCE_TOUCHSCREEN,
+              0);
+      try {
+        TagDetailChecks.require(
+            input.injectInputEvent(event, i == 0 || i == steps), "Android accepted swipe event");
+      } finally {
+        event.recycle();
+      }
     }
     t.waitForIdleSync();
-    android.util.Log.i(
-        "LoupeSwipeFixture",
-        "completed elapsedMs=" + (android.os.SystemClock.uptimeMillis() - down));
+    Log.i("LoupeSwipeFixture", "completed elapsedMs=" + (SystemClock.uptimeMillis() - started));
   }
 
   static String run(Instrumentation t, int width) throws Exception {
