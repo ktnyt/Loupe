@@ -74,7 +74,7 @@ final class OperationTimeline {
   private static void add(String event, long id, Object... fields) {
     var target = history;
     if (target == null) return;
-    String row = DiagnosticLog.storageRow(event, id, fields);
+    String row = DiagnosticLog.summaryRow(event, id, fields);
     if (row != null) target.add(List.of(row));
   }
 

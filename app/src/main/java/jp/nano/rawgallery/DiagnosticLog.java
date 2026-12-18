@@ -364,9 +364,19 @@ final class DiagnosticLog {
     }
   }
 
+  private static final AtomicLong SUMMARY_SEQUENCE = new AtomicLong();
+
+  static String summaryRow(String event, long request, Object... fields) {
+    return retainedRow(event, request, SUMMARY_SEQUENCE.incrementAndGet(), fields);
+  }
+
   static String storageRow(String event, long request, Object... fields) {
+    return retainedRow(event, request, id(), fields);
+  }
+
+  private static String retainedRow(String event, long request, long sequence, Object... fields) {
     try {
-      JSONObject data = row(event, request).put("wall_ms", System.currentTimeMillis());
+      JSONObject data = row(event, request, sequence).put("wall_ms", System.currentTimeMillis());
       for (int i = 0; i < fields.length; i += 2) {
         Object value = fields[i + 1];
         data.put((String) fields[i], value instanceof Enum<?> label ? label.name() : value);
@@ -428,9 +438,14 @@ final class DiagnosticLog {
   }
 
   private static JSONObject row(String event, long request) throws org.json.JSONException {
+    return row(event, request, id());
+  }
+
+  private static JSONObject row(String event, long request, long sequence)
+      throws org.json.JSONException {
     return new JSONObject()
         .put("session", SESSION)
-        .put("seq", id())
+        .put("seq", sequence)
         .put("ns", SystemClock.elapsedRealtimeNanos())
         .put("event", event)
         .put("request", request)
