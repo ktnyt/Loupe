@@ -351,7 +351,11 @@ final class DiagnosticExportChecks {
                     DiagnosticReportContext.FILE,
                     StorageDiagnostics.FILE,
                     StorageSnapshot.FILE,
+                    OperationTimeline.FILE,
                     "recent-operations.json")));
+    String timeline = contents.get(OperationTimeline.FILE);
+    require(timeline.contains("CAMERA_SD_IMPORT") && timeline.contains("CLOUD_SYNC"));
+    require(timeline.contains("RAW_LOAD") && timeline.contains("SHARE_HANDOFF"));
     for (String value : contents.values()) {
       require(!value.contains(SECRET) && !value.contains(PATH) && !value.contains(SESSION));
     }
