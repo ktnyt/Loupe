@@ -48,18 +48,13 @@ final class Ep7WifiChecks {
                   .findViewWithTag("sd-import-settings")
                   .performClick());
       t.waitForIdleSync();
-      View[] sdDialog = {null};
+      View sdDialog = awaitFocusedDialog(t, "SDカードのフォルダを選ぶ");
       TagDetailChecks.ui(
           t,
           () -> {
-            for (View candidate : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-              if (candidate.hasWindowFocus() && find(candidate, "SDカードのフォルダを選ぶ") != null)
-                sdDialog[0] = candidate;
-            }
-            check(sdDialog[0] != null, "SD pencil opened the settings dialog");
-            require(sdDialog[0], "SDカード接続時に自動で取り込む");
-            require(sdDialog[0], "写真のアクセス権限を確認");
-            TextView sdVerify = require(sdDialog[0], "内容も確認する");
+            require(sdDialog, "SDカード接続時に自動で取り込む");
+            require(sdDialog, "写真のアクセス権限を確認");
+            TextView sdVerify = require(sdDialog, "内容も確認する");
             check(
                 ((android.widget.CompoundButton) sdVerify).isChecked()
                     == camera
@@ -67,8 +62,8 @@ final class Ep7WifiChecks {
                         .getBoolean("sd_verify_all", false),
                 "SD verify reflects saved preference");
           });
-      capture(t, camera, "camera-import-sd", sdDialog[0]);
-      TagDetailChecks.ui(t, () -> require(sdDialog[0], "閉じる").performClick());
+      capture(t, camera, "camera-import-sd", sdDialog);
+      TagDetailChecks.ui(t, () -> require(sdDialog, "閉じる").performClick());
       t.waitForIdleSync();
       if (camera.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
               != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -181,18 +176,14 @@ final class Ep7WifiChecks {
               }
             });
         t.waitForIdleSync();
-        View[] dialog = {null};
+        View dialog = awaitFocusedDialog(t, "カメラのWi-Fiを識別");
         TagDetailChecks.ui(
             t,
             () -> {
-              for (View candidate : android.view.inspector.WindowInspector.getGlobalWindowViews())
-                if (find(candidate, "カメラのWi-Fiを識別") != null && candidate.hasWindowFocus())
-                  dialog[0] = candidate;
-              check(dialog[0] != null, "identity rationale is a focused dialog");
-              require(dialog[0], "許可して開始");
-              require(dialog[0], "内容を確認して開始");
+              require(dialog, "許可して開始");
+              require(dialog, "内容を確認して開始");
             });
-        capture(t, wifi, "wifi-identity-rationale", dialog[0]);
+        capture(t, wifi, "wifi-identity-rationale", dialog);
         check(
             t.getUiAutomation()
                 .performGlobalAction(
@@ -256,6 +247,27 @@ final class Ep7WifiChecks {
       }
       TagDetailChecks.ui(t, camera::finish);
     }
+  }
+
+  private static View awaitFocusedDialog(Instrumentation t, String label) throws Exception {
+    // An idle main queue does not imply that WindowManager has transferred focus.
+    long deadline = android.os.SystemClock.uptimeMillis() + 5000;
+    View[] dialog = {null};
+    do {
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            for (View candidate : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+              if (candidate.hasWindowFocus() && find(candidate, label) != null) {
+                dialog[0] = candidate;
+                return;
+              }
+            }
+          });
+      if (dialog[0] != null) return dialog[0];
+      Thread.sleep(16);
+    } while (android.os.SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError("Expected focused dialog: " + label);
   }
 
   private static void check(boolean ok, String message) {
