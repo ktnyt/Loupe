@@ -79,19 +79,19 @@ public final class StagedPhotoTransferService extends Service {
     long waitStart = SystemClock.elapsedRealtime();
     try {
       while (!stopped.getAsBoolean()) {
-        StagedPhotoTransfer.Step result;
+        StagedTransferState.Step result;
         try {
           result = attempt.step(this, stopped, this::keepAwake);
         } finally {
           releaseWake();
         }
-        if (result == StagedPhotoTransfer.Step.CONTINUE) {
+        if (result == StagedTransferState.Step.CONTINUE) {
           waitStart = SystemClock.elapsedRealtime();
           continue;
         }
-        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
-            && result != StagedPhotoTransfer.Step.HANDOFF_WAIT) return;
-        if (result == StagedPhotoTransfer.Step.HANDOFF_WAIT
+        if (result != StagedTransferState.Step.PRIORITY_WAIT
+            && result != StagedTransferState.Step.HANDOFF_WAIT) return;
+        if (result == StagedTransferState.Step.HANDOFF_WAIT
             || CameraImportGate.hasAcceptedTransfer()) waitStart = SystemClock.elapsedRealtime();
         else if (SystemClock.elapsedRealtime() - waitStart > 10_000) return;
         Thread.sleep(500);

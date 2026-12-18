@@ -705,9 +705,9 @@ final class PhotoStorageChecks {
     String checksum = PhotoKeyDigest.sha256("Synthetic camera file");
     int stage =
         switch (schema) {
-          case MISSING_ACTIVE_IDENTITY -> PhotoMoveStore.UPDATING_HISTORY;
-          case EARLIEST_ALL_DONE -> PhotoMoveStore.DONE;
-          default -> PhotoMoveStore.QUEUED;
+          case MISSING_ACTIVE_IDENTITY -> PhotoMoveState.UPDATING_HISTORY;
+          case EARLIEST_ALL_DONE -> PhotoMoveState.DONE;
+          default -> PhotoMoveState.QUEUED;
         };
     String movedTarget = "content://media/" + secondary + "/images/media/802";
 
@@ -739,7 +739,7 @@ final class PhotoStorageChecks {
         item.put("bytes", 42);
         item.put("stage", stage);
         if (!allDone) item.put("legacy_ids", "9,10");
-        if (stage != PhotoMoveStore.QUEUED) {
+        if (stage != PhotoMoveState.QUEUED) {
           item.put("token", "__loupe_move_test.JPG");
           item.put("target", movedTarget);
           item.put("sha", checksum);
@@ -808,7 +808,7 @@ final class PhotoStorageChecks {
                     && completed.getCount() == 1
                     && source.equals(completed.getString(0))
                     && movedTarget.equals(completed.getString(1))
-                    && completed.getInt(2) == PhotoMoveStore.DONE
+                    && completed.getInt(2) == PhotoMoveState.DONE
                     && completed.getString(3).isEmpty(),
                 "Earliest v1 keeps a completed row without inventing legacy evidence or requeuing it");
           }
@@ -824,7 +824,7 @@ final class PhotoStorageChecks {
                   null,
                   null,
                   null,
-                  PhotoMoveStore.QUEUED,
+                  PhotoMoveState.QUEUED,
                   null);
           require(expected.equals(store.next()), "v1 upgrade preserves the complete queued item");
         }
@@ -1043,7 +1043,7 @@ final class PhotoStorageChecks {
           throw new AssertionError("Manual ORI move deleted a source after target bytes changed");
         } catch (PhotoMove.Failure rejected) {
           require(
-              PhotoMove.FailureReason.SHA_MISMATCH.code().equals(rejected.reason)
+              PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(rejected.reason)
                   && move.batch().done() == 0
                   && target[0] != null
                   && Arrays.equals(edited, fixture.read(target[0]))
@@ -1492,7 +1492,7 @@ final class PhotoStorageChecks {
           || boundary == PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) {
         try (PhotoMoveStore journal = new PhotoMoveStore(f.context)) {
           require(
-              journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+              journal.next().stage() == PhotoMoveState.UPDATING_HISTORY,
               "Published corruption stops in the durable history stage before either history is relocated");
         }
       }
@@ -1534,7 +1534,7 @@ final class PhotoStorageChecks {
       }
       try (PhotoMoveStore store = new PhotoMoveStore(f.context)) {
         require(
-            store.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+            store.next().stage() == PhotoMoveState.UPDATING_HISTORY,
             "Reopen at the durable history stage");
       }
       Uri target = onlyTarget(f).uri;

@@ -528,7 +528,7 @@ final class LegacyArchiveMoveChecks {
       }
       var before = journal.next();
       require(
-          before.stage() == (published ? PhotoMoveStore.UPDATING_HISTORY : PhotoMoveStore.QUEUED),
+          before.stage() == (published ? PhotoMoveState.UPDATING_HISTORY : PhotoMoveState.QUEUED),
           "Use the normal durable queued or published stage");
       var scans = new AtomicInteger();
       try (PhotoMove resumed =
@@ -706,7 +706,7 @@ final class LegacyArchiveMoveChecks {
                 return rows;
               })) {
         expectMoveReason(
-            PhotoMove.FailureReason.SOURCE_ALIAS,
+            PhotoMoveState.FailureReason.SOURCE_ALIAS,
             () -> resumed.run(() -> false, ignored -> {}),
             "写真を一意に特定できません。");
       }
@@ -745,7 +745,7 @@ final class LegacyArchiveMoveChecks {
       var before = journal.next();
       Uri target = Uri.parse(before.target());
       require(
-          before.stage() == PhotoMoveStore.COPYING && f.row(target).pending(),
+          before.stage() == PhotoMoveState.COPYING && f.row(target).pending(),
           "Use the pinned unpublished copy");
       byte[] copiedBytes = duringVerification ? seed.bytes() : jpeg(0xff216759);
       if (!duringVerification) {
@@ -768,7 +768,7 @@ final class LegacyArchiveMoveChecks {
                 return f.resolver.openInputStream(uri);
               })) {
         expectMoveReason(
-            PhotoMove.FailureReason.TARGET_PIN,
+            PhotoMoveState.FailureReason.TARGET_PIN,
             () -> resumed.run(() -> false, ignored -> {}),
             duringVerification ? "照合中に写真が変更されました。" : "移動先のファイルを確認できません。");
       }
@@ -793,7 +793,8 @@ final class LegacyArchiveMoveChecks {
   }
 
   private static void expectMoveReason(
-      PhotoMove.FailureReason reason, CheckedOperation operation, String message) throws Exception {
+      PhotoMoveState.FailureReason reason, CheckedOperation operation, String message)
+      throws Exception {
     try {
       operation.run();
       throw new CheckFailure("The move accepted changed identity");
@@ -1985,7 +1986,7 @@ final class LegacyArchiveMoveChecks {
       try (PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext())) {
         var item = journal.next();
         require(
-            item.stage() == (attached ? PhotoMoveStore.COPYING : PhotoMoveStore.VERIFIED)
+            item.stage() == (attached ? PhotoMoveState.COPYING : PhotoMoveState.VERIFIED)
                 && target.toString().equals(item.target()),
             "Attach and publish leave the exact URI in the expected durable stage");
         var pin = item.targetPin();
@@ -2222,7 +2223,7 @@ final class LegacyArchiveMoveChecks {
             driftObserved.get()
                 && moving.batch() != null
                 && moving.batch().done() == 0
-                && current.stage() == PhotoMoveStore.REMAPPED
+                && current.stage() == PhotoMoveState.REMAPPED
                 && journal.completed(seed.history().getId()) == null
                 && history.importDestinations().equals(Set.of(target.toString()))
                 && Arrays.equals(seed.bytes(), f.read(seed.uri()))
@@ -2391,7 +2392,7 @@ final class LegacyArchiveMoveChecks {
         if (boundary == PhotoMove.Boundary.PUBLISHED) {
           var target = f.rows(secondary).get(0);
           require(
-              item.stage() == PhotoMoveStore.VERIFIED
+              item.stage() == PhotoMoveState.VERIFIED
                   && !target.pending()
                   && item.target().equals(target.uri().toString())
                   && Arrays.equals(seed.bytes(), f.read(target.uri())),
@@ -2551,7 +2552,7 @@ final class LegacyArchiveMoveChecks {
               active.identity(),
               moveUri);
       require(
-          active.stage() == (remapped ? PhotoMoveStore.REMAPPED : PhotoMoveStore.UPDATING_HISTORY)
+          active.stage() == (remapped ? PhotoMoveState.REMAPPED : PhotoMoveState.UPDATING_HISTORY)
               && history.importDestinations().equals(Set.of(target.toString()))
               && galleryBindings(journal, moveUri)
                   .equals(remapped ? Set.of(currentBinding) : Set.of()),
@@ -2638,7 +2639,7 @@ final class LegacyArchiveMoveChecks {
       String moveUri = current.uri.toString();
       require(
           !f.row(target).pending()
-              && journal.next().stage() == PhotoMoveStore.VERIFIED
+              && journal.next().stage() == PhotoMoveState.VERIFIED
               && galleryBindings(journal, moveUri).isEmpty(),
           "Occupy the exact published key in the gap before any journal remap");
       var predecessor =
@@ -2668,7 +2669,7 @@ final class LegacyArchiveMoveChecks {
         }
         var active = journal.next();
         require(
-            active.stage() == PhotoMoveStore.UPDATING_HISTORY
+            active.stage() == PhotoMoveState.UPDATING_HISTORY
                 && active.targetPin().binding() == null
                 && galleryBindings(journal, moveUri).equals(earlier)
                 && journal.completed(seed.history().getId()) == null
@@ -2808,7 +2809,7 @@ final class LegacyArchiveMoveChecks {
       var interrupted = journal.next();
       require(
           f.rows(sourceVolume).isEmpty()
-              && interrupted.stage() == PhotoMoveStore.REMAPPED
+              && interrupted.stage() == PhotoMoveState.REMAPPED
               && interrupted.pendingCompletion() != null
               && labels.key().equals(interrupted.identity().archiveKey())
               && labels.tagSource().equals(interrupted.identity().tagSource())
@@ -2978,7 +2979,7 @@ final class LegacyArchiveMoveChecks {
       var item = journal.next();
       require(
           history.importDestinations().equals(Set.of(target.toString()))
-              && item.stage() == PhotoMoveStore.REMAPPED,
+              && item.stage() == PhotoMoveState.REMAPPED,
           "Both copies and the relocated history are available before testing abandon exclusion");
       var busyAttempt =
           new FutureTask<Void>(
@@ -3311,7 +3312,7 @@ final class LegacyArchiveMoveChecks {
         var item = upgraded.next();
         require(
             upgraded.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
-                && item.stage() == PhotoMoveStore.COPYING
+                && item.stage() == PhotoMoveState.COPYING
                 && item.targetPin() == null
                 && item.target().equals(target.toString())
                 && !item.hasHistoricalProof(),
@@ -3387,7 +3388,7 @@ final class LegacyArchiveMoveChecks {
         if (migration == VersionThreeHistorical.QUEUED) {
           require(
               item.target() == null
-                  && item.stage() == PhotoMoveStore.QUEUED
+                  && item.stage() == PhotoMoveState.QUEUED
                   && reopened.run(() -> false, ignored -> {}).done() == 1,
               "Migrated v3 historical queue can allocate and pin a fresh target");
           checkReplacement(f, history, archive, seed, e2Before, destination);

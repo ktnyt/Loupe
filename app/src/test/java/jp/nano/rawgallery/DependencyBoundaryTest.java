@@ -57,6 +57,13 @@ class DependencyBoundaryTest {
             Map.entry(
                 StorageChangeMonitor.class, Set.of(GalleryRemount.class, StorageDiagnostics.class)),
             Map.entry(PhotoRepository.class, Set.of(TagStore.class, CameraPhotoPublisher.class)),
+            Map.entry(
+                OperationTimeline.class,
+                Set.of(
+                    PhotoMove.class,
+                    PhotoMoveStore.class,
+                    StagedPhotoTransfer.class,
+                    jp.nano.rawgallery.camera.StagedDestinationProbe.class)),
             Map.entry(DiagnosticLog.class, Set.of(PhotoRepository.class)),
             Map.entry(
                 SdImportLatency.class,

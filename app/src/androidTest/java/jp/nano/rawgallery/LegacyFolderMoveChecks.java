@@ -274,7 +274,7 @@ final class LegacyFolderMoveChecks {
                 null,
                 null,
                 null,
-                PhotoMoveStore.QUEUED,
+                PhotoMoveState.QUEUED,
                 null);
         normal.begin(secondary, List.of(item), 0);
         staged.beginStaged("test-transfer", secondary, item);
@@ -324,7 +324,7 @@ final class LegacyFolderMoveChecks {
         var candidate = normal.next();
         require(
             normal.getReadableDatabase().getVersion() == PhotoMoveStore.VERSION
-                && candidate.stage() == PhotoMoveStore.QUEUED
+                && candidate.stage() == PhotoMoveState.QUEUED
                 && candidate.dualProof() == null
                 && candidate.sourceEpoch() == null
                 && stagedItem.equals(staged.next())
@@ -873,7 +873,7 @@ final class LegacyFolderMoveChecks {
     pause(run, PhotoMove.Boundary.COPIED);
     var before = run.journal.next();
     require(
-        before.stage() == PhotoMoveStore.COPYING && run.storedSha.equals(before.sha()),
+        before.stage() == PhotoMoveState.COPYING && run.storedSha.equals(before.sha()),
         "Resume the checkpointed copy");
     try (PhotoMove resumed =
         run.mover(
@@ -928,7 +928,7 @@ final class LegacyFolderMoveChecks {
     var deleted = run.journal.next();
     Uri target = Uri.parse(deleted.target());
     require(
-        deleted.stage() == PhotoMoveStore.REMAPPED
+        deleted.stage() == PhotoMoveState.REMAPPED
             && deleted.targetPin() != null
             && deleted.pendingCompletion() != null
             && !run.sourceExists(),
@@ -942,7 +942,7 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove resumed = run.mover(ignored -> {})) {
       var failure = expectRefused(() -> resumed.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "Paired completion requires its durable pin");
     }
     require(
@@ -978,12 +978,12 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove resumed = run.mover(ignored -> {})) {
       var failure = expectRefused(() -> resumed.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "A missing or changed binding bars recovery");
       if (deleted) {
         failure = expectRefused(resumed::abandon);
         require(
-            PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+            PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
             "End after deletion also preserves the damaged journal");
       }
     }
@@ -1242,12 +1242,12 @@ final class LegacyFolderMoveChecks {
             })) {
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
           "Detect the second history reference before either relocation");
     }
     var current = run.journal.next();
     require(
-        current.stage() == PhotoMoveStore.UPDATING_HISTORY
+        current.stage() == PhotoMoveState.UPDATING_HISTORY
             && before.source().equals(current.source())
             && before.target().equals(current.target())
             && before.sha().equals(current.sha())
@@ -1323,7 +1323,7 @@ final class LegacyFolderMoveChecks {
                 })) {
       var rejected = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.SHA_MISMATCH.code().equals(rejected.reason),
+          PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(rejected.reason),
           "Final retained-descriptor reading rejects different destination bytes");
     }
     require(
@@ -1351,7 +1351,7 @@ final class LegacyFolderMoveChecks {
               assigned.set(target);
               try {
                 require(
-                    active.stage() == PhotoMoveStore.COPYING
+                    active.stage() == PhotoMoveState.COPYING
                         && active.targetPin() != null
                         && active.targetPin().generationAdded() != null
                         && run.f.row(target).pending(),
@@ -1378,9 +1378,9 @@ final class LegacyFolderMoveChecks {
       Uri target = assigned.get();
       require(
           target != null
-              && PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason)
+              && PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason)
               && opens.get() == 0
-              && run.journal.next().stage() == PhotoMoveStore.COPYING
+              && run.journal.next().stage() == PhotoMoveState.COPYING
               && run.historyUri().equals(run.alias.toString())
               && Arrays.equals(marker, run.f.read(target))
               && Arrays.equals(run.bytes, run.f.read(run.original)),
@@ -1411,7 +1411,7 @@ final class LegacyFolderMoveChecks {
               Uri target = Uri.parse(current.target());
               assigned.set(target);
               require(
-                  current.stage() == PhotoMoveStore.VERIFIED && !current.hasHistoricalProof(),
+                  current.stage() == PhotoMoveState.VERIFIED && !current.hasHistoricalProof(),
                   "Change the ordinary pending folder after final byte verification and before its publish update");
               updateFixtureFolder(run, target, drift);
               require(
@@ -1424,8 +1424,8 @@ final class LegacyFolderMoveChecks {
       var active = run.journal.next();
       require(
           target != null
-              && PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason)
-              && active.stage() == PhotoMoveStore.VERIFIED
+              && PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason)
+              && active.stage() == PhotoMoveState.VERIFIED
               && run.historyUri().equals(run.alias.toString())
               && Arrays.equals(run.bytes, run.f.read(run.original)),
           "A changed folder fails the conditional publication before history updates");
@@ -1474,7 +1474,7 @@ final class LegacyFolderMoveChecks {
                   new String[] {run.original.toString()})) {
         require(
             row.moveToFirst()
-                && row.getInt(0) == PhotoMoveStore.QUEUED
+                && row.getInt(0) == PhotoMoveState.QUEUED
                 && row.isNull(1)
                 && run.storedSha.equals(row.getString(2)),
             "Retain the corrupt queued item and its original digest");
@@ -1502,7 +1502,9 @@ final class LegacyFolderMoveChecks {
       run.incompleteEmpty = empty;
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       var reason =
-          empty ? PhotoMove.FailureReason.SOURCE_IDENTITY : PhotoMove.FailureReason.SOURCE_ALIAS;
+          empty
+              ? PhotoMoveState.FailureReason.SOURCE_IDENTITY
+              : PhotoMoveState.FailureReason.SOURCE_ALIAS;
       require(
           reason.code().equals(failure.reason)
               && before.equals(run.journal.next())
@@ -1584,7 +1586,7 @@ final class LegacyFolderMoveChecks {
             })) {
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "Either the pre-write or in-transaction check refuses an existing destination identity");
     }
     require(
@@ -1608,7 +1610,9 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove mover = run.mover(ignored -> {})) {
       var failure = expectRefused(mover::abandon);
       var reason =
-          remapped ? PhotoMove.FailureReason.TARGET_PIN : PhotoMove.FailureReason.SOURCE_IDENTITY;
+          remapped
+              ? PhotoMoveState.FailureReason.TARGET_PIN
+              : PhotoMoveState.FailureReason.SOURCE_IDENTITY;
       require(
           reason.code().equals(failure.reason),
           "An incomplete End query preserves the failure rather than guessing absence");
@@ -1660,7 +1664,7 @@ final class LegacyFolderMoveChecks {
       if (lostWitnessedRow) {
         var failure = expectRefused(mover::abandon);
         require(
-            PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason)
+            PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason)
                 && before.equals(run.journal.next())
                 && run.historyUri().equals(target.toString()),
             "Do not infer rollback authority from a surviving different version");
@@ -1702,7 +1706,7 @@ final class LegacyFolderMoveChecks {
             })) {
       var failure = expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "The replaced row never grants rollback authority");
     }
     require(
@@ -1784,8 +1788,8 @@ final class LegacyFolderMoveChecks {
               : expectRefused(() -> mover.run(() -> false, ignored -> {}));
       var reason =
           wrongName
-              ? PhotoMove.FailureReason.HISTORY_IDENTITY
-              : PhotoMove.FailureReason.HISTORY_RELOCATION;
+              ? PhotoMoveState.FailureReason.HISTORY_IDENTITY
+              : PhotoMoveState.FailureReason.HISTORY_RELOCATION;
       require(
           reason.code().equals(failure.reason),
           "The selected history no longer authorizes completion or End");
@@ -1817,7 +1821,7 @@ final class LegacyFolderMoveChecks {
     var before = run.journal.next();
     Uri target = Uri.parse(before.target());
     require(
-        before.stage() == PhotoMoveStore.UPDATING_HISTORY
+        before.stage() == PhotoMoveState.UPDATING_HISTORY
             && before.targetPin() != null
             && run.historyUri().equals(run.alias.toString()),
         "The pin was saved at publication");
@@ -1848,7 +1852,7 @@ final class LegacyFolderMoveChecks {
               ? expectRefused(mover::abandon)
               : expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
           "Resume and End cannot mint a published witness when the original is already gone");
     }
     require(
@@ -1927,9 +1931,9 @@ final class LegacyFolderMoveChecks {
         boundary == PhotoMove.Boundary.COPIED || boundary == PhotoMove.Boundary.VERIFIED;
     int stage =
         switch (boundary) {
-          case COPIED -> PhotoMoveStore.COPYING;
-          case PUBLISHED, BEFORE_HISTORY_VERIFY -> PhotoMoveStore.UPDATING_HISTORY;
-          default -> PhotoMoveStore.VERIFIED;
+          case COPIED -> PhotoMoveState.COPYING;
+          case PUBLISHED, BEFORE_HISTORY_VERIFY -> PhotoMoveState.UPDATING_HISTORY;
+          default -> PhotoMoveState.VERIFIED;
         };
     require(
         before.stage() == stage
@@ -1941,7 +1945,7 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove mover = run.mover(ignored -> {})) {
       var failure = expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
           "End requires the intact original before discarding a copy or closing an unremapped journal");
     }
     require(
@@ -2002,7 +2006,7 @@ final class LegacyFolderMoveChecks {
     var item = run.journal.next();
     require(
         afterHook.get()
-            && item.stage() == PhotoMoveStore.UPDATING_HISTORY
+            && item.stage() == PhotoMoveState.UPDATING_HISTORY
             && run.sourceExists() != deleted
             && run.historyUri().equals(run.alias.toString())
             && (!run.kind.pair || run.contents.equals(run.selectedContent()))
@@ -2024,7 +2028,7 @@ final class LegacyFolderMoveChecks {
       mover.begin(run.checkedPlan(mover, run.f.secondary));
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
           "A late matching exact/aggregate history is a new conflict");
     }
     require(
@@ -2035,7 +2039,7 @@ final class LegacyFolderMoveChecks {
                     row ->
                         "Late matching camera".equals(row.getCameraModel())
                             && run.original.toString().equals(row.getUri()))
-            && run.journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+            && run.journal.next().stage() == PhotoMoveState.UPDATING_HISTORY,
         "Keep both legacy references and the original without closing the journal");
   }
 
@@ -2054,7 +2058,7 @@ final class LegacyFolderMoveChecks {
               ? expectRefused(() -> mover.run(() -> false, ignored -> {}))
               : expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.LEDGER_OR_HISTORY_CONFLICT.code().equals(failure.reason),
           "Late matching history stops both source deletion and End rollback");
     }
     require(
@@ -2074,13 +2078,13 @@ final class LegacyFolderMoveChecks {
       mover.begin(run.checkedPlan(mover, run.f.secondary));
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.SOURCE_ALIAS.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.SOURCE_ALIAS.code().equals(failure.reason),
           "Refuse an aggregate alias that becomes ambiguous after confirmation");
     }
     require(
         run.sourceExists()
             && run.historyUri().equals(run.alias.toString())
-            && run.journal.next().stage() == PhotoMoveStore.UPDATING_HISTORY,
+            && run.journal.next().stage() == PhotoMoveState.UPDATING_HISTORY,
         "An ambiguous alias does not grant a history update");
   }
 
@@ -2091,7 +2095,7 @@ final class LegacyFolderMoveChecks {
     try (var mover = run.mover(ignored -> {})) {
       var rejected = expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.SOURCE_ALIAS.code().equals(rejected.reason),
+          PhotoMoveState.FailureReason.SOURCE_ALIAS.code().equals(rejected.reason),
           "End must not adopt a newly ambiguous source reference");
     }
     require(
@@ -2245,7 +2249,7 @@ final class LegacyFolderMoveChecks {
             "SELECT stage,target,sha FROM items WHERE source=?", new String[] {before.source()})) {
       require(
           row.moveToFirst()
-              && row.getInt(0) == PhotoMoveStore.COPYING
+              && row.getInt(0) == PhotoMoveState.COPYING
               && before.target().equals(row.getString(1))
               && before.sha().equals(row.getString(2)),
           "Keep the unfinished journal for review");
@@ -2263,7 +2267,7 @@ final class LegacyFolderMoveChecks {
     var before = run.journal.next();
     Uri target = Uri.parse(before.target());
     require(
-        before.stage() == PhotoMoveStore.COPYING
+        before.stage() == PhotoMoveState.COPYING
             && before.sha() == null
             && Arrays.equals(run.bytes, run.f.read(target)),
         "Leave a synced copy before the digest write");
@@ -2299,7 +2303,7 @@ final class LegacyFolderMoveChecks {
     var before = run.journal.next();
     Uri target = Uri.parse(before.target());
     require(
-        before.stage() == PhotoMoveStore.VERIFIED && !run.f.row(target).pending(),
+        before.stage() == PhotoMoveState.VERIFIED && !run.f.row(target).pending(),
         "Stop after provider publication and before the journal update");
     try (PhotoMove mover = run.mover(ignored -> {})) {
       expectRefused(mover::abandon);
@@ -2319,7 +2323,7 @@ final class LegacyFolderMoveChecks {
     var before = run.journal.next();
     Uri target = Uri.parse(before.target());
     require(
-        before.stage() == PhotoMoveStore.COPYING
+        before.stage() == PhotoMoveState.COPYING
             && run.storedSha.equals(before.sha())
             && run.f.row(target).pending(),
         "The sync-complete copy digest is durable before interruption");
@@ -2336,8 +2340,8 @@ final class LegacyFolderMoveChecks {
       var end = expectRefused(mover::abandon);
       var resume = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.SHA_MISMATCH.code().equals(end.reason)
-              && PhotoMove.FailureReason.SHA_MISMATCH.code().equals(resume.reason),
+          PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(end.reason)
+              && PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(resume.reason),
           "The saved copy SHA detects different original bytes even when length and provider metadata match");
     }
     require(
@@ -2389,8 +2393,8 @@ final class LegacyFolderMoveChecks {
       var resume = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       var end = expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(resume.reason)
-              && PhotoMove.FailureReason.TARGET_PIN.code().equals(end.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(resume.reason)
+              && PhotoMoveState.FailureReason.TARGET_PIN.code().equals(end.reason),
           "Do not replace the actual publication witness with a newer revision");
     }
     require(
@@ -2419,13 +2423,13 @@ final class LegacyFolderMoveChecks {
       mover.begin(run.checkedPlan(mover, run.f.secondary));
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "Reject the lost target after only the ledger is committed");
     }
     var item = run.journal.next();
     require(
         item != null
-            && item.stage() == PhotoMoveStore.UPDATING_HISTORY
+            && item.stage() == PhotoMoveState.UPDATING_HISTORY
             && item.targetPin() != null
             && run.journal.batch().done() == 0
             && run.journal.completed(run.legacy.getId()) == null
@@ -2455,7 +2459,7 @@ final class LegacyFolderMoveChecks {
             })) {
       var failure = expectRefused(mover::abandon);
       require(
-          PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
           "Stop after the first database if the original disappears");
     }
     require(
@@ -2527,7 +2531,7 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove resumed = run.mover(ignored -> {})) {
       var failure = expectRefused(() -> resumed.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(failure.reason),
           "A cursor reporting one row but unable to deliver it must not prove absence");
     }
     require(
@@ -2547,7 +2551,7 @@ final class LegacyFolderMoveChecks {
     Uri target = Uri.parse(before.target());
     String unexpectedFolder = run.f.path + "Drift/";
     require(
-        before.stage() == PhotoMoveStore.UPDATING_HISTORY
+        before.stage() == PhotoMoveState.UPDATING_HISTORY
             && before.targetPin().binding() == null
             && !run.f.row(target).pending()
             && run.f.path.equals(path(run.f.resolver, target)),
@@ -2564,7 +2568,7 @@ final class LegacyFolderMoveChecks {
       try (PhotoMove mover = run.mover(ignored -> {})) {
         var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
         require(
-            PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+            PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
             "The published folder guard refuses the changed target");
       }
       require(
@@ -2588,7 +2592,7 @@ final class LegacyFolderMoveChecks {
     var attached = run.journal.next();
     Uri target = Uri.parse(attached.target());
     require(
-        attached.stage() == PhotoMoveStore.COPYING
+        attached.stage() == PhotoMoveState.COPYING
             && attached.targetPin().generationAdded() != null
             && run.f.row(target).pending(),
         "Use the still-pending target pinned at allocation");
@@ -2610,7 +2614,7 @@ final class LegacyFolderMoveChecks {
     try (PhotoMove mover = run.mover(ignored -> {})) {
       var failure = expectRefused(() -> mover.run(() -> false, ignored -> {}));
       require(
-          PhotoMove.FailureReason.TARGET_PIN.code().equals(failure.reason),
+          PhotoMoveState.FailureReason.TARGET_PIN.code().equals(failure.reason),
           "The allocation guard refuses the changed birth pin");
     }
     require(

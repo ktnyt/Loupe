@@ -1269,7 +1269,7 @@ public final class MainActivity extends DiagnosticActivity {
   static boolean verifiedRelocation(
       PhotoMove.StagedRead previous, PhotoMove.StagedRead next, MediaRevision revision) {
     return next != null
-        && next.reason() == PhotoMove.FailureReason.TARGET_PIN
+        && next.reason() == PhotoMoveState.FailureReason.TARGET_PIN
         && revision.canonical().equals(next.canonical())
         && revision.epoch().equals(next.epoch())
         && revision.added() == next.added()

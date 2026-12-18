@@ -39,6 +39,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import jp.nano.rawgallery.PhotoMoveState.FailureReason;
+import jp.nano.rawgallery.PhotoMoveState.TargetDiagnostic;
 import jp.nano.rawgallery.PhotoStorageInventory.Reason;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
@@ -52,58 +54,6 @@ import jp.nano.rawgallery.camera.OriMediaStore;
  * Copies owned camera imports between volumes. The verified replacement always precedes deletion.
  */
 final class PhotoMove implements AutoCloseable {
-  enum FailureReason {
-    MOVE_FAILED,
-    LEDGER_OR_HISTORY_CONFLICT,
-    HISTORY_MISSING_OR_DUPLICATE,
-    HISTORY_IDENTITY,
-    HISTORY_FINGERPRINT,
-    HISTORY_RELOCATION,
-    SOURCE_IDENTITY,
-    SOURCE_ALIAS,
-    COMPLETED_PROOF,
-    SHA_MISMATCH,
-    TARGET_PIN,
-    TARGET_METADATA;
-
-    String code() {
-      return name().toLowerCase(Locale.ROOT);
-    }
-  }
-
-  enum TargetDiagnostic {
-    REVISION_MISMATCH,
-    PUBLISH_SECURITY_EXCEPTION,
-    PUBLISH_ZERO_ROWS
-  }
-
-  // Append new fields so previously retained timeline rows keep the same bit assignments.
-  private enum TargetRevisionField {
-    PIN_GENERATION_MODIFIED,
-    DISPLAY_NAME,
-    RELATIVE_PATH,
-    MIME_TYPE,
-    VERSION_TEXT_AMBIGUOUS,
-    SIZE,
-    DATE_MODIFIED,
-    DATE_ADDED,
-    DATE_TAKEN,
-    GENERATION_ADDED,
-    GENERATION_MODIFIED,
-    VERSION_UNAVAILABLE;
-
-    int bit() {
-      return 1 << ordinal();
-    }
-  }
-
-  static List<String> targetDiagnosticFields(int fields) {
-    var names = new ArrayList<String>();
-    for (var field : TargetRevisionField.values())
-      if ((fields & field.bit()) != 0) names.add(field.name().toLowerCase(Locale.ROOT));
-    return names;
-  }
-
   static final class Failure extends IOException {
     final String reason;
     final int scanAttempts;
@@ -255,24 +205,13 @@ final class PhotoMove implements AutoCloseable {
       return generationsKnown && generationAdded >= 0 && generationModified >= generationAdded;
     }
 
+    PhotoMoveRevision revision() {
+      return new PhotoMoveRevision(
+          name, path, mime, bytes, modified, added, taken, generationAdded, generationModified);
+    }
+
     String version() {
-      return name
-          + "\n"
-          + path
-          + "\n"
-          + mime
-          + "\n"
-          + bytes
-          + "\n"
-          + modified
-          + "\n"
-          + added
-          + "\n"
-          + taken
-          + "\n"
-          + generationAdded
-          + "\n"
-          + generationModified;
+      return revision().encode();
     }
 
     PhotoRepository.Photo photo() {
@@ -413,7 +352,7 @@ final class PhotoMove implements AutoCloseable {
     if (targetRevisionChanges == 0) return targetDiagnostic.name();
     return targetDiagnostic.name()
         + ":"
-        + String.join(",", targetDiagnosticFields(targetRevisionChanges));
+        + String.join(",", PhotoMoveRevision.fieldNames(targetRevisionChanges));
   }
 
   void prepareStaged(CameraImportLedger.StagedTransfer transfer, BooleanSupplier targetWritable)
@@ -445,7 +384,7 @@ final class PhotoMove implements AutoCloseable {
             null,
             null,
             null,
-            PhotoMoveStore.QUEUED,
+            PhotoMoveState.QUEUED,
             null));
   }
 
@@ -726,7 +665,7 @@ final class PhotoMove implements AutoCloseable {
               null,
               null,
               null,
-              PhotoMoveStore.QUEUED,
+              PhotoMoveState.QUEUED,
               null,
               historicalProof == null ? null : historicalProof.archive(),
               historicalProof == null ? null : historicalProof.completed(),
@@ -844,7 +783,7 @@ final class PhotoMove implements AutoCloseable {
           null,
           null,
           null,
-          PhotoMoveStore.QUEUED,
+          PhotoMoveState.QUEUED,
           null,
           backup,
           completed,
@@ -1531,7 +1470,7 @@ final class PhotoMove implements AutoCloseable {
               trace,
               OperationTimeline.Point.MOVE_TARGET_DIAGNOSTIC,
               targetDiagnostic,
-              PhotoMoveStore.VERIFIED,
+              PhotoMoveState.VERIFIED,
               targetRevisionChanges);
         OperationTimeline.mark(trace, OperationTimeline.Point.MOVE_FAILURE, safe, stage, scans);
       }
@@ -1562,14 +1501,14 @@ final class PhotoMove implements AutoCloseable {
           || !staged.storedSha().equals(item.expectedSha())
           || staged.bytes() != item.bytes())
         throw new Failure("内部ストレージの移動記録が変わりました。", FailureReason.SOURCE_IDENTITY);
-      if (item.stage() > PhotoMoveStore.QUEUED) requireTargetAllocation(item, volume);
-      if (item.stage() <= PhotoMoveStore.VERIFIED && !ledger.stagedReceiptAt(staged, item.source()))
+      if (item.stage() > PhotoMoveState.QUEUED) requireTargetAllocation(item, volume);
+      if (item.stage() <= PhotoMoveState.VERIFIED && !ledger.stagedReceiptAt(staged, item.source()))
         throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
     } else if (item.hasHistoricalProof()) {
-      if (item.stage() > PhotoMoveStore.QUEUED && item.targetPin() == null) {
+      if (item.stage() > PhotoMoveState.QUEUED && item.targetPin() == null) {
         // A completed deletion can still recover from the independently durable destination proof.
         if (!scoped
-            && item.stage() == PhotoMoveStore.REMAPPED
+            && item.stage() == PhotoMoveState.REMAPPED
             && item.pendingCompletion() != null
             && find(Uri.parse(item.source()), FailureReason.SOURCE_IDENTITY) == null) {
           Media verified =
@@ -1582,18 +1521,18 @@ final class PhotoMove implements AutoCloseable {
       }
       requireHistoricalHistory(item, cameraEvidence);
       requireHistoricalEpoch(item);
-      if (item.stage() <= PhotoMoveStore.VERIFIED)
+      if (item.stage() <= PhotoMoveState.VERIFIED)
         requireHistoricalSource(item, cameraEvidence, archive, stopped);
-      if (item.stage() >= PhotoMoveStore.VERIFIED && !item.proofSha().equals(item.sha()))
+      if (item.stage() >= PhotoMoveState.VERIFIED && !item.proofSha().equals(item.sha()))
         throw archiveMismatch(FailureReason.SHA_MISMATCH);
-    } else if (ordinaryLegacyFolder(item) && item.stage() <= PhotoMoveStore.VERIFIED) {
+    } else if (ordinaryLegacyFolder(item) && item.stage() <= PhotoMoveState.VERIFIED) {
       requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item));
-    } else if (item.stage() <= PhotoMoveStore.VERIFIED) {
+    } else if (item.stage() <= PhotoMoveState.VERIFIED) {
       if (!ledger.hasMoveEvidence(item.source(), item.sourceAlias(), item.expectedSha())
           && !history.hasMoveEvidence(item.source(), item.sourceAlias(), item.legacyIds()))
         throw new Failure("取り込みの記録を確認できません。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
     }
-    if (item.stage() == PhotoMoveStore.QUEUED) {
+    if (item.stage() == PhotoMoveState.QUEUED) {
       Media original = requireSource(item);
       String token = moveToken(original);
       PhotoMoveStore.TargetPin allocation = null;
@@ -1608,11 +1547,11 @@ final class PhotoMove implements AutoCloseable {
       item = store.next();
     }
     if (staged != null
-        && item.stage() == PhotoMoveStore.VERIFIED
+        && item.stage() == PhotoMoveState.VERIFIED
         && find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null) {
       item = restartAbsentStagedTarget(item, requireSource(item), volume, stopped);
     }
-    if (item.stage() == PhotoMoveStore.COPYING) {
+    if (item.stage() == PhotoMoveState.COPYING) {
       Media original = requireSource(item);
       long started = SystemClock.elapsedRealtimeNanos();
       Uri target;
@@ -1682,7 +1621,7 @@ final class PhotoMove implements AutoCloseable {
       item = store.next();
     }
     Uri target = Uri.parse(item.target());
-    if (item.stage() == PhotoMoveStore.VERIFIED) {
+    if (item.stage() == PhotoMoveState.VERIFIED) {
       Media source = requireSource(item);
       Media replacement = requireOwned(target);
       if (scoped && !replacement.pending()) {
@@ -1791,7 +1730,7 @@ final class PhotoMove implements AutoCloseable {
       if (scoped) faults.after(Boundary.PUBLISHED);
       item = store.next();
     }
-    if (item.stage() == PhotoMoveStore.UPDATING_HISTORY) {
+    if (item.stage() == PhotoMoveState.UPDATING_HISTORY) {
       Media pinnedSource =
           item.hasHistoricalProof()
               ? requireHistoricalSource(item, cameraEvidence, archive, stopped)
@@ -2158,7 +2097,7 @@ final class PhotoMove implements AutoCloseable {
         if (!E2SyncJob.ORIGINALS.tryLock()) throw new Failure("端末の容量整理が終わってから移動を終了してください。");
         try {
           requireScopedSourceEpoch(item);
-          if (item.stage() < PhotoMoveStore.UPDATING_HISTORY)
+          if (item.stage() < PhotoMoveState.UPDATING_HISTORY)
             return abandonBeforeHistory(item, batch.volume());
           if (item.dualProof() != null) return abandonPair(item, batch.volume());
           if (ordinaryLegacyFolder(item)) return abandonOrdinaryLegacyFolder(item, batch);
@@ -2168,9 +2107,9 @@ final class PhotoMove implements AutoCloseable {
           E2SyncJob.ORIGINALS.unlock();
         }
       }
-      if (item.stage() == PhotoMoveStore.COPYING) {
+      if (item.stage() == PhotoMoveState.COPYING) {
         discardIncomplete(item, batch.volume());
-      } else if (item.hasHistoricalProof() && item.stage() >= PhotoMoveStore.UPDATING_HISTORY) {
+      } else if (item.hasHistoricalProof() && item.stage() >= PhotoMoveState.UPDATING_HISTORY) {
         if (!E2SyncJob.ORIGINALS.tryLock()) throw new Failure("端末の容量整理が終わってから移動を終了してください。");
         try {
           boolean rollback = abandonHistorical(item);
@@ -2178,7 +2117,7 @@ final class PhotoMove implements AutoCloseable {
         } finally {
           E2SyncJob.ORIGINALS.unlock();
         }
-      } else if (item.stage() == PhotoMoveStore.UPDATING_HISTORY) {
+      } else if (item.stage() == PhotoMoveState.UPDATING_HISTORY) {
         if (intactSource(item)) {
           relocate(item, true);
         } else {
@@ -2194,7 +2133,7 @@ final class PhotoMove implements AutoCloseable {
           if (!relocate(item, false)) throw new Failure("取り込みの記録を確認できません。");
           store.remapped(item, replacement.photo(), item.identity());
         }
-      } else if (item.stage() == PhotoMoveStore.REMAPPED && !publishedReplacement(item)) {
+      } else if (item.stage() == PhotoMoveState.REMAPPED && !publishedReplacement(item)) {
         if (!intactSource(item)) throw new Failure("元の写真と移動先を確認できません。保存先を接続してから再試行してください。");
         relocate(item, true);
         identity = galleryUri(Uri.parse(item.target())).toString();
@@ -2209,7 +2148,7 @@ final class PhotoMove implements AutoCloseable {
     requireUnpairedLegacyFolder(item);
     checkUnmovedHistoryForEnd(item);
     Media source = requireIntactSourceForEnd(item);
-    if (item.stage() == PhotoMoveStore.COPYING) {
+    if (item.stage() == PhotoMoveState.COPYING) {
       discardScopedPending(item, source, volume);
     } else if (item.target() != null) {
       Uri targetUri = Uri.parse(item.target());
@@ -2273,7 +2212,7 @@ final class PhotoMove implements AutoCloseable {
     Uri sourceUri = Uri.parse(item.source());
     Uri targetUri = Uri.parse(item.target());
     Media source = find(sourceUri, FailureReason.SOURCE_IDENTITY);
-    boolean updatingHistory = item.stage() == PhotoMoveStore.UPDATING_HISTORY;
+    boolean updatingHistory = item.stage() == PhotoMoveState.UPDATING_HISTORY;
     if (updatingHistory && source == null) throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
     Media target = find(targetUri, FailureReason.TARGET_PIN);
     requireTargetAllocation(item, batch.volume());
@@ -2317,7 +2256,7 @@ final class PhotoMove implements AutoCloseable {
       throw archiveMismatch(FailureReason.COMPLETED_PROOF);
     var pair = readPair(item, true);
     if (source == null) {
-      if (item.stage() != PhotoMoveStore.REMAPPED)
+      if (item.stage() != PhotoMoveState.REMAPPED)
         throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
       var target =
           verify(
@@ -2348,14 +2287,14 @@ final class PhotoMove implements AutoCloseable {
         queryOne(Uri.parse(pair.references()[3]), queryArgs(null, null), FailureReason.TARGET_PIN);
     if (!Objects.equals(target, alias)) throw targetChanged();
     if (target != null) requireTargetRevision(item, target, volume);
-    if (item.stage() == PhotoMoveStore.REMAPPED) store.requireRollbackBinding(item);
+    if (item.stage() == PhotoMoveState.REMAPPED) store.requireRollbackBinding(item);
     pair = readPair(item, true);
     if (pair.historyMoved()) {
       if (!history.relocateSelected(pair.history(), pair.original(), pair.references()))
         throw archiveMismatch(FailureReason.HISTORY_RELOCATION);
       faults.after(Boundary.PAIRED_HISTORY_ROLLED_BACK);
       requirePairedRollbackSource(item, sourceUri);
-      if (item.stage() == PhotoMoveStore.REMAPPED) store.requireRollbackBinding(item);
+      if (item.stage() == PhotoMoveState.REMAPPED) store.requireRollbackBinding(item);
       pair = readPair(item, true);
       if (pair.historyMoved()) throw archiveMismatch(FailureReason.HISTORY_RELOCATION);
     }
@@ -2454,7 +2393,7 @@ final class PhotoMove implements AutoCloseable {
     boolean sourcePresent = find(Uri.parse(item.source()), FailureReason.SOURCE_IDENTITY) != null;
     boolean historyPresent = history.containsMoveEvidence(item.historyId());
     if (!sourcePresent) {
-      if (scopedLegacyMove(item) && item.stage() != PhotoMoveStore.REMAPPED)
+      if (scopedLegacyMove(item) && item.stage() != PhotoMoveState.REMAPPED)
         throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
       Media verified =
           verify(
@@ -2480,7 +2419,7 @@ final class PhotoMove implements AutoCloseable {
       requireTargetAllocation(item, volume);
       Media target = find(Uri.parse(item.target()), FailureReason.TARGET_PIN);
       if (target != null) requireTargetRevision(item, target, volume);
-      if (item.stage() == PhotoMoveStore.REMAPPED) store.requireRollbackBinding(item);
+      if (item.stage() == PhotoMoveState.REMAPPED) store.requireRollbackBinding(item);
     }
     requireHistoricalEpoch(item);
     // A row at the old URI might have been allocated to another file after deletion.
@@ -2876,9 +2815,9 @@ final class PhotoMove implements AutoCloseable {
       throw archiveMismatch(FailureReason.HISTORY_FINGERPRINT);
     var state = new PairState(original, target, references, content, record);
     if (record != null && content != null && state.historyMoved() && !state.ledgerMoved()
-        || item.stage() < PhotoMoveStore.UPDATING_HISTORY
+        || item.stage() < PhotoMoveState.UPDATING_HISTORY
             && (state.historyMoved() || state.ledgerMoved())
-        || !allowErased && item.stage() >= PhotoMoveStore.REMAPPED && !state.bothMoved())
+        || !allowErased && item.stage() >= PhotoMoveState.REMAPPED && !state.bothMoved())
       throw archiveMismatch(FailureReason.HISTORY_RELOCATION);
     return state;
   }
@@ -2930,7 +2869,7 @@ final class PhotoMove implements AutoCloseable {
       PhotoMoveStore.Item item, Map<String, String> cameraEvidence) throws IOException {
     if (item.dualProof() != null) return readPair(item, false).history();
     String aggregate = aggregate(Uri.parse(item.source()));
-    String target = item.stage() >= PhotoMoveStore.UPDATING_HISTORY ? item.target() : null;
+    String target = item.stage() >= PhotoMoveState.UPDATING_HISTORY ? item.target() : null;
     String targetAlias = target == null ? null : aggregate(Uri.parse(target));
     if (item.expectedSha() != null
         || !Long.toString(item.historyId()).equals(item.legacyIds())
@@ -3040,68 +2979,13 @@ final class PhotoMove implements AutoCloseable {
     if (pin.generationModified() == null
         || pin.generationModified() != target.generationModified()
         || !target.version().equals(pin.version())) {
-      if (staged != null && item.stage() == PhotoMoveStore.VERIFIED && target.pending()) {
+      if (staged != null && item.stage() == PhotoMoveState.VERIFIED && target.pending()) {
         targetDiagnostic = TargetDiagnostic.REVISION_MISMATCH;
-        targetRevisionChanges = revisionDifferences(pin, target);
+        targetRevisionChanges =
+            target.revision().differences(pin.generationModified(), pin.version());
       }
       throw targetChanged();
     }
-  }
-
-  private static int revisionDifferences(PhotoMoveStore.TargetPin pin, Media target) {
-    int fields =
-        Objects.equals(pin.generationModified(), target.generationModified())
-            ? 0
-            : TargetRevisionField.PIN_GENERATION_MODIFIED.bit();
-    if (pin.version() == null) return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
-    String[] saved = pin.version().split("\n", -1);
-    long[] currentNumbers = {
-      target.bytes(),
-      target.modified(),
-      target.added(),
-      target.taken(),
-      target.generationAdded(),
-      target.generationModified()
-    };
-    TargetRevisionField[] numberFields = {
-      TargetRevisionField.SIZE,
-      TargetRevisionField.DATE_MODIFIED,
-      TargetRevisionField.DATE_ADDED,
-      TargetRevisionField.DATE_TAKEN,
-      TargetRevisionField.GENERATION_ADDED,
-      TargetRevisionField.GENERATION_MODIFIED
-    };
-    // The last six fields are decimal numbers. The text prefix has no escaping for newlines.
-    int prefixLength = saved.length - currentNumbers.length;
-    if (prefixLength < 3) return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
-    int numberDifferences = 0;
-    for (int i = 0; i < currentNumbers.length; i++) {
-      String previous = saved[prefixLength + i];
-      long previousNumber;
-      try {
-        previousNumber = Long.parseLong(previous);
-      } catch (NumberFormatException malformed) {
-        return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
-      }
-      if (!Long.toString(previousNumber).equals(previous))
-        return fields | TargetRevisionField.VERSION_UNAVAILABLE.bit();
-      if (previousNumber != currentNumbers[i]) numberDifferences |= numberFields[i].bit();
-    }
-    fields |= numberDifferences;
-    if (prefixLength == 3) {
-      if (!saved[0].equals(String.valueOf(target.name())))
-        fields |= TargetRevisionField.DISPLAY_NAME.bit();
-      if (!saved[1].equals(String.valueOf(target.path())))
-        fields |= TargetRevisionField.RELATIVE_PATH.bit();
-      if (!saved[2].equals(String.valueOf(target.mime())))
-        fields |= TargetRevisionField.MIME_TYPE.bit();
-    } else {
-      String currentText = target.name() + "\n" + target.path() + "\n" + target.mime();
-      String savedText = String.join("\n", Arrays.copyOf(saved, prefixLength));
-      if (!savedText.equals(currentText))
-        fields |= TargetRevisionField.VERSION_TEXT_AMBIGUOUS.bit();
-    }
-    return fields;
   }
 
   private void requirePinnedPending(
@@ -3248,7 +3132,7 @@ final class PhotoMove implements AutoCloseable {
       Media target = requireOwned(Uri.parse(item.target()));
       if (!item.version().equals(source.version()) || target.pending()) return false;
       requireTargetBirth(item, target, item.targetPin().volume());
-      if (item.stage() > PhotoMoveStore.VERIFIED)
+      if (item.stage() > PhotoMoveState.VERIFIED)
         requireTargetRevision(item, target, item.targetPin().volume());
       requirePinnedMetadata(source, target, item.targetPin().volume());
       return true;

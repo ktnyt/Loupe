@@ -283,12 +283,14 @@ final class StagedTransferChecks {
     String[] columns = (String[]) projection.get(null);
     try (var empty = new android.database.MatrixCursor(columns)) {
       require(
-          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMove.FailureReason.TARGET_PIN),
+          !PhotoMove.moveToOnlyMediaRow(empty, PhotoMoveState.FailureReason.TARGET_PIN),
           "Complete zero-row lookup proves absence");
     }
     for (boolean isSource : List.of(false, true)) {
-      PhotoMove.FailureReason reason =
-          isSource ? PhotoMove.FailureReason.SOURCE_IDENTITY : PhotoMove.FailureReason.TARGET_PIN;
+      PhotoMoveState.FailureReason reason =
+          isSource
+              ? PhotoMoveState.FailureReason.SOURCE_IDENTITY
+              : PhotoMoveState.FailureReason.TARGET_PIN;
       try (var incomplete = new android.database.MatrixCursor(new String[] {"_id"})) {
         rejectsAbsenceProof(incomplete, reason);
       }
@@ -316,7 +318,7 @@ final class StagedTransferChecks {
   }
 
   private static void rejectsAbsenceProof(
-      android.database.Cursor partial, PhotoMove.FailureReason reason) throws IOException {
+      android.database.Cursor partial, PhotoMoveState.FailureReason reason) throws IOException {
     try {
       PhotoMove.moveToOnlyMediaRow(partial, reason);
       require(false, "Incomplete or contradictory lookup cannot authorize staged absence");
@@ -349,7 +351,7 @@ final class StagedTransferChecks {
             require(false, "Visible publication without a committed outbox must fail closed");
           } catch (PhotoMove.Failure expected) {
             require(
-                PhotoMove.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
+                PhotoMoveState.FailureReason.SOURCE_IDENTITY.code().equals(expected.reason),
                 "Visible but uncommitted publication cannot fall back to ordinary reads");
           }
         }
@@ -556,7 +558,7 @@ final class StagedTransferChecks {
           mover.run(() -> false, batch -> {});
           throw new AssertionError("Expected interruption at VERIFIED");
         } catch (SimulatedStop expected) {
-          require(journal.next().stage() == PhotoMoveStore.VERIFIED, "Keep the VERIFIED target");
+          require(journal.next().stage() == PhotoMoveState.VERIFIED, "Keep the VERIFIED target");
         }
       }
       var verified = journal.next();
@@ -577,7 +579,7 @@ final class StagedTransferChecks {
           throw new AssertionError("Expected refusal for the changed VERIFIED target revision");
         } catch (PhotoMove.Failure expected) {
           require(
-              PhotoMove.FailureReason.TARGET_PIN.code().equals(expected.reason)
+              PhotoMoveState.FailureReason.TARGET_PIN.code().equals(expected.reason)
                   && mover.targetDiagnostic().startsWith("REVISION_MISMATCH:"),
               "The refusal identifies the mismatched target pin and records a diagnostic");
         }
@@ -607,7 +609,7 @@ final class StagedTransferChecks {
       require(
           !found
               && "REVISION_MISMATCH".equals(row.getString("label"))
-              && row.getInt("stage") == PhotoMoveStore.VERIFIED
+              && row.getInt("stage") == PhotoMoveState.VERIFIED
               && row.getJSONArray("fields").toString().contains("\"display_name\""),
           "The ZIP gives the failing stage and changed field for the real move request");
       found = true;
@@ -677,8 +679,8 @@ final class StagedTransferChecks {
         } catch (PhotoMove.Failure expected) {
           var reason =
               remapped
-                  ? PhotoMove.FailureReason.SOURCE_IDENTITY
-                  : PhotoMove.FailureReason.TARGET_PIN;
+                  ? PhotoMoveState.FailureReason.SOURCE_IDENTITY
+                  : PhotoMoveState.FailureReason.TARGET_PIN;
           require(
               expected.reason.equals(reason.code()) && queried.get(),
               "Use the injected, incomplete lookup at the intended recovery boundary");
@@ -788,7 +790,7 @@ final class StagedTransferChecks {
           throw new AssertionError("Transfer ignored cancellation");
         } catch (InterruptedIOException expected) {
           require(
-              journal.next().stage() == PhotoMoveStore.COPYING
+              journal.next().stage() == PhotoMoveState.COPYING
                   && Arrays.equals(bytes, fixture.read(origin)),
               "Cancellation preserves the source and a resumable exact pending target");
         }
@@ -850,8 +852,8 @@ final class StagedTransferChecks {
           var partial = fixture.row(Uri.parse(journal.next().target()));
           int stage =
               interruptedAt == PhotoMove.Boundary.VERIFIED
-                  ? PhotoMoveStore.VERIFIED
-                  : PhotoMoveStore.COPYING;
+                  ? PhotoMoveState.VERIFIED
+                  : PhotoMoveState.COPYING;
           require(
               partial.pending() && journal.next().stage() == stage,
               "Only the expected unpublished target may be purged");
@@ -901,7 +903,7 @@ final class StagedTransferChecks {
           mover.run(() -> false, batch -> {});
           throw new AssertionError("Expected an interrupted copy");
         } catch (SimulatedStop expected) {
-          require(journal.next().stage() == PhotoMoveStore.COPYING, "Keep the unfinished copy");
+          require(journal.next().stage() == PhotoMoveState.COPYING, "Keep the unfinished copy");
         }
       }
       Uri pending = Uri.parse(journal.next().target());

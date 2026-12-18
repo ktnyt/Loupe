@@ -56,11 +56,11 @@ public final class StagedPhotoTransferJob extends JobService {
   }
 
   private void run(Attempt attempt) {
-    var result = StagedPhotoTransfer.Step.CONTINUE;
+    var result = StagedTransferState.Step.CONTINUE;
     try {
-      while (!attempt.cancelled() && result == StagedPhotoTransfer.Step.CONTINUE) {
+      while (!attempt.cancelled() && result == StagedTransferState.Step.CONTINUE) {
         result = attempt.transfer.step(this, attempt::cancelled, () -> {});
-        if (result != StagedPhotoTransfer.Step.PRIORITY_WAIT
+        if (result != StagedTransferState.Step.PRIORITY_WAIT
             && !StagedPhotoTransferService.isForeground())
           StagedTransferNotification.showWaiting(this);
       }
@@ -68,7 +68,7 @@ public final class StagedPhotoTransferJob extends JobService {
       attempt.transfer.finish(this);
     }
     boolean retry =
-        result != StagedPhotoTransfer.Step.EMPTY && result != StagedPhotoTransfer.Step.PAUSED;
+        result != StagedTransferState.Step.EMPTY && result != StagedTransferState.Step.PAUSED;
     main.post(
         () -> {
           if (current != attempt || attempt.stopped) return;

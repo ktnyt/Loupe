@@ -546,7 +546,7 @@ final class StagedTransferBackgroundChecks {
               .commit(),
           "Run this batch directly without starting an Android service");
       require(
-          attempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          attempt.step(app, () -> false, () -> {}) == StagedTransferState.Step.CONTINUE,
           "The first file finishes with more work ready");
       var betweenFiles = StagedPhotoTransfer.state(app);
       require(
@@ -566,7 +566,7 @@ final class StagedTransferBackgroundChecks {
               && stopped.phase() == StagedTransferState.Phase.QUEUED,
           "The owning attempt stopping returns pending work to the queued phase");
       require(
-          nextAttempt.step(app, () -> false, () -> {}) == StagedPhotoTransfer.Step.CONTINUE,
+          nextAttempt.step(app, () -> false, () -> {}) == StagedTransferState.Step.CONTINUE,
           "The next attempt finishes the second file");
       var complete = StagedPhotoTransfer.state(app);
       require(

@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.StagedTransferState.DestinationState;
 
 /** Finds a queue's pinned removable destination while the caller owns idle preparation. */
 public final class StagedDestinationProbe implements AutoCloseable {
@@ -20,25 +21,16 @@ public final class StagedDestinationProbe implements AutoCloseable {
   private static final long POLL_MS = 200;
   private static final long DELAYED_MOUNT_GRACE_MS = 2_000;
 
-  public enum State {
-    READY,
-    WAITING,
-    PERMISSION_NEEDED,
-    WRONG_DEVICE,
-    CANCELLED,
-    RETRYABLE
-  }
-
   public final class Result {
-    private final State state;
+    private final DestinationState state;
     private final Proof proof;
 
-    private Result(State state, Proof proof) {
+    private Result(DestinationState state, Proof proof) {
       this.state = state;
       this.proof = proof;
     }
 
-    public State state() {
+    public DestinationState state() {
       return state;
     }
 
@@ -161,9 +153,9 @@ public final class StagedDestinationProbe implements AutoCloseable {
       String knownSourceVolume,
       CameraImportGate.Reservation reservation,
       BooleanSupplier cancelled) {
-    if (reservation == null) return outcome(State.RETRYABLE);
+    if (reservation == null) return outcome(DestinationState.RETRYABLE);
     var lock = CameraImportGate.lock;
-    if (!lock.tryLock()) return outcome(State.RETRYABLE);
+    if (!lock.tryLock()) return outcome(DestinationState.RETRYABLE);
     try {
       return find(
           pinnedVolume,
@@ -177,14 +169,14 @@ public final class StagedDestinationProbe implements AutoCloseable {
   Result find(String pinnedVolume, String knownSourceVolume, BooleanSupplier cancelled) {
     String pinned = SdSourceRegistrations.normalizeVolumeUuid(pinnedVolume);
     String source = SdSourceRegistrations.normalizeVolumeUuid(knownSourceVolume);
-    if (pinned == null || pinned.equals(source)) return outcome(State.WRONG_DEVICE);
-    if (stopped(cancelled)) return outcome(State.CANCELLED);
-    if (!platform.active()) return outcome(State.RETRYABLE);
+    if (pinned == null || pinned.equals(source)) return outcome(DestinationState.WRONG_DEVICE);
+    if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
+    if (!platform.active()) return outcome(DestinationState.RETRYABLE);
 
     try {
       Snapshot initial = platform.snapshot(pinned);
-      if (initial == null) return outcome(State.RETRYABLE);
-      if (stopped(cancelled)) return outcome(State.CANCELLED);
+      if (initial == null) return outcome(DestinationState.RETRYABLE);
+      if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
 
       Proof mounted = initial.proof(pinned);
       boolean canWait = initial.hasSettlingDestination(pinned, source);
@@ -192,18 +184,18 @@ public final class StagedDestinationProbe implements AutoCloseable {
         return awaitIndexedDestination(pinned, source, initial, mounted, canWait, cancelled);
 
       List<SdUsbReprobe.Volume> portable = initial.coherentPortable();
-      if (portable == null) return outcome(State.WAITING);
-      if (hasWrongCard(portable, pinned, source)) return outcome(State.WRONG_DEVICE);
+      if (portable == null) return outcome(DestinationState.WAITING);
+      if (hasWrongCard(portable, pinned, source)) return outcome(DestinationState.WRONG_DEVICE);
       if (initial.reader() == null
           || !initial.reader().supported()
-          || !canRefresh(portable, pinned, source)) return outcome(State.WAITING);
-      if (!initial.permitted()) return outcome(State.PERMISSION_NEEDED);
+          || !canRefresh(portable, pinned, source)) return outcome(DestinationState.WAITING);
+      if (!initial.permitted()) return outcome(DestinationState.PERMISSION_NEEDED);
       return refresh(pinned, source, initial, portable, cancelled);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
-      return outcome(State.CANCELLED);
+      return outcome(DestinationState.CANCELLED);
     } catch (RuntimeException unavailable) {
-      return outcome(stopped(cancelled) ? State.CANCELLED : State.RETRYABLE);
+      return outcome(stopped(cancelled) ? DestinationState.CANCELLED : DestinationState.RETRYABLE);
     }
   }
 
@@ -220,32 +212,32 @@ public final class StagedDestinationProbe implements AutoCloseable {
     while (!stopped(cancelled)) {
       if (mounted != null) {
         Snapshot verified = platform.snapshot(pinned);
-        if (stopped(cancelled)) return outcome(State.CANCELLED);
+        if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
         if (verified != null) {
-          if (!initial.sameConnection(verified)) return outcome(State.RETRYABLE);
+          if (!initial.sameConnection(verified)) return outcome(DestinationState.RETRYABLE);
           if (canWait && !verified.hasSettlingDestination(pinned, source))
-            return outcome(State.WAITING);
+            return outcome(DestinationState.WAITING);
           if (mounted.equals(verified.proof(pinned)) && sameGeneration(mounted))
-            return new Result(State.READY, mounted);
+            return new Result(DestinationState.READY, mounted);
         }
         // Media notifications can invalidate a pair. Retry with two fresh observations.
         mounted = null;
       }
-      if (!canWait) return outcome(State.RETRYABLE);
+      if (!canWait) return outcome(DestinationState.RETRYABLE);
 
       long remaining = deadline - now.getAsLong();
-      if (remaining <= 0) return outcome(State.WAITING);
+      if (remaining <= 0) return outcome(DestinationState.WAITING);
       sleeper.sleep(Math.min(POLL_MS, remaining));
-      if (stopped(cancelled)) return outcome(State.CANCELLED);
+      if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
 
       Snapshot current = platform.snapshot(pinned);
-      if (stopped(cancelled)) return outcome(State.CANCELLED);
+      if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
       if (current == null) continue;
-      if (!initial.sameConnection(current)) return outcome(State.RETRYABLE);
-      if (!current.hasSettlingDestination(pinned, source)) return outcome(State.WAITING);
+      if (!initial.sameConnection(current)) return outcome(DestinationState.RETRYABLE);
+      if (!current.hasSettlingDestination(pinned, source)) return outcome(DestinationState.WAITING);
       mounted = current.proof(pinned);
     }
-    return outcome(State.CANCELLED);
+    return outcome(DestinationState.CANCELLED);
   }
 
   private Result refresh(
@@ -255,7 +247,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
       List<SdUsbReprobe.Volume> portable,
       BooleanSupplier cancelled)
       throws InterruptedException {
-    State recheck = beforeClaim(pinned, initial, cancelled);
+    DestinationState recheck = beforeClaim(pinned, initial, cancelled);
     if (recheck != null) return outcome(recheck);
 
     SdUsbReprobe.MountCycle cycle = null;
@@ -264,7 +256,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
       try (SdUsbReprobe.Session usb = platform.open(initial.reader())) {
         if (usb == null) {
           recheck = beforeClaim(pinned, initial, cancelled);
-          return outcome(recheck == null ? State.RETRYABLE : recheck);
+          return outcome(recheck == null ? DestinationState.RETRYABLE : recheck);
         }
         recheck = beforeClaim(pinned, initial, cancelled);
         if (recheck != null) return outcome(recheck);
@@ -275,11 +267,11 @@ public final class StagedDestinationProbe implements AutoCloseable {
                 source,
                 now,
                 now.getAsLong() + MOUNT_WAIT_MS + DELAYED_MOUNT_GRACE_MS);
-        if (stopped(cancelled)) return outcome(State.CANCELLED);
+        if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
         if (!platform.sameGeneration(initial.mediaGeneration(), initial.usbGeneration())) {
-          return outcome(State.RETRYABLE);
+          return outcome(DestinationState.RETRYABLE);
         }
-        if (stopped(cancelled)) return outcome(State.CANCELLED);
+        if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
         boolean claimed;
         boolean released;
         try {
@@ -287,23 +279,24 @@ public final class StagedDestinationProbe implements AutoCloseable {
         } finally {
           released = usb.release();
         }
-        if (stopped(cancelled)) return outcome(State.CANCELLED);
-        if (!claimed || !released) return outcome(State.RETRYABLE);
+        if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
+        if (!claimed || !released) return outcome(DestinationState.RETRYABLE);
       }
 
       long deadline = now.getAsLong() + MOUNT_WAIT_MS;
       while (!stopped(cancelled)) {
         Snapshot current = platform.snapshot(pinned);
         if (current != null) {
-          State connection = connectionState(initial, current);
+          DestinationState connection = connectionState(initial, current);
           if (connection != null) return outcome(connection);
           var currentPortable = current.coherentPortable();
           if (currentPortable != null) {
-            if (hasWrongCard(currentPortable, pinned, source)) return outcome(State.WRONG_DEVICE);
+            if (hasWrongCard(currentPortable, pinned, source))
+              return outcome(DestinationState.WRONG_DEVICE);
             Proof mounted = current.proof(pinned);
             if (mounted != null) {
               Snapshot verified = platform.snapshot(pinned);
-              if (stopped(cancelled)) return outcome(State.CANCELLED);
+              if (stopped(cancelled)) return outcome(DestinationState.CANCELLED);
               if (verified != null) {
                 connection = connectionState(initial, verified);
                 if (connection != null) return outcome(connection);
@@ -313,36 +306,36 @@ public final class StagedDestinationProbe implements AutoCloseable {
                     && mounted.equals(verified.proof(pinned))
                     && sameGeneration(mounted)) {
                   restored = verified.attribution(pinned, verifiedPortable);
-                  return new Result(State.READY, mounted);
+                  return new Result(DestinationState.READY, mounted);
                 }
               }
             }
           }
         }
         long remaining = deadline - now.getAsLong();
-        if (remaining <= 0) return outcome(State.WAITING);
+        if (remaining <= 0) return outcome(DestinationState.WAITING);
         sleeper.sleep(Math.min(POLL_MS, remaining));
       }
-      return outcome(State.CANCELLED);
+      return outcome(DestinationState.CANCELLED);
     } finally {
       if (cycle != null) cycle.finishStaged(restored, now.getAsLong() + DELAYED_MOUNT_GRACE_MS);
     }
   }
 
-  private State beforeClaim(String pinned, Snapshot initial, BooleanSupplier cancelled) {
-    if (stopped(cancelled)) return State.CANCELLED;
+  private DestinationState beforeClaim(String pinned, Snapshot initial, BooleanSupplier cancelled) {
+    if (stopped(cancelled)) return DestinationState.CANCELLED;
     Snapshot current = platform.snapshot(pinned);
-    if (stopped(cancelled)) return State.CANCELLED;
-    if (current == null) return State.RETRYABLE;
-    State connection = connectionState(initial, current);
+    if (stopped(cancelled)) return DestinationState.CANCELLED;
+    if (current == null) return DestinationState.RETRYABLE;
+    DestinationState connection = connectionState(initial, current);
     if (connection != null) return connection;
     // Snapshot equality revalidates both storage inventories, including just before the claim.
-    return initial.equals(current) ? null : State.RETRYABLE;
+    return initial.equals(current) ? null : DestinationState.RETRYABLE;
   }
 
-  private static State connectionState(Snapshot initial, Snapshot current) {
-    if (!initial.sameConnection(current)) return State.RETRYABLE;
-    return current.permitted() ? null : State.PERMISSION_NEEDED;
+  private static DestinationState connectionState(Snapshot initial, Snapshot current) {
+    if (!initial.sameConnection(current)) return DestinationState.RETRYABLE;
+    return current.permitted() ? null : DestinationState.PERMISSION_NEEDED;
   }
 
   private static boolean readable(String state) {
@@ -405,7 +398,7 @@ public final class StagedDestinationProbe implements AutoCloseable {
     return closed || Thread.currentThread().isInterrupted() || cancelled.getAsBoolean();
   }
 
-  private Result outcome(State state) {
+  private Result outcome(DestinationState state) {
     return new Result(state, null);
   }
 

@@ -59,7 +59,7 @@ final class DiagnosticExportChecks {
             .put("point", "MOVE_TARGET_DIAGNOSTIC")
             .put("label", "REVISION_MISMATCH")
             .put("fields", SECRET)
-            .put("a", PhotoMoveStore.VERIFIED)
+            .put("a", PhotoMoveState.VERIFIED)
             .put("b", 1);
     String rows =
         op
@@ -93,7 +93,7 @@ final class DiagnosticExportChecks {
     require(lines.length == 5 && "PARTIAL".equals(new JSONObject(lines[0]).getString("result")));
     var mismatch = new JSONObject(lines[2]);
     require(
-        mismatch.getInt("stage") == PhotoMoveStore.VERIFIED
+        mismatch.getInt("stage") == PhotoMoveState.VERIFIED
             && mismatch.getJSONArray("fields").length() == 1
             && "pin_generation_modified".equals(mismatch.getJSONArray("fields").getString(0)));
     require(
