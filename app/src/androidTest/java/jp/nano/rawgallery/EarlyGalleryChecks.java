@@ -142,6 +142,24 @@ final class EarlyGalleryChecks {
             && snapshot.photos.contains(target),
         "move hid a new source");
     EarlyGallery.published(List.of(target, fresh));
+
+    Uri document =
+        DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents", "primary:" + old.folder + old.name);
+    var alias = new PhotoRepository.Photo(document, old.name, old.folder, 9, 10, 11);
+    var replacement = new PhotoRepository.Photo(document, old.name, old.folder, 10, 12, 13);
+    EarlyGallery.move(
+        uri, oldRevision, new PhotoIdentity(alias.archiveKey(), alias.tagSource()), target);
+    var documents = new GalleryIndex.Snapshot();
+    documents.photos.addAll(List.of(alias, replacement));
+    documents.bundles.addAll(List.of(List.of(0), List.of(1)));
+    EarlyGallery.merge(context, documents, target.folder, "すべて", null);
+    require(
+        !documents.photos.contains(alias)
+            && documents.photos.contains(replacement)
+            && documents.photos.contains(target),
+        "moved document and its replacement");
+    EarlyGallery.published(List.of(target, replacement));
   }
 
   private static GalleryIndex.Snapshot load(Context context, String folder, String camera) {

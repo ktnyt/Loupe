@@ -200,12 +200,14 @@ final class EarlyGallery {
 
   private static final class Suppressions {
     final Map<Uri, Moved> byUri = new HashMap<>();
+    final Map<String, Moved> byTag = new HashMap<>();
     final Map<MediaRevision, Moved> byRevision = new HashMap<>();
 
     Suppressions(Iterable<Moved> moves) {
       for (Moved move : moves) {
         byUri.put(move.source, move);
         byRevision.put(move.revision, move);
+        if (move.identity != null) byTag.put(move.identity.tagSource(), move);
       }
     }
 
@@ -213,6 +215,7 @@ final class EarlyGallery {
       if (byUri.isEmpty() || photo.isArchived()) return null;
       if (photo.mediaRevision != null) return byRevision.get(photo.mediaRevision);
       // Ordinary primary index rows have no generation. A path alone can be reused.
+      if (PhotoRepository.isPrimaryStagedDocument(photo)) return byTag.get(photo.tagSource());
       Moved move = byUri.get(photo.uri);
       return move != null
               && move.identity != null
