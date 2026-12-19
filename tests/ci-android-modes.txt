@@ -19,8 +19,7 @@ single-best
 
 # Tagging and selection
 tag-detail
-tag-confidence
-tag-confidence confidence_rebuild_delay_ms 12000
+tag-confidence confidence_rebuild_delay_ms both
 selected-tags
 album-tags libraryFixture true
 
@@ -83,8 +82,7 @@ ep7-wifi
 # Gallery and navigation
 camera-tabs
 removable-album
-library-tabs libraryFixture true
-gallery-position libraryFixture true
+library-navigation libraryFixture true
 gallery-screen
 viewer-screen
 viewer-load

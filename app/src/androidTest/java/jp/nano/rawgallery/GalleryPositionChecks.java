@@ -187,6 +187,7 @@ final class GalleryPositionChecks {
       return "PASS real index reload preserves cell/top; insertion follows photo; removed anchor falls back; partial header retained. No originals or index changed.\n";
     } finally {
       test.runOnMainSync(a::finish);
+      ExpressiveUiChecks.awaitUi(test, 5000, a::isDestroyed, "position Activity destroyed");
     }
   }
 }

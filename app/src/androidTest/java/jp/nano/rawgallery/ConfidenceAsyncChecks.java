@@ -116,14 +116,15 @@ final class ConfidenceAsyncChecks {
     idle(t, a);
   }
 
-  static void run(
+  static List<Integer> run(
       Instrumentation t,
       TagActivity a,
       TagStore.Tag original,
       List<PhotoRepository.Photo> photos,
       List<String> ids,
       String db,
-      String cache)
+      String cache,
+      List<Integer> delays)
       throws Exception {
     Context context = t.getTargetContext();
     ui(t, () -> call(a, "relearnCached"));
@@ -171,13 +172,11 @@ final class ConfidenceAsyncChecks {
           "conflict retry succeeds");
     }
 
-    TagStore.Tag insufficient, missing, finishing;
+    TagStore.Tag insufficient, finishing;
     try (TagStore store = new TagStore(context, db)) {
       insufficient = store.create("隔離・最後の負例取消");
       store.record("insufficient-yes", insufficient.id, ids.get(0), 0, TagJudgments.Value.ASSIGNED);
       new TagScores(store).enable(insufficient.id);
-      missing = store.create("隔離・解析中の画面切替");
-      store.record("missing-yes", missing.id, ids.get(0), 0, TagJudgments.Value.ASSIGNED);
       finishing = store.create("隔離・保存中の解析完了");
       store.record("finishing-yes", finishing.id, ids.get(0), 0, TagJudgments.Value.ASSIGNED);
       store.record("finishing-no", finishing.id, ids.get(1), 0, TagJudgments.Value.EXCLUDED);
@@ -214,24 +213,17 @@ final class ConfidenceAsyncChecks {
           "insufficient fit preserves completed result");
     }
 
-    useTag(t, a, missing);
-    AnalysisGateProbe progressGate = new AnalysisGateProbe();
-    CountDownLatch first = blockAnalysis(a, progressGate);
-    try {
-      ui(t, () -> click(a, "写真を解析"));
-      idle(t, a);
-      TagAnalysisProgressChecks.verify(
-          t, a, progressGate, ((ArchiveInstrumentation) t).confidenceRebuildDelayMillis());
-      require("held".equals(progressGate.state()), "analysis gate held through progress checks");
-      ui(t, () -> click(a, "写真を追加"));
-      idle(t, a);
-      require(get(a, "assignmentStatus") == null, "analysis notification view detached");
-      finishAnalysis(t, a, first);
-      require(!(boolean) get(a, "autoPending"), "missing examples finish safely outside overview");
-    } finally {
-      first.countDown();
+    List<Integer> completed = new ArrayList<>();
+    for (int delay : delays) {
+      TagStore.Tag missing;
+      try (TagStore store = new TagStore(context, db)) {
+        missing = store.create("隔離・解析中の画面切替-" + delay);
+        store.record(
+            "missing-yes-" + delay, missing.id, ids.get(0), 0, TagJudgments.Value.ASSIGNED);
+      }
+      checkProgressDuringNavigation(t, a, missing, delay);
+      completed.add(delay);
     }
-    ui(t, () -> call(a, "stopAnalysis"));
 
     useTag(t, a, finishing);
     CountDownLatch second = blockAnalysis(a);
@@ -334,5 +326,27 @@ final class ConfidenceAsyncChecks {
           });
       TagFixtureIsolation.cleanup(restarted);
     }
+    return completed;
+  }
+
+  private static void checkProgressDuringNavigation(
+      Instrumentation t, TagActivity a, TagStore.Tag missing, int delay) throws Exception {
+    useTag(t, a, missing);
+    AnalysisGateProbe progressGate = new AnalysisGateProbe();
+    CountDownLatch first = blockAnalysis(a, progressGate);
+    try {
+      ui(t, () -> click(a, "写真を解析"));
+      idle(t, a);
+      TagAnalysisProgressChecks.verify(t, a, progressGate, delay);
+      require("held".equals(progressGate.state()), "analysis gate held through progress checks");
+      ui(t, () -> click(a, "写真を追加"));
+      idle(t, a);
+      require(get(a, "assignmentStatus") == null, "analysis notification view detached");
+      finishAnalysis(t, a, first);
+      require(!(boolean) get(a, "autoPending"), "missing examples finish safely outside overview");
+    } finally {
+      first.countDown();
+    }
+    ui(t, () -> call(a, "stopAnalysis"));
   }
 }

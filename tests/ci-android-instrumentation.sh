@@ -320,6 +320,8 @@ run_instrumentation() {
     printf 'Instrumentation adb status: %s\n' "$status" >&2
   fi
   case "$timing_mode" in
+    tag-confidence) expected='INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[0, 12000] ' ;;
+    library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
@@ -361,8 +363,7 @@ run_instrumentation() {
     elif [[ "$label" == camera-pilot-staged-transfer-ui || "$label" == camera-pilot-staged-transfer-ui\ \(*\) ]] &&
         grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result"; then
       staged_exit_reason "$started" "$result"
-    elif [[ "$label" == tag-confidence ||
-            "$label" == 'tag-confidence (confidence_rebuild_delay_ms=12000)' ]]; then
+    elif [[ "$timing_mode" == tag-confidence ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true
     fi
     if (( status != 0 )); then return "$status"; fi

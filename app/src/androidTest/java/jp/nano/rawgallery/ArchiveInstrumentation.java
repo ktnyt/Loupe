@@ -220,7 +220,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       comparisonLabelsTest,
       actionLabelsTest;
   private boolean confidenceUiTest;
-  private int confidenceRebuildDelayMillis;
   private boolean e2ArchiveTest, e2BackgroundTest, e2CatalogLocalTest, e2CatalogScaleTest;
   private String e2MixedMediaOperation, e2MixedMediaToken, e2LargeOriginalToken;
   private boolean e2LargeOriginalTest, e2LargeCacheTest;
@@ -329,14 +328,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       tagFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     confidenceUiTest = args != null && "tag-confidence".equals(args.getString("mode"));
-    if (confidenceUiTest) {
-      confidenceRebuildDelayMillis =
-          switch (args.getString("confidence_rebuild_delay_ms", "0")) {
-            case "0" -> 0;
-            case "12000" -> 12_000;
-            default -> -1;
-          };
-    }
     archiveScanTest = args != null && "archive-scan".equals(args.getString("mode"));
     indexApplyRaceTest = args != null && "index-apply-race".equals(args.getString("mode"));
     importDeferredTest = args != null && "import-deferred".equals(args.getString("mode"));
@@ -797,10 +788,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (confidenceUiTest) {
-        if (confidenceRebuildDelayMillis < 0) {
-          throw new IllegalArgumentException("confidence_rebuild_delay_ms must be 0 or 12000");
-        }
-        results.putString("stream", ConfidenceUiChecks.run(this, tagWidth));
+        var delays =
+            switch (cameraPilotArguments.getString("confidence_rebuild_delay_ms", "0")) {
+              case "0" -> java.util.List.of(0);
+              case "12000" -> java.util.List.of(12_000);
+              case "both" -> java.util.List.of(0, 12_000);
+              default -> throw new IllegalArgumentException("Unsupported confidence rebuild delay");
+            };
+        results.putString("stream", ConfidenceUiChecks.run(this, tagWidth, delays));
         finish(-1, results);
         return;
       }
@@ -996,15 +991,20 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if ((albumTagsTest || tabsTest || positionTest)
+      boolean navigation = "library-navigation".equals(mode);
+      if ((albumTagsTest || tabsTest || positionTest || navigation)
           && "true".equals(cameraPilotArguments.getString("libraryFixture"))) {
         String libraryReport;
         try (LibraryMediaFixture fixture = new LibraryMediaFixture(context)) {
           fixture.seed();
           libraryReport =
-              albumTagsTest
-                  ? AlbumTagEntryChecks.run(this)
-                  : tabsTest ? LibraryTabsChecks.run(this) : GalleryPositionChecks.run(this);
+              switch (mode) {
+                case "library-navigation" -> fixture.checkNavigation(this);
+                case "album-tags" -> AlbumTagEntryChecks.run(this);
+                case "library-tabs" -> LibraryTabsChecks.run(this);
+                case "gallery-position" -> GalleryPositionChecks.run(this);
+                default -> throw new AssertionError(mode);
+              };
           if (libraryReport.contains("SKIP ") || libraryReport.contains("UNVERIFIED ")) {
             throw new AssertionError(
                 "Rich library test did not validate every fixture-dependent check");
@@ -1327,10 +1327,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
       results.putString("stream", failureReport(failure));
       finish(0, results);
     }
-  }
-
-  int confidenceRebuildDelayMillis() {
-    return confidenceRebuildDelayMillis;
   }
 
   private static String failureReport(Throwable failure) {
