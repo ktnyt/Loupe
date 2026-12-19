@@ -15,6 +15,7 @@ import java.security.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.EarlyPublication;
 import jp.nano.rawgallery.MediaStoreRow;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.SdImportLatency;
@@ -173,6 +174,7 @@ public final class CameraPhotoPublisher {
         cancelled,
         beforeCommit,
         replacement,
+        false,
         false);
   }
 
@@ -187,7 +189,8 @@ public final class CameraPhotoPublisher {
       String group,
       BooleanSupplier cancelled,
       CameraCommitCheck beforeCommit,
-      CameraImportLedger.Content replacement)
+      CameraImportLedger.Content replacement,
+      boolean sdImport)
       throws IOException {
     return publish(
         source,
@@ -199,7 +202,8 @@ public final class CameraPhotoPublisher {
         cancelled,
         beforeCommit,
         replacement,
-        true);
+        true,
+        sdImport);
   }
 
   private Uri publish(
@@ -212,7 +216,8 @@ public final class CameraPhotoPublisher {
       BooleanSupplier cancelled,
       CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement,
-      boolean prepareEarlyPreview)
+      boolean prepareEarlyPreview,
+      boolean sdImport)
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
@@ -282,6 +287,17 @@ public final class CameraPhotoPublisher {
       // An admitted publication must finish or recover with its receipt, even after a stop.
       Revision published = completePublication(p, target, () -> false, latency);
       completePreview(previewReceipt, target, p, published);
+      if (sdImport)
+        EarlyPublication.imported(
+            context,
+            target,
+            published.row().name(),
+            published.row().folder(),
+            p.storedBytes,
+            published.epoch(),
+            published.row().generationAdded(),
+            published.row().generationModified(),
+            p.source.captureSeconds);
       return target;
     } catch (IOException | RuntimeException failure) {
       CameraImportLedger.Pending current = ledger.pending(p.token);

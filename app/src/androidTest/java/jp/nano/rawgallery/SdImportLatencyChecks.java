@@ -65,6 +65,8 @@ final class SdImportLatencyChecks {
               test.startActivitySync(
                   new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       GalleryScreenChecks.finishInitialIndex(test, activity);
+      EarlyGalleryChecks.run(test);
+      EarlyDisplayChecks.run(test, activity, logging, secondary);
       normal(test, activity, logging, secondary);
       rotate(logging);
       publicationOverlap(test, activity, logging, secondary);
@@ -592,11 +594,16 @@ final class SdImportLatencyChecks {
                   var photo = fixture.photo(uri);
                   applyIndex(test, activity, ledger, fixture.path);
                   hardware[0] = draw(test, activity, logging, photo, true);
+                  var cover = SdImportLatency.observeCover(photo);
+                  require(cover != null, "cover publication during pending verification");
+                  long coverCommit = SystemClock.elapsedRealtimeNanos();
+                  SdImportLatency.frameObserved(cover, coverCommit, coverCommit);
                   JSONObject provisional = intake(report(logging));
                   require(
                       provisional.getLong("begin_ns") > 0
                           && provisional.getLong("returned_ns") == 0
                           && provisional.getLong("verified_ns") == 0
+                          && !provisional.has("cover_frame_ns")
                           && provisional.getLong("frame_ns") == 0,
                       "pre-return frame escaped unverified publication");
                 } catch (Exception failure) {
@@ -617,6 +624,8 @@ final class SdImportLatencyChecks {
               && frame > 0
               && frame <= hardware[0]
               && hardware[0] < retained.getLong("returned_ns")
+              && frame <= retained.getLong("cover_frame_ns")
+              && retained.getLong("cover_frame_ns") < retained.getLong("returned_ns")
               && retained.getLong("returned_ns") <= retained.getLong("verified_ns"),
           "overlap was overwritten or incorrectly ordered after publication return");
       SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 1);
@@ -1097,7 +1106,7 @@ final class SdImportLatencyChecks {
     return DiagnosticExportChecks.unzip(DiagnosticExport.capture(logging));
   }
 
-  private static JSONObject report(Context logging) throws Exception {
+  static JSONObject report(Context logging) throws Exception {
     JSONObject result = optionalReport(logging);
     require(result != null, "retained SD ZIP entry");
     return result;
@@ -1112,7 +1121,7 @@ final class SdImportLatencyChecks {
     return doc.getJSONArray("photos").getJSONObject(0);
   }
 
-  private static JSONObject intake(JSONObject doc) throws Exception {
+  static JSONObject intake(JSONObject doc) throws Exception {
     return photo(doc).getJSONObject("intake");
   }
 
@@ -1511,7 +1520,8 @@ final class SdImportLatencyChecks {
             .allMatch(
                 field ->
                     field.getType() == SdImportLatency.Publication.class
-                        || field.getType() == long.class),
+                        || field.getType() == long.class
+                        || field.getType() == boolean.class),
         "view/index handle owns a private proof reference");
     index.read(photo);
     return new HeldProof(publication, image, index);

@@ -22,7 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** The latest manual SD import, with exact item identity kept only in the active recorder. */
+/** The latest SD import, with exact item identity kept only in the active recorder. */
 public final class SdImportLatency {
   static final String FILE = "sd-import-latency.json";
   static final int LIMIT = 32 * 1024;
@@ -49,7 +49,8 @@ public final class SdImportLatency {
   public enum Action {
     SD_BUTTON,
     REMEMBERED_SD,
-    FORMAT_CONFIRMATION
+    FORMAT_CONFIRMATION,
+    AUTOMATIC_SD
   }
 
   public enum End {
@@ -125,6 +126,7 @@ public final class SdImportLatency {
     private DocumentProof documentProof;
     private long documentProofGeneration;
     private long returnedNs, verifiedNs, appliedNs, drawnNs, frameNs, unavailableNs, notVisibleNs;
+    private long coverFrameNs;
 
     private Publication(Attempt attempt, int slot, long beginNs, String epoch, long added) {
       this.attempt = attempt;
@@ -139,9 +141,9 @@ public final class SdImportLatency {
 
   private record DocumentProof(Uri uri, PhotoIdentity identity) {}
 
-  record ImageObservation(Publication publication, long proofGeneration) {
+  record ImageObservation(Publication publication, long proofGeneration, boolean cover) {
     static ImageObservation direct(Publication publication) {
-      return publication == null ? null : new ImageObservation(publication, 0);
+      return publication == null ? null : new ImageObservation(publication, 0, false);
     }
 
     boolean current() {
@@ -190,7 +192,7 @@ public final class SdImportLatency {
     attempt.catalog.clear();
   }
 
-  static void expectedDestination(Attempt attempt, String volume) {
+  public static void expectedDestination(Attempt attempt, String volume) {
     if (attempt == null) return;
     String normalized = storageVolume(volume);
     synchronized (DiagnosticLog.class) {
@@ -285,6 +287,36 @@ public final class SdImportLatency {
         if (!recording()) return;
         row.scanEnd = now();
         row.scanCount = count;
+        retain();
+      }
+    }
+
+    void metadataStarted() {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.metadataStart = now();
+        retain();
+      }
+    }
+
+    void metadataFinished(
+        long inspectMetadataNs,
+        int inspectMetadataCount,
+        long burstProbeNs,
+        int burstProbeCount,
+        long batchWriteNs,
+        int batchWriteCount) {
+      synchronized (DiagnosticLog.class) {
+        if (!recording()) return;
+        row.metadataEnd = now();
+        row.metadataWork =
+            new SdImportCatalog.MetadataWork(
+                inspectMetadataNs,
+                inspectMetadataCount,
+                burstProbeNs,
+                burstProbeCount,
+                batchWriteNs,
+                batchWriteCount);
         retain();
       }
     }
@@ -563,19 +595,33 @@ public final class SdImportLatency {
   }
 
   static ImageObservation observe(ObservedPhoto photo) {
+    return observe(photo, false);
+  }
+
+  static ImageObservation observeCover(ObservedPhoto photo) {
+    return observe(photo, true);
+  }
+
+  private static ImageObservation observe(ObservedPhoto photo, boolean cover) {
     var recorder = DiagnosticLog.currentRecorder();
     if (recorder == null) return null;
     synchronized (DiagnosticLog.class) {
-      return observation(recorder.sdImport, photo);
+      return observation(recorder.sdImport, photo, cover);
     }
   }
 
   private static ImageObservation observation(Attempt attempt, ObservedPhoto photo) {
+    return observation(attempt, photo, false);
+  }
+
+  private static ImageObservation observation(Attempt attempt, ObservedPhoto photo, boolean cover) {
     if (!active(attempt) || attempt.keys.isEmpty()) return null;
     Publication found = matching(attempt, photo);
     if (found == null) return null;
     return new ImageObservation(
-        found, "media".equals(photo.uri().getAuthority()) ? 0 : found.documentProofGeneration);
+        found,
+        "media".equals(photo.uri().getAuthority()) ? 0 : found.documentProofGeneration,
+        cover);
   }
 
   /**
@@ -740,15 +786,21 @@ public final class SdImportLatency {
     if (observation == null) return;
     synchronized (DiagnosticLog.class) {
       Publication publication = observation.publication;
-      if (!observation.current() || publication.frameNs != 0) return;
-      publication.drawnNs = drawn;
-      publication.frameNs = committed;
+      if (!observation.current()) return;
+      if (observation.cover) {
+        if (publication.coverFrameNs != 0) return;
+        publication.coverFrameNs = committed;
+      } else {
+        if (publication.frameNs != 0) return;
+        publication.drawnNs = drawn;
+        publication.frameNs = committed;
+      }
       changed(publication.attempt);
     }
   }
 
   static void frameUnavailable(ImageObservation observation) {
-    if (observation == null) return;
+    if (observation == null || observation.cover) return;
     synchronized (DiagnosticLog.class) {
       Publication publication = observation.publication;
       if (!observation.current() || publication.frameNs != 0 || publication.unavailableNs != 0)
@@ -759,7 +811,7 @@ public final class SdImportLatency {
   }
 
   static void notVisible(ImageObservation observation) {
-    if (observation == null) return;
+    if (observation == null || observation.cover) return;
     synchronized (DiagnosticLog.class) {
       Publication publication = observation.publication;
       if (!observation.current() || publication.frameNs != 0 || publication.notVisibleNs != 0)
@@ -774,8 +826,13 @@ public final class SdImportLatency {
     try {
       var photos = new JSONArray();
       for (Photo photo : attempt.photos) {
-        var row = new JSONObject().put("token", photo.token).put("intake", encode(photo.intake));
-        if (photo.destination != null) row.put("destination", encode(photo.destination));
+        Publication cover = firstCover(photo);
+        var row =
+            new JSONObject()
+                .put("token", photo.token)
+                .put("intake", encode(photo.intake, cover == photo.intake));
+        if (photo.destination != null)
+          row.put("destination", encode(photo.destination, cover == photo.destination));
         photos.put(row);
       }
       var doc =
@@ -813,16 +870,32 @@ public final class SdImportLatency {
     }
   }
 
-  private static JSONObject encode(Publication publication) throws JSONException {
-    return new JSONObject()
-        .put("begin_ns", publication.beginNs)
-        .put("returned_ns", publication.returnedNs)
-        .put("verified_ns", publication.verifiedNs)
-        .put("applied_ns", publication.verifiedNs == 0 ? 0 : publication.appliedNs)
-        .put("drawn_ns", publication.verifiedNs == 0 ? 0 : publication.drawnNs)
-        .put("frame_ns", publication.verifiedNs == 0 ? 0 : publication.frameNs)
-        .put("frame_unavailable_ns", publication.verifiedNs == 0 ? 0 : publication.unavailableNs)
-        .put("not_visible_ns", publication.verifiedNs == 0 ? 0 : publication.notVisibleNs);
+  private static Publication firstCover(Photo photo) {
+    var intake =
+        photo.intake.verifiedNs == 0 || photo.intake.coverFrameNs == 0 ? null : photo.intake;
+    var dest = photo.destination;
+    return dest != null
+            && dest.verifiedNs != 0
+            && dest.coverFrameNs != 0
+            && (intake == null || dest.coverFrameNs < intake.coverFrameNs)
+        ? dest
+        : intake;
+  }
+
+  private static JSONObject encode(Publication publication, boolean cover) throws JSONException {
+    JSONObject result =
+        new JSONObject()
+            .put("begin_ns", publication.beginNs)
+            .put("returned_ns", publication.returnedNs)
+            .put("verified_ns", publication.verifiedNs)
+            .put("applied_ns", publication.verifiedNs == 0 ? 0 : publication.appliedNs)
+            .put("drawn_ns", publication.verifiedNs == 0 ? 0 : publication.drawnNs)
+            .put("frame_ns", publication.verifiedNs == 0 ? 0 : publication.frameNs)
+            .put(
+                "frame_unavailable_ns", publication.verifiedNs == 0 ? 0 : publication.unavailableNs)
+            .put("not_visible_ns", publication.verifiedNs == 0 ? 0 : publication.notVisibleNs);
+    if (cover) result.put("cover_frame_ns", publication.coverFrameNs);
+    return result;
   }
 
   static void persist(File folder, byte[] bytes) throws IOException {
@@ -923,6 +996,9 @@ public final class SdImportLatency {
         }
         slots.add(new SdImportCatalog.SlotTimes(intakeBegin, destinationEarliest));
         JSONObject destination = resultRow.optJSONObject("destination");
+        if (intake.has("cover_frame_ns")
+            && destination != null
+            && destination.has("cover_frame_ns")) return null;
         long first = intake.getLong("frame_ns");
         long finalFrame = destination == null ? 0 : destination.getLong("frame_ns");
         String origin = first == 0 ? "UNKNOWN" : "INTAKE";
@@ -982,6 +1058,11 @@ public final class SdImportLatency {
         || frame != 0 && (draw < begin || draw > frame)
         || unavailable != 0 && unavailable < begin
         || notVisible != 0 && notVisible < begin) throw new JSONException("SD publication order");
+    if (raw.has("cover_frame_ns")) {
+      if (verified == 0) throw new JSONException("SD cover frame");
+      result.put(
+          "cover_frame_ns", integer(raw, "cover_frame_ns", Math.max(input, begin), observed));
+    }
     return result.put(
         "frame_state",
         frame != 0
@@ -1002,7 +1083,10 @@ public final class SdImportLatency {
   }
 
   static long integer(JSONObject row, String key, long min, long max) throws JSONException {
-    Object o = row.get(key);
+    return integer(row.get(key), min, max);
+  }
+
+  static long integer(Object o, long min, long max) throws JSONException {
     if (!(o instanceof Integer || o instanceof Long)) throw new JSONException("SD integer");
     long n = ((Number) o).longValue();
     if (n < min || n > max) throw new JSONException("SD bounds");

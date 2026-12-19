@@ -1000,7 +1000,9 @@ public final class MainActivity extends DiagnosticActivity {
     image.setTag(load);
     if (image instanceof DiagnosticImageView diagnosticImage) {
       var sdObservation =
-          scrollingThumbnail && !albumHome && !detail ? SdImportLatency.observe(photo) : null;
+          !scrollingThumbnail || detail
+              ? null
+              : albumHome ? SdImportLatency.observeCover(photo) : SdImportLatency.observe(photo);
       diagnosticImage.loadingObserved(request, scrollingThumbnail, sdObservation);
     }
     int token = generation;
@@ -2618,7 +2620,8 @@ public final class MainActivity extends DiagnosticActivity {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             long albumSnapshotTime = System.currentTimeMillis();
             long snapshotUptime = SystemClock.uptimeMillis();
-            List<GalleryIndex.Album> albums = catalog.albums(albumSnapshotTime);
+            List<GalleryIndex.Album> albums =
+                EarlyGallery.albums(this, catalog.albums(albumSnapshotTime));
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
             if (!visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);
@@ -2795,7 +2798,8 @@ public final class MainActivity extends DiagnosticActivity {
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             var sdObservations = SdImportLatency.indexObservations();
-            GalleryIndex.Snapshot snapshot = catalog.load(folder, selected, sdObservations);
+            GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
+            EarlyGallery.merge(this, snapshot, folder, selected, sdObservations);
             boolean photosChanged = !samePhotos(shownPhotos, snapshot.photos);
             Set<String> restoredSelection =
                 restoreAtLoad == null
@@ -3027,9 +3031,41 @@ public final class MainActivity extends DiagnosticActivity {
     else requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE}, 1);
   }
 
+  private long earlyVersion;
+  private boolean earlyReadQueued;
+
+  private final Runnable earlyChanged = this::readEarlyPhotos;
+
+  private void readEarlyPhotos() {
+    if (!albumForeground
+        || repository == null
+        || earlyReadQueued
+        || earlyVersion == EarlyDisplay.version()) return;
+    earlyVersion = EarlyDisplay.version();
+    pendingIndexUpdate = true;
+    LibraryScreen screen = libraryScreen();
+    if (screen != LibraryScreen.ALBUMS && !screen.showsPhotoList()) {
+      // A read begun before opening the viewer must not clear this deferred update.
+      indexUpdateVersion++;
+      return;
+    }
+    // Reads share a serial executor. Do not invalidate an in-flight album read on
+    // every receipt, or a continuous import could starve the first presentation.
+    earlyReadQueued = true;
+    applyPendingIndexUpdate();
+    scans.execute(
+        () ->
+            main.post(
+                () -> {
+                  earlyReadQueued = false;
+                  if (!isDestroyed()) readEarlyPhotos();
+                }));
+  }
+
   protected void onResume() {
     super.onResume();
     albumForeground = true;
+    EarlyDisplay.listen(earlyChanged);
     try {
       getSystemService(StorageManager.class)
           .registerStorageVolumeCallback(getMainExecutor(), albumVolumes);
@@ -3057,7 +3093,10 @@ public final class MainActivity extends DiagnosticActivity {
     showShareHistoryFailure();
     if (repository != null) {
       if (resumed) {
-        if (libraryScreen() == LibraryScreen.ALBUMS) loadAlbums();
+        if (libraryScreen() == LibraryScreen.ALBUMS) {
+          earlyVersion = EarlyDisplay.version();
+          loadAlbums();
+        } else readEarlyPhotos();
         presentedSelection = null;
         refresh();
       } else {
@@ -4474,6 +4513,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   @Override
   protected void onPause() {
+    EarlyDisplay.stop(earlyChanged);
     albumForeground = false;
     if (watchingVolumes) {
       try {
