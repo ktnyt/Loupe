@@ -19,30 +19,50 @@ jobs:
     with:
       full: true
 
-  verify-before-camera:
+  verify-ranking:
     needs: verify-debug
     uses: ./.github/workflows/verify-android.yml
     with:
-      segment: before-camera
+      segment: ranking
 
-  verify-camera-onward:
+  verify-sharing:
+    needs: verify-debug
+    uses: ./.github/workflows/verify-android.yml
+    with:
+      segment: sharing
+
+  verify-camera:
+    needs: verify-debug
+    uses: ./.github/workflows/verify-android.yml
+    with:
+      segment: camera
+
+  verify-settings:
     needs: verify-build
     uses: ./.github/workflows/verify-android.yml
     with:
-      segment: camera-onward
+      segment: settings
 
   verify:
-    needs: [verify-debug, verify-build, verify-before-camera, verify-camera-onward]
+    needs: [verify-debug, verify-build, verify-ranking, verify-sharing, verify-camera, verify-settings]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Require both builds and every instrumentation job
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          DEBUG: ${{ needs.verify-debug.result }}
+          BUILD: ${{ needs.verify-build.result }}
+          RANKING: ${{ needs.verify-ranking.result }}
+          SHARING: ${{ needs.verify-sharing.result }}
+          CAMERA: ${{ needs.verify-camera.result }}
+          SETTINGS: ${{ needs.verify-settings.result }}
         run: |
-          read -ra results <<< "$RESULTS"
-          test "${#results[@]}" -eq 4
-          for result in "${results[@]}"; do test "$result" = success; done
+          test "$DEBUG" = success
+          test "$BUILD" = success
+          test "$RANKING" = success
+          test "$SHARING" = success
+          test "$CAMERA" = success
+          test "$SETTINGS" = success
 
   release:
     needs: verify

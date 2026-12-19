@@ -1,8 +1,19 @@
 # Android計測テストの実行条件
 
-GitHub Actionsの `verify-build` で検証用APKを作り、`verify-android-before` と `verify-android-after`が同じ実行のAPKを使って別々のAndroid 15エミュレータで検査する。ソースのコミットとAPKのSHA-256を各ジョブで照合する。`verify` はビルドと両方の計測ジョブが成功したときに通過する。検証用APKの保存期間が過ぎた場合は、失敗したジョブだけでなくワークフロー全体を再実行する。本体の `ArchiveInstrumentation` は [CIの合成モード一覧](../tests/ci-android-modes.txt) を `camera-pilot-usb-launch` の直前で分け、各ジョブ内では一覧の順に実行する。後半の最後に別のapplicationIdを持つ実験用APKと計測APKを導入し、`RawEditInstrumentation` に `-e full true` を渡す。写真オリジナル、カメラ、サービスの認証情報は使わない。
+GitHub Actionsでは2つのビルドを並行して実行する。`verify-debug` は本体と計測用のDebug APKを作る。`verify-build` はホスト回帰、JUnit、Lint、整形、Debug版・配布版・RAW実験版のビルドと検査を担当する。ビルドごとに一時鍵を生成し、配布版への更新に使うAPKは同じビルドで署名する。各検査ジョブでは同じ実行の成果物を取得してコミットとSHA-256を照合する。成果物の期限が切れた場合はワークフロー全体を再実行する。
 
-CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEのソフトウェア描画（`-gpu swangle`）を使う。手元では `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。CIと同じ分割で実行する場合は `before-camera` と `camera-onward` を順に指定する。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
+[CIの合成モード一覧](../tests/ci-android-modes.txt) を次の4区間に分け、区間ごとに空のAndroid 15エミュレータで上から順に実行する。各区間は次の区間の先頭の直前までを含む。
+
+| 区間 | 先頭 | 待つビルド | 仮想ディスク |
+|---|---|---|---|
+| `ranking` | 一覧の先頭 | `verify-debug` | なし |
+| `sharing` | `selected-tags` | `verify-debug` | なし |
+| `camera` | `camera-pilot-usb-launch` | `verify-debug` | あり |
+| `settings` | `sheets` | `verify-build` | あり |
+
+`settings` は一覧の末尾まで実行し、続けてRAW実験版で `raw-edit-full`、本体を配布版に更新して `diagnostic-local-export` と `raw-edit-diagnostics` を検査する。`verify` は両ビルドと4区間すべてが成功したときだけ通過する。写真オリジナル、カメラ、サービスの認証情報は使わない。
+
+CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEのソフトウェア描画（`-gpu swangle`）を使う。手元では `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。区間を指定する場合は上表の区間名を引数にする。配布版の検査には同じ署名のRelease APKと `LOUPE_VERIFY_RELEASE_RAW=true` が必要。従来の2分割用の引数 `before-camera` と `camera-onward` も利用できる。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
 
 合成モードの一覧は実行順。共有履歴とカメラ資格情報の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。`camera-pilot-ble-diagnostics` では、検査用APKへの権限付与後にBLEの事前検査で保存する診断項目を合成入力で検証する。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`confidence-store`・`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
 

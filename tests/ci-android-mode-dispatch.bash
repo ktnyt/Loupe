@@ -2,6 +2,10 @@
 prepare_android_modes() {
   local segment=$1 source_list=$2 expected=$3
   LC_ALL=C awk -v segment="$segment" '
+    BEGIN {
+      split_four = segment ~ /^(ranking|sharing|camera|settings)$/
+      part = "ranking"
+    }
     /^[[:blank:]]*($|#)/ { next }
     (NF != 1 && NF != 3) || $1 !~ /^[a-z0-9][a-z0-9-]*$/ ||
         (NF == 3 && ($2 == "mode" || $2 !~ /^[A-Za-z][A-Za-z0-9_]*$/ ||
@@ -11,12 +15,22 @@ prepare_android_modes() {
       next
     }
     $1 == "camera-pilot-usb-launch" { camera_started = 1 }
-    segment == "all" || (segment == "before-camera" && !camera_started) ||
+    split_four && ($1 == "selected-tags" || $1 == "camera-pilot-usb-launch" || $1 == "sheets") {
+      if ($1 == "selected-tags" && part == "ranking") part = "sharing"
+      else if ($1 == "camera-pilot-usb-launch" && part == "sharing") part = "camera"
+      else if ($1 == "sheets" && part == "camera") part = "settings"
+      else invalid = 1
+    }
+    (split_four && part == segment) || segment == "all" || (segment == "before-camera" && !camera_started) ||
         (segment == "camera-onward" && camera_started) {
       print (NF == 1 ? $1 : $1 " " $2 " " $3)
       rows++
     }
     END {
+      if (split_four && (part != "settings" || invalid)) {
+        print "Invalid four-way Android instrumentation boundaries." > "/dev/stderr"
+        invalid = 1
+      }
       if (segment != "all" && !camera_started) {
         print "Missing camera-pilot-usb-launch segment boundary." > "/dev/stderr"
         invalid = 1
