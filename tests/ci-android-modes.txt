@@ -21,6 +21,17 @@ single-best
 tag-detail
 tag-confidence confidence_rebuild_delay_ms both
 selected-tags
+
+# Viewer and layout checks with generated fixtures
+viewer-screen
+viewer-load
+viewer-frame-trace
+gallery-material3
+expressive-ui
+system-insets
+material3
+
+# Albums
 album-tags libraryFixture true
 
 # Sharing and process restart
@@ -84,13 +95,6 @@ camera-tabs
 removable-album
 library-navigation libraryFixture true
 gallery-screen
-viewer-screen
-viewer-load
-viewer-frame-trace
-gallery-material3
-expressive-ui
-system-insets
-material3
 
 # Settings, status and accessibility actions
 sheets

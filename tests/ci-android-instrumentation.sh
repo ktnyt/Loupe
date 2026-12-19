@@ -155,7 +155,7 @@ if [[ "$devices" == *"$serial"$'\t'* ]]; then
 fi
 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package "$image" --device pixel_6 < /dev/null
 renderer=swangle
-if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
+if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
   renderer=host
 fi
 "$sdk/emulator/emulator" -avd "$avd" -port "$port" \
@@ -227,7 +227,7 @@ fi
 "$adb" -s "$serial" shell svc power stayon true
 "$adb" -s "$serial" shell wm dismiss-keyguard
 apk_root=.
-if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
+if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
   : "${apk_token:?Missing verification artifact token}"
   apk_root="$work/verification"
   GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$apk_root" debug
@@ -395,7 +395,7 @@ run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.tx
   "$work/completed-modes.txt"
 
 if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
-  if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
+  if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$work/verification" extra
     apk_root="$work/verification/extra"
   fi
