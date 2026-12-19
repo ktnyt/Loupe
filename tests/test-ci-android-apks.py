@@ -1,6 +1,7 @@
 """Run the CI download gate against a local stand-in for GitHub Actions."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -21,7 +22,7 @@ APKS = (
 class VerificationArtifacts(unittest.TestCase):
     def test_download_gate(self):
         for condition in ("ok", "failure", "cancelled", "api-error", "wrong-source",
-                          "missing", "tampered", "incomplete-list", "wrong-checkout", "extra", "mixed"):
+                          "missing", "tampered", "incomplete-list", "wrong-checkout", "extra", "mixed", "no-upload"):
             with self.subTest(condition=condition), tempfile.TemporaryDirectory() as tmp:
                 self.run_gate(Path(tmp), condition)
 
@@ -32,17 +33,26 @@ class VerificationArtifacts(unittest.TestCase):
 set -eu
 if [[ $1 == api ]]; then
   [[ $2 == 'repos/sample/app/actions/runs/42/jobs?filter=latest' ]] || exit 2
-  case $CONDITION in
-    failure|cancelled) echo "1 $CONDITION waiting" ;;
-    api-error) exit 1 ;;
-    extra|mixed) echo "1 success success" ;;
-    *) if [[ -e "$WORK/wait" ]]; then echo "1 in_progress success"; else touch "$WORK/wait"; echo "1 in_progress waiting"; fi ;;
-  esac
+  [[ $CONDITION != api-error ]] || exit 1
+  if [[ ! -e "$WORK/wait" ]]; then
+    touch "$WORK/wait"
+    echo '{"jobs":[{"name":"verify-build / build","status":"in_progress","steps":[]}]}'
+  else
+    cat "$WORK/jobs.json"
+  fi | jq -r "$4"
 else
   [[ "$*" == "run download 42 --repo sample/app --name loupe-$STAGE-42-1 --dir $WORK/apks/$STAGE" ]] || exit 2
   touch "$WORK/downloaded"
 fi
 """)
+        # A copied job is reported under attempt 2, but its step uploaded attempt 1.
+        status = "success" if condition in ("extra", "mixed", "no-upload") else "in_progress"
+        if condition in ("failure", "cancelled"):
+            status = condition
+        upload = {"name": "Upload debug APKs attempt 1", "conclusion": "success"}
+        job = {"name": "verify-build / build", "run_attempt": 2,
+               "status": status, "steps": [] if condition == "no-upload" else [upload]}
+        (work / "jobs.json").write_text(json.dumps({"jobs": [job]}))
         gh.chmod(0o755)
         sleep = work / "sleep"
         sleep.write_text("#!/bin/bash\nexit 0\n")
@@ -73,7 +83,7 @@ fi
                                 env=env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode == 0, condition in ("ok", "extra"), result)
         self.assertEqual((work / "downloaded").exists(),
-                         condition not in ("failure", "cancelled", "api-error", "wrong-checkout", "mixed"))
+                         condition not in ("failure", "cancelled", "api-error", "wrong-checkout", "mixed", "no-upload"))
 
 
 if __name__ == "__main__":

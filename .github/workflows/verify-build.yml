@@ -86,7 +86,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/debug/verification-source.sha"
           sha256sum "${files[@]}" > "$RUNNER_TEMP/debug/verification-apks.sha256"
           cp --parents "${files[@]}" "$RUNNER_TEMP/debug"
-      - name: Upload debug APKs
+      - name: Upload debug APKs attempt ${{ github.run_attempt }}
         if: ${{ !inputs.checks }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -12,16 +12,18 @@ case "$stage" in
                 app/build/outputs/apk/release/app-release.apk) ;;
   *) exit 2 ;;
 esac
-# A retry of only a failed shard can reuse a successful producer from a prior attempt.
+# On shard-only retries GitHub also renumbers copied, previously successful jobs.
+# The actual upload step retains the original attempt in its recorded name.
 deadline=$((SECONDS + 900))
 while :; do
   result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
     --jq '.jobs[] | select(.name == "verify-build / build") |
-          [.run_attempt, (.conclusion // .status),
-           ([.steps[]? | select(.name == "Upload debug APKs") | .conclusion] | first // "waiting")] | @tsv')
+          ([.steps[]? | select(.name | startswith("Upload debug APKs attempt "))] | first) as $upload |
+          [($upload.name // "pending" | split(" ") | last), (.conclusion // .status),
+           ($upload.conclusion // "waiting")] | @tsv')
   read -r attempt status debug <<< "$result"
   case "$status" in
-    success) break ;;
+    success) [[ "$debug" == success ]] || exit 1; break ;;
     in_progress) if [[ "$stage" == debug && "$debug" == success ]]; then break; fi ;;
     queued|waiting|pending|requested|'') ;;
     *) echo "Verification build did not succeed: $status" >&2; exit 1 ;;
