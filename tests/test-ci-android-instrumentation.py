@@ -219,6 +219,18 @@ run_instrumentation camera-pilot-staged-transfer
             self.check_result("library-navigation (libraryFixture=true)",
                               stream + PASS_CODE, expected_status=0 if result == "library-tabs gallery-position" else 1)
 
+    def test_shared_ui_fixtures_reject_incomplete_output(self):
+        for mode, result, logcat in (
+            ("tag-confidence (confidence_rebuild_delay_ms=both)",
+             "tag confidence UI rebuild-ms=[0, 12000] done", 0),
+            ("library-navigation (libraryFixture=true)", "library-tabs gallery-position", None),
+        ):
+            stream = f"INSTRUMENTATION_RESULT: stream=PASS {result}"
+            for extra in (" SKIP delayed", "\nSKIP case", "\nINSTRUMENTATION_STATUS: stream=UNVERIFIED rich data"):
+                with self.subTest(mode=mode, extra=extra):
+                    self.check_result(mode, stream + extra + "\n" + PASS_CODE,
+                                      expected_status=1, logcat_status=logcat)
+
     def test_accepted_output_variants(self):
         for name, stdout, stderr in (
             (

@@ -332,7 +332,9 @@ run_instrumentation() {
     foreground-preview-lanes) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
-  if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" '
+  if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" -v mode="$timing_mode" '
+    (mode == "tag-confidence" || mode == "library-navigation") &&
+      /(^|[^[:alnum:]_])(SKIP|UNVERIFIED)([^[:alnum:]_]|$)/ { bad = 1 }
     { if (finished && $0 !~ /^[[:space:]]*$/) bad = 1 }
     /^INSTRUMENTATION_CODE:/ {
       codes++; if (streams != 1 || $0 != "INSTRUMENTATION_CODE: -1") bad = 1
