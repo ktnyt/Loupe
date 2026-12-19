@@ -185,6 +185,20 @@ run_instrumentation camera-pilot-staged-transfer
                     stream = "INSTRUMENTATION_RESULT: stream=PASS " + " ".join(order) + "\n"
                     self.check_result(label, stream + PASS_CODE, expected_status=0 if order == names else 1)
 
+    def test_burst_gap_requires_the_numbered_grid_after_the_common_checks(self):
+        rows = [line.split() for line in MANIFEST.read_text().splitlines()]
+        self.assertEqual(
+            [row for row in rows if row and row[0] == "burst-gap-millis"],
+            [["burst-gap-millis", "numbered", "true"]],
+        )
+        label = "burst-gap-millis (numbered=true)"
+        common = "411dp-font1.0 numeric keyboard, visible validation"
+        for marker, status in (("burst-gap-millis numbered: ", 0), ("", 1)):
+            self.check_result(
+                label, f"INSTRUMENTATION_RESULT: stream=PASS {marker}{common}\n" + PASS_CODE,
+                expected_status=status,
+            )
+
     def test_accepted_output_variants(self):
         for name, stdout, stderr in (
             (
@@ -313,6 +327,7 @@ if [[ "$3" == "${BLOCKING_MODE:-}" ]]; then
 fi
 [[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
 case "$3" in
+  burst-gap-millis) stream='burst-gap-millis numbered: host dispatch' ;;
   storage-contracts) stream='camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic' ;;
   camera-history-migration) stream='CameraSync history migration' ;;
   confidence-store) stream='confidence SQLite: host dispatch' ;;

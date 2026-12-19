@@ -10,7 +10,7 @@ photo-storage-volume-picker
 index-apply-race
 media-observer-lifecycle
 burst
-burst-gap-millis
+# Runs the common settings and unnumbered JPEG checks before the numbered grid.
 burst-gap-millis numbered true
 burst-co-winners
 burst-bulk-winners

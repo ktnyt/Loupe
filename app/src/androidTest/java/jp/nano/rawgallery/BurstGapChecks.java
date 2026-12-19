@@ -166,8 +166,9 @@ final class BurstGapChecks {
 
       checkStaleBurst(test, activity, prefs, fixtures);
       checkRetry(test, activity);
+      String numberedResult = "";
       if (checkNumbers) {
-        checkNumberedGrid(test, activity, prefs, fixtures, captures, prefix);
+        numberedResult = checkNumberedGrid(test, activity, prefs, fixtures, captures, prefix);
         if (rawSamples != null) {
           MainActivity gallery = activity;
           ui(test, gallery::finish);
@@ -185,13 +186,11 @@ final class BurstGapChecks {
         }
       }
       return "PASS "
+          + numberedResult
           + prefix
           + " numeric keyboard, visible validation, cancel/Back/outside, exact save, "
           + "reopen, preset, stale burst/selection guard, individual photos after rebuild, index signature, "
           + "and failed-save retry. Camera import and Nano Banana menu entries are enabled. "
-          + (checkNumbers
-              ? "Numbered JPEG cache/index/grid, old index marker and saved scope invalidation passed. "
-              : "")
           + (checkNumbers && rawSamples != null
               ? "Three real ORFs passed hash readback, frame cache/index and grouping off, and owned metadata cleanup. "
               : "")
@@ -349,7 +348,7 @@ final class BurstGapChecks {
                 "new index splits the same fixture images into individual photos"));
   }
 
-  private static void checkNumberedGrid(
+  private static String checkNumberedGrid(
       Instrumentation test,
       MainActivity activity,
       SharedPreferences prefs,
@@ -449,6 +448,7 @@ final class BurstGapChecks {
                 "open actual cross-second numbered group by tapping first photo"));
     test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
     GalleryScreenChecks.settle(test, activity);
+    return "burst-gap-millis numbered: ";
   }
 
   private static void checkRawIndex(
