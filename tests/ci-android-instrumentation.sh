@@ -230,8 +230,8 @@ apk_root=.
 if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
   : "${apk_token:?Missing verification artifact token}"
   apk_root="$work/verification"
-  GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$apk_root"
-  unset apk_token
+  GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$apk_root" debug
+  apk_root="$work/verification/debug"
 fi
 "$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/debug/app-debug.apk"
 "$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
@@ -395,6 +395,10 @@ run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.tx
   "$work/completed-modes.txt"
 
 if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
+  if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
+    GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$work/verification" extra
+    apk_root="$work/verification/extra"
+  fi
   "$adb" -s "$serial" install -g "$apk_root/raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk"
   "$adb" -s "$serial" install -g "$apk_root/raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk"
   run_instrumentation 'raw-edit-full' -e full true \
