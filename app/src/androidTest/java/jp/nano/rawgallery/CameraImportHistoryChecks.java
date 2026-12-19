@@ -18,87 +18,10 @@ final class CameraImportHistoryChecks {
   }
 
   static String run(Instrumentation test) throws Exception {
-    policy();
     snapshot(test.getTargetContext());
     folder(test.getTargetContext());
     retryPaths(test.getTargetContext());
-    return "PASS camera-import-history: 4800 known, two unknown, URI identity, missing, ambiguous, deleted, strict, null/denied, pending/trash and bulk Images/ORI Files snapshot passed";
-  }
-
-  public static void policy() {
-    List<CameraImportHistoryPlan.Entry> entries = new ArrayList<>();
-    Map<String, CameraImportHistoryPlan.Destination> present = new HashMap<>();
-    for (int i = 0; i < 4800; i++) {
-      String uri = "content://media/external/images/media/" + (i + 1);
-      entries.add(new CameraImportHistoryPlan.Entry("photo" + i + ".JPG", 100, 20, uri, false));
-      present.put(uri, new CameraImportHistoryPlan.Destination(100, true));
-    }
-    CameraImportHistoryPlan plan = new CameraImportHistoryPlan(entries, present);
-    int bodies = 0, known = 0;
-    for (int i = 0; i < 4800; i++)
-      if (plan.known("photo" + i + ".JPG", 100, 20, false, null, -1)) known++;
-      else bodies++;
-    require(known == 4800 && bodies == 0, "unchanged SD must not read or publish");
-    for (int i = 4800; i < 4802; i++)
-      if (!plan.known("photo" + i + ".JPG", 100, 20, false, null, -1)) bodies++;
-    require(bodies == 2, "only unknown metadata requires content");
-    require(!plan.known("photo0.JPG", 100, 20, true, null, -1), "strict bypass");
-    require(!plan.known("photo0.JPG", 101, 20, false, null, -1), "changed metadata");
-    present.remove("content://media/external/images/media/1");
-    require(
-        !plan.known("photo0.JPG", 100, 20, false, null, -1),
-        "exact destination missing despite same-name others");
-    entries.add(new CameraImportHistoryPlan.Entry("photo1.JPG", 100, 20, "existing", false));
-    require(
-        new CameraImportHistoryPlan(entries, present).known("photo1.JPG", 100, 20, false, null, -1),
-        "placeholder plus actual record");
-    entries.add(
-        new CameraImportHistoryPlan.Entry(
-            "photo1.JPG", 100, 20, "content://media/external/images/media/3", false));
-    require(
-        !new CameraImportHistoryPlan(entries, present)
-            .known("photo1.JPG", 100, 20, false, null, -1),
-        "conflicting destinations");
-    entries.add(
-        new CameraImportHistoryPlan.Entry(
-            "photo2.JPG", 100, 20, "content://media/external/images/media/3", true));
-    require(
-        !new CameraImportHistoryPlan(entries, present)
-            .known("photo2.JPG", 100, 20, false, null, -1),
-        "camera deletion evidence");
-    entries.add(new CameraImportHistoryPlan.Entry("placeholder.JPG", 100, 20, "existing", false));
-    require(
-        !new CameraImportHistoryPlan(entries, present)
-            .known("placeholder.JPG", 100, 20, false, null, -1),
-        "placeholder alone");
-    require(
-        !new CameraImportHistoryPlan(entries, null).known("photo4.JPG", 100, 20, false, null, -1),
-        "unknown query result");
-    present.put(
-        "content://media/external/images/media/5",
-        new CameraImportHistoryPlan.Destination(105, true));
-    require(!plan.known("photo4.JPG", 100, 20, false, null, -1), "changed stored size");
-    require(
-        plan.known("photo4.JPG", 100, 20, false, "content://media/external/images/media/5", 105),
-        "matching receipt stored size");
-    require(
-        !plan.known("photo4.JPG", 100, 20, false, "content://media/external/images/media/6", 105),
-        "wrong receipt URI");
-    entries.add(
-        new CameraImportHistoryPlan.Entry(
-            "photo5.JPG", 100, 20, "content://media/external/images/media/6", false));
-    require(
-        new CameraImportHistoryPlan(entries, present).known("photo5.JPG", 100, 20, false, null, -1),
-        "same URI duplicates collapse");
-    int processed = 0;
-    for (int i = 0; i < 4800; i++) {
-      if (i == 19) break;
-      plan.known("photo" + i + ".JPG", 100, 20, false, null, -1);
-      processed++;
-    }
-    require(
-        processed == 19 && entries.size() == 4805,
-        "classification cancellation preserves evidence");
+    return "PASS camera-import-history: Images/ORI Files snapshot, published destination classification, null/denied, folder and retry paths";
   }
 
   private static void retryPaths(Context target) {
@@ -434,6 +357,15 @@ final class CameraImportHistoryChecks {
             && !snapshot.containsKey("content://media/external/file/26")
             && !snapshot.containsKey("content://media/external_primary/images/media/21"),
         "ORI rows retain their concrete volume, pending/trash status and Files namespace");
+    // Feed the provider result into the same decision used during an SD scan.
+    for (int id : List.of(11, 12, 13, 99)) {
+      String uri = "content://media/external/images/media/" + id;
+      var entry = new CameraImportHistoryPlan.Entry("photo.JPG", 100, 20, uri, false);
+      var plan = new CameraImportHistoryPlan(List.of(entry), snapshot);
+      require(
+          plan.known("photo.JPG", 100, 20, false, null, -1) == (id == 11),
+          "Only the exact published row can skip a content read: " + id);
+    }
     for (Uri unavailable : List.of(IMAGES, FILES)) {
       provider.unavailable = unavailable;
       for (boolean denied : new boolean[] {false, true}) {

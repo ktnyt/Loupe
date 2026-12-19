@@ -4,9 +4,13 @@ GitHub Actionsの `verify-build` で検証用APKを作り、`verify-android-befo
 
 CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とANGLEのソフトウェア描画（`-gpu swangle`）を使う。手元では `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。CIと同じ分割で実行する場合は `before-camera` と `camera-onward` を順に指定する。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
 
-合成モードの一覧は実行順。共有履歴とカメラ資格情報の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。`burst-gap-millis` は連写番号あり・なしを合成JPEGで検証する。`camera-pilot-ble-diagnostics` では、検査用APKへの権限付与後にBLEの事前検査で保存する診断項目を合成入力で検証する。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`confidence-store`・`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
+合成モードの一覧は実行順。共有履歴とカメラ資格情報の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。`camera-pilot-ble-diagnostics` では、検査用APKへの権限付与後にBLEの事前検査で保存する診断項目を合成入力で検証する。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`confidence-store`・`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
 
 CIは各モードを空の標準入力で実行し、モード一覧の読み取り口を子プロセスに渡さない。成功した行の順序・件数・引数を設定一覧と照合し、一致しなければ失敗とする。別枠の `raw-edit-full` は必須で、一覧の件数には含めない。
+
+`burst-gap-millis numbered true` は、キーボード操作、保存失敗後の再試行、番号なしJPEGの再索引と古い選択の無効化を確認してから、連写番号付きJPEGのキャッシュ、一覧と復元を検査する。CIは番号付きグループを開いて戻った後の成功メッセージを必須とする。
+
+SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の判定を呼び、既知4,800件と新規2件の識別、削除・競合、修復後のサイズと保存先の一致を確認する。`camera-pilot-import-history` ではAndroidの合成プロバイダから取得した保存先を同じ判定に渡し、公開済み・保留中・ゴミ箱・該当なしの違いを確認する。問い合わせ拒否、フォルダ、再試行もAndroidで検査する。
 
 `storage-contracts` は、履歴移行、信頼度、取り込み台帳、台帳の後片付け、インデックス、外部アルバムの保持、タグ、自動タグの8件をこの順で同一プロセスで検査する。各検査は専用の合成データを使い、個別のモード名でも実行できる。開始時に `storage_check`、成功時に検査結果を出力し、失敗した時点で停止する。CIは最終結果に含まれる8件の名前と順序を照合する。CPU時間の計測単位は8件の合計。再起動や初回起動、画面のライフサイクルを検証するモードは含めない。
 

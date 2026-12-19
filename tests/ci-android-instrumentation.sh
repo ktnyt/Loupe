@@ -320,6 +320,7 @@ run_instrumentation() {
     printf 'Instrumentation adb status: %s\n' "$status" >&2
   fi
   case "$timing_mode" in
+    burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
     raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
