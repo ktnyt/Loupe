@@ -1929,6 +1929,21 @@ final class PhotoMove implements AutoCloseable {
     }
     if (item.hasHistoricalProof()) finishHistoricalMove(item, verified, cameraEvidence);
     else store.done(item);
+    if (staged != null && verified.bytes() == item.bytes()) {
+      PhotoIdentity identity = item.identity();
+      EarlyPublication.moved(
+          new MediaRevision(sourceUri, staged.epoch(), staged.added(), staged.modified()),
+          identity,
+          () ->
+              verified
+                  .photo(
+                      new MediaRevision(
+                          verified.uri(),
+                          targetEpoch,
+                          verified.generationAdded(),
+                          verified.generationModified()))
+                  .withIdentity(identity));
+    }
   }
 
   private record VerifiedStagedFile(

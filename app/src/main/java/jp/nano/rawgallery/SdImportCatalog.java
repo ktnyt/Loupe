@@ -33,6 +33,8 @@ final class SdImportCatalog {
   static final class Rebuild {
     final long start;
     long scanStart, scanEnd, commit, finish;
+    long metadataStart, metadataEnd;
+    MetadataWork metadataWork;
     int scanCount, commitCount;
     boolean unchanged;
 
@@ -44,19 +46,43 @@ final class SdImportCatalog {
       Outcome outcome = Outcome.RUNNING;
       if (commit != 0) outcome = Outcome.PUBLISHED;
       else if (finish != 0) outcome = unchanged ? Outcome.UNCHANGED : Outcome.UNPUBLISHED;
-      return rebuild(
-          afterInput(start, input),
-          afterInput(scanStart, input),
-          afterInput(scanEnd, input),
-          scanCount,
-          afterInput(commit, input),
-          commitCount,
-          finish,
-          start < input,
-          beforeInput(scanStart, input),
-          beforeInput(scanEnd, input),
-          beforeInput(commit, input),
-          outcome);
+      JSONObject result =
+          rebuild(
+              afterInput(start, input),
+              afterInput(scanStart, input),
+              afterInput(scanEnd, input),
+              scanCount,
+              afterInput(commit, input),
+              commitCount,
+              finish,
+              start < input,
+              beforeInput(scanStart, input),
+              beforeInput(scanEnd, input),
+              beforeInput(commit, input),
+              outcome);
+      if (metadataStart != 0)
+        putMetadata(
+            result,
+            afterInput(metadataStart, input),
+            afterInput(metadataEnd, input),
+            beforeInput(metadataStart, input),
+            beforeInput(metadataEnd, input),
+            metadataWork);
+      return result;
+    }
+  }
+
+  record MetadataWork(
+      long inspectNs,
+      int inspectCount,
+      long burstNs,
+      int burstCount,
+      long writeNs,
+      int writeCount) {
+    void encode(JSONObject row) throws JSONException {
+      row.put("inspect_metadata", new JSONArray().put(inspectNs).put(inspectCount))
+          .put("burst_probe", new JSONArray().put(burstNs).put(burstCount))
+          .put("batch_write", new JSONArray().put(writeNs).put(writeCount));
     }
   }
 
@@ -179,19 +205,89 @@ final class SdImportCatalog {
         if (published || finish == 0) throw invalid();
       }
     }
-    return rebuild(
-        start,
-        scanStart,
-        scanEnd,
-        scanCount,
-        commit,
-        commitCount,
-        finish,
-        carryIn,
-        earlyScan,
-        earlyReturn,
-        earlyCommit,
-        outcome);
+    JSONObject result =
+        rebuild(
+            start,
+            scanStart,
+            scanEnd,
+            scanCount,
+            commit,
+            commitCount,
+            finish,
+            carryIn,
+            earlyScan,
+            earlyReturn,
+            earlyCommit,
+            outcome);
+    sanitizeMetadata(raw, result, input, observed);
+    return result;
+  }
+
+  private static void sanitizeMetadata(JSONObject raw, JSONObject result, long input, long observed)
+      throws JSONException {
+    if (!raw.has("metadata_start_ns")) return;
+    long scanEnd = result.getLong("scan_end_ns");
+    long commit = result.getLong("commit_ns");
+    long finish = result.getLong("finish_ns");
+    boolean earlyReturn = result.getBoolean("scan_ended_before_input");
+    boolean earlyCommit = result.getBoolean("commit_before_input");
+    long start = time(raw, "metadata_start_ns", input, observed);
+    long end = time(raw, "metadata_end_ns", input, observed);
+    boolean earlyStart =
+        raw.has("metadata_started_before_input") && flag(raw, "metadata_started_before_input");
+    boolean earlyEnd =
+        raw.has("metadata_ended_before_input") && flag(raw, "metadata_ended_before_input");
+    boolean ended = earlyEnd || end != 0;
+    if (scanEnd == 0 && !earlyReturn
+        || earlyStart != (start == 0)
+        || earlyStart && !earlyReturn
+        || earlyEnd && (!earlyStart || end != 0)
+        || earlyCommit && !earlyEnd
+        || start != 0 && start < scanEnd
+        || end != 0 && end < start
+        || (commit != 0 || earlyCommit) && !ended
+        || commit != 0 && end > commit
+        || finish != 0 && Math.max(start, end) > finish) throw invalid();
+    MetadataWork work = null;
+    if (ended) {
+      // The part before input contributes to the totals even if its timestamps were omitted.
+      long duration = (earlyEnd ? input - 1 : end) - start;
+      int scanCount = result.getInt("scan_count");
+      Measurement inspect = measurement(raw, "inspect_metadata", duration, scanCount);
+      Measurement burst = measurement(raw, "burst_probe", duration - inspect.elapsed, scanCount);
+      Measurement write =
+          measurement(raw, "batch_write", duration - inspect.elapsed - burst.elapsed, scanCount);
+      work =
+          new MetadataWork(
+              inspect.elapsed,
+              inspect.count,
+              burst.elapsed,
+              burst.count,
+              write.elapsed,
+              write.count);
+    }
+    putMetadata(result, start, end, earlyStart, earlyEnd, work);
+  }
+
+  private record Measurement(long elapsed, int count) {}
+
+  private static Measurement measurement(JSONObject raw, String key, long maxTime, int maxCount)
+      throws JSONException {
+    JSONArray pair = raw.getJSONArray(key);
+    if (pair.length() != 2) throw invalid();
+    long duration = integer(pair.get(0), 0, maxTime);
+    int count = (int) integer(pair.get(1), 0, maxCount);
+    if (duration != 0 && count == 0) throw invalid();
+    return new Measurement(duration, count);
+  }
+
+  private static void putMetadata(
+      JSONObject row, long start, long end, boolean earlyStart, boolean earlyEnd, MetadataWork work)
+      throws JSONException {
+    row.put("metadata_start_ns", start).put("metadata_end_ns", end);
+    if (earlyStart) row.put("metadata_started_before_input", true);
+    if (earlyEnd) row.put("metadata_ended_before_input", true);
+    if (work != null) work.encode(row);
   }
 
   private static Apply sanitizeApply(

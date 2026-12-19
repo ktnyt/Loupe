@@ -411,6 +411,7 @@ final class SdCatalogLatencyChecks {
     var alreadyScanned = SdImportLatency.rebuildStarted();
     alreadyScanned.scanStarted();
     alreadyScanned.scanReturned(4);
+    alreadyScanned.metadataStarted();
     var first = begin();
     SdImportLatency.expectedDestination(first, secondary);
     var active = SdImportLatency.rebuildStarted();
@@ -441,6 +442,10 @@ final class SdCatalogLatencyChecks {
             && returnedBefore.getBoolean("scan_ended_before_input")
             && returnedBefore.getLong("scan_end_ns") == 0
             && returnedBefore.getInt("scan_count") == 4
+            && returnedBefore.getBoolean("metadata_started_before_input")
+            && returnedBefore.getLong("metadata_start_ns") == 0
+            && returnedBefore.getLong("metadata_end_ns") == 0
+            && !returnedBefore.has("inspect_metadata")
             && !lastStart.getBoolean("carry_in")
             && lastStart.getInt("commit_count") == 6
             && lastStart.getLong("finish_ns") < priorScan.getLong("finish_ns"),
@@ -462,11 +467,14 @@ final class SdCatalogLatencyChecks {
             && builds(logging).getJSONObject(0).getBoolean("scan_ended_before_input"),
         "only the still-live build should be re-enrolled");
     SdImportLatency.end(second, SdImportLatency.End.COMPLETE, 1);
+    alreadyScanned.metadataFinished(0, 1, 0, 1, 0, 1);
     alreadyScanned.committed(4);
     alreadyScanned.finished();
     JSONObject reEnrolled = builds(logging).getJSONObject(0);
     require(
         reEnrolled.getInt("commit_count") == 4
+            && reEnrolled.getLong("metadata_end_ns") > report(logging).getLong("end_ns")
+            && reEnrolled.getJSONArray("inspect_metadata").getInt(1) == 1
             && reEnrolled.getLong("commit_ns") > report(logging).getLong("end_ns"),
         "explicit carry-in lost a legitimate post-terminal commit");
     carry.finished();
@@ -550,15 +558,19 @@ final class SdCatalogLatencyChecks {
           "saturated catalog generated further retained writes");
     }
     firstBuild.scanReturned(12);
+    finishMetadata(firstBuild);
     firstBuild.committed(12);
     firstBuild.finished();
     observe(locations).applied(locations.size(), false, false);
     for (var location : locations) {
       var image = SdImportLatency.observe(location);
+      var cover = SdImportLatency.observeCover(location);
       require(image != null, "full fixture location has no current proof");
+      require(cover != null, "full fixture cover has no current proof");
       SdImportLatency.frameUnavailable(image);
       SdImportLatency.notVisible(image);
       long frame = SystemClock.elapsedRealtimeNanos();
+      SdImportLatency.frameObserved(cover, frame, frame);
       SdImportLatency.frameObserved(image, frame, frame);
     }
     JSONObject current = report(logging);
@@ -571,6 +583,11 @@ final class SdCatalogLatencyChecks {
             && catalog.getBoolean("rebuild_overflow")
             && catalog.getBoolean("apply_overflow")
             && rebuilds.getJSONObject(0).getInt("commit_count") == 12
+            && rebuilds.getJSONObject(0).getJSONArray("inspect_metadata").getInt(1) == 1
+            && rebuilds.getJSONObject(0).getJSONArray("burst_probe").getInt(1) == 1
+            && rebuilds.getJSONObject(0).getJSONArray("batch_write").getInt(1) == 1
+            && rebuilds.getJSONObject(0).getLong("metadata_start_ns")
+                <= rebuilds.getJSONObject(0).getLong("metadata_end_ns")
             && rebuilds.getJSONObject(7).getInt("commit_count") == 7
             && applied.getJSONObject(0).getInt("rows") == 0
             && applied.getJSONObject(7).getInt("rows") == 7,
@@ -581,7 +598,10 @@ final class SdCatalogLatencyChecks {
         var location = publication(current, i, branch);
         require(
             location.getLong("applied_ns") > terminal
-                && location.getLong("frame_ns") >= location.getLong("applied_ns"),
+                && location.getLong("frame_ns") >= location.getLong("applied_ns")
+                && (branch.equals("intake")
+                    ? location.getLong("cover_frame_ns") == location.getLong("frame_ns")
+                    : !location.has("cover_frame_ns")),
             "catalog overflow lost the exact per-photo apply/frame for " + i + "/" + branch);
       }
     }
@@ -618,7 +638,7 @@ final class SdCatalogLatencyChecks {
   }
 
   private static void assertArchive(JSONObject raw) throws Exception {
-    // Retained *_ns fields are absolute times. Durations use *_ms and stay unchanged.
+    // Only absolute times shift. Durations use *_ms or the first element of a metadata pair.
     expandTimes(raw, false);
     byte[] largest = encoded(raw);
     String exported = fixtureArchive(largest).get(SdImportLatency.FILE);
@@ -676,6 +696,20 @@ final class SdCatalogLatencyChecks {
     rebuilds = bad.getJSONObject("catalog").getJSONArray("rebuilds");
     rebuilds.getJSONObject(0).put("scan_end_ns", raw.getLong("input_ns"));
     rejects(bad, "scan phase order");
+    bad = copy(raw);
+    bad.getJSONObject("catalog")
+        .getJSONArray("rebuilds")
+        .getJSONObject(0)
+        .getJSONArray("burst_probe")
+        .put(0, Long.MAX_VALUE);
+    rejects(bad, "metadata subphase duration");
+    bad = copy(raw);
+    publication(bad, 0, "intake").put("cover_frame_ns", raw.getLong("input_ns") - 1);
+    rejects(bad, "cover before publication");
+    bad = copy(raw);
+    var destination = publication(bad, 0, "destination");
+    destination.put("cover_frame_ns", destination.getLong("frame_ns"));
+    rejects(bad, "two first cover frames");
     bad = copy(raw);
     applied = bad.getJSONObject("catalog").getJSONArray("applies");
     applied.getJSONObject(0).put("applied_ns", raw.getLong("observed_ns") + 1);
@@ -740,6 +774,12 @@ final class SdCatalogLatencyChecks {
         Object child = object.get(key);
         if (sizeBoundOnly && key.endsWith("_ns") && child instanceof Number)
           object.put(key, Long.MAX_VALUE);
+        else if (sizeBoundOnly
+            && (key.equals("inspect_metadata")
+                || key.equals("burst_probe")
+                || key.equals("batch_write"))
+            && child instanceof JSONArray measurement)
+          measurement.put(0, Long.MAX_VALUE).put(1, Integer.MAX_VALUE);
         else if (key.endsWith("_ns") && child instanceof Number number && number.longValue() > 0)
           object.put(key, 1_000_000_000_000_000_000L + number.longValue());
         else expandTimes(child, sizeBoundOnly);
@@ -767,8 +807,14 @@ final class SdCatalogLatencyChecks {
     var build = SdImportLatency.rebuildStarted();
     build.scanStarted();
     build.scanReturned(count);
+    finishMetadata(build);
     build.committed(count);
     build.finished();
+  }
+
+  private static void finishMetadata(SdImportLatency.RebuildObservation build) {
+    build.metadataStarted();
+    build.metadataFinished(0, 1, 0, 1, 0, 1);
   }
 
   private static SdImportLatency.IndexObservations observe(List<PhotoRepository.Photo> photos) {

@@ -94,8 +94,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
     final String folder;
     final int count;
     final PhotoRepository.Photo cover;
+    final long position;
 
     Album(String folder, int count, PhotoRepository.Photo cover) {
+      this(folder, count, cover, cover == null ? Long.MIN_VALUE : cover.sortTime());
+    }
+
+    Album(String folder, int count, PhotoRepository.Photo cover, long position) {
+      this.position = position;
       this.folder = folder;
       this.count = count;
       this.cover = cover;
@@ -160,7 +166,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
                     RemovableGalleryAlbums.readableTrees(context),
                     RemovableGalleryAlbums.canRetainMedia(context)))) {
       while (c.moveToNext()) {
-        result.add(new Album(c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2)));
+        result.add(
+            new Album(
+                c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2), c.getLong(17)));
       }
     }
     return result;
@@ -536,7 +544,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
       Map<String, ArchiveStore.RawMetadata> metadata;
       Set<Uri> noPreviews = new HashSet<>();
       int probes = 0, numbered = 0, failures = 0;
-      long probeMillis = 0;
+      long probeNs = 0, inspectNs = 0, writeNs = 0;
+      int inspected = 0, writes = 0;
+      if (sdRebuild != null) sdRebuild.metadataStarted();
       try (ArchiveStore store = new ArchiveStore(c)) {
         metadata = store.metadataSnapshot();
         Map<String, ArchiveStore.RawMetadata> e2Metadata =
@@ -561,7 +571,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 if (!p.isVideo()) meta = store.readMetadata(key);
                 if (meta == null) {
                   try {
-                    meta = inspectMetadata.inspect(store, p);
+                    long started = android.os.SystemClock.elapsedRealtimeNanos();
+                    try {
+                      meta = inspectMetadata.inspect(store, p);
+                    } finally {
+                      inspectNs += android.os.SystemClock.elapsedRealtimeNanos() - started;
+                      inspected++;
+                    }
                     insert = !p.isVideo();
                   } catch (RawPreview.NoPreview unavailable) {
                     // A descriptor close failure still makes this inspection retryable.
@@ -580,13 +596,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 && !burstCamera(meta).isEmpty()
                 && ArchiveStore.canProbeBurstFrame(p)) {
               probes++;
-              long started = android.os.SystemClock.elapsedRealtime();
+              long started = android.os.SystemClock.elapsedRealtimeNanos();
               try {
                 frame = store.inspectBurstFrame(p);
               } catch (java.io.IOException | SecurityException unavailable) {
                 failures++;
               } finally {
-                probeMillis += android.os.SystemClock.elapsedRealtime() - started;
+                probeNs += android.os.SystemClock.elapsedRealtimeNanos() - started;
               }
             }
             if (insert || frame != null) {
@@ -595,8 +611,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
               metadata.put(key, meta);
             }
           }
+          long writeStart = android.os.SystemClock.elapsedRealtimeNanos();
           Map<String, ArchiveStore.RawMetadata> committed =
               store.writeIndexMetadata(batch, cancelled);
+          writeNs += android.os.SystemClock.elapsedRealtimeNanos() - writeStart;
+          writes++;
           if (committed == null) return false;
           for (ArchiveStore.IndexMetadata change : batch) {
             if (change.frame() == null) continue;
@@ -621,7 +640,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           "failed",
           failures,
           "elapsedMillis",
-          probeMillis);
+          probeNs / 1_000_000);
       var captures = OriGalleryCapture.candidates(ledger, photos);
       String captureSignature =
           OriGalleryCapture.apply(
@@ -654,6 +673,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 frame.mode(),
                 frame.number()));
       }
+      if (sdRebuild != null)
+        sdRebuild.metadataFinished(inspectNs, inspected, probeNs, probes, writeNs, writes);
       DiagnosticLog.event("index.metadata_end", request, "count", entries.size());
       if (cancelled.getAsBoolean()) return false;
       List<List<Integer>> groups = BurstGroups.group(entries, burstGapMillis);
@@ -742,6 +763,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         db.endTransaction();
       }
       GalleryRemount.state.published(generation);
+      EarlyGallery.published(photos);
       if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
       return true;

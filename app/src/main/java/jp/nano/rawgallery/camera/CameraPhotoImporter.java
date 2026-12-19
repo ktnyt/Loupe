@@ -483,7 +483,8 @@ public final class CameraPhotoImporter {
                 group,
                 cancelled,
                 beforeCommit,
-                missing);
+                missing,
+                staged || source.sourceId.startsWith(CameraDocumentSource.originalSourceId("")));
       } finally {
         if (phases != null)
           phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;

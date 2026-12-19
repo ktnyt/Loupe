@@ -469,11 +469,24 @@ public final class CameraDifferentialService extends Service {
             || generation != MountedCameraCard.detachGeneration()
             || automaticSd.equals(completedAutomaticSd))) return;
     boolean automaticScreen = automaticSd != null && request.getBooleanExtra(SD_FROM_SCREEN, false);
-    SdImportLatency.Attempt latency = confirmation == null ? null : confirmation.latency;
+    SdImportLatency.Attempt latency =
+        confirmation != null
+            ? confirmation.latency
+            : automaticSd != null
+                ? SdImportLatency.accept(
+                    SdImportLatency.input(), SdImportLatency.Action.AUTOMATIC_SD)
+                : null;
     Phase operation = sdRequest ? Phase.CAMERA_SD_IMPORT : Phase.CAMERA_WIFI_IMPORT;
     OperationBreadcrumbs.record(operation, Result.STARTED);
     boolean progressStarted = confirmation == null;
-    if (progressStarted) beginImport(continuation, sdRequest);
+    if (progressStarted) {
+      beginImport(continuation, sdRequest);
+      if (automaticSd != null) {
+        runMetrics.latency = latency;
+        SdImportLatency.expectedDestination(latency, queuedVolume);
+        SdImportLatency.stage(latency, SdImportLatency.Stage.WORKER_STARTED);
+      }
+    }
     // A prior operation's stop flag must not cancel a new, explicitly confirmed request.
     BooleanSupplier preparing =
         confirmation == null ? cancelled : () -> destroyed || !confirmation.isOpen();
