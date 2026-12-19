@@ -2,7 +2,7 @@ name: Build verification APKs
 on:
   workflow_call:
     inputs:
-      full:
+      checks:
         required: true
         type: boolean
 permissions:
@@ -47,71 +47,70 @@ jobs:
         run: |
           echo "LOUPE_SIGNING_KEYSTORE=$LOUPE_SIGNING_KEYSTORE" >> "$GITHUB_ENV"
           keytool -genkeypair -keystore "$LOUPE_SIGNING_KEYSTORE" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname 'CN=Loupe CI Verification'
-      - name: Build the standalone Debug test pair
-        if: ${{ !inputs.full }}
-        run: |
-          python3 scripts/ci_gradle.py :app:assembleDebug :app:assembleDebugAndroidTest
-          python3 scripts/check-native-apk-assets.py app/build/outputs/apk/debug/app-debug.apk
       - name: Host regression checks
-        if: inputs.full
+        if: inputs.checks
         run: |
           python3 -m venv "$RUNNER_TEMP/loupe-test-venv"
           source "$RUNNER_TEMP/loupe-test-venv/bin/activate"
           python3 -m pip install -r scripts/requirements-cnt-calibration.txt
           sh tests/host-regression.sh --junit-in-gradle
-      - name: Android build, host JUnit, lint and formatting
-        if: inputs.full
-        run: |
-          python3 scripts/ci_gradle.py \
-            spotlessCheck :photo-core:test :app:testDebugUnitTest \
-            :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug \
-            :raw-experiment:assembleDebug :raw-experiment:assembleDebugAndroidTest :raw-experiment:lintDebug
-      - name: Build and inspect non-debuggable distribution variant
-        if: inputs.full
+      - name: Host JUnit, lint and formatting
+        if: inputs.checks
         env:
           LOUPE_RELEASE_STORE_PASSWORD: android
           LOUPE_RELEASE_KEY_ALIAS: androiddebugkey
           LOUPE_RELEASE_KEY_PASSWORD: android
         run: |
           export LOUPE_RELEASE_KEYSTORE="$LOUPE_SIGNING_KEYSTORE"
-          python3 scripts/ci_gradle.py :app:assembleRelease :app:lintRelease
+          python3 scripts/ci_gradle.py spotlessCheck :photo-core:test :app:testDebugUnitTest \
+            :app:lintDebug :raw-experiment:lintDebug :app:lintRelease
+      - name: Build all verification APKs and inspect the non-debuggable distribution variant
+        if: ${{ !inputs.checks }}
+        env:
+          LOUPE_RELEASE_STORE_PASSWORD: android
+          LOUPE_RELEASE_KEY_ALIAS: androiddebugkey
+          LOUPE_RELEASE_KEY_PASSWORD: android
+        run: |
+          export LOUPE_RELEASE_KEYSTORE="$LOUPE_SIGNING_KEYSTORE"
+          python3 scripts/ci_gradle.py \
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease \
+            :raw-experiment:assembleDebug :raw-experiment:assembleDebugAndroidTest
           fingerprint=$(keytool -exportcert -keystore "$LOUPE_RELEASE_KEYSTORE" -alias "$LOUPE_RELEASE_KEY_ALIAS" -storepass:env LOUPE_RELEASE_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)
           python3 scripts/deploy-apk.py --sdk "$ANDROID_HOME" inspect \
             --apk app/build/outputs/apk/release/app-release.apk --certificate "$fingerprint" \
             --require-non-debuggable --require-no-shizuku
           python3 scripts/check-native-apk-assets.py app/build/outputs/apk/release/app-release.apk
       - name: Inspect native assets in both APKs
-        if: inputs.full
+        if: ${{ !inputs.checks }}
         run: |
           python3 scripts/check-native-apk-assets.py \
             app/build/outputs/apk/debug/app-debug.apk \
             raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
       - name: Inspect APK signature and required features
+        if: ${{ !inputs.checks }}
         run: |
           fingerprint=$(keytool -exportcert -keystore "$LOUPE_SIGNING_KEYSTORE" -alias androiddebugkey -storepass android | sha256sum | cut -d ' ' -f 1)
           python3 scripts/deploy-apk.py --sdk "$ANDROID_HOME" inspect \
             --apk app/build/outputs/apk/debug/app-debug.apk --certificate "$fingerprint" --require-no-shizuku
       - name: Record verification APK provenance
+        if: ${{ !inputs.checks }}
         run: |
           files=(
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
+            raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
+            app/build/outputs/apk/release/app-release.apk
           )
-          if [[ "${{ inputs.full }}" == true ]]; then
-            files+=(
-              raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
-              raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
-              app/build/outputs/apk/release/app-release.apk
-            )
-          fi
           mkdir "$RUNNER_TEMP/verification"
           git rev-parse HEAD > "$RUNNER_TEMP/verification/verification-source.sha"
           sha256sum "${files[@]}" > "$RUNNER_TEMP/verification/verification-apks.sha256"
           cp --parents "${files[@]}" "$RUNNER_TEMP/verification"
       - name: Upload verification APKs
+        if: ${{ !inputs.checks }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: loupe-${{ inputs.full && 'full' || 'debug' }}-${{ github.run_id }}
+          name: loupe-full-${{ github.run_id }}
           path: ${{ runner.temp }}/verification
           if-no-files-found: error
           compression-level: 0

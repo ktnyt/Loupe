@@ -151,8 +151,12 @@ if [[ "$devices" == *"$serial"$'\t'* ]]; then
   exit 1
 fi
 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package "$image" --device pixel_6 < /dev/null
+renderer=swangle
+if [[ ${LOUPE_CI_MESA:-false} == true ]]; then
+  renderer=host
+fi
 "$sdk/emulator/emulator" -avd "$avd" -port "$port" \
-  -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle >"$work/emulator.log" 2>&1 &
+  -no-window -no-audio -no-boot-anim -no-snapshot -gpu "$renderer" >"$work/emulator.log" 2>&1 &
 emulator_pid=$!
 if [[ "$segment" != all ]] && observation_read_emulator_stat 2>/dev/null; then
   observation_starttime=$observation_stat_starttime
@@ -174,6 +178,9 @@ if [[ "$running_avd" != "$avd" ]]; then
 fi
 if [[ "$segment" != all ]]; then
   observation_confirm_emulator
+fi
+if [[ "$renderer" == host ]]; then
+  "$adb" -s "$serial" shell dumpsys SurfaceFlinger | grep 'GLES:'
 fi
 abi=$("$adb" -s "$serial" shell getprop ro.product.cpu.abilist | tr -d '\r')
 case ",$abi," in

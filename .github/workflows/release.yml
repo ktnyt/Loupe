@@ -9,30 +9,30 @@ permissions:
   contents: read
 
 jobs:
-  verify-debug:
+  verify-host:
     uses: ./.github/workflows/verify-build.yml
     with:
-      full: false
+      checks: true
 
   verify-build:
     uses: ./.github/workflows/verify-build.yml
     with:
-      full: true
+      checks: false
 
   verify-ranking:
-    needs: verify-debug
+    needs: verify-build
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: ranking
 
   verify-sharing:
-    needs: verify-debug
+    needs: verify-build
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: sharing
 
   verify-camera:
-    needs: verify-debug
+    needs: verify-build
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: camera
@@ -44,20 +44,20 @@ jobs:
       segment: settings
 
   verify:
-    needs: [verify-debug, verify-build, verify-ranking, verify-sharing, verify-camera, verify-settings]
+    needs: [verify-host, verify-build, verify-ranking, verify-sharing, verify-camera, verify-settings]
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - name: Require both builds and every instrumentation job
+      - name: Require host checks, the APK build and every instrumentation job
         env:
-          DEBUG: ${{ needs.verify-debug.result }}
+          HOST: ${{ needs.verify-host.result }}
           BUILD: ${{ needs.verify-build.result }}
           RANKING: ${{ needs.verify-ranking.result }}
           SHARING: ${{ needs.verify-sharing.result }}
           CAMERA: ${{ needs.verify-camera.result }}
           SETTINGS: ${{ needs.verify-settings.result }}
         run: |
-          test "$DEBUG" = success
+          test "$HOST" = success
           test "$BUILD" = success
           test "$RANKING" = success
           test "$SHARING" = success
