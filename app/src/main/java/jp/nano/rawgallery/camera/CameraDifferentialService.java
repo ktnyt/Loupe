@@ -1157,7 +1157,7 @@ public final class CameraDifferentialService extends Service {
     CameraPhotoImporter.Result importEntry(CameraDocumentSource.Entry entry) throws IOException;
   }
 
-  static void importSdCandidates(
+  static List<CameraDocumentSource.Entry> importSdCandidates(
       List<CameraDocumentSource.Entry> candidates,
       BooleanSupplier stopped,
       CameraImportMetrics metrics,
@@ -1167,20 +1167,65 @@ public final class CameraDifferentialService extends Service {
       throws IOException {
     metrics.content();
     notifyProgress.run();
+    var pending = new ArrayList<CameraDocumentSource.Entry>();
     for (CameraDocumentSource.Entry entry : candidates) {
       CameraImportStorage.checkCancellation(stopped);
       try {
-        CameraPhotoImporter.Result result = importer.importEntry(entry);
-        if (result.imported) metrics.savedPhoto();
-        else if (result.savedOffline) metrics.savedOffline++;
-        else if (result.contentChecked) metrics.matches++;
-        metrics.processed++;
+        recordSdResult(metrics, importer.importEntry(entry));
       } catch (CameraDocumentSource.OriginalAccessException failure) {
         deferUnindexed(failure, requireFreshSource, metrics);
+        pending.add(entry);
       }
       metrics.content();
       ImportProgress.INSTANCE.update(metrics.processed, candidates.size());
       notifyProgress.run();
+    }
+    return pending;
+  }
+
+  private static void recordSdResult(
+      CameraImportMetrics metrics, CameraPhotoImporter.Result result) {
+    if (result.imported) metrics.savedPhoto();
+    else if (result.savedOffline) metrics.savedOffline++;
+    else if (result.contentChecked) metrics.matches++;
+    metrics.processed++;
+  }
+
+  static boolean retryPendingEntry(
+      CameraDocumentSource.Entry entry,
+      CameraImportMetrics metrics,
+      SdImport importer,
+      CameraCommitCheck fresh,
+      Runnable notifyProgress)
+      throws IOException {
+    fresh.check();
+    try {
+      recordSdResult(metrics, importer.importEntry(entry));
+    } catch (CameraDocumentSource.OriginalAccessException failure) {
+      if (!isUnindexed(failure)) throw failure;
+      fresh.check();
+      return false;
+    }
+    metrics.indexPending--;
+    metrics.content();
+    ImportProgress.INSTANCE.update(metrics.processed, metrics.candidates);
+    notifyProgress.run();
+    return true;
+  }
+
+  private static void waitForIndex(long ms, BooleanSupplier stopped, CameraCommitCheck fresh)
+      throws IOException {
+    fresh.check();
+    long deadline = SystemClock.elapsedRealtime() + ms;
+    long left;
+    while ((left = deadline - SystemClock.elapsedRealtime()) > 0) {
+      CameraImportStorage.checkCancellation(stopped);
+      try {
+        Thread.sleep(Math.min(left, 200));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new InterruptedIOException("SD import interrupted");
+      }
     }
   }
 
@@ -1306,21 +1351,45 @@ public final class CameraDifferentialService extends Service {
                   requireFreshSource.check();
                 });
           };
-      importSdCandidates(
-          candidates,
-          stopped,
-          runMetrics,
-          entry -> {
-            try {
-              return importOriginal.importEntry(entry);
-            } catch (CameraDocumentSource.OriginalAccessException failure) {
-              if (!isUnindexed(failure)
-                  || !indexRecovery.recover(entry, stopped, requireDeferralAllowed)) throw failure;
-              return importOriginal.importEntry(entry);
-            }
-          },
-          requireDeferralAllowed,
-          this::notifyProgress);
+      var pending =
+          importSdCandidates(
+              candidates,
+              stopped,
+              runMetrics,
+              entry -> {
+                try {
+                  return importOriginal.importEntry(entry);
+                } catch (CameraDocumentSource.OriginalAccessException failure) {
+                  if (!isUnindexed(failure)
+                      || !indexRecovery.recover(entry, stopped, requireDeferralAllowed))
+                    throw failure;
+                  return importOriginal.importEntry(entry);
+                }
+              },
+              requireDeferralAllowed,
+              this::notifyProgress);
+      SdPendingRetry.run(
+          pending,
+          entry ->
+              retryPendingEntry(
+                  entry,
+                  runMetrics,
+                  candidate -> {
+                    // Probe before opening a new destination for a still-unregistered file.
+                    CameraDocumentSource.requireMappedOriginal(
+                        this, candidate, sourceVolume, stopped);
+                    CameraDocumentSource.requireCurrentDocument(
+                        getContentResolver(),
+                        candidate,
+                        sourceVolume,
+                        stopped,
+                        CameraDocumentSource.DocumentCheck.RETRY);
+                    return importOriginal.importEntry(candidate);
+                  },
+                  requireDeferralAllowed,
+                  this::notifyProgress),
+          SystemClock::elapsedRealtime,
+          ms -> waitForIndex(ms, stopped, requireDeferralAllowed));
       CameraDocumentSource.requireOriginalPermission(this);
       // Every item has already passed its last source check. A later grant change
       // belongs to the next import, not the outcome of this completed batch.

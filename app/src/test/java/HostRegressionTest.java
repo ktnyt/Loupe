@@ -36,6 +36,7 @@ import jp.nano.rawgallery.camera.CameraImportCopyTest;
 import jp.nano.rawgallery.camera.CameraImportOperationGateTest;
 import jp.nano.rawgallery.camera.CameraRegisteredQueueTest;
 import jp.nano.rawgallery.camera.PhotoImportCopyCheckKt;
+import jp.nano.rawgallery.camera.SdPendingRetryTest;
 import jp.nano.rawgallery.camera.SdUsbReprobeTest;
 import org.junit.jupiter.api.Test;
 
@@ -81,6 +82,11 @@ public class HostRegressionTest {
   @Test
   void cameraCardRouting() throws Exception {
     CameraCardRoutingTest.main(NO_ARGS);
+  }
+
+  @Test
+  void sdPendingRetry() throws Exception {
+    SdPendingRetryTest.main(NO_ARGS);
   }
 
   @Test

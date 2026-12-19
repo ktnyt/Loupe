@@ -317,6 +317,41 @@ public final class SdSavedRevisionChecks {
       require(
           stopped.processed == 0 && stopped.indexPending == 0, "Cancellation stops the byte loop");
     }
+    var metrics = new CameraImportMetrics(context, "synthetic-saf-sd");
+    metrics.candidates = 2;
+    var delayed = old.get(0);
+    var waiting =
+        CameraDifferentialService.importSdCandidates(
+            old.subList(0, 2),
+            () -> false,
+            metrics,
+            entry -> {
+              if (entry == delayed) throw pending;
+              return new CameraPhotoImporter.Result(Uri.EMPTY, true, true, 1);
+            },
+            CHECK,
+            () -> {});
+    require(
+        waiting.equals(List.of(delayed)) && metrics.saved == 1 && metrics.indexPending == 1,
+        "Only missing registrations may be retried");
+    var clock = new java.util.concurrent.atomic.AtomicLong();
+    SdPendingRetry.run(
+        waiting,
+        entry ->
+            CameraDifferentialService.retryPendingEntry(
+                entry,
+                metrics,
+                candidate -> {
+                  if (clock.get() < 5000) throw pending;
+                  return new CameraPhotoImporter.Result(Uri.EMPTY, true, true, 1);
+                },
+                CHECK,
+                () -> {}),
+        clock::get,
+        clock::addAndGet);
+    require(
+        metrics.saved == 2 && metrics.indexPending == 0 && metrics.processed == 2,
+        "A delayed registration resolves once within the same import");
   }
 
   private static void mixedIndexPending(

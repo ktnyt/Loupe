@@ -1096,6 +1096,24 @@ public final class CameraDocumentSourceChecks {
         absent.accessChecks == 2 && absent.fileChecks == 1,
         "Only complete zero results confirm absence");
 
+    RegistrationProbe racing = new RegistrationProbe();
+    racing.fileCount = 1;
+    racing.registerDuringQuery = true;
+    var bytes = new ByteArrayOutputStream();
+    CameraDocumentSource.copy(racing, racing.entry(), bytes, () -> false, SOURCE);
+    require(java.util.Arrays.equals(bytes.toByteArray(), ORIGINAL), "Registration during mapping");
+    try (var row = new MatrixCursor(new String[] {"modified"})) {
+      row.addRow(new Object[] {null});
+      row.moveToFirst();
+      require(
+          CameraDocumentSource.matchesStamp(CameraDocumentSource.DocumentCheck.RETRY, "0", row, 0)
+              && !CameraDocumentSource.matchesStamp(
+                  CameraDocumentSource.DocumentCheck.RETRY, "42", row, 0)
+              && !CameraDocumentSource.matchesStamp(
+                  CameraDocumentSource.DocumentCheck.RECEIPT, "0", row, 0),
+          "Only retries of an unknown stamp tolerate null");
+    }
+
     RegistrationProbe nonMedia = new RegistrationProbe();
     nonMedia.mapped = DOCUMENT;
     expectRegistration(nonMedia, SOURCE, pending);
@@ -1231,6 +1249,7 @@ public final class CameraDocumentSourceChecks {
   }
 
   private static final class RegistrationProbe implements CameraDocumentSource.OriginalAccess {
+    boolean registerDuringQuery;
     Uri document = SOURCE_DOCUMENT;
     Uri mapped;
     RuntimeException mappingFailure;
@@ -1251,6 +1270,9 @@ public final class CameraDocumentSourceChecks {
     }
 
     public Uri mediaUri(Uri uri) {
+      if (registerDuringQuery && fileChecks == 1)
+        return android.content.ContentUris.withAppendedId(
+            MediaStore.Images.Media.getContentUri(SOURCE), 12L);
       if (mappingFailure != null) throw mappingFailure;
       return mapped;
     }
@@ -1296,7 +1318,13 @@ public final class CameraDocumentSourceChecks {
       return cursor;
     }
 
+    public Uri onVolume(
+        Uri media, CameraImportFile file, String volume, android.os.CancellationSignal signal) {
+      return registerDuringQuery ? media : null;
+    }
+
     public InputStream openOriginal(Uri original) {
+      if (registerDuringQuery) return new java.io.ByteArrayInputStream(ORIGINAL);
       throw new AssertionError("Index diagnostic must not read a file");
     }
   }

@@ -700,22 +700,29 @@ public final class CameraDocumentSource {
   static void requireCurrentReceiptDocument(
       ContentResolver resolver, Entry entry, String sourceVolume, BooleanSupplier cancelled)
       throws IOException {
-    requireCurrentDocument(resolver, entry, sourceVolume, cancelled, false);
+    requireCurrentDocument(resolver, entry, sourceVolume, cancelled, DocumentCheck.RECEIPT);
   }
 
   static void requireCurrentScanDocument(
       ContentResolver resolver, Entry entry, String sourceVolume, BooleanSupplier cancelled)
       throws IOException {
-    requireCurrentDocument(resolver, entry, sourceVolume, cancelled, true);
+    requireCurrentDocument(resolver, entry, sourceVolume, cancelled, DocumentCheck.SCAN);
   }
 
-  private static void requireCurrentDocument(
+  enum DocumentCheck {
+    RECEIPT,
+    SCAN,
+    RETRY
+  }
+
+  static void requireCurrentDocument(
       ContentResolver resolver,
       Entry entry,
       String sourceVolume,
       BooleanSupplier cancelled,
-      boolean requireFileType)
+      DocumentCheck check)
       throws IOException {
+    boolean requireFileType = check == DocumentCheck.SCAN;
     String documentId = DocumentsContract.getDocumentId(entry.uri);
     int split = documentId.indexOf(':');
     if (!"com.android.externalstorage.documents".equals(entry.uri.getAuthority())
@@ -748,8 +755,7 @@ public final class CameraDocumentSource {
                 || !entry.file.name.equals(row.getString(name))
                 || row.getType(size) != Cursor.FIELD_TYPE_INTEGER
                 || row.getLong(size) != entry.file.bytes
-                || row.getType(time) != Cursor.FIELD_TYPE_INTEGER
-                || !entry.file.sourceStamp.equals(Long.toString(row.getLong(time))))
+                || !matchesStamp(check, entry.file.sourceStamp, row, time))
               throw new ListingException(ListingException.Reason.CHANGED);
             if (requireFileType) {
               String mime =
@@ -766,6 +772,12 @@ public final class CameraDocumentSource {
           }
           return null;
         });
+  }
+
+  static boolean matchesStamp(DocumentCheck check, String stamp, Cursor row, int time) {
+    if (check == DocumentCheck.RETRY && "0".equals(stamp) && row.isNull(time)) return true;
+    return row.getType(time) == Cursor.FIELD_TYPE_INTEGER
+        && stamp.equals(Long.toString(row.getLong(time)));
   }
 
   private static OriginalAccess systemAccess(Context context) {
@@ -897,18 +909,24 @@ public final class CameraDocumentSource {
   }
 
   /** Check whether this exact document has any visible rows on the source volume. */
-  private static boolean confirmedMissingRegistration(
+  private enum Registration {
+    MISSING,
+    PRESENT,
+    UNKNOWN
+  }
+
+  private static Registration registration(
       OriginalAccess access, Entry entry, String volume, CancellationSignal signal) {
     Uri document = entry.uri;
     if (!"content".equals(document.getScheme())
         || !"com.android.externalstorage.documents".equals(document.getAuthority())
         || MediaStore.VOLUME_EXTERNAL.equals(volume)
-        || MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)) return false;
+        || MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volume)) return Registration.UNKNOWN;
     try {
       List<String> segments = document.getPathSegments();
       if (segments.size() != 4
           || !"tree".equals(segments.get(0))
-          || !"document".equals(segments.get(2))) return false;
+          || !"document".equals(segments.get(2))) return Registration.UNKNOWN;
       String treeId = DocumentsContract.getTreeDocumentId(document);
       String documentId = DocumentsContract.getDocumentId(document);
       int split = treeId.indexOf(':');
@@ -916,17 +934,18 @@ public final class CameraDocumentSource {
       if (split <= 0
           || documentSplit <= 0
           || !volume.equalsIgnoreCase(treeId.substring(0, split))
-          || !volume.equalsIgnoreCase(documentId.substring(0, documentSplit))) return false;
+          || !volume.equalsIgnoreCase(documentId.substring(0, documentSplit)))
+        return Registration.UNKNOWN;
       String root = treeId.substring(split + 1);
       String path = entry.file.relativePath;
       if ((!root.equalsIgnoreCase("DCIM") && !root.regionMatches(true, 0, "DCIM/", 0, 5))
           || !path.startsWith(root + "/")
-          || !path.equals(documentId.substring(documentSplit + 1))) return false;
+          || !path.equals(documentId.substring(documentSplit + 1))) return Registration.UNKNOWN;
 
       Uri tree = DocumentsContract.buildTreeDocumentUri(document.getAuthority(), treeId);
-      if (!access.canCheckRegistration(tree, volume)) return false;
+      if (!access.canCheckRegistration(tree, volume)) return Registration.UNKNOWN;
       try (Cursor row = access.documentRegistration(document, signal)) {
-        if (!singleCompleteRow(row)) return false;
+        if (!singleCompleteRow(row)) return Registration.UNKNOWN;
         int id = row.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
         int name = row.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
         int size = row.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE);
@@ -934,20 +953,22 @@ public final class CameraDocumentSource {
             || !entry.file.name.equals(row.getString(name))
             || row.getType(size) != Cursor.FIELD_TYPE_INTEGER
             || row.getLong(size) != entry.file.bytes
-            || !complete(row)) return false;
+            || !complete(row)) return Registration.UNKNOWN;
       }
       String folder = path.substring(0, path.lastIndexOf('/') + 1);
       try (Cursor rows = access.mediaRegistration(volume, folder, entry.file.name, signal)) {
-        return complete(rows)
-            && rows.getColumnIndex(MediaStore.MediaColumns._ID) >= 0
-            && rows.getCount() == 0
-            && !rows.moveToFirst()
-            && rows.getCount() == 0
-            && complete(rows)
-            && access.canCheckRegistration(tree, volume);
+        if (!complete(rows) || rows.getColumnIndex(MediaStore.MediaColumns._ID) < 0)
+          return Registration.UNKNOWN;
+        int count = rows.getCount();
+        boolean found = rows.moveToFirst();
+        if (count != rows.getCount()
+            || !complete(rows)
+            || !access.canCheckRegistration(tree, volume)) return Registration.UNKNOWN;
+        if (count == 0 && !found) return Registration.MISSING;
+        return count == 1 && found ? Registration.PRESENT : Registration.UNKNOWN;
       }
     } catch (IOException | RuntimeException unavailable) {
-      return false;
+      return Registration.UNKNOWN;
     }
   }
 
@@ -995,6 +1016,26 @@ public final class CameraDocumentSource {
     return original;
   }
 
+  private static boolean mediaUriValid(Uri media) {
+    return media != null
+        && "content".equals(media.getScheme())
+        && "media".equals(media.getAuthority());
+  }
+
+  private static Uri lookupMedia(OriginalAccess access, Entry entry) throws IOException {
+    try {
+      return access.mediaUri(entry.uri);
+    } catch (SecurityException denied) {
+      throw new OriginalAccessException(OriginalAccessException.Reason.PERMISSION);
+    } catch (IllegalArgumentException rejected) {
+      // MediaProvider can report an unregistered document this way. Check for visible rows
+      // separately.
+      return null;
+    } catch (IOException | RuntimeException unavailable) {
+      throw new OriginalAccessException(OriginalAccessException.Reason.MAPPING);
+    }
+  }
+
   private static Uri resolveOriginal(
       OriginalAccess access,
       Entry entry,
@@ -1004,31 +1045,18 @@ public final class CameraDocumentSource {
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     requireOriginalPermission(access);
-    Uri media;
-    try {
-      media = access.mediaUri(entry.uri);
-    } catch (SecurityException denied) {
-      throw new OriginalAccessException(OriginalAccessException.Reason.PERMISSION);
-    } catch (IllegalArgumentException rejected) {
-      // MediaProvider can report an unregistered document this way. Check for visible rows
-      // separately.
-      media = null;
-    } catch (IOException | RuntimeException unavailable) {
-      throw new OriginalAccessException(OriginalAccessException.Reason.MAPPING);
+    Uri media = lookupMedia(access, entry);
+    if (!mediaUriValid(media) && expectedVolume != null) {
+      Registration state = registration(access, entry, expectedVolume, signal);
+      CameraImportStorage.checkCancellation(cancelled);
+      requireOriginalPermission(access);
+      if (state == Registration.MISSING)
+        throw new OriginalAccessException(OriginalAccessException.Reason.INDEX_PENDING);
+      // Android may have registered the document between mapping and the exact row query.
+      if (state == Registration.PRESENT) media = lookupMedia(access, entry);
     }
-    if (media == null
-        || !"content".equals(media.getScheme())
-        || !"media".equals(media.getAuthority())) {
-      if (expectedVolume != null) {
-        boolean missing = confirmedMissingRegistration(access, entry, expectedVolume, signal);
-        CameraImportStorage.checkCancellation(cancelled);
-        if (missing) {
-          requireOriginalPermission(access);
-          throw new OriginalAccessException(OriginalAccessException.Reason.INDEX_PENDING);
-        }
-      }
+    if (!mediaUriValid(media))
       throw new OriginalAccessException(OriginalAccessException.Reason.MAPPING);
-    }
     if (expectedVolume != null) {
       try {
         media = access.onVolume(media, entry.file, expectedVolume, signal);
