@@ -1932,7 +1932,7 @@ final class PhotoMove implements AutoCloseable {
     if (staged != null && verified.bytes() == item.bytes()) {
       PhotoIdentity identity = item.identity();
       EarlyPublication.moved(
-          sourceUri,
+          new MediaRevision(sourceUri, staged.epoch(), staged.added(), staged.modified()),
           identity,
           () ->
               verified

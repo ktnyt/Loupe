@@ -86,6 +86,8 @@ final class EarlyGalleryChecks {
       require(load(context, folder, "すべて").photos.isEmpty(), "durable handoff");
       EarlyGallery.add(photo);
 
+      checkReusedPath(context, photo);
+      EarlyGallery.add(photo);
       values.clear();
       values.put(MediaStore.MediaColumns.DISPLAY_NAME, "renamed.jpg");
       require(resolver.update(uri, values, null, null) == 1, "rename");
@@ -94,6 +96,52 @@ final class EarlyGalleryChecks {
       if (photo != null) EarlyGallery.published(List.of(photo));
       resolver.delete(uri, null, null);
     }
+  }
+
+  private static void checkReusedPath(Context context, PhotoRepository.Photo target)
+      throws Exception {
+    Uri uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), 88001);
+    Uri canonical =
+        ContentUris.withAppendedId(
+            MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY), 88001);
+    var oldRevision = new MediaRevision(canonical, "fixture", 1, 2);
+    var old =
+        new PhotoRepository.Photo(
+            uri, "reused.jpg", target.folder, 9, 10, 11, 12, 0, null, oldRevision);
+    var fresh =
+        new PhotoRepository.Photo(
+            uri,
+            old.name,
+            old.folder,
+            9,
+            10,
+            11,
+            12,
+            0,
+            null,
+            new MediaRevision(canonical, "fixture", 3, 4));
+    var other =
+        new PhotoRepository.Photo(
+            ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), 88002),
+            old.name,
+            old.folder,
+            9,
+            10,
+            11);
+    EarlyGallery.add(old);
+    EarlyGallery.move(
+        uri, oldRevision, new PhotoIdentity(old.archiveKey(), old.tagSource()), target);
+    var snapshot = new GalleryIndex.Snapshot();
+    snapshot.photos.addAll(List.of(old, fresh, other));
+    snapshot.bundles.addAll(List.of(List.of(0), List.of(1), List.of(2)));
+    EarlyGallery.merge(context, snapshot, target.folder, "すべて", null);
+    require(
+        !snapshot.photos.contains(old)
+            && snapshot.photos.contains(fresh)
+            && snapshot.photos.contains(other)
+            && snapshot.photos.contains(target),
+        "move hid a new source");
+    EarlyGallery.published(List.of(target, fresh));
   }
 
   private static GalleryIndex.Snapshot load(Context context, String folder, String camera) {

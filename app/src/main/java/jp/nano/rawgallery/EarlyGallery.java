@@ -1,6 +1,5 @@
 package jp.nano.rawgallery;
 
-import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
@@ -73,7 +72,7 @@ final class EarlyGallery {
     }
   }
 
-  private record Moved(Uri source, String sourcePath, PhotoIdentity identity, Entry target) {}
+  private record Moved(Uri source, MediaRevision revision, PhotoIdentity identity, Entry target) {}
 
   private EarlyGallery() {}
 
@@ -81,25 +80,14 @@ final class EarlyGallery {
     pending.put(photo.mediaRevision.canonical(), new Entry(photo));
   }
 
-  static synchronized void move(Uri source, PhotoIdentity identity, PhotoRepository.Photo target) {
-    Entry old = pending.remove(source);
-    if (old == null)
-      old =
-          pending.remove(
-              ContentUris.withAppendedId(
-                  MediaStore.Images.Media.getContentUri(PhotoStorage.volumeOf(source)),
-                  ContentUris.parseId(source)));
-    if (old == null) {
-      // Staged ORI uses the files collection for its canonical URI.
-      old =
-          pending.remove(
-              ContentUris.withAppendedId(
-                  MediaStore.Files.getContentUri(PhotoStorage.volumeOf(source)),
-                  ContentUris.parseId(source)));
-    }
+  static synchronized void move(
+      Uri source, MediaRevision revision, PhotoIdentity identity, PhotoRepository.Photo target) {
+    Entry old = pending.get(revision.canonical());
+    if (old != null && revision.equals(old.photo.mediaRevision))
+      pending.remove(revision.canonical());
     Entry entry = new Entry(target);
     pending.put(target.mediaRevision.canonical(), entry);
-    moved.put(source, new Moved(source, old == null ? null : old.path, identity, entry));
+    moved.put(source, new Moved(source, revision, identity, entry));
   }
 
   /** Only retire entries represented in the committed index, including a SAF alias if selected. */
@@ -212,24 +200,25 @@ final class EarlyGallery {
 
   private static final class Suppressions {
     final Map<Uri, Moved> byUri = new HashMap<>();
-    final Map<String, Moved> byPath = new HashMap<>();
-    final Map<String, Moved> byIdentity = new HashMap<>();
+    final Map<MediaRevision, Moved> byRevision = new HashMap<>();
 
     Suppressions(Iterable<Moved> moves) {
       for (Moved move : moves) {
         byUri.put(move.source, move);
-        if (move.sourcePath != null) byPath.put(move.sourcePath, move);
-        if (move.identity != null) byIdentity.put(move.identity.tagSource(), move);
+        byRevision.put(move.revision, move);
       }
     }
 
     Moved source(PhotoRepository.Photo photo) {
       if (byUri.isEmpty() || photo.isArchived()) return null;
+      if (photo.mediaRevision != null) return byRevision.get(photo.mediaRevision);
+      // Ordinary primary index rows have no generation. A path alone can be reused.
       Moved move = byUri.get(photo.uri);
-      if (move == null && photo.movedIdentity != null)
-        move = byIdentity.get(photo.movedIdentity.tagSource());
-      if (move == null && !byPath.isEmpty()) move = byPath.get(PhotoIdentityIndex.path(photo));
-      return move != null && !move.target.path.equals(PhotoIdentityIndex.path(photo)) ? move : null;
+      return move != null
+              && move.identity != null
+              && move.identity.tagSource().equals(photo.tagSource())
+          ? move
+          : null;
     }
   }
 

@@ -48,9 +48,10 @@ public final class EarlyPublication {
     }
   }
 
-  static void moved(Uri source, PhotoIdentity identity, Supplier<PhotoRepository.Photo> target) {
+  static void moved(
+      MediaRevision source, PhotoIdentity identity, Supplier<PhotoRepository.Photo> target) {
     try {
-      EarlyGallery.move(galleryUri(source), identity, target.get());
+      EarlyGallery.move(galleryUri(source.canonical()), source, identity, target.get());
       EarlyDisplay.changed();
     } catch (RuntimeException unavailable) {
       // Display work must not fail a completed move.
