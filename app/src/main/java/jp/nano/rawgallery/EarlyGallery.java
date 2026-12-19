@@ -29,7 +29,10 @@ final class EarlyGallery {
     MediaStore.MediaColumns.GENERATION_ADDED,
     MediaStore.MediaColumns.GENERATION_MODIFIED,
     MediaStore.MediaColumns.IS_PENDING,
-    MediaStore.MediaColumns.IS_TRASHED
+    MediaStore.MediaColumns.IS_TRASHED,
+    MediaStore.MediaColumns.DATE_TAKEN,
+    MediaStore.MediaColumns.DATE_ADDED,
+    MediaStore.MediaColumns.OWNER_PACKAGE_NAME
   };
 
   private static final Comparator<PhotoRepository.Photo> ORDER =
@@ -42,6 +45,23 @@ final class EarlyGallery {
   private record Entry(PhotoRepository.Photo photo, String path, String folder) {
     Entry(PhotoRepository.Photo photo) {
       this(photo, PhotoIdentityIndex.path(photo), album(photo));
+    }
+
+    Entry withDates(Cursor row) {
+      if (photo.modified != EarlyPublication.UNREAD_DATE) return this;
+      long taken = row.getLong(10);
+      return new Entry(
+          new PhotoRepository.Photo(
+              photo.uri,
+              photo.name,
+              photo.folder,
+              photo.size,
+              row.getLong(5),
+              taken > 0 ? taken : photo.taken,
+              SyncPolicy.secondsToMillis(row.getLong(11)),
+              0,
+              photo.movedIdentity,
+              photo.mediaRevision));
     }
 
     boolean sameRevision(PhotoRepository.Photo indexed) {
@@ -171,7 +191,15 @@ final class EarlyGallery {
     synchronized (EarlyGallery.class) {
       for (Entry entry : invalid) pending.remove(entry.photo.mediaRevision.canonical(), entry);
       // Move/publish may have removed a row while validation was in progress.
-      valid.removeIf(entry -> pending.get(entry.photo.mediaRevision.canonical()) != entry);
+      valid.removeIf(
+          entry -> {
+            Uri key = entry.photo.mediaRevision.canonical();
+            Entry current = pending.get(key);
+            if (current == null || !entry.photo.mediaRevision.equals(current.photo.mediaRevision))
+              return true;
+            pending.put(key, entry);
+            return false;
+          });
       return new Changes(valid, new Suppressions(moved.values()));
     }
   }
@@ -241,7 +269,15 @@ final class EarlyGallery {
       String path = PhotoIdentityIndex.path(photo);
       Entry entry = byPath.remove(path);
       if (entry != null && !entry.sameRevision(photo)) extra.add(entry.photo);
-      else if (row == null || row.path.equals(path)) order.add(i);
+      else if (row == null || row.path.equals(path)) {
+        order.add(i);
+        // A receipt can arrive between committing an index and reading it.
+        if (entry != null) {
+          synchronized (EarlyGallery.class) {
+            pending.remove(entry.photo.mediaRevision.canonical(), entry);
+          }
+        }
+      }
     }
     for (Entry entry : byPath.values()) extra.add(entry.photo);
     if (extra.isEmpty() && order.size() == snapshot.photos.size()) return;
@@ -286,8 +322,10 @@ final class EarlyGallery {
             || !epoch.equals(MediaStore.getVersion(context, volume.getKey()))
             || !MediaStore.getExternalVolumeNames(context).contains(volume.getKey())) continue;
         valid.addAll(visible);
-        Set<Entry> found = new HashSet<>(visible);
-        for (Entry entry : candidates) if (!found.contains(entry)) invalid.add(entry);
+        Set<MediaRevision> found = new HashSet<>();
+        for (Entry entry : visible) found.add(entry.photo.mediaRevision);
+        for (Entry entry : candidates)
+          if (!found.contains(entry.photo.mediaRevision)) invalid.add(entry);
       } catch (IOException | RuntimeException unavailable) {
         // This volume is unavailable or changed while reading. Leave durable results usable.
       }
@@ -316,7 +354,10 @@ final class EarlyGallery {
       MediaStoreRow.requireComplete(cursor);
       while (cursor.moveToNext()) {
         Entry entry = byId.remove(cursor.getString(0));
-        if (entry != null && matches(cursor, volume, entry.photo)) visible.add(entry);
+        if (entry != null
+            && matches(cursor, volume, entry.photo)
+            && context.getPackageName().equals(cursor.getString(12)))
+          visible.add(entry.withDates(cursor));
       }
       MediaStoreRow.requireComplete(cursor);
     }
@@ -327,11 +368,14 @@ final class EarlyGallery {
         && photo.name.equals(row.getString(2))
         && photo.folder.equals(row.getString(3))
         && photo.size == row.getLong(4)
-        && photo.modified == row.getLong(5)
+        && !row.isNull(5)
+        && (photo.modified == EarlyPublication.UNREAD_DATE || photo.modified == row.getLong(5))
         && !row.isNull(6)
         && !row.isNull(7)
         && photo.mediaRevision.added() == row.getLong(6)
         && photo.mediaRevision.modified() == row.getLong(7)
+        && !row.isNull(8)
+        && !row.isNull(9)
         && row.getInt(8) == 0
         && row.getInt(9) == 0;
   }

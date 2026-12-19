@@ -14,9 +14,8 @@ import java.util.UUID;
 
 /** Uses a synthetic MediaStore row to exercise overlay reads and retirement. */
 final class EarlyGalleryChecks {
-  static final String MODE = "early-gallery";
 
-  static String run(Instrumentation instrumentation) throws Exception {
+  static void run(Instrumentation instrumentation) throws Exception {
     Context context = instrumentation.getTargetContext();
     String volume = PhotoStorage.PRIMARY;
     String folder = "Pictures/CameraSync/OM-1/fixture-" + UUID.randomUUID() + "/";
@@ -81,6 +80,8 @@ final class EarlyGalleryChecks {
       EarlyGallery.merge(context, indexed, folder, "すべて", null);
       require(indexed.photos.equals(List.of(alias)), "SAF deduplication");
 
+      require(load(context, folder, "すべて").photos.isEmpty(), "late receipt retired on read");
+      EarlyGallery.add(photo);
       EarlyGallery.published(List.of(alias));
       require(load(context, folder, "すべて").photos.isEmpty(), "durable handoff");
       EarlyGallery.add(photo);
@@ -89,7 +90,6 @@ final class EarlyGalleryChecks {
       values.put(MediaStore.MediaColumns.DISPLAY_NAME, "renamed.jpg");
       require(resolver.update(uri, values, null, null) == 1, "rename");
       require(load(context, folder, "すべて").photos.isEmpty(), "obsolete revision hidden");
-      return "early-gallery=ok";
     } finally {
       if (photo != null) EarlyGallery.published(List.of(photo));
       resolver.delete(uri, null, null);

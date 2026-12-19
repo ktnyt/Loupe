@@ -289,7 +289,6 @@ public final class CameraPhotoPublisher {
       completePreview(previewReceipt, target, p, published);
       if (sdImport)
         EarlyPublication.imported(
-            context,
             target,
             published.row().name(),
             published.row().folder(),
