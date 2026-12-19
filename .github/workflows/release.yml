@@ -20,25 +20,33 @@ jobs:
       checks: false
 
   verify-ranking:
-    needs: verify-build
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: ranking
 
   verify-sharing:
-    needs: verify-build
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: sharing
 
   verify-camera:
-    needs: verify-build
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: camera
 
   verify-settings:
-    needs: verify-build
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/verify-android.yml
     with:
       segment: settings

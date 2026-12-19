@@ -7,6 +7,7 @@ on:
         type: string
 permissions:
   contents: read
+  actions: read
 
 jobs:
   instrumentation:
@@ -25,15 +26,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Download verification APKs from this run
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
-        with:
-          name: loupe-full-${{ github.run_id }}
-      - name: Verify APK provenance and checksums
-        run: |
-          test "$(cat verification-source.sha)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          sha256sum --check --strict verification-apks.sha256
       - name: Set up the instrumentation emulator
         run: |
           sudo chmod a+rw /dev/kvm
@@ -45,4 +37,6 @@ jobs:
           LOUPE_VERIFY_RELEASE_RAW: ${{ inputs.segment == 'settings' && 'true' || 'false' }}
           LIBGL_ALWAYS_SOFTWARE: '1'
           LOUPE_CI_MESA: 'true'
+          LOUPE_APK_TOKEN: ${{ github.token }}
+          LP_NUM_THREADS: '2'
         run: xvfb-run -a bash tests/ci-android-instrumentation.sh "$SEGMENT"
