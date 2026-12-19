@@ -123,7 +123,8 @@ final class TagAnalysisProgressChecks {
         "tag-analysis-progress-"
             + TagDetailChecks.width
             + "-"
-            + activity.getResources().getConfiguration().fontScale;
+            + activity.getResources().getConfiguration().fontScale
+            + (rebuildDelayMillis == 0 ? "" : "-delay" + rebuildDelayMillis);
     TagDetailChecks.ui(
         t,
         () ->
@@ -152,7 +153,10 @@ final class TagAnalysisProgressChecks {
       Log.i(
           ConfidenceAsyncChecks.AnalysisGateProbe.LOG_TAG,
           "event=beforeRebuildDelay delayMs=" + rebuildDelayMillis);
+      long started = SystemClock.uptimeMillis();
       SystemClock.sleep(rebuildDelayMillis);
+      TagDetailChecks.require(
+          SystemClock.uptimeMillis() - started >= rebuildDelayMillis, "full rebuild delay elapsed");
     }
     TagDetailChecks.ui(
         t,

@@ -134,6 +134,10 @@ final class LibraryMediaFixture implements AutoCloseable {
       }
     }
     rebuild();
+    assertReady();
+  }
+
+  private void assertReady() throws Exception {
     try (GalleryIndex index = new GalleryIndex(context)) {
       if (index.albums().size() != ALBUMS
           || index.load(null, "GR").bundles.size() != inserted.size()) {
@@ -141,6 +145,34 @@ final class LibraryMediaFixture implements AutoCloseable {
             "Synthetic library did not produce the expected albums and groups");
       }
     }
+  }
+
+  String checkNavigation(android.app.Instrumentation test) throws Exception {
+    StringBuilder completed = new StringBuilder("PASS");
+    for (String mode : List.of("library-tabs", "gallery-position")) {
+      android.os.Bundle progress = new android.os.Bundle();
+      progress.putString("library_check", mode);
+      test.sendStatus(0, progress);
+      String result =
+          switch (mode) {
+            case "library-tabs" -> LibraryTabsChecks.run(test);
+            case "gallery-position" -> GalleryPositionChecks.run(test);
+            default -> throw new AssertionError(mode);
+          };
+      boolean complete =
+          mode.equals("library-tabs")
+              ? result.startsWith("PASS rich-data navigation ")
+                  && result.contains("PASS 8 size/font/selected-state combinations")
+              : result.startsWith("PASS real index reload ");
+      if (!complete || result.contains("SKIP ") || result.contains("UNVERIFIED ")) {
+        throw new AssertionError("Incomplete navigation check: " + mode);
+      }
+      assertReady();
+      progress.putString("stream", result);
+      test.sendStatus(0, progress);
+      completed.append(' ').append(mode);
+    }
+    return completed.toString();
   }
 
   private void rebuild() throws Exception {

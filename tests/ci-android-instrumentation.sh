@@ -320,6 +320,8 @@ run_instrumentation() {
     printf 'Instrumentation adb status: %s\n' "$status" >&2
   fi
   case "$timing_mode" in
+    tag-confidence) expected='INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[0, 12000] ' ;;
+    library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
@@ -330,7 +332,9 @@ run_instrumentation() {
     foreground-preview-lanes) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
-  if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" '
+  if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" -v mode="$timing_mode" '
+    (mode == "tag-confidence" || mode == "library-navigation") &&
+      /(^|[^[:alnum:]_])(SKIP|UNVERIFIED)([^[:alnum:]_]|$)/ { bad = 1 }
     { if (finished && $0 !~ /^[[:space:]]*$/) bad = 1 }
     /^INSTRUMENTATION_CODE:/ {
       codes++; if (streams != 1 || $0 != "INSTRUMENTATION_CODE: -1") bad = 1
@@ -361,8 +365,7 @@ run_instrumentation() {
     elif [[ "$label" == camera-pilot-staged-transfer-ui || "$label" == camera-pilot-staged-transfer-ui\ \(*\) ]] &&
         grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result"; then
       staged_exit_reason "$started" "$result"
-    elif [[ "$label" == tag-confidence ||
-            "$label" == 'tag-confidence (confidence_rebuild_delay_ms=12000)' ]]; then
+    elif [[ "$timing_mode" == tag-confidence ]]; then
       "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true
     fi
     if (( status != 0 )); then return "$status"; fi

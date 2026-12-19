@@ -51,7 +51,7 @@ final class ConfidenceUiChecks {
     TagDetailChecks.idle(t, a);
   }
 
-  static String run(Instrumentation t, int width) throws Exception {
+  static String run(Instrumentation t, int width, List<Integer> delays) throws Exception {
     Context context = t.getTargetContext();
     String db = "confidence-ui-" + UUID.randomUUID() + ".db",
         cache = "confidence-features-" + UUID.randomUUID() + ".db";
@@ -310,9 +310,11 @@ final class ConfidenceUiChecks {
       idle(t, a);
       ui(t, () -> TagDetailChecks.inspect((View) get(a, "root")));
       ConsistencyLayoutChecks.captureHardware(t, a, (View) get(a, "root"), dir, prefix + "-long");
-      ConfidenceAsyncChecks.run(t, a, selected, photos, ids, db, cache);
+      var completed = ConfidenceAsyncChecks.run(t, a, selected, photos, ids, db, cache, delays);
       TagHistogramUiChecks.run(t, photos, dir, prefix + "-histogram");
-      return "PASS tag confidence UI with generated photos and disposable databases: threshold"
+      return "PASS tag confidence UI rebuild-ms="
+          + completed
+          + " with generated photos and disposable databases: threshold"
           + " persists without training; all scores retained; teaching pass/save"
           + " failure/retry/undo failure/retry and correct completion count; cached learning"
           + " and current-image stability; pending-threshold race, human conflict retry,"

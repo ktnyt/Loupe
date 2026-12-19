@@ -530,6 +530,7 @@ final class LibraryTabsChecks {
               a.finish();
               return true;
             });
+      ExpressiveUiChecks.awaitUi(t, 5000, a::isDestroyed, "tabs Activity destroyed");
     }
   }
 }

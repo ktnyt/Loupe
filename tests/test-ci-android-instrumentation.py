@@ -23,6 +23,7 @@ PASS_CODE = "INSTRUMENTATION_CODE: -1\n"
 NANO = "INSTRUMENTATION_RESULT: stream=PASS synthetic nano\n"
 VIEWER = "INSTRUMENTATION_RESULT: stream=PASS synthetic viewer\n"
 LOGCAT_FIXTURES = {
+    "tag-confidence (confidence_rebuild_delay_ms=both)": ("LoupeConfidenceGate:I", "event=gateEnd"),
     "nano-background": ("LoupeNanoFixture:E", "E LoupeNanoFixture: synthetic geometry\n"),
     "viewer-screen": ("LoupeViewerTap:I", "I LoupeViewerTap: result fit=false\n"),
 }
@@ -199,6 +200,37 @@ run_instrumentation camera-pilot-staged-transfer
                 expected_status=status,
             )
 
+    def test_shared_ui_fixtures_require_both_results_in_order(self):
+        rows = [line.split() for line in MANIFEST.read_text().splitlines()]
+        names = {"tag-confidence", "library-navigation", "library-tabs", "gallery-position"}
+        self.assertEqual(
+            [row for row in rows if row and row[0] in names],
+            [["tag-confidence", "confidence_rebuild_delay_ms", "both"],
+             ["library-navigation", "libraryFixture", "true"]],
+        )
+        for result in ("0, 12000", "0", "12000", "12000, 0", "0, 0"):
+            stream = f"INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[{result}] done\n"
+            self.check_result("tag-confidence (confidence_rebuild_delay_ms=both)",
+                              stream + PASS_CODE, expected_status=0 if result == "0, 12000" else 1,
+                              logcat_status=None if result == "0, 12000" else 0)
+        for result in ("library-tabs gallery-position", "gallery-position", "library-tabs",
+                       "gallery-position library-tabs", "library-tabs gallery-position SKIP"):
+            stream = f"INSTRUMENTATION_RESULT: stream=PASS {result}\n"
+            self.check_result("library-navigation (libraryFixture=true)",
+                              stream + PASS_CODE, expected_status=0 if result == "library-tabs gallery-position" else 1)
+
+    def test_shared_ui_fixtures_reject_incomplete_output(self):
+        for mode, result, logcat in (
+            ("tag-confidence (confidence_rebuild_delay_ms=both)",
+             "tag confidence UI rebuild-ms=[0, 12000] done", 0),
+            ("library-navigation (libraryFixture=true)", "library-tabs gallery-position", None),
+        ):
+            stream = f"INSTRUMENTATION_RESULT: stream=PASS {result}"
+            for extra in (" SKIP delayed", "\nSKIP case", "\nINSTRUMENTATION_STATUS: stream=UNVERIFIED rich data"):
+                with self.subTest(mode=mode, extra=extra):
+                    self.check_result(mode, stream + extra + "\n" + PASS_CODE,
+                                      expected_status=1, logcat_status=logcat)
+
     def test_accepted_output_variants(self):
         for name, stdout, stderr in (
             (
@@ -327,6 +359,8 @@ if [[ "$3" == "${BLOCKING_MODE:-}" ]]; then
 fi
 [[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
 case "$3" in
+  tag-confidence) stream='tag confidence UI rebuild-ms=[0, 12000] host dispatch' ;;
+  library-navigation) stream='library-tabs gallery-position' ;;
   burst-gap-millis) stream='burst-gap-millis numbered: host dispatch' ;;
   storage-contracts) stream='camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic' ;;
   camera-history-migration) stream='CameraSync history migration' ;;
