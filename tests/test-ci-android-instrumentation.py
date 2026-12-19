@@ -538,6 +538,39 @@ class InstrumentationDispatchTests(unittest.TestCase):
                 result, files = self.run_dispatch(segment=segment)
                 self.assert_complete(result, files, segment, rows)
 
+    def test_four_segments_cover_the_manifest_once_and_in_order(self):
+        modes = MANIFEST.read_text(encoding="utf-8")
+        rows = [" ".join(line.split()) for line in modes.splitlines()
+                if line.strip() and not line.startswith("#")]
+        starts = [0, rows.index("selected-tags"), rows.index("camera-pilot-usb-launch"),
+                  rows.index("sheets"), len(rows)]
+        completed = []
+        for i, segment in enumerate(("ranking", "sharing", "camera", "settings")):
+            with self.subTest(segment=segment):
+                expected = rows[starts[i]:starts[i + 1]]
+                result, files = self.run_dispatch(modes, segment=segment)
+                self.assert_complete(result, files, segment, expected)
+                completed.extend(files["completed.txt"].splitlines())
+                self.assertEqual(
+                    boundary_lines(result.stdout),
+                    [SETUP_BOUNDARY.replace("before-camera", segment)]
+                    + [mode_boundary(event, row, segment=segment)
+                       for row in expected for event in ("START", "END")],
+                )
+        self.assertEqual(completed, rows)
+
+    def test_four_segments_reject_missing_duplicate_or_disordered_boundaries(self):
+        for markers in ("selected-tags", "sheets", "sheets\nsheets", "sheets\nselected-tags"):
+            modes = f"one\ncamera-pilot-usb-launch\n{markers}\n"
+            result, _ = self.run_dispatch(modes, segment="ranking")
+            self.assertNotEqual(result.returncode, 0)
+        modes = MANIFEST.read_text()
+        for boundary in ("selected-tags", "camera-pilot-usb-launch", "sheets"):
+            for count in (0, 2):
+                changed = modes.replace(f"\n{boundary}\n", "\n" + (boundary + "\n") * count)
+                result, _ = self.run_dispatch(changed, segment="settings")
+                self.assertNotEqual(result.returncode, 0)
+
     def test_canonical_segments_keep_mode_order_options_and_boundary_scope(self):
         modes = MANIFEST.read_text(encoding="utf-8")
         rows = [" ".join(line.split()) for line in modes.splitlines() if line.strip() and not line.startswith("#")]

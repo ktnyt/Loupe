@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 segment=${1:-all}
 case "$segment" in
-  all|before-camera|camera-onward) ;;
-  *) echo 'Choose all, before-camera or camera-onward.' >&2; exit 2 ;;
+  all|before-camera|camera-onward|ranking|sharing|camera|settings) ;;
+  *) echo 'Unknown Android instrumentation segment.' >&2; exit 2 ;;
 esac
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}
 image=${LOUPE_INSTRUMENTATION_IMAGE:-system-images;android-35;google_apis;x86_64}
@@ -180,7 +180,7 @@ case ",$abi," in
   *,arm64-v8a,*) ;;
   *) echo "The emulator cannot install the arm64-v8a Loupe APK (ABIs: $abi)." >&2; exit 1 ;;
 esac
-if [[ "$segment" != before-camera ]]; then
+if [[ "$segment" =~ ^(all|camera-onward|camera|settings)$ ]]; then
   # Only the new loop disk of this invocation's fresh emulator may be partitioned.
   hardware=$("$adb" -s "$serial" shell getprop ro.hardware | tr -d '\r')
   case "$hardware" in
@@ -377,7 +377,7 @@ run_instrumentation() {
 run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.txt" \
   "$work/completed-modes.txt"
 
-if [[ "$segment" != before-camera ]]; then
+if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
   "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
   run_instrumentation 'raw-edit-full' -e full true \
