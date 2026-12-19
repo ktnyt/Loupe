@@ -34,7 +34,9 @@ USB の再試行では、追加保存件数とオリジナル・保存先の読�
 
 ## 検証範囲
 
-`CameraImportHistoryChecks.run(Instrumentation)` は、4800 件のメタデータ分類と少量追加、消失、曖昧な URI、削除記録、厳密確認、保存後サイズ、および独立したメモリ上の ContentProvider による一括照会・null・権限失敗・未公開・ゴミ箱を検査する。利用者の写真や既存履歴に合成データを追加しない。これは物理 SD の転送性能や実際の 4800 件の状態の検証とは分ける。
+`CameraImportHistoryPlanTest` はJVM上で、既知4,800件と新規2件の分類、保存先の消失、曖昧なURI、削除記録、厳密確認、修復後のサイズと受領記録の一致を検査する。
+
+`CameraImportHistoryChecks.run(Instrumentation)` はAndroid上で、独立したメモリ上のContentProviderを使い、一括照会、null、権限拒否、未公開・ゴミ箱の除外と照会結果に基づく判定を検査する。利用者の写真や既存履歴に合成データを追加しない。物理SDの転送性能や実際の4,800件の状態は検証対象外とする。
 
 ## USB接続時の起動
 

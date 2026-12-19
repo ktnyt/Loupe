@@ -101,10 +101,13 @@ class CameraImportHistoryPlanTest {
   @Test
   void aRepairedJpegRequiresTheReceiptForItsOwnUriAndStoredSize() {
     var plan =
-        new CameraImportHistoryPlan(List.of(PHOTO), Map.of(FIRST, new Destination(105, true)));
+        new CameraImportHistoryPlan(
+            List.of(PHOTO), Map.of(FIRST, new Destination(105, true), SECOND, PUBLISHED));
     assertFalse(plan.known("photo.JPG", 100, 20, false, null, -1));
     assertTrue(plan.known("photo.JPG", 100, 20, false, FIRST, 105));
     assertFalse(plan.known("photo.JPG", 100, 20, false, SECOND, 105));
+    assertFalse(
+        plan.known("photo.JPG", 100, 20, false, "content://media/external/images/media/3", 105));
     assertFalse(plan.known("photo.JPG", 100, 20, false, FIRST, 104));
   }
 }
