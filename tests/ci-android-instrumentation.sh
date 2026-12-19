@@ -2,6 +2,9 @@
 # Run only against a fresh AVD, with an explicit serial for all adb operations.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Keep the read-only artifact token out of emulator and adb environments.
+apk_token=${LOUPE_APK_TOKEN:-}
+unset LOUPE_APK_TOKEN
 segment=${1:-all}
 case "$segment" in
   all|before-camera|camera-onward|ranking|sharing|camera|settings) ;;
@@ -151,8 +154,12 @@ if [[ "$devices" == *"$serial"$'\t'* ]]; then
   exit 1
 fi
 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --name "$avd" --package "$image" --device pixel_6 < /dev/null
+renderer=swangle
+if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+  renderer=host
+fi
 "$sdk/emulator/emulator" -avd "$avd" -port "$port" \
-  -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle >"$work/emulator.log" 2>&1 &
+  -no-window -no-audio -no-boot-anim -no-snapshot -gpu "$renderer" >"$work/emulator.log" 2>&1 &
 emulator_pid=$!
 if [[ "$segment" != all ]] && observation_read_emulator_stat 2>/dev/null; then
   observation_starttime=$observation_stat_starttime
@@ -174,6 +181,9 @@ if [[ "$running_avd" != "$avd" ]]; then
 fi
 if [[ "$segment" != all ]]; then
   observation_confirm_emulator
+fi
+if [[ "$renderer" == host ]]; then
+  "$adb" -s "$serial" shell dumpsys SurfaceFlinger | grep 'GLES:'
 fi
 abi=$("$adb" -s "$serial" shell getprop ro.product.cpu.abilist | tr -d '\r')
 case ",$abi," in
@@ -216,8 +226,15 @@ if [[ "$segment" =~ ^(all|camera-onward|camera|settings)$ ]]; then
 fi
 "$adb" -s "$serial" shell svc power stayon true
 "$adb" -s "$serial" shell wm dismiss-keyguard
-"$adb" -s "$serial" install -g app/build/outputs/apk/debug/app-debug.apk
-"$adb" -s "$serial" install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+apk_root=.
+if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+  : "${apk_token:?Missing verification artifact token}"
+  apk_root="$work/verification"
+  GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$apk_root" debug
+  apk_root="$work/verification/debug"
+fi
+"$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/debug/app-debug.apk"
+"$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 if [[ "$segment" != all ]]; then
   observation_boundary SETUP
 fi
@@ -378,13 +395,17 @@ run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.tx
   "$work/completed-modes.txt"
 
 if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
-  "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
-  "$adb" -s "$serial" install -g raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk
+  if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$work/verification" extra
+    apk_root="$work/verification/extra"
+  fi
+  "$adb" -s "$serial" install -g "$apk_root/raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk"
+  "$adb" -s "$serial" install -g "$apk_root/raw-experiment/build/outputs/apk/androidTest/debug/raw-experiment-debug-androidTest.apk"
   run_instrumentation 'raw-edit-full' -e full true \
     jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation </dev/null
   if [[ "${LOUPE_VERIFY_RELEASE_RAW:-false}" == true ]]; then
     # The verify job signs Release and the already installed instrumentation APK with the same key.
-    "$adb" -s "$serial" install -r app/build/outputs/apk/release/app-release.apk
+    "$adb" -s "$serial" install -r "$apk_root/app/build/outputs/apk/release/app-release.apk"
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'diagnostic-local-export' -e mode diagnostic-local-export \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null

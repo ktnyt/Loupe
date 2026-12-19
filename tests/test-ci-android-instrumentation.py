@@ -542,7 +542,7 @@ class InstrumentationDispatchTests(unittest.TestCase):
         modes = MANIFEST.read_text(encoding="utf-8")
         rows = [" ".join(line.split()) for line in modes.splitlines()
                 if line.strip() and not line.startswith("#")]
-        starts = [0, rows.index("selected-tags"), rows.index("camera-pilot-usb-launch"),
+        starts = [0, rows.index("album-tags libraryFixture true"), rows.index("camera-pilot-usb-launch"),
                   rows.index("sheets"), len(rows)]
         completed = []
         for i, segment in enumerate(("ranking", "sharing", "camera", "settings")):
@@ -560,12 +560,12 @@ class InstrumentationDispatchTests(unittest.TestCase):
         self.assertEqual(completed, rows)
 
     def test_four_segments_reject_missing_duplicate_or_disordered_boundaries(self):
-        for markers in ("selected-tags", "sheets", "sheets\nsheets", "sheets\nselected-tags"):
+        for markers in ("album-tags libraryFixture true", "sheets", "sheets\nsheets", "sheets\nalbum-tags libraryFixture true"):
             modes = f"one\ncamera-pilot-usb-launch\n{markers}\n"
             result, _ = self.run_dispatch(modes, segment="ranking")
             self.assertNotEqual(result.returncode, 0)
         modes = MANIFEST.read_text()
-        for boundary in ("selected-tags", "camera-pilot-usb-launch", "sheets"):
+        for boundary in ("album-tags libraryFixture true", "camera-pilot-usb-launch", "sheets"):
             for count in (0, 2):
                 changed = modes.replace(f"\n{boundary}\n", "\n" + (boundary + "\n") * count)
                 result, _ = self.run_dispatch(changed, segment="settings")

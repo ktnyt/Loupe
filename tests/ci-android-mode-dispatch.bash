@@ -15,8 +15,8 @@ prepare_android_modes() {
       next
     }
     $1 == "camera-pilot-usb-launch" { camera_started = 1 }
-    split_four && ($1 == "selected-tags" || $1 == "camera-pilot-usb-launch" || $1 == "sheets") {
-      if ($1 == "selected-tags" && part == "ranking") part = "sharing"
+    split_four && ($1 == "album-tags" || $1 == "camera-pilot-usb-launch" || $1 == "sheets") {
+      if ($1 == "album-tags" && part == "ranking") part = "sharing"
       else if ($1 == "camera-pilot-usb-launch" && part == "sharing") part = "camera"
       else if ($1 == "sheets" && part == "camera") part = "settings"
       else invalid = 1
