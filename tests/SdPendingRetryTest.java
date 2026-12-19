@@ -27,6 +27,17 @@ public final class SdPendingRetryTest {
     clock.set(0);
     SdPendingRetry.run(List.of(1), i -> false, clock::get, clock::addAndGet);
     if (clock.get() != 900_000) throw new AssertionError("idle deadline");
+    clock.set(0);
+    SdPendingRetry.run(
+        waiting,
+        i -> {
+          if (clock.get() >= 900_000) throw new AssertionError("probe after deadline");
+          clock.addAndGet(3000);
+          return false;
+        },
+        clock::get,
+        clock::addAndGet);
+    if (clock.get() != 902_000) throw new AssertionError("slow probe deadline");
     SdPendingRetry.run(
         List.of(),
         i -> false,

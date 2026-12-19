@@ -1378,8 +1378,12 @@ public final class CameraDifferentialService extends Service {
                     // Probe before opening a new destination for a still-unregistered file.
                     CameraDocumentSource.requireMappedOriginal(
                         this, candidate, sourceVolume, stopped);
-                    CameraDocumentSource.requireCurrentReceiptDocument(
-                        getContentResolver(), candidate, sourceVolume, stopped);
+                    CameraDocumentSource.requireCurrentDocument(
+                        getContentResolver(),
+                        candidate,
+                        sourceVolume,
+                        stopped,
+                        CameraDocumentSource.DocumentCheck.RETRY);
                     return importOriginal.importEntry(candidate);
                   },
                   requireDeferralAllowed,

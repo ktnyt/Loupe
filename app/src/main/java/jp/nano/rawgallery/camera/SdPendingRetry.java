@@ -27,6 +27,7 @@ final class SdPendingRetry {
       wait.pause(Math.min(delay, remaining));
       List<T> next = new ArrayList<>();
       for (T entry : pending) {
+        if (now.getAsLong() - lastProgress >= IDLE_MS) return;
         if (retry.resolved(entry)) {
           lastProgress = now.getAsLong();
         } else {
