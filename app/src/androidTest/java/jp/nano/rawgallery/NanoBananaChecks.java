@@ -325,6 +325,57 @@ final class NanoBananaChecks {
     return frames.length > 0 && frames[0].getClassName().equals(NanoBananaStore.class.getName());
   }
 
+  static String cancellationRestart(Context context, boolean writer) throws Exception {
+    String name = "nano-discard-restart-fixture";
+    SharedPreferences witness =
+        context.getSharedPreferences(name + "-witness", Context.MODE_PRIVATE);
+    SharedPreferences prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE);
+    NanoBananaStore store = new NanoBananaStore(prefs);
+    if (writer) {
+      TagDetailChecks.require(prefs.edit().clear().commit(), "empty fixture");
+      store.job(new org.json.JSONObject().put("stage", "generating"));
+      NanoBananaStore failing = new NanoBananaStore(failingPreferences(prefs));
+      for (int attempt = 0; attempt < 2; attempt++) {
+        try {
+          NanoBananaJob.markDiscarding(failing);
+          throw new AssertionError("failed discard admitted cleanup");
+        } catch (IOException expected) {
+          TagDetailChecks.require(
+              "discarding".equals(store.job().getString("stage")), "memory changed");
+        }
+      }
+      String failed = store.job().getString("discardCheckpoint");
+      NanoBananaJob.markDiscarding(store);
+      String saved = store.job().getString("discardCheckpoint");
+      TagDetailChecks.require(!saved.equals(failed), "retry must force a new write");
+      TagDetailChecks.require(
+          witness
+              .edit()
+              .putInt("writer", android.os.Process.myPid())
+              .putString("witness", saved)
+              .commit(),
+          "write restart witness");
+      return "PASS nano cancellation write";
+    }
+    int pid = witness.getInt("writer", -1);
+    TagDetailChecks.require(pid > 0 && pid != android.os.Process.myPid(), "independent reader");
+    org.json.JSONObject job = store.job();
+    TagDetailChecks.require(
+        job != null
+            && "discarding".equals(job.getString("stage"))
+            && job.getBoolean("discardDelete")
+            && job.getString("discardCheckpoint").equals(witness.getString("witness", null)),
+        "durable cancellation");
+    job.put("discardDelete", false);
+    store.job(job);
+    NanoBananaJob.markDiscarding(store);
+    TagDetailChecks.require(
+        !store.job().getBoolean("discardDelete"), "do not repeat remote deletion");
+    context.deleteSharedPreferences(name);
+    context.deleteSharedPreferences(name + "-witness");
+    return "PASS nano cancellation read";
+  }
+
   private static SharedPreferences failingPreferences(SharedPreferences prefs) {
     // SharedPreferences updates memory even when commit fails; simulate that exact failure.
     return (SharedPreferences)
