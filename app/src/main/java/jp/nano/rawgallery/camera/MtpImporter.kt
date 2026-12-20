@@ -610,6 +610,7 @@ object MtpImporter {
             if (key.fileSize <= 0 || tmp.length() != key.fileSize) {
                 throw IllegalStateException("MTP transfer size could not be verified")
             }
+
             fun matchesExisting(): Boolean =
                 existing != null && existing.size == key.fileSize &&
                     matchesExistingCopy(tmp, key.fileSize, cancelled) {

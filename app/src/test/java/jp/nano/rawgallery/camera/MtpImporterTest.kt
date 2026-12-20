@@ -12,6 +12,23 @@ import java.util.function.BooleanSupplier
 
 class MtpImporterTest {
     @Test
+    fun `repaired offset matches only the full repaired copy`(
+        @TempDir directory: File,
+    ) {
+        val transfer = File(directory, "photo.orf")
+        transfer.writeBytes(syntheticOffsetHeader("   :  ") + ByteArray(70000))
+        val saved = transfer.copyTo(File(directory, "saved.orf"))
+        assertEquals(3, ExifOffsetFix.patchIfBroken(saved))
+
+        fun matches() = MtpImporter.matchesExistingCopy(transfer, transfer.length(), BooleanSupplier { false }) { saved.inputStream() }
+        assertFalse(matches())
+        assertEquals(3, ExifOffsetFix.patchIfBroken(transfer))
+        assertTrue(matches())
+        saved.writeBytes(saved.readBytes().apply { this[lastIndex] = 1 })
+        assertFalse(matches())
+    }
+
+    @Test
     fun `existing copy must match beyond the old header boundary`(
         @TempDir directory: File,
     ) {

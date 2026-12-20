@@ -13,7 +13,7 @@ fun main() {
     val timezone = TimeZone.getDefault()
     TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
     try {
-        val broken = header("   :  ")
+        val broken = syntheticOffsetHeader("   :  ")
         val before = broken.copyOf()
         val corrected =
             PhotoImportCopy.prepare(
@@ -52,7 +52,7 @@ fun main() {
             "JPEG APP1 offset was not repaired"
         }
 
-        val valid = header("-03:30")
+        val valid = syntheticOffsetHeader("-03:30")
         val unchanged =
             PhotoImportCopy.prepare(
                 directory,
@@ -134,10 +134,10 @@ fun main() {
         check(PhotoImportCopy.sameHead(directory, remoteDate, importedRemoteDate)) {
             "Comparison tried to read unrelated date data beyond the captured header"
         }
-        check(!PhotoImportCopy.sameHead(directory, header("+00:00"), header("+09:00"))) {
+        check(!PhotoImportCopy.sameHead(directory, syntheticOffsetHeader("+00:00"), syntheticOffsetHeader("+09:00"))) {
             "Originally valid differing offsets were treated as repair differences"
         }
-        check(!PhotoImportCopy.sameHead(directory, header("+00:00"), broken)) {
+        check(!PhotoImportCopy.sameHead(directory, syntheticOffsetHeader("+00:00"), broken)) {
             "Originally valid source offsets were ignored when the saved header was malformed"
         }
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
@@ -162,7 +162,7 @@ fun main() {
         check(PhotoImportCopy.sameHead(directory, broken, padding)) {
             "Legacy padding repair was not recognized"
         }
-        check(!PhotoImportCopy.sameHead(directory, header("+00:00"), padding)) {
+        check(!PhotoImportCopy.sameHead(directory, syntheticOffsetHeader("+00:00"), padding)) {
             "Legacy padding hid changes to originally valid source offsets"
         }
         check(broken.contentEquals(before)) { "Header comparison mutated source bytes" }
@@ -178,7 +178,7 @@ fun main() {
     }
 }
 
-private fun header(offset: String): ByteArray {
+internal fun syntheticOffsetHeader(offset: String): ByteArray {
     val bytes = ByteArray(160) { 37 }
     val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     buffer.put(0, 'I'.code.toByte())
