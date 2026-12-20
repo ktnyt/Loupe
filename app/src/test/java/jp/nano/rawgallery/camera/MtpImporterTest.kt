@@ -1,5 +1,6 @@
 package jp.nano.rawgallery.camera
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -8,24 +9,49 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.IOException
+import java.util.TimeZone
 import java.util.function.BooleanSupplier
 
 class MtpImporterTest {
     @Test
-    fun `repaired offset matches only the full repaired copy`(
+    fun `repaired offset matches only the full photo across timezones`(
         @TempDir directory: File,
     ) {
-        val transfer = File(directory, "photo.orf")
-        transfer.writeBytes(syntheticOffsetHeader("   :  ") + ByteArray(70000))
+        val original = syntheticOffsetHeader("   :  ") + ByteArray(70_000)
+        val transfer = File(directory, "photo.orf").apply { writeBytes(original) }
         val saved = transfer.copyTo(File(directory, "saved.orf"))
-        assertEquals(3, ExifOffsetFix.patchIfBroken(saved))
+        val timezone = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+            assertEquals(3, ExifOffsetFix.patchIfBroken(saved))
+            val repaired = saved.readBytes()
+            assertEquals("+09:00", String(repaired, 100, 6, Charsets.US_ASCII))
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
 
-        fun matches() = MtpImporter.matchesExistingCopy(transfer, transfer.length(), BooleanSupplier { false }) { saved.inputStream() }
-        assertFalse(matches())
-        assertEquals(3, ExifOffsetFix.patchIfBroken(transfer))
-        assertTrue(matches())
-        saved.writeBytes(saved.readBytes().apply { this[lastIndex] = 1 })
-        assertFalse(matches())
+            fun matches(allowExifRepair: Boolean = true): Boolean =
+                MtpImporter.matchesExistingCopy(transfer, original.size.toLong(), BooleanSupplier { false }, allowExifRepair) {
+                    saved.inputStream()
+                }
+
+            assertFalse(matches(allowExifRepair = false))
+            assertTrue(matches())
+            assertArrayEquals(original, transfer.readBytes())
+            assertArrayEquals(repaired, saved.readBytes())
+
+            saved.writeBytes(repaired.copyOf().apply { this[lastIndex] = 1 })
+            assertFalse(matches())
+            saved.writeBytes(repaired.copyOf(repaired.size - 1))
+            assertFalse(matches())
+            saved.writeBytes(repaired + 0.toByte())
+            assertFalse(matches())
+
+            saved.writeBytes(repaired)
+            transfer.writeBytes(syntheticOffsetHeader("+00:00") + ByteArray(70_000))
+            assertFalse(matches())
+            assertEquals(setOf("photo.orf", "saved.orf"), directory.list()?.toSet())
+        } finally {
+            TimeZone.setDefault(timezone)
+        }
     }
 
     @Test
@@ -83,8 +109,9 @@ class MtpImporterTest {
                 MtpImporter.DeletedObject(5, 30, requiresSupplemental = false),
             )
         val queriedStorages = mutableListOf<Int>()
+        val confirmed = mutableListOf<MtpImporter.DeletedObject>()
         val result =
-            MtpImporter.confirmDeletion(acknowledged) { storage ->
+            MtpImporter.confirmDeletion(acknowledged, onConfirmed = { confirmed.add(it) }) { storage ->
                 queriedStorages += storage
                 when (storage) {
                     10 -> intArrayOf(3, 3)
@@ -93,6 +120,7 @@ class MtpImporterTest {
                 }
             }
         assertEquals(listOf(10, 20, 30), queriedStorages)
+        assertEquals(listOf(acknowledged.first()), confirmed)
         assertEquals(MtpImporter.DeletionConfirmation(deleted = 1, remained = 1, unconfirmed = 3), result)
     }
 }

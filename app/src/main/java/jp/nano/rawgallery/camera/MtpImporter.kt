@@ -390,7 +390,7 @@ object MtpImporter {
         // 消すのは今回転送した分だけ。スキップ済み (過去に取り込んだ分) は触らない。
         // 中断した回 (ケーブル抜去・停止) は削除もしない
         if (deleteAfterImport && !aborted) {
-            val acknowledged = ArrayList<DeletedObject>()
+            val acknowledged = LinkedHashMap<DeletedObject, Pair<Target, SavedTransfer>>()
             for ((index, transfer) in importedHandles.withIndex()) {
                 val (t, destination) = transfer
                 if (cancelledDuringProof.getAsBoolean()) break
@@ -401,20 +401,24 @@ object MtpImporter {
                 }
                 if (cancelledDuringProof.getAsBoolean()) break
                 if (mtp.deleteObject(t.handle)) {
-                    acknowledged.add(DeletedObject(t.handle, t.storageId, t.requiresSupplemental))
-                    // 復活検出の基準として記録する (E-P7 実測: 成功応答後に復活する)
-                    if (MediaTypes.isOri(t.key.fileName)) {
-                        db.markOriDeleted(camera.model, camera.serial, t.key, destination.uri.toString())
-                    } else {
-                        db.markDeleted(camera.model, camera.serial, t.key)
-                    }
+                    acknowledged[DeletedObject(t.handle, t.storageId, t.requiresSupplemental)] = transfer
                 } else {
                     ImportLog.w(TAG, "deleteObject refused")
                 }
             }
             // 削除直後の E-P7 では追加形式の照会が固まる。全件照会から見えない RAW は未確認にする。
             deletion =
-                confirmDeletion(acknowledged) { storageId ->
+                confirmDeletion(
+                    acknowledged.keys,
+                    onConfirmed = { objectId ->
+                        val (target, saved) = acknowledged.getValue(objectId)
+                        if (MediaTypes.isOri(target.key.fileName)) {
+                            db.markOriDeleted(camera.model, camera.serial, target.key, saved.uri.toString())
+                        } else {
+                            db.markDeleted(camera.model, camera.serial, target.key)
+                        }
+                    },
+                ) { storageId ->
                     if (cancelledDuringProof.getAsBoolean()) {
                         null
                     } else {
@@ -494,7 +498,8 @@ object MtpImporter {
     )
 
     internal fun confirmDeletion(
-        acknowledged: List<DeletedObject>,
+        acknowledged: Collection<DeletedObject>,
+        onConfirmed: (DeletedObject) -> Unit = {},
         read: (Int) -> IntArray?,
     ): DeletionConfirmation {
         var deleted = 0
@@ -509,33 +514,76 @@ object MtpImporter {
                 }
             for (item in objects) {
                 when {
-                    found == null -> unconfirmed++
-                    item.handle in found -> remained++
-                    item.requiresSupplemental -> unconfirmed++
-                    else -> deleted++
+                    found == null -> {
+                        unconfirmed++
+                    }
+
+                    item.handle in found -> {
+                        remained++
+                    }
+
+                    item.requiresSupplemental -> {
+                        unconfirmed++
+                    }
+
+                    else -> {
+                        onConfirmed(item)
+                        deleted++
+                    }
                 }
             }
         }
         return DeletionConfirmation(deleted, remained, unconfirmed)
     }
 
-    /** The staged copy and the saved original must agree through EOF. */
+    /** Compare through EOF, allowing only the EXIF repair applicable to the original photo. */
     internal fun matchesExistingCopy(
         source: File,
         bytes: Long,
         cancelled: BooleanSupplier,
+        allowExifRepair: Boolean = false,
         openSaved: () -> InputStream?,
-    ): Boolean =
-        try {
-            if (source.length() != bytes) {
-                false
-            } else {
-                val fingerprint = CameraImportCopy.sha256(source, cancelled)
-                openSaved()?.use { MediaSaver.matchesSavedBytes(it, bytes, fingerprint, cancelled) } == true
+    ): Boolean {
+        if (bytes <= 0 || source.length() != bytes || cancelled.asBoolean) return false
+        return try {
+            val saved = openSaved() ?: return false
+            java.io.DataInputStream(saved).use { phone ->
+                source.inputStream().use { camera ->
+                    val input = java.io.DataInputStream(camera)
+                    val block = minOf(bytes, 64L * 1024).toInt()
+                    val left = ByteArray(block)
+                    val right = ByteArray(block)
+                    var remaining = bytes
+                    while (remaining > 0) {
+                        CameraImportStorage.checkCancellation(cancelled)
+                        val count = minOf(remaining, block.toLong()).toInt()
+                        input.readFully(left, 0, count)
+                        phone.readFully(right, 0, count)
+                        // Only the first block can use the same EXIF exception as SD imports.
+                        val matches =
+                            when {
+                                remaining == bytes && allowExifRepair -> {
+                                    PhotoImportCopy.sameHead(checkNotNull(source.parentFile), left, right)
+                                }
+
+                                count == block -> {
+                                    left.contentEquals(right)
+                                }
+
+                                else -> {
+                                    left.copyOf(count).contentEquals(right.copyOf(count))
+                                }
+                            }
+                        if (!matches) return false
+                        remaining -= count
+                    }
+                    input.read() == -1 && phone.read() == -1 && !cancelled.asBoolean
+                }
             }
         } catch (_: Exception) {
             false
         }
+    }
 
     private fun elapsed(start: Long) = System.currentTimeMillis() - start
 
@@ -611,20 +659,18 @@ object MtpImporter {
                 throw IllegalStateException("MTP transfer size could not be verified")
             }
 
-            fun matchesExisting(): Boolean =
-                existing != null && existing.size == key.fileSize &&
-                    matchesExistingCopy(tmp, key.fileSize, cancelled) {
-                        context.contentResolver.openInputStream(MediaStore.setRequireOriginal(existing.uri))
-                    }
-            if (existing != null && matchesExisting()) return SavedTransfer(existing.uri, null, imported = false)
-            CameraImportStorage.checkCancellation(cancelled)
-            // E-P7 の壊れた OffsetTime を保存前に無害化する。修復されたファイルとの照合にも同じ処理を使う。
-            if (!MediaTypes.isVideo(key.fileName)) {
-                val patched = ExifOffsetFix.patchIfBroken(tmp)
-                if (patched > 0) {
-                    ImportLog.i(TAG, "patched $patched broken offset tag(s)")
-                    if (existing != null && matchesExisting()) return SavedTransfer(existing.uri, null, imported = false)
+            val photo = !MediaTypes.isVideo(key.fileName)
+            if (existing != null && existing.size == key.fileSize &&
+                matchesExistingCopy(tmp, key.fileSize, cancelled, allowExifRepair = photo) {
+                    context.contentResolver.openInputStream(MediaStore.setRequireOriginal(existing.uri))
                 }
+            ) {
+                return SavedTransfer(existing.uri, null, imported = false)
+            }
+            CameraImportStorage.checkCancellation(cancelled)
+            if (photo) {
+                val patched = ExifOffsetFix.patchIfBroken(tmp)
+                if (patched > 0) ImportLog.i(TAG, "patched $patched broken offset tag(s)")
             }
             CameraImportStorage.checkCancellation(cancelled)
             val saveName =
@@ -640,7 +686,7 @@ object MtpImporter {
                 MediaSaver.save(context, saveName, key.shotAt, camera, volume, bytes) { out ->
                     tmp.inputStream().use { it.copyTo(out) }
                 }
-            if (!MediaTypes.isVideo(key.fileName)) {
+            if (photo) {
                 try {
                     val app = context.applicationContext
                     previewReadback.submit(tmp, bytes) { local ->
