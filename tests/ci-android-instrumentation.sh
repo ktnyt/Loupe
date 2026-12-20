@@ -405,12 +405,19 @@ if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
     jp.nano.rawgallery.rawexperiment.test/jp.nano.rawgallery.RawEditInstrumentation </dev/null
   if [[ "${LOUPE_VERIFY_RELEASE_RAW:-false}" == true ]]; then
     # The verify job signs Release and the already installed instrumentation APK with the same key.
-    "$adb" -s "$serial" install -r "$apk_root/app/build/outputs/apk/release/app-release.apk"
+    release_apk="$apk_root/app/build/outputs/apk/release/app-release.apk"
+    if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+      tested_sha=$(sha256sum "$release_apk" | cut -d ' ' -f 1)
+    fi
+    "$adb" -s "$serial" install -r "$release_apk"
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'diagnostic-local-export' -e mode diagnostic-local-export \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
+    if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+      echo "release-sha=$tested_sha" >> "$GITHUB_OUTPUT"
+    fi
   fi
 fi

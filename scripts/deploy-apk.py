@@ -271,7 +271,7 @@ def sign_verified(candidate, temp, sdk, env, provenance):
         raise ValueError('Verified release provenance or version mismatch')
     signed = Path(temp) / 'signed.apk'
     _, signer = tools(sdk)
-    run([signer, 'sign', '--ks', env['LOUPE_RELEASE_KEYSTORE'],
+    run([signer, 'sign', '--v1-signing-enabled', 'false', '--ks', env['LOUPE_RELEASE_KEYSTORE'],
          '--ks-key-alias', env['LOUPE_RELEASE_KEY_ALIAS'], '--ks-pass', 'env:LOUPE_RELEASE_STORE_PASSWORD',
          '--key-pass', 'env:LOUPE_RELEASE_KEY_PASSWORD', '--out', signed, snapshot], env=env)
     if apk_contents(signed) != apk_contents(snapshot):
