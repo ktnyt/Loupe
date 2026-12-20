@@ -1,6 +1,7 @@
 package jp.nano.rawgallery;
 
 import android.content.*;
+import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
@@ -17,6 +18,8 @@ import java.util.function.BooleanSupplier;
  * transferred.
  */
 final class RawEditFullSession implements AutoCloseable {
+  private static final int PUBLISHING = 2;
+
   // Includes initial decoding: a cancelled predecessor must release LibRaw before another decode
   // starts.
   private static final ExecutorService PREPARATION =
@@ -43,7 +46,7 @@ final class RawEditFullSession implements AutoCloseable {
 
     void saved(RawEditState snapshot);
 
-    void saveFailed();
+    void saveFailed(boolean publicationUnconfirmed);
 
     void saveCancelled();
 
@@ -226,7 +229,7 @@ final class RawEditFullSession implements AutoCloseable {
     if (closed || !prepared || export != null) {
       main.post(
           () -> {
-            if (!closed) listener.saveFailed();
+            if (!closed) listener.saveFailed(false);
           });
       return;
     }
@@ -292,13 +295,14 @@ final class RawEditFullSession implements AutoCloseable {
     } catch (IOException | RuntimeException | OutOfMemoryError error) {
       if (export != null) {
         Export current = export;
-        abort(current);
+        boolean removedPending = abort(current);
+        boolean publicationUnconfirmed = current.phase.get() == PUBLISHING && !removedPending;
         export = null;
         main.post(
             () -> {
               if (!closed) {
                 if (current.cancelled()) listener.saveCancelled();
-                else listener.saveFailed();
+                else listener.saveFailed(publicationUnconfirmed);
               }
             });
       }
@@ -426,9 +430,8 @@ final class RawEditFullSession implements AutoCloseable {
         v.put(MediaStore.Images.Media.IS_PENDING, 0);
         // Cancellation and committing have one non-blocking linearization point.
         // Once PUBLISHING wins, Back must receive the eventual success/failure notification.
-        if (!job.phase.compareAndSet(0, 2)) throw new IOException("中止");
-        if (context.getContentResolver().update(job.pending, v, null, null) != 1)
-          throw new IOException("公開");
+        if (!job.phase.compareAndSet(0, PUBLISHING)) throw new IOException("中止");
+        if (!publishJpeg(job.pending, v)) throw new IOException("公開");
         job.phase.set(3);
         job.pending = null;
         export = null;
@@ -442,7 +445,22 @@ final class RawEditFullSession implements AutoCloseable {
     }
   }
 
-  private void abort(Export job) {
+  private boolean publishJpeg(Uri uri, ContentValues values) {
+    ContentResolver resolver = context.getContentResolver();
+    try {
+      if (resolver.update(uri, values, null, null) == 1) return true;
+    } catch (RuntimeException ignored) {
+      // The provider may have committed before reporting an error.
+    }
+    try (Cursor row =
+        resolver.query(uri, new String[] {MediaStore.Images.Media.IS_PENDING}, null, null, null)) {
+      return row != null && row.moveToFirst() && !row.isNull(0) && row.getInt(0) == 0;
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  private boolean abort(Export job) {
     if (job.encoder != null) {
       job.encoder.close();
       job.encoder = null;
@@ -456,12 +474,16 @@ final class RawEditFullSession implements AutoCloseable {
       }
     if (job.pending != null)
       try {
-        context.getContentResolver().delete(job.pending, null, null);
+        return context
+                .getContentResolver()
+                .delete(job.pending, MediaStore.Images.Media.IS_PENDING + "=?", new String[] {"1"})
+            == 1;
       } catch (RuntimeException ignored) {
         RawEditLog.event("save.cleanup.failed", 0, 0, 0);
       } finally {
         job.pending = null;
       }
+    return false;
   }
 
   private void removeCache() {

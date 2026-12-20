@@ -1378,11 +1378,14 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
                 requestDetailForCurrent();
               }
 
-              public void saveFailed() {
+              public void saveFailed(boolean publicationUnconfirmed) {
                 if (!current(holder[0], token)) return;
-                recordRawEditAction(Action.EXPORT_FAILED);
+                if (!publicationUnconfirmed) recordRawEditAction(Action.EXPORT_FAILED);
                 finishSaveUi();
-                status.setText("保存できませんでした。もう一度保存できます");
+                status.setText(
+                    publicationUnconfirmed
+                        ? "保存結果を確認できませんでした。写真一覧をご確認ください"
+                        : "保存できませんでした。もう一度保存できます");
               }
 
               public void saveCancelled() {

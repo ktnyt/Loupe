@@ -208,7 +208,7 @@ final class RawEditFullSessionChecks {
               saved.countDown();
             }
 
-            public void saveFailed() {
+            public void saveFailed(boolean publicationUnconfirmed) {
               failure.set(new AssertionError("synthetic save failed"));
               saved.countDown();
             }
@@ -353,7 +353,7 @@ final class RawEditFullSessionChecks {
               late.incrementAndGet();
             }
 
-            public void saveFailed() {
+            public void saveFailed(boolean publicationUnconfirmed) {
               late.incrementAndGet();
             }
 
