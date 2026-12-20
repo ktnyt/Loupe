@@ -229,6 +229,56 @@ def prepare_variant(repo, mode, source):
     return 'release'
 
 
+def provenance_init(temp, provenance):
+    assets = Path(temp) / 'assets'
+    save(assets / 'loupe-deployment.json', provenance)
+    init = Path(temp) / 'deployment.init.gradle'
+    init.write_text('allprojects { p -> p.plugins.withId("com.android.application") { p.android.sourceSets.main.assets.srcDir(' + json.dumps(str(assets)) + ') } }\n')
+    return init
+
+
+def verification_init(args):
+    repo = Path(args.repo)
+    source = git(repo, 'rev-parse', 'HEAD')
+    if source != os.environ['GITHUB_SHA'] or git(repo, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('Verification requires the clean workflow checkout')
+    mode = 'verification'
+    if os.environ['GITHUB_REF'] == 'refs/heads/main':
+        source_allowed('main', source, git(repo, 'rev-parse', 'origin/main'))
+        mode = 'main'
+    provenance = dict(schema=SCHEMA, source_commit=source, source_tree=git(repo, 'rev-parse', 'HEAD^{tree}'),
+                      mode=mode, issue=None)
+    print(provenance_init(args.output, provenance))
+
+
+def apk_contents(path):
+    # minSdk 30 uses signing blocks outside ZIP entries. No entry may change.
+    with zipfile.ZipFile(path) as archive:
+        return [(entry.filename, entry.compress_type, hashlib.sha256(archive.read(entry)).digest())
+                for entry in archive.infolist()]
+
+
+def sign_verified(candidate, temp, sdk, env, provenance):
+    apk, built_hash, tested_hash, version = candidate
+    snapshot = Path(temp) / 'verified.apk'
+    shutil.copyfile(apk, snapshot)
+    if not (sha256(snapshot) == built_hash == tested_hash):
+        raise ValueError('Release APK must match both build and Android verification')
+    original = apk_info(snapshot, sdk)
+    require_release(original)
+    check_features(original)
+    if original['provenance'] != provenance or any(original[k] != version[k] for k in ('version_code', 'version_name')):
+        raise ValueError('Verified release provenance or version mismatch')
+    signed = Path(temp) / 'signed.apk'
+    _, signer = tools(sdk)
+    run([signer, 'sign', '--ks', env['LOUPE_RELEASE_KEYSTORE'],
+         '--ks-key-alias', env['LOUPE_RELEASE_KEY_ALIAS'], '--ks-pass', 'env:LOUPE_RELEASE_STORE_PASSWORD',
+         '--key-pass', 'env:LOUPE_RELEASE_KEY_PASSWORD', '--out', signed, snapshot], env=env)
+    if apk_contents(signed) != apk_contents(snapshot):
+        raise ValueError('Re-signing changed the verified APK contents')
+    return signed
+
+
 def prepare(args):
     repo = Path(git(args.repo, 'rev-parse', '--show-toplevel'))
     if git(repo, 'status', '--porcelain', '--untracked-files=all'):
@@ -254,40 +304,48 @@ def prepare(args):
             raise ValueError('Release signing requires an existing LOUPE_RELEASE_KEYSTORE and its signing inputs')
         env['LOUPE_RELEASE_KEYSTORE'] = str(Path(env['LOUPE_RELEASE_KEYSTORE']).resolve())
     env['ANDROID_HOME'] = str(Path(args.sdk).resolve())
+    provenance = dict(schema=SCHEMA, source_commit=source, source_tree=tree, mode=args.mode, issue=args.issue)
     with tempfile.TemporaryDirectory(prefix='loupe-apk-') as temp:
-        checkout = Path(temp) / 'source'
-        git(repo, 'worktree', 'add', '--detach', str(checkout), source)
-        try:
-            provenance = dict(schema=SCHEMA, source_commit=source, source_tree=tree, mode=args.mode, issue=args.issue)
-            assets = Path(temp) / 'assets'
-            save(assets / 'loupe-deployment.json', provenance)
-            init = Path(temp) / 'deployment.init.gradle'
-            init.write_text('allprojects { p -> p.plugins.withId("com.android.application") { p.android.sourceSets.main.assets.srcDir(' + json.dumps(str(assets)) + ') } }\n')
-            command = ['./gradlew', '-I', str(init), f':app:assemble{variant.capitalize()}', '--console=plain']
-            if env.get('GITHUB_ACTIONS') == 'true':
-                status = ci_gradle.run(command, cwd=checkout, env=env)
-                if status:
-                    raise subprocess.CalledProcessError(status, command)
-            else:
-                subprocess.run(command, cwd=checkout, env=env, check=True)
-            apk = checkout / f'app/build/outputs/apk/{variant}/app-{variant}.apk'
-            info = apk_info(apk, args.sdk)
-            check_features(info)
-            if variant == 'release':
-                require_release(info)
-            if args.mode == 'main' and info['certificates'] != [CERTIFICATE]:
-                raise ValueError('Daily preparation requires the existing Loupe signing certificate')
-            if info.get('provenance') != provenance:
-                raise ValueError('Signed APK does not contain the requested source provenance')
-            output.mkdir(parents=True)
-            shutil.copyfile(apk, output / 'loupe.apk')
-            bundle = dict(info, schema=SCHEMA, source_commit=source, source_tree=tree,
-                          mode=args.mode, issue=args.issue, apk='loupe.apk')
-            save(output / 'bundle.json', bundle)
-        finally:
-            # This unique checkout was created by this invocation; it contains only build outputs.
-            git(repo, 'worktree', 'remove', '--force', str(checkout))
+        candidate = getattr(args, 'verified_candidate', None)
+        if candidate is not None:
+            if args.mode != 'main' or variant != 'release':
+                raise ValueError('Only main Release can reuse a CI candidate')
+            apk = sign_verified(candidate, temp, args.sdk, env, provenance)
+            finish_bundle(args, apk, output, variant, provenance)
+        else:
+            checkout = Path(temp) / 'source'
+            git(repo, 'worktree', 'add', '--detach', str(checkout), source)
+            try:
+                init = provenance_init(temp, provenance)
+                command = ['./gradlew', '-I', str(init), f':app:assemble{variant.capitalize()}', '--console=plain']
+                if env.get('GITHUB_ACTIONS') == 'true':
+                    status = ci_gradle.run(command, cwd=checkout, env=env)
+                    if status:
+                        raise subprocess.CalledProcessError(status, command)
+                else:
+                    subprocess.run(command, cwd=checkout, env=env, check=True)
+                apk = checkout / f'app/build/outputs/apk/{variant}/app-{variant}.apk'
+                finish_bundle(args, apk, output, variant, provenance)
+            finally:
+                # This unique checkout was created by this invocation; it contains only build outputs.
+                git(repo, 'worktree', 'remove', '--force', str(checkout))
     print(output / 'bundle.json')
+
+
+def finish_bundle(args, apk, output, variant, provenance):
+    info = apk_info(apk, args.sdk)
+    check_features(info)
+    if variant == 'release':
+        require_release(info)
+    if args.mode == 'main' and info['certificates'] != [CERTIFICATE]:
+        raise ValueError('Daily preparation requires the existing Loupe signing certificate')
+    if info.get('provenance') != provenance:
+        raise ValueError('Signed APK does not contain the requested source provenance')
+    output.mkdir(parents=True)
+    shutil.copyfile(apk, output / 'loupe.apk')
+    bundle = dict(info, **provenance, apk='loupe.apk')
+    save(output / 'bundle.json', bundle)
+
 
 
 def adb(args, *parts):
@@ -479,6 +537,9 @@ def main():
     p.add_argument('--issue', type=int)
     p.add_argument('--output', required=True)
     p.set_defaults(action=prepare)
+    p = commands.add_parser('verification-init')
+    p.add_argument('--output', required=True)
+    p.set_defaults(action=verification_init)
     p = commands.add_parser('inspect')
     p.add_argument('--apk', required=True)
     p.add_argument('--certificate', help='Expected SHA-256 signing certificate fingerprint')
