@@ -25,6 +25,28 @@ final class ArchiveScanChecks {
   private static final byte[] E2 = {7, 8, 9};
 
   static String run(Context target) throws Exception {
+    // Exercise the v5 migration without touching the installed gallery.
+    try (var db = android.database.sqlite.SQLiteDatabase.create(null);
+        var helper = new GalleryIndex(target)) {
+      db.execSQL("CREATE TABLE photos (uri TEXT)");
+      db.execSQL("INSERT INTO photos VALUES ('old')");
+      db.execSQL("CREATE TABLE state (signature TEXT)");
+      db.execSQL("INSERT INTO state VALUES ('old')");
+      helper.onUpgrade(db, 5, 6);
+      try (var rows =
+          db.rawQuery(
+              "SELECT uri,share_epoch,share_birth,share_revision,(SELECT COUNT(*) FROM state) FROM photos",
+              null)) {
+        if (!rows.moveToFirst()
+            || !"old".equals(rows.getString(0))
+            || !rows.isNull(1)
+            || !rows.isNull(2)
+            || !rows.isNull(3)
+            || rows.getInt(4) != 0)
+          throw new AssertionError(
+              "Legacy rows must survive without inheriting a current revision");
+      }
+    }
     File root = Files.createTempDirectory(target.getCacheDir().toPath(), "scan-").toFile();
     Context context =
         new ContextWrapper(target) {
@@ -180,12 +202,16 @@ final class ArchiveScanChecks {
       expectStale(preparation, warmPhoto);
       expectStale(preparation, coldPhoto);
       File shares = new File(context.getCacheDir(), "shares");
-      check(Set.of(before.getName()).equals(Set.of(shares.list())), "stale attempts retain only valid output");
+      check(
+          Set.of(before.getName()).equals(Set.of(shares.list())),
+          "stale attempts retain only valid output");
 
       var fresh = only(entries(repository.scan("すべて"), folder, "warm.jpg"));
       check(fresh.uri.equals(warmPhoto.uri) && fresh.size == warmPhoto.size, "same row and size");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
-      check(Arrays.equals(E2, Files.readAllBytes(after.toPath())), "fresh share avoids the warm old cache");
+      check(
+          Arrays.equals(E2, Files.readAllBytes(after.toPath())),
+          "fresh share avoids the warm old cache");
 
       Uri changed = duringCopy;
       File fault = new File(context.getCacheDir(), "share-copy-fault");
@@ -208,13 +234,15 @@ final class ArchiveScanChecks {
 
   private static void replace(Context context, Uri row, byte[] bytes) throws Exception {
     var resolver = context.getContentResolver();
+    var values = new ContentValues();
+    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+    check(resolver.update(row, values, null, null) == 1, "begin in-place replacement");
     try (var out = resolver.openOutputStream(row, "wt")) {
       if (out == null) throw new AssertionError("synthetic replacement stream");
       out.write(bytes);
     }
     // Make the revision change observable through the provider even if its file scan is deferred.
-    var values = new ContentValues();
-    values.put(MediaStore.Images.ImageColumns.DESCRIPTION, UUID.randomUUID().toString());
+    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
     check(resolver.update(row, values, null, null) == 1, "publish the replacement revision");
   }
 

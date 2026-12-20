@@ -1789,6 +1789,21 @@ public final class MainActivity extends DiagnosticActivity {
         && current.ranks == rankingStore.snapshot();
   }
 
+  private void showChangedShareSource() {
+    shareDialog =
+        new GalleryUi.Sheet(this)
+            .setTitle("共有を中止しました")
+            .setMessage(new ShareSourceRevision.Changed().getMessage())
+            .setPositiveButton(
+                "一覧を更新",
+                (dialog, which) -> {
+                  if (selecting) endSelection();
+                  refreshIndex(true);
+                })
+            .setNegativeButton("キャンセル", null)
+            .show();
+  }
+
   private void shareSelectionChanged() {
     if (!selecting || selectionShareNotice == null) return;
     showShareSelectionNotice(true);
@@ -4248,11 +4263,19 @@ public final class MainActivity extends DiagnosticActivity {
       BooleanSupplier validSelection) {
     List<PhotoRepository.Photo> frozen = List.copyOf(selection);
     Set<String> best = new HashSet<>();
+    // Selection holds the gallery objects. Preserve indexOf's first match without
+    // rescanning the whole library for each member of a large selection.
+    Map<PhotoRepository.Photo, Integer> positions = new IdentityHashMap<>();
+    if (frozen.size() > 1) {
+      for (PhotoRepository.Photo photo : frozen) positions.put(photo, -1);
+      int next = 0;
+      for (PhotoRepository.Photo photo : photos) positions.replace(photo, -1, next++);
+    }
     int e2 = 0, legacy = 0;
     for (PhotoRepository.Photo photo : frozen) {
       if (E2Cleanup.archived(photo.uri)) e2++;
       else if (photo.isArchived()) legacy++;
-      int index = photos.indexOf(photo);
+      int index = frozen.size() == 1 ? photos.indexOf(photo) : positions.get(photo);
       List<Integer> group = photoBundles.get(index);
       if (group != null && snapshot.phase() == RankingStore.Phase.READY)
         try {
@@ -4403,11 +4426,7 @@ public final class MainActivity extends DiagnosticActivity {
                       }
                       if (e instanceof ShareSourceRevision.Changed) {
                         OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.REJECTED);
-                        feedback(
-                            StatusView.Symbol.FAILED,
-                            e.getMessage(),
-                            () -> refreshIndex(true),
-                            "一覧を更新");
+                        showChangedShareSource();
                         return;
                       }
                       if (e instanceof OriginalCache.LegacyOriginalUnavailable) {

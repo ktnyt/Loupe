@@ -142,12 +142,32 @@ public final class PhotoRepository {
 
     Photo withTaken(long capture) {
       return new Photo(
-          uri, name, folder, size, modified, capture, added, created, movedIdentity, mediaRevision, shareSourceRevision);
+          uri,
+          name,
+          folder,
+          size,
+          modified,
+          capture,
+          added,
+          created,
+          movedIdentity,
+          mediaRevision,
+          shareSourceRevision);
     }
 
     Photo withIdentity(PhotoIdentity identity) {
       return new Photo(
-          uri, name, folder, size, modified, taken, added, created, identity, mediaRevision, shareSourceRevision);
+          uri,
+          name,
+          folder,
+          size,
+          modified,
+          taken,
+          added,
+          created,
+          identity,
+          mediaRevision,
+          shareSourceRevision);
     }
 
     String archiveKey() throws IOException {
