@@ -281,6 +281,25 @@ final class ArchiveScanChecks {
           MainActivity.restoreSelection(cameraKeys, null, List.of(reused, moved))
               .equals(Set.of(moved.uri.toString())),
           "only the relocated identity may inherit selection");
+      var pin = camera.shareSourceRevision;
+      var early =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              camera.folder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              null,
+              new MediaRevision(camera.uri, pin.epoch(), pin.added(), pin.modified()));
+      var earlyKeys = MainActivity.selectionKeys(List.of(early.uri.toString()), List.of(early));
+      check(
+          earlyKeys.equals(cameraKeys)
+              && MainActivity.restoreSelection(earlyKeys, null, List.of(moved))
+                  .equals(Set.of(moved.uri.toString())),
+          "primary revision pins survive indexing and relocation");
       var sdKeys = MainActivity.selectionKeys(List.of(moved.uri.toString()), List.of(moved));
       var returned = reused.withIdentity(moved.movedIdentity);
       check(

@@ -2993,13 +2993,20 @@ public final class MainActivity extends DiagnosticActivity {
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
       String identity = PhotoKeyDigest.sha256(photo.tagSource());
-      if (photo.mediaRevision != null
-          && !PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.mediaRevision.canonical())))
-        return identity + ":sd";
-      if (photo.shareSourceRevision == null) return identity;
-      String storage =
-          PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri)) ? ":primary:" : ":volume:";
-      return identity + storage + PhotoKeyDigest.sha256(photo.shareSourceRevision.toString());
+      var revision = photo.shareSourceRevision;
+      if (photo.mediaRevision != null) {
+        var pin = photo.mediaRevision;
+        if (!PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(pin.canonical())))
+          return identity + ":sd";
+        revision = new ShareSourceRevision(pin.epoch(), pin.added(), pin.modified());
+      }
+      if (revision == null) return identity;
+      boolean primary =
+          photo.mediaRevision != null
+              || PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri));
+      return identity
+          + (primary ? ":primary:" : ":volume:")
+          + PhotoKeyDigest.sha256(revision.toString());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }
