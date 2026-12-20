@@ -369,6 +369,27 @@ public final class CameraPhotoPublisher {
     }
   }
 
+  /** Only field names and direction, never provider values or photo identifiers. */
+  public static final class VerificationChanged extends IOException {
+    public final String fields;
+
+    private VerificationChanged(State before, State after, boolean sameEpoch) {
+      super("Publication target changed during verification");
+      List<String> changes = new ArrayList<>();
+      if (!sameEpoch) changes.add("epoch");
+      if (before.generationAdded != after.generationAdded) changes.add("generation_added");
+      if (before.generationModified != after.generationModified)
+        changes.add(
+            before.generationModified < after.generationModified
+                ? "generation_modified_advanced"
+                : "generation_modified_regressed");
+      if (!Objects.equals(before.taken, after.taken)) changes.add("date_taken");
+      if (!Objects.equals(before.mime, after.mime)) changes.add("mime_type");
+      if (!Objects.equals(before.name, after.name)) changes.add("display_name");
+      fields = String.join(",", changes);
+    }
+  }
+
   private static final class OriPendingRevisionAdvanced extends IOException {
     OriPendingRevisionAdvanced() {
       super("Pending ORI modification changed during verification");
@@ -830,7 +851,7 @@ public final class CameraPhotoPublisher {
     if (!before.equals(after) || !sameEpoch) {
       if (readyOri && sameEpoch && before.onlyModificationAdvanced(after))
         throw new OriPendingRevisionAdvanced();
-      throw new IOException("Publication target changed during verification");
+      throw new VerificationChanged(before, after, sameEpoch);
     }
     return new Revision(after, version);
   }
