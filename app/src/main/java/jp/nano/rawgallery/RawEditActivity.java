@@ -1382,10 +1382,8 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
                 if (!current(holder[0], token)) return;
                 if (!publicationUnconfirmed) recordRawEditAction(Action.EXPORT_FAILED);
                 finishSaveUi();
-                status.setText(
-                    publicationUnconfirmed
-                        ? "保存結果を確認できませんでした。写真一覧をご確認ください"
-                        : "保存できませんでした。もう一度保存できます");
+                if (publicationUnconfirmed) showUnconfirmedSave();
+                else status.setText("保存できませんでした。もう一度保存できます");
               }
 
               public void saveCancelled() {
@@ -1692,6 +1690,17 @@ public final class RawEditActivity extends androidx.appcompat.app.AppCompatActiv
     busyIcon.setVisibility(View.VISIBLE);
     recordRawEditAction(Action.EXPORT_STARTED);
     fullSession.save(state);
+  }
+
+  private void showUnconfirmedSave() {
+    saveDialog =
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("保存結果が不明です")
+            .setMessage("すでに保存されている可能性があります。もう一度保存する前に、写真一覧をご確認ください。")
+            .setPositiveButton("閉じる", null)
+            .create();
+    saveDialog.setOnDismissListener(d -> saveDialog = null);
+    saveDialog.show();
   }
 
   private void finishSaveUi() {
