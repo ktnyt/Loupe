@@ -2970,16 +2970,22 @@ public final class MainActivity extends DiagnosticActivity {
     Map<String, String> moved = new HashMap<>();
     for (String key : keys) {
       int separator = key.indexOf(':');
-      if (separator > 0) moved.merge(key.substring(0, separator), key, (a, b) -> "");
+      String identity = separator < 0 ? key : key.substring(0, separator);
+      moved.merge(identity, key, (a, b) -> "");
     }
     return moved;
   }
 
   private static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
     String key = selectionKey(photo);
-    return photo.movedIdentity != null && photo.shareSourceRevision == null
-        ? moved.getOrDefault(key, key)
-        : key;
+    if (photo.movedIdentity == null) return key;
+    int separator = key.indexOf(':');
+    String identity = separator < 0 ? key : key.substring(0, separator);
+    String previous = moved.get(identity);
+    // Primary rows have a generation suffix. Only crossing between primary
+    // and removable storage permits this suffix to appear or disappear.
+    if (previous == null || previous.isEmpty()) return key;
+    return (separator < 0) != (previous.indexOf(':') < 0) ? previous : key;
   }
 
   private static String selectionKey(PhotoRepository.Photo photo) {

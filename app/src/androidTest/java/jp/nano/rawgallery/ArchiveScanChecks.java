@@ -276,6 +276,22 @@ final class ArchiveScanChecks {
           MainActivity.restoreSelection(cameraKeys, null, List.of(reused, moved))
               .equals(Set.of(moved.uri.toString())),
           "only the relocated identity may inherit selection");
+      var sdKeys = MainActivity.selectionKeys(List.of(moved.uri.toString()), List.of(moved));
+      var returned = reused.withIdentity(moved.movedIdentity);
+      check(
+          MainActivity.restoreSelection(sdKeys, null, List.of(returned))
+                  .equals(Set.of(returned.uri.toString()))
+              && MainActivity.restoreSelection(cameraKeys, null, List.of(returned)).isEmpty(),
+          "return from SD retains selection without permitting same-row replacement");
+      var pair = List.of(moved, coldPhoto);
+      var burstKeys =
+          MainActivity.selectionKeys(List.of(moved.uri.toString(), coldPhoto.uri.toString()), pair);
+      check(
+          List.of(0, 1)
+              .equals(
+                  MainActivity.restoreBurstKeys(
+                      burstKeys, List.of(returned, coldPhoto), List.of(List.of(0, 1)))),
+          "burst survives return from SD");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
       check(
           Arrays.equals(E2, Files.readAllBytes(after.toPath())),
