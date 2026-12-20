@@ -130,6 +130,19 @@ final class E2LargeOriginalChecks {
       } catch (java.io.IOException expected) {
         if (!"オリジナルのサイズが変わりました".equals(expected.getMessage())) throw expected;
       }
+      try {
+        photos.stage(
+            () -> { throw new AssertionError("Insufficient space must fail before opening the source"); },
+            E2Archive.ORIGINAL_LIMIT);
+        throw new AssertionError("Insufficient staging space was accepted");
+      } catch (E2Archive.LowSpaceException expected) {
+        if (!E2Archive.LOW_SPACE_MESSAGE.equals(expected.getMessage())) throw expected;
+      }
+      if (E2Archive.isLowSpace(new java.net.SocketTimeoutException("/private/fixture"))
+          || !E2Archive.isLowSpace(
+              new java.io.IOException(
+                  new android.system.ErrnoException("write", android.system.OsConstants.ENOSPC))))
+        throw new AssertionError("Transient network failure and a full device must be distinct");
       E2Photos.discardInterruptedStaging(
           cache, System.currentTimeMillis() + java.util.concurrent.TimeUnit.DAYS.toMillis(1));
       if (waitingExpiry.exists() || !protectedCopy.isFile())
@@ -290,7 +303,7 @@ final class E2LargeOriginalChecks {
       try {
         output.write(new byte[] {3});
         throw new AssertionError("Temporary write crossed the storage reserve");
-      } catch (java.io.IOException expected) {
+      } catch (E2Archive.LowSpaceException expected) {
         if (file.length() != 2) throw new AssertionError("Refused write changed the file");
       }
     } finally {

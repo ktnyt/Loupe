@@ -1,10 +1,13 @@
 package jp.nano.rawgallery;
 
 import android.content.Context;
+import android.database.sqlite.SQLiteFullException;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import android.util.Xml;
 import java.io.*;
 import java.net.URL;
@@ -39,6 +42,7 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
   static final long LIMIT = 512L * 1024 * 1024;
   // IDrive e2 publishes a 50 TB size limit for a single PUT.
   static final long ORIGINAL_LIMIT = 50_000_000_000_000L;
+  static final String LOW_SPACE_MESSAGE = "端末の空き容量が不足しています。空き容量を増やしてからもう一度お試しください";
   static final long STORAGE_RESERVE = 64L * 1024 * 1024;
   private static final Object TEMPORARY_WRITE_LOCK = new Object();
   private static final String PHOTO_PREFIX = "loupe/originals";
@@ -663,7 +667,22 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
   }
 
   private static void requireTemporarySpace(long usable, long bytes) throws IOException {
-    if (!hasTemporarySpace(usable, bytes)) throw new IOException("オリジナルを照合するための端末の空き容量が不足しています");
+    if (!hasTemporarySpace(usable, bytes)) throw new LowSpaceException();
+  }
+
+  static final class LowSpaceException extends IOException {
+    LowSpaceException() {
+      super(LOW_SPACE_MESSAGE);
+    }
+  }
+
+  static boolean isLowSpace(Throwable failure) {
+    for (int depth = 0; failure != null && depth < 16; depth++, failure = failure.getCause()) {
+      if (failure instanceof LowSpaceException || failure instanceof SQLiteFullException
+          || (failure instanceof ErrnoException system && system.errno == OsConstants.ENOSPC))
+        return true;
+    }
+    return false;
   }
 
   static boolean hasTemporarySpace(long usable, long bytes) {

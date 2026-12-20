@@ -1055,7 +1055,11 @@ final class E2Panel {
           } catch (Exception e) {
             post(
                 () -> {
-                  message("処理に失敗しました。設定や通信を確認してもう一度お試しください", 0xffffb4a8);
+                  message(
+                      E2Archive.isLowSpace(e)
+                          ? E2Archive.LOW_SPACE_MESSAGE
+                          : "処理に失敗しました。設定や通信を確認してもう一度お試しください",
+                      0xffffb4a8);
                   if (label.equals("接続を確認しています")) connect.setText("再試行");
                 });
           } finally {

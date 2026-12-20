@@ -289,22 +289,27 @@ public final class E2SyncJob extends JobService {
                       if (!ensureRecoverySchedule(this))
                         Log.w("LoupeE2Sync", "Recovery scheduling declined");
                       if (cancel.get()) return;
-                      if (destination != null) {
-                        scheduleContinuation(
-                            this, destination, params.getJobId(), CONTINUATION_DELAY_MS);
-                      } else if (kind == JobState.Kind.FAILED
-                          || kind == JobState.Kind.PARTIAL
-                          || kind == JobState.Kind.PAUSED) {
+                      long delay = nextDelayMillis(kind, destination);
+                      if (delay >= 0)
                         scheduleContinuation(
                             this,
-                            E2AutoSync.state(this).getString("destination", ""),
+                            destination != null
+                                ? destination
+                                : E2AutoSync.state(this).getString("destination", ""),
                             params.getJobId(),
-                            RETRY_DELAY_MS);
-                      }
+                            delay);
                     });
           }
         });
     return true;
+  }
+
+  static long nextDelayMillis(JobState.Kind kind, String destination) {
+    return switch (kind) {
+      case FAILED, PARTIAL, PAUSED -> RETRY_DELAY_MS;
+      case WAITING -> destination == null ? -1 : CONTINUATION_DELAY_MS;
+      default -> -1;
+    };
   }
 
   private static void cancelDeferredRetries(JobScheduler scheduler, int finishedJobId) {

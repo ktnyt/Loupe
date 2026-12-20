@@ -99,6 +99,7 @@ final class E2BatchChecks {
       check(
           failed.ready == 1 && failed.failed == 1 && !failed.shouldContinue(total, 1),
           "Failure alone must not trigger a rapid retry");
+      verifyLowSpace(preferences, candidates);
       E2AutoSync.Batch warmedUp = new E2AutoSync.Batch(preferences, identity, total);
       AtomicInteger admittedAfterDeadline = new AtomicInteger();
       E2AutoSync.transferBatch(
@@ -145,6 +146,34 @@ final class E2BatchChecks {
     } finally {
       context.deleteSharedPreferences(name);
     }
+  }
+
+  private static void verifyLowSpace(
+      SharedPreferences preferences, List<E2AutoSync.Candidate> candidates) throws Exception {
+    for (boolean lowSpace : new boolean[] {false, true}) {
+      E2AutoSync.Batch batch = new E2AutoSync.Batch(preferences, "temporary-failure", candidates.size());
+      AtomicInteger attempts = new AtomicInteger();
+      E2AutoSync.transferBatch(
+          preferences,
+          candidates,
+          batch,
+          () -> false,
+          () -> lowSpace || attempts.get() < 2,
+          () -> 0,
+          candidate -> attempts.incrementAndGet() == 1
+              ? new E2AutoSync.Transfer(true, null)
+              : new E2AutoSync.Transfer(false, null, lowSpace));
+      check(
+          attempts.get() == 2 && batch.ready == 1 && batch.failed == 1
+              && batch.lowSpace == lowSpace && batch.shouldContinue(candidates.size(), 0) != lowSpace,
+          "Low storage must stop admissions and use the slow retry after partial progress");
+    }
+    long continuation = E2SyncJob.nextDelayMillis(JobState.Kind.WAITING, "fixture");
+    long retry = E2SyncJob.nextDelayMillis(JobState.Kind.PARTIAL, null);
+    check(continuation > 0 && retry > continuation
+            && E2SyncJob.nextDelayMillis(JobState.Kind.PARTIAL, "fixture") == retry
+            && E2SyncJob.nextDelayMillis(JobState.Kind.COMPLETE, null) < 0,
+        "Partial backup must use a delayed retry, and completion must stop retries");
   }
 
   private static void fallback(SharedPreferences preferences) throws Exception {

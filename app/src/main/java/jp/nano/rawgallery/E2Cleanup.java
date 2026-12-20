@@ -365,7 +365,10 @@ final class E2Cleanup {
     } catch (Exception failure) {
       DiagnosticLog.exception(
           "e2_cleanup.plan", stopped.getAsBoolean() ? "cancelled" : "failed", failure);
-      if (!stopped.getAsBoolean()) updateStatus(c, "容量整理を中断しました。保存先や権限を確認してください");
+      if (!stopped.getAsBoolean())
+        updateStatus(c, E2Archive.isLowSpace(failure)
+            ? E2Archive.LOW_SPACE_MESSAGE
+            : "容量整理を中断しました。保存先や権限を確認してください");
       return null;
     }
   }
@@ -394,7 +397,10 @@ final class E2Cleanup {
     } catch (Exception failure) {
       DiagnosticLog.exception(
           "e2_cleanup.remove", stopped.getAsBoolean() ? "cancelled" : "failed", failure);
-      if (!stopped.getAsBoolean()) updateStatus(c, "容量整理を中断しました。保存先や権限を確認してください");
+      if (!stopped.getAsBoolean())
+        updateStatus(c, E2Archive.isLowSpace(failure)
+            ? E2Archive.LOW_SPACE_MESSAGE
+            : "容量整理を中断しました。保存先や権限を確認してください");
     }
   }
 
