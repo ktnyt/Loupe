@@ -2945,7 +2945,8 @@ public final class MainActivity extends DiagnosticActivity {
       if (legacy == null) return result;
       Set<String> old = new HashSet<>(legacy);
       for (PhotoRepository.Photo photo : available)
-        if (old.contains(photo.uri.toString())) result.add(photo.uri.toString());
+        if (photo.shareSourceRevision == null && old.contains(photo.uri.toString()))
+          result.add(photo.uri.toString());
       return result;
     }
     if (keys.isEmpty()) return result;
@@ -2964,7 +2965,11 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
-      return PhotoKeyDigest.sha256(photo.tagSource());
+      // Staged CameraSync moves preserve logical identity across provider rows.
+      String identity = photo.tagSource();
+      if (photo.shareSourceRevision != null && !photo.folder.startsWith("Pictures/CameraSync/"))
+        identity += "|generation:" + photo.shareSourceRevision;
+      return PhotoKeyDigest.sha256(identity);
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }

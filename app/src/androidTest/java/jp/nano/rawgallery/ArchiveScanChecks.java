@@ -208,6 +208,29 @@ final class ArchiveScanChecks {
 
       var fresh = only(entries(repository.scan("すべて"), folder, "warm.jpg"));
       check(fresh.uri.equals(warmPhoto.uri) && fresh.size == warmPhoto.size, "same row and size");
+      var selected =
+          MainActivity.selectionKeys(List.of(warmPhoto.uri.toString()), List.of(warmPhoto));
+      var replacement =
+          new PhotoRepository.Photo(
+              warmPhoto.uri,
+              warmPhoto.name,
+              warmPhoto.folder,
+              warmPhoto.size,
+              warmPhoto.modified,
+              warmPhoto.taken,
+              warmPhoto.added,
+              warmPhoto.created,
+              null,
+              null,
+              fresh.shareSourceRevision);
+      check(
+          warmPhoto.tagSource().equals(replacement.tagSource())
+              && MainActivity.restoreSelection(selected, null, List.of(warmPhoto)).size() == 1
+              && MainActivity.restoreSelection(selected, null, List.of(replacement)).isEmpty()
+              && MainActivity.restoreSelection(
+                      null, List.of(warmPhoto.uri.toString()), List.of(replacement))
+                  .isEmpty(),
+          "restoring an activity must not select a new generation with identical timestamps");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
       check(
           Arrays.equals(E2, Files.readAllBytes(after.toPath())),
