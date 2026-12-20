@@ -2919,10 +2919,11 @@ public final class MainActivity extends DiagnosticActivity {
       List<String> keys, List<PhotoRepository.Photo> available, List<List<Integer>> groups) {
     if (keys.size() < 2 || new HashSet<>(keys).size() != keys.size()) return null;
     Set<String> expected = new HashSet<>(keys);
+    var moved = relocationKeys(keys);
     for (List<Integer> members : groups) {
       if (members.size() != keys.size()) continue;
       Set<String> current = new HashSet<>();
-      for (int member : members) current.add(selectionKey(available.get(member)));
+      for (int member : members) current.add(restoredKey(available.get(member), moved));
       if (current.equals(expected)) return new ArrayList<>(members);
     }
     return null;
@@ -2951,10 +2952,11 @@ public final class MainActivity extends DiagnosticActivity {
     }
     if (keys.isEmpty()) return result;
     Set<String> wanted = new HashSet<>(keys);
+    var moved = relocationKeys(keys);
     Map<String, String> matches = new LinkedHashMap<>();
     Set<String> ambiguous = new HashSet<>();
     for (PhotoRepository.Photo photo : available) {
-      String key = selectionKey(photo);
+      String key = restoredKey(photo, moved);
       if (!wanted.contains(key)) continue;
       if (matches.putIfAbsent(key, photo.uri.toString()) != null) ambiguous.add(key);
     }
@@ -2963,13 +2965,29 @@ public final class MainActivity extends DiagnosticActivity {
     return result;
   }
 
+  // Only a recorded move can carry a previous selection across provider rows.
+  private static Map<String, String> relocationKeys(List<String> keys) {
+    Map<String, String> moved = new HashMap<>();
+    for (String key : keys) {
+      int separator = key.indexOf(':');
+      if (separator > 0) moved.merge(key.substring(0, separator), key, (a, b) -> "");
+    }
+    return moved;
+  }
+
+  private static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
+    String key = selectionKey(photo);
+    return photo.movedIdentity != null && photo.shareSourceRevision == null
+        ? moved.getOrDefault(key, key)
+        : key;
+  }
+
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
-      // Staged CameraSync moves preserve logical identity across provider rows.
-      String identity = photo.tagSource();
-      if (photo.shareSourceRevision != null && !photo.folder.startsWith("Pictures/CameraSync/"))
-        identity += "|generation:" + photo.shareSourceRevision;
-      return PhotoKeyDigest.sha256(identity);
+      String identity = PhotoKeyDigest.sha256(photo.tagSource());
+      return photo.shareSourceRevision == null
+          ? identity
+          : identity + ":" + PhotoKeyDigest.sha256(photo.shareSourceRevision.toString());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }

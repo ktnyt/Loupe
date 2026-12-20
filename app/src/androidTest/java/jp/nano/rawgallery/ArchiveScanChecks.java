@@ -231,6 +231,51 @@ final class ArchiveScanChecks {
                       null, List.of(warmPhoto.uri.toString()), List.of(replacement))
                   .isEmpty(),
           "restoring an activity must not select a new generation with identical timestamps");
+      String cameraFolder = "Pictures/CameraSync/Fixture/";
+      var camera =
+          new PhotoRepository.Photo(
+              warmPhoto.uri,
+              warmPhoto.name,
+              cameraFolder,
+              warmPhoto.size,
+              warmPhoto.modified,
+              warmPhoto.taken,
+              warmPhoto.added,
+              warmPhoto.created,
+              null,
+              null,
+              warmPhoto.shareSourceRevision);
+      var reused =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              cameraFolder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              null,
+              null,
+              fresh.shareSourceRevision);
+      var cameraKeys = MainActivity.selectionKeys(List.of(camera.uri.toString()), List.of(camera));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(reused)).isEmpty(),
+          "ordinary CameraSync replacement must not inherit selection");
+      var moved =
+          new PhotoRepository.Photo(
+                  Uri.parse("content://media/fixture/file/119"),
+                  camera.name,
+                  cameraFolder,
+                  camera.size,
+                  camera.modified,
+                  camera.taken)
+              .withIdentity(
+                  new PhotoIdentity(camera.archiveKey(), camera.tagSource(), camera.sortTime()));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(reused, moved))
+              .equals(Set.of(moved.uri.toString())),
+          "only the relocated identity may inherit selection");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
       check(
           Arrays.equals(E2, Files.readAllBytes(after.toPath())),
