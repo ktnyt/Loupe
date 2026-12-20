@@ -15,12 +15,25 @@ esac
 # On shard-only retries GitHub also renumbers copied, previously successful jobs.
 # The actual upload step retains the original attempt in its recorded name.
 deadline=$((SECONDS + 900))
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+retries=0
 while :; do
-  result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+  if ! result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
     --jq '.jobs[] | select(.name == "verify-build / build") |
           ([.steps[]? | select(.name | startswith("Upload debug APKs attempt "))] | first) as $upload |
           [($upload.name // "pending" | split(" ") | last), (.conclusion // .status),
-           ($upload.conclusion // "waiting")] | @tsv')
+           ($upload.conclusion // "waiting")] | @tsv' 2>"$errors"); then
+    cat "$errors" >&2
+    if grep -Eq '^gh: .*[(]HTTP 50[0234][)]$' "$errors" && (( retries < 3 && SECONDS < deadline )); then
+      retries=$((retries + 1))
+      echo "GitHub server error reading build status, retry $retries/3" >&2
+      sleep $((5 * retries))
+      continue
+    fi
+    echo 'Failed to read verification build status.' >&2
+    exit 1
+  fi
   read -r attempt status debug <<< "$result"
   case "$status" in
     success) [[ "$debug" == success ]] || exit 1; break ;;

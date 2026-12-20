@@ -21,7 +21,7 @@ APKS = (
 
 class VerificationArtifacts(unittest.TestCase):
     def test_download_gate(self):
-        for condition in ("ok", "failure", "cancelled", "api-error", "wrong-source",
+        for condition in ("temporary", "outage", "forbidden", "ok", "failure", "cancelled", "api-error", "wrong-source",
                           "missing", "tampered", "incomplete-list", "wrong-checkout", "extra", "mixed", "no-upload"):
             with self.subTest(condition=condition), tempfile.TemporaryDirectory() as tmp:
                 self.run_gate(Path(tmp), condition)
@@ -33,7 +33,14 @@ class VerificationArtifacts(unittest.TestCase):
 set -eu
 if [[ $1 == api ]]; then
   [[ $2 == 'repos/sample/app/actions/runs/42/jobs?filter=latest' ]] || exit 2
+  echo api >> "$WORK/calls"
   [[ $CONDITION != api-error ]] || exit 1
+  if [[ $CONDITION == forbidden ]]; then echo 'gh: Forbidden (HTTP 403)' >&2; exit 1; fi
+  if [[ $CONDITION == outage || ( $CONDITION == temporary && ! -e "$WORK/retry" ) ]]; then
+    touch "$WORK/retry"
+    echo 'gh: Server Error (HTTP 502)' >&2
+    exit 1
+  fi
   if [[ ! -e "$WORK/wait" ]]; then
     touch "$WORK/wait"
     echo '{"jobs":[{"name":"verify-build / build","status":"in_progress","steps":[]}]}'
@@ -81,9 +88,12 @@ fi
                    GITHUB_SHA="invalid" if condition == "wrong-checkout" else sha)
         result = subprocess.run(["bash", "tests/ci-android-apks.bash", str(root.parent), stage], cwd=ROOT,
                                 env=env, capture_output=True, timeout=10)
-        self.assertEqual(result.returncode == 0, condition in ("ok", "extra"), result)
+        self.assertEqual(result.returncode == 0, condition in ("ok", "extra", "temporary"), result)
+        calls = {"outage": 4, "temporary": 3, "forbidden": 1, "api-error": 1}
+        if condition in calls:
+            self.assertEqual(len((work / "calls").read_text().splitlines()), calls[condition])
         self.assertEqual((work / "downloaded").exists(),
-                         condition not in ("failure", "cancelled", "api-error", "wrong-checkout", "mixed", "no-upload"))
+                         condition not in ("outage", "forbidden", "failure", "cancelled", "api-error", "wrong-checkout", "mixed", "no-upload"))
 
 
 if __name__ == "__main__":
