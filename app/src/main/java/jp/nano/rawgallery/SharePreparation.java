@@ -31,16 +31,23 @@ final class SharePreparation {
     }
   }
 
+  private final Context context;
   private final File directory;
   private final CopyWriter writer;
 
   SharePreparation(Context context, PhotoRepository repository) {
     this(
+        context,
         new File(context.getCacheDir(), "shares"),
         (photo, raw, destination) -> writeCopy(context, repository, photo, raw, destination));
   }
 
   SharePreparation(File directory, CopyWriter writer) {
+    this(null, directory, writer);
+  }
+
+  SharePreparation(Context context, File directory, CopyWriter writer) {
+    this.context = context;
     this.directory = directory;
     this.writer = writer;
   }
@@ -71,6 +78,7 @@ final class SharePreparation {
         String extension = raw ? RawFormats.originalExtension(photo.name) : "jpg";
         File file = new File(directory, UUID.randomUUID() + "." + extension);
         prepared.add(file);
+        if (context != null) ShareSourceRevision.requireCurrent(context, photo);
         writer.write(photo, raw, file);
         types.add(RawFormats.mime("file." + extension));
         if (file.length() <= 0) throw new IOException("共有用ファイルを準備できませんでした");
@@ -81,6 +89,11 @@ final class SharePreparation {
               jpegSizes);
         total += file.length();
       }
+      if (context != null)
+        for (PhotoRepository.Photo photo : selection) {
+          if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+          ShareSourceRevision.requireCurrent(context, photo);
+        }
       if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
       return new Result(
           prepared,

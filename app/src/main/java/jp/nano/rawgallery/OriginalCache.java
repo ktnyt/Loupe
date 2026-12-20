@@ -37,7 +37,8 @@ final class OriginalCache {
     var staged = repository == null ? PhotoRepository.stagedRead(c, p) : repository.readProof(p);
     String key = ArchiveStore.key(p);
     if (staged != null) key += "-" + staged.sha();
-    else if (p.mediaRevision != null) key += "-" + PhotoKeyDigest.sha256(p.snapshotCacheKey());
+    else if (p.mediaRevision != null || p.shareSourceRevision != null)
+      key += "-" + PhotoKeyDigest.sha256(p.snapshotCacheKey());
     File target = new File(dir, key + "." + RawFormats.originalExtension(p.name));
     JSONObject record = null;
     if (E2Cleanup.archived(p.uri)) {

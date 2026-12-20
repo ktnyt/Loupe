@@ -55,7 +55,7 @@ final class ShareCapacity {
   }
 
   static String key(PhotoRepository.Photo photo) {
-    return String.valueOf(photo.uri)
+    String key = String.valueOf(photo.uri)
         + "|"
         + photo.folder
         + photo.name
@@ -63,6 +63,7 @@ final class ShareCapacity {
         + photo.size
         + "|"
         + photo.modified;
+    return photo.shareSourceRevision == null ? key : key + "|" + photo.shareSourceRevision;
   }
 
   /**

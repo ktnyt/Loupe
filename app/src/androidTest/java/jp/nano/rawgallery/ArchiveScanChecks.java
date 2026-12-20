@@ -145,13 +145,86 @@ final class ArchiveScanChecks {
             legacy ? AMAZON : E2);
       }
       check(entries(scanned, folder, "released.jpg").isEmpty(), "verified-only E2 excluded");
-      return "PASS archive scan, identity, preview and cached originals";
+      checkShareSourceRevision(context, repository);
+      return "PASS archive scan, identity, preview and cached originals\n"
+          + "PASS share source revision: warm and cold stale rows, changes during copy, fresh bytes";
     } finally {
       if (local != null) context.getContentResolver().delete(local, null, null);
       try (var paths = Files.walk(root.toPath())) {
         for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
           Files.delete(path);
       }
+    }
+  }
+
+  private static void checkShareSourceRevision(Context context, PhotoRepository repository)
+      throws Exception {
+    String folder = "DCIM/LoupeShare-" + UUID.randomUUID() + "/";
+    var resolver = context.getContentResolver();
+    Uri warm = null, cold = null, duringCopy = null;
+    try {
+      warm = publish(context, folder, "warm.jpg");
+      cold = publish(context, folder, "cold.jpg");
+      duringCopy = publish(context, folder, "during.jpg");
+      var scanned = repository.scan("すべて");
+      var warmPhoto = only(entries(scanned, folder, "warm.jpg"));
+      var coldPhoto = only(entries(scanned, folder, "cold.jpg"));
+      var duringPhoto = only(entries(scanned, folder, "during.jpg"));
+      check(warmPhoto.shareSourceRevision != null, "ordinary selection captures provider revision");
+      SharePreparation preparation = new SharePreparation(context, repository);
+      var valid = preparation.prepare(List.of(warmPhoto), true);
+      File before = valid.files.get(0);
+      check(Arrays.equals(LOCAL, Files.readAllBytes(before.toPath())), "valid warm-up bytes");
+      replace(context, warm, E2);
+      replace(context, cold, AMAZON);
+      expectStale(preparation, warmPhoto);
+      expectStale(preparation, coldPhoto);
+      File shares = new File(context.getCacheDir(), "shares");
+      check(Set.of(before.getName()).equals(Set.of(shares.list())), "stale attempts retain only valid output");
+
+      var fresh = only(entries(repository.scan("すべて"), folder, "warm.jpg"));
+      check(fresh.uri.equals(warmPhoto.uri) && fresh.size == warmPhoto.size, "same row and size");
+      var after = preparation.prepare(List.of(fresh), true).files.get(0);
+      check(Arrays.equals(E2, Files.readAllBytes(after.toPath())), "fresh share avoids the warm old cache");
+
+      Uri changed = duringCopy;
+      File fault = new File(context.getCacheDir(), "share-copy-fault");
+      var interrupted =
+          new SharePreparation(
+              context,
+              fault,
+              (photo, raw, output) -> {
+                Files.write(output.toPath(), LOCAL);
+                replace(context, changed, AMAZON);
+              });
+      expectStale(interrupted, duringPhoto);
+      check(Set.of(fault.list()).isEmpty(), "post-copy validation removes the stale output");
+    } finally {
+      for (Uri row : new Uri[] {warm, cold, duringCopy}) {
+        if (row != null) resolver.delete(row, null, null);
+      }
+    }
+  }
+
+  private static void replace(Context context, Uri row, byte[] bytes) throws Exception {
+    var resolver = context.getContentResolver();
+    try (var out = resolver.openOutputStream(row, "wt")) {
+      if (out == null) throw new AssertionError("synthetic replacement stream");
+      out.write(bytes);
+    }
+    // Make the revision change observable through the provider even if its file scan is deferred.
+    var values = new ContentValues();
+    values.put(MediaStore.Images.ImageColumns.DESCRIPTION, UUID.randomUUID().toString());
+    check(resolver.update(row, values, null, null) == 1, "publish the replacement revision");
+  }
+
+  private static void expectStale(SharePreparation preparation, PhotoRepository.Photo photo)
+      throws Exception {
+    try {
+      preparation.prepare(List.of(photo), true);
+      throw new AssertionError("stale selection was prepared for sharing");
+    } catch (ShareSourceRevision.Changed expected) {
+      // No handoff result may be produced.
     }
   }
 

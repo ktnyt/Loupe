@@ -2777,7 +2777,8 @@ public final class MainActivity extends DiagnosticActivity {
         && left.added == right.added
         && left.created == right.created
         && Objects.equals(left.movedIdentity, right.movedIdentity)
-        && Objects.equals(left.mediaRevision, right.mediaRevision);
+        && Objects.equals(left.mediaRevision, right.mediaRevision)
+        && Objects.equals(left.shareSourceRevision, right.shareSourceRevision);
   }
 
   private void loadIndexedPhotos() {
@@ -4398,6 +4399,15 @@ public final class MainActivity extends DiagnosticActivity {
                                     ? () -> export(selection, !raw, null, validSelection)
                                     : null);
                         shareDialog.show();
+                        return;
+                      }
+                      if (e instanceof ShareSourceRevision.Changed) {
+                        OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.REJECTED);
+                        feedback(
+                            StatusView.Symbol.FAILED,
+                            e.getMessage(),
+                            () -> refreshIndex(true),
+                            "一覧を更新");
                         return;
                       }
                       if (e instanceof OriginalCache.LegacyOriginalUnavailable) {
