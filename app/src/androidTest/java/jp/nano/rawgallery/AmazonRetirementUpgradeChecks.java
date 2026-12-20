@@ -99,6 +99,11 @@ final class AmazonRetirementUpgradeChecks {
             && "jp.nano.rawgallery".equals(context.getPackageName())
             && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0,
         "requires a dedicated debug emulator and -e disposable-avd true");
+    // Network callbacks can lag behind airplane mode on the CI emulator.
+    long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+    var connectivity = context.getSystemService(ConnectivityManager.class);
+    while ((connectivity.getActiveNetwork() != null || connectivity.getAllNetworks().length != 0)
+        && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(100);
     requireOffline(context);
   }
 
@@ -1973,6 +1978,18 @@ final class AmazonRetirementUpgradeChecks {
           "explicit persistent stop failed after restoring journal access");
       require(settings.edit().putBoolean("cleanupEnabled", false).commit(), "observer fixture");
       checkFrameworkConsentObserver(test, context, options);
+      require(
+          E2Cleanup.enabled(context, BUCKET)
+              && settings.edit().putString("cleanupEnabled", "invalid").commit(),
+          "corrupt legacy consent fixture");
+      require(
+          E2Cleanup.revokeForAutoBackupPause(context, options.edit())
+              && !options.contains("cleanupBucket")
+              && !options.contains(FRESH_CONSENT)
+              && !E2Cleanup.consentUnknown(context)
+              && !E2Cleanup.enabled(context, BUCKET)
+              && pending.isFile(),
+          "corrupt legacy consent prevented durable revocation");
     } finally {
       if (parent.isDirectory()) {
         Os.chmod(parent.getAbsolutePath(), 0700);

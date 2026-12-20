@@ -181,7 +181,8 @@ final class E2Cleanup {
     // Framework listeners can read the changed in-memory preferences before commit returns.
     boolean wasUnknown = Boolean.TRUE.equals(unconfirmedConsentWrites.putIfAbsent(consent, false));
     boolean mayHaveGrant =
-        consent.contains("cleanupBucket")
+        grant
+            && consent.contains("cleanupBucket")
             && (!legacyCleanup(c) || Boolean.TRUE.equals(consent.getAll().get(FRESH_CONSENT)));
     try {
       // Android establishes this app-private directory when it installs the package.

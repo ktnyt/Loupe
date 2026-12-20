@@ -99,7 +99,7 @@ final class E2BatchChecks {
       check(
           failed.ready == 1 && failed.failed == 1 && !failed.shouldContinue(total, 1),
           "Failure alone must not trigger a rapid retry");
-      verifyLowSpace(preferences, candidates);
+      verifyDelayedRetry();
       E2AutoSync.Batch warmedUp = new E2AutoSync.Batch(preferences, identity, total);
       AtomicInteger admittedAfterDeadline = new AtomicInteger();
       E2AutoSync.transferBatch(
@@ -141,38 +141,15 @@ final class E2BatchChecks {
       fallback(preferences);
       outOfOrder(preferences);
       lowSpace(preferences);
+      oversizedStagingDoesNotBlockLaterOriginals(preferences);
       return "PASS e2-batches: drain, resume, metadata/content drift, provider failure, warm-up, "
-          + "zero progress, reset, slot refill, parallel ordering and interruption, low-space fallback";
+          + "zero progress, reset, slot refill, parallel ordering and interruption, low-space resume";
     } finally {
       context.deleteSharedPreferences(name);
     }
   }
 
-  private static void verifyLowSpace(
-      SharedPreferences preferences, List<E2AutoSync.Candidate> candidates) throws Exception {
-    for (boolean lowSpace : new boolean[] {false, true}) {
-      E2AutoSync.Batch batch =
-          new E2AutoSync.Batch(preferences, "temporary-failure", candidates.size());
-      AtomicInteger attempts = new AtomicInteger();
-      E2AutoSync.transferBatch(
-          preferences,
-          candidates,
-          batch,
-          () -> false,
-          () -> lowSpace || attempts.get() < 2,
-          () -> 0,
-          candidate ->
-              attempts.incrementAndGet() == 1
-                  ? new E2AutoSync.Transfer(true, null)
-                  : new E2AutoSync.Transfer(false, null, lowSpace));
-      check(
-          attempts.get() == 2
-              && batch.ready == 1
-              && batch.failed == 1
-              && batch.lowSpace == lowSpace
-              && batch.shouldContinue(candidates.size(), 0) != lowSpace,
-          "Low storage must stop admissions and use the slow retry after partial progress");
-    }
+  private static void verifyDelayedRetry() {
     long continuation = E2SyncJob.nextDelayMillis(JobState.Kind.WAITING, "fixture");
     long retry = E2SyncJob.nextDelayMillis(JobState.Kind.PARTIAL, null);
     check(
@@ -434,6 +411,63 @@ final class E2BatchChecks {
           return new E2AutoSync.Transfer(true, null);
         });
     check(batch.ready == 2, "Both originals must still fit one at a time");
+  }
+
+  private static void oversizedStagingDoesNotBlockLaterOriginals(SharedPreferences preferences)
+      throws Exception {
+    Uri videoUri = Uri.parse("content://media/external/file/1");
+    PhotoRepository.Photo video =
+        new PhotoRepository.Photo(videoUri, "older.mp4", "Pictures/Fixture/", 800, 100, 0);
+    List<E2AutoSync.Candidate> candidates =
+        List.of(
+            new E2AutoSync.Candidate(video, "external_primary", "fixture-version", 11),
+            candidate(2, 12),
+            candidate(3, 13));
+    String identity = E2AutoSync.batchIdentity("low-space-resume", candidates);
+    LongSupplier usableSpace = () -> E2Archive.STORAGE_RESERVE + 450;
+    List<E2AutoSync.Candidate> attempted = new ArrayList<>();
+    java.util.function.Function<E2AutoSync.Candidate, E2AutoSync.Transfer> stage =
+        candidate -> {
+          attempted.add(candidate);
+          boolean fits =
+              E2Archive.hasTemporarySpace(usableSpace.getAsLong(), candidate.photo().size);
+          return new E2AutoSync.Transfer(fits, null, !fits);
+        };
+    int total = candidates.size();
+    E2AutoSync.Batch withinBudget = new E2AutoSync.Batch(preferences, identity, total);
+    E2AutoSync.transferBatch(
+        preferences, candidates, withinBudget, () -> false, () -> true, usableSpace, stage);
+    check(
+        attempted.equals(candidates)
+            && withinBudget.ready == 2
+            && withinBudget.failed == 1
+            && withinBudget.lowSpace
+            && !withinBudget.shouldContinue(total, 0),
+        "A video that cannot be staged must leave time for smaller JPEGs");
+
+    attempted.clear();
+    E2AutoSync.Batch expired = new E2AutoSync.Batch(preferences, identity, total);
+    E2AutoSync.transferBatch(
+        preferences, candidates, expired, () -> false, () -> false, usableSpace, stage);
+    check(
+        attempted.equals(List.of(candidates.get(0)))
+            && expired.lowSpace
+            && !expired.shouldContinue(total, 0),
+        "An expired budget should leave the JPEGs for the delayed retry");
+    SharedPreferences.Editor editor = preferences.edit();
+    expired.save(editor);
+    check(editor.commit(), "Could not persist the low-space prefix");
+
+    E2AutoSync.Batch retried = new E2AutoSync.Batch(preferences, identity, total);
+    E2AutoSync.transferBatch(
+        preferences, candidates, retried, () -> false, () -> false, usableSpace, stage);
+    check(
+        attempted.equals(candidates.subList(0, 2))
+            && retried.ready == 1
+            && retried.failed == 1
+            && retried.lowSpace
+            && !retried.shouldContinue(total, 0),
+        "The delayed retry must reach the JPEG and retain low-space protections for the sweep");
   }
 
   private static void await(CountDownLatch latch) {

@@ -48,6 +48,13 @@ final class E2PreviewGrowthChecks {
               .put("thumbHeight", thumb.height);
       photos.settings.records.put(receipt, E2Cleanup.RELEASED);
       byte[] protectedBytes = Files.readAllBytes(retained.toPath());
+      String releasingKey = PhotoKeyDigest.sha256(jpeg.getName() + ":releasing").substring(0, 32);
+      keys.add(releasingKey);
+      File releasing = new File(directory, releasingKey + "-thumb.webp");
+      generated.add(releasing);
+      Files.copy(retained.toPath(), releasing.toPath());
+      JSONObject releasingReceipt = new JSONObject(receipt.toString()).put("key", releasingKey);
+      photos.settings.records.put(releasingReceipt, E2Cleanup.RELEASING);
 
       List<E2AutoSync.Candidate> candidates = new ArrayList<>();
       List<String> destinations = new ArrayList<>();
@@ -77,7 +84,7 @@ final class E2PreviewGrowthChecks {
       long elapsed = SystemClock.elapsedRealtime() - started;
       int files = 0;
       long bytes = 0;
-      for (File file : generated.subList(1, generated.size())) {
+      for (File file : generated.subList(2, generated.size())) {
         if (file.isFile()) {
           files++;
           bytes += file.length();
@@ -85,13 +92,16 @@ final class E2PreviewGrowthChecks {
       }
       if (files != 0)
         throw new AssertionError("Unexpected preview growth: files=" + files + " bytes=" + bytes);
-      Bitmap decoded =
-          PhotoRepository.bitmap(
-              E2Cleanup.preview(context, E2Cleanup.galleryPhoto(receipt).uri), 256);
-      decoded.recycle();
+      for (JSONObject retainedReceipt : List.of(receipt, releasingReceipt)) {
+        Bitmap decoded =
+            PhotoRepository.bitmap(
+                E2Cleanup.preview(context, E2Cleanup.galleryPhoto(retainedReceipt).uri), 256);
+        decoded.recycle();
+      }
       if (!Arrays.equals(protectedBytes, Files.readAllBytes(retained.toPath()))
+          || !Arrays.equals(protectedBytes, Files.readAllBytes(releasing.toPath()))
           || !Arrays.equals(original, Files.readAllBytes(jpeg.toPath())))
-        throw new AssertionError("An original or released thumbnail changed");
+        throw new AssertionError("An original or retained thumbnail changed");
       return "PASS e2 preview growth: reserve=ok jpeg_bytes="
           + original.length
           + " verified_revisions=4 new_files="
@@ -100,7 +110,7 @@ final class E2PreviewGrowthChecks {
           + bytes
           + " elapsed_ms="
           + elapsed
-          + " released_thumb_readback=ok\n";
+          + " released_thumb_readback=ok releasing_thumb_readback=ok\n";
     } finally {
       for (File file : generated) Files.deleteIfExists(file.toPath());
       Files.deleteIfExists(jpeg.toPath());

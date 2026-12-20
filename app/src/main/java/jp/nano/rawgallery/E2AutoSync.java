@@ -44,6 +44,7 @@ final class E2AutoSync {
   private static final String STATE = "e2_auto_sync";
   private static final String SETTLED_MEDIA = "settledMedia";
   private static final String SETTLED_INVENTORY = "settledInventory";
+  private static final String BATCH_LOW_SPACE = "batchLowSpace";
   private static final Pattern ARCHIVE_HTTP_FAILURE =
       Pattern.compile("IDrive e2の転送失敗 \\(HTTP ([0-9]{3})\\)");
 
@@ -76,6 +77,7 @@ final class E2AutoSync {
       if (savedReady < 0 || savedFailed < 0 || (long) savedReady + savedFailed >= total) return;
       ready = reportedReady = savedReady;
       failed = reportedFailed = savedFailed;
+      lowSpace = preferences.getBoolean(BATCH_LOW_SPACE, false);
     }
 
     int processed() {
@@ -107,6 +109,7 @@ final class E2AutoSync {
         ready = reportedReady = 0;
         failed = reportedFailed = 0;
         fallbackIdentity = "";
+        lowSpace = false;
       }
     }
 
@@ -124,7 +127,8 @@ final class E2AutoSync {
           .putString("batchIdentity", identity)
           .putInt("batchReady", ready)
           .putInt("batchFailed", failed)
-          .putString("batchFallbackIdentity", fallbackIdentity);
+          .putString("batchFallbackIdentity", fallbackIdentity)
+          .putBoolean(BATCH_LOW_SPACE, lowSpace);
     }
   }
 
@@ -134,6 +138,7 @@ final class E2AutoSync {
         .remove("batchReady")
         .remove("batchFailed")
         .remove("batchFallbackIdentity")
+        .remove(BATCH_LOW_SPACE)
         .remove("batchMissingPreviews");
   }
 
@@ -342,19 +347,10 @@ final class E2AutoSync {
               : E2Cleanup.plan(context, e2, photos, bucket, stopped);
       Long snapshotRevision =
           published != null && published.snapshot() != null ? published.revision() : null;
+      boolean catalogFailed = false;
       if (needsCatalog(e2, bucket, cleanup != null, snapshotRevision)) {
         published = tryPublishCatalog(context, e2, bucket, stopped);
-        if (published == null) {
-          if (batch.lowSpace) reportLowSpace(preferences);
-          publish(
-              preferences,
-              failureKind(batch),
-              batch.reportedReady,
-              total,
-              batch.reportedFailed,
-              true);
-          return FollowUp.NONE;
-        }
+        catalogFailed = published == null;
       }
       requireDestination(context, bucket, stopped);
       if (cleanup != null && published != null && published.snapshot() != null)
@@ -362,7 +358,8 @@ final class E2AutoSync {
 
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
-          !unfinished
+          !catalogFailed
+              && !unfinished
               && batch.failed == 0
               && cleanup == null
               && media != null
@@ -371,20 +368,22 @@ final class E2AutoSync {
       synchronized (E2Settings.DESTINATION_LOCK) {
         requireDestination(context, bucket, stopped);
         SharedPreferences.Editor editor = preferences.edit();
-        // A delayed retry must reconsider the item whose staging failed. Verified receipts
-        // still let that sweep skip originals already backed up.
-        if (unfinished && !batch.lowSpace) batch.save(editor);
+        // Resume the remaining candidates before retrying originals that could not be staged.
+        // After reaching the end, verified receipts let the next sweep skip completed uploads.
+        if (unfinished) batch.save(editor);
         else clearBatch(editor);
         if (settle && !E2Cleanup.enabled(context, bucket))
           editor.putString(SETTLED_MEDIA, media).putString(SETTLED_INVENTORY, inventory);
         if (batch.lowSpace) editor.putString("failureReason", E2Archive.LOW_SPACE_MESSAGE);
         if (!editor.commit()) throw new IOException("同期の進捗を保存できません");
       }
-      boolean resume = batch.shouldContinue(total, readyBefore);
+      boolean resume = !catalogFailed && batch.shouldContinue(total, readyBefore);
       JobState.Kind kind =
           resume
               ? JobState.Kind.WAITING
-              : unfinished || batch.failed != 0 ? failureKind(batch) : JobState.Kind.COMPLETE;
+              : catalogFailed || unfinished || batch.failed != 0
+                  ? failureKind(batch)
+                  : JobState.Kind.COMPLETE;
       publish(preferences, kind, batch.reportedReady, total, batch.reportedFailed, true);
       if (resume) return new FollowUp(bucket, false);
       return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
@@ -439,7 +438,6 @@ final class E2AutoSync {
         // An expired startup budget still allows the first candidate. When refilling the second
         // slot, size the staging check against the one transfer still in flight.
         while (next < photos.size()
-            && !batch.lowSpace
             && inFlight.size() < TRANSFERS
             && !stopped.getAsBoolean()
             && (next == start || mayAdmit.getAsBoolean())
