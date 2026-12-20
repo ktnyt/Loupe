@@ -276,14 +276,16 @@ public final class CameraPhotoPublisher {
         out.getFD().sync();
       }
       CameraImportStorage.checkCancellation(cancelled);
+      boolean jpeg = MediaTypes.INSTANCE.kindOf(p.source.name) == MediaTypes.Kind.JPEG;
       Revision verified =
-          MediaTypes.INSTANCE.kindOf(p.source.name) == MediaTypes.Kind.JPEG
+          jpeg
               ? verifyWrittenJpeg(p, target, allocated, cancelled)
               : verify(p, target, true, cancelled);
       requirePublicationContent(p);
       // READY is the durable admission to publication. A refused source check must leave
       // the row unready so recovery can only discard it, never publish it later.
       beforeCommit.check();
+      if (jpeg) CameraImportStorage.checkCancellation(cancelled);
       ledger.ready(p.token, stagingTarget != null || ori(p) ? verified.publication() : null);
       p = ledger.pending(p.token);
       faults.after(Boundary.FILE_VERIFIED);

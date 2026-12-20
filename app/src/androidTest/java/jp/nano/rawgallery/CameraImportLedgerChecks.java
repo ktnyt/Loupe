@@ -567,6 +567,7 @@ final class CameraImportLedgerChecks {
     ONCE,
     CHURN,
     DAMAGE,
+    STOP_BEFORE_READY,
     CANCEL
   }
 
@@ -637,14 +638,17 @@ final class CameraImportLedgerChecks {
             context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
       try {
         Uri saved =
-            publisher.publish(
-                source,
-                prepared.file,
-                prepared.sourceSha256,
-                "JPEG",
-                folder,
-                "synthetic-" + change,
-                cancelled::get);
+            change == PendingChange.STOP_BEFORE_READY
+                ? jp.nano.rawgallery.camera.StagedLedgerChecks.cancelJpegBeforeReady(
+                    publisher, source, prepared, folder, cancelled)
+                : publisher.publish(
+                    source,
+                    prepared.file,
+                    prepared.sourceSha256,
+                    "JPEG",
+                    folder,
+                    "synthetic-" + change,
+                    cancelled::get);
         require(
             change == PendingChange.ONCE
                 && ready.get()
@@ -662,8 +666,8 @@ final class CameraImportLedgerChecks {
                 || !"generation_modified_advanced".equals(drift.fields))) throw refused;
         if (change == PendingChange.DAMAGE
             && !"Saved photo fingerprint mismatch".equals(refused.getMessage())) throw refused;
-        if (change == PendingChange.CANCEL && !(refused instanceof InterruptedIOException))
-          throw refused;
+        if ((change == PendingChange.CANCEL || change == PendingChange.STOP_BEFORE_READY)
+            && (!cancelled.get() || !(refused instanceof InterruptedIOException))) throw refused;
         require(
             !ready.get()
                 && reads.get() == (change == PendingChange.CANCEL ? 1 : 2)
