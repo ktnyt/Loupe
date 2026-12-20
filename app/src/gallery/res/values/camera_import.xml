@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_import_notif_delete_remained_suffix">. %d files still remain on the camera after attempted deletion</string>
+    <string name="camera_import_notif_degraded_suffix">. RAW lookup was incomplete; import again to check for missing RAW files</string>
+    <string name="camera_import_notif_degraded_nothing">RAW lookup was incomplete. Imported 0, skipped %d. Import again to check for missing RAW files</string>
+    <string name="camera_import_notif_delete_unconfirmed_suffix">. Could not confirm deletion of %d files from the camera</string>
+</resources>
