@@ -89,7 +89,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           RemovableGalleryAlbums.canRetainMedia(context),
           RemovableGalleryAlbums.readableTrees(context));
     }
-    if (old < 6) {
+    if (old < 6 && next >= 6) {
       db.execSQL("ALTER TABLE photos ADD COLUMN share_epoch TEXT");
       db.execSQL("ALTER TABLE photos ADD COLUMN share_birth INTEGER");
       db.execSQL("ALTER TABLE photos ADD COLUMN share_revision INTEGER");
@@ -152,23 +152,24 @@ final class GalleryIndex extends SQLiteOpenHelper {
             : new ShareSourceRevision(c.getString(o + 15), c.getLong(o + 16), c.getLong(o + 17)));
   }
 
+  static final String LIVE_ALBUMS =
+      "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
+          + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
+          + "p.media_birth,p.media_revision,p.share_epoch,p.share_birth,p.share_revision,"
+          + RemovableGalleryAlbums.sortTime("p")
+          + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
+
   List<Album> albums() {
     return albums(System.currentTimeMillis());
   }
 
   List<Album> albums(long now) {
     List<Album> result = new ArrayList<>();
-    String live =
-        "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
-            + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
-            + "p.media_birth,p.media_revision,p.share_epoch,p.share_birth,p.share_revision,"
-            + RemovableGalleryAlbums.sortTime("p")
-            + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
     try (Cursor c =
         getReadableDatabase()
             .rawQuery(
                 RemovableGalleryAlbums.UNAVAILABLE_QUERY_PREFIX
-                    + live
+                    + LIVE_ALBUMS
                     + RemovableGalleryAlbums.UNAVAILABLE_ALBUMS
                     + " ORDER BY position DESC,1",
                 RemovableGalleryAlbums.graceArgs(
