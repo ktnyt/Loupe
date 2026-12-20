@@ -19,17 +19,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.ShareReceiptProvider.Receipt;
+import jp.nano.rawgallery.ShareReceiptProvider.Result;
 
 /** Actual chooser/direct handoff to the local test APK, with generated JPEGs only. */
 final class ShareHistoryHandoffChecks {
   private static final String LABEL = "Loupe 検証用共有先";
 
   static String run(Instrumentation t) throws Exception {
+    checkReceiptRules();
     Context context = t.getTargetContext();
     MainActivity a =
         (MainActivity)
             t.startActivitySync(
-                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                new Intent(context, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK));
     List<File> copies = Collections.synchronizedList(new ArrayList<>());
     List<PhotoRepository.Photo> photos = new ArrayList<>();
     List<String> keys = new ArrayList<>();
@@ -81,12 +85,13 @@ final class ShareHistoryHandoffChecks {
       try (ShareHistoryStore db = new ShareHistoryStore(context)) {
         for (String key : keys) check(db.history(key).isEmpty(), "fixture keys unique");
       }
+      long pairStarted = SystemClock.elapsedRealtimeNanos();
       export(
           t,
           a,
           photos.subList(0, 2),
           new ShareTargets.Target(component.flattenToString(), LABEL, false));
-      awaitText(t, "Loupe test receipt 2 OK", 15000);
+      awaitReceipt(t, Route.DIRECT_PAIR, pairStarted);
       awaitHistory(context, keys.subList(0, 2), targetPackage, 1, 0);
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       t.waitForIdleSync();
@@ -103,8 +108,8 @@ final class ShareHistoryHandoffChecks {
       long chooserStarted = System.currentTimeMillis();
       export(t, a, photos.subList(0, 2), null);
       awaitChooser(t, 15000);
-      choose(t, LABEL);
-      awaitText(t, "Loupe test receipt 2 OK", 15000);
+      long clicked = choose(t, LABEL);
+      awaitReceipt(t, Route.CHOOSER_PAIR, clicked);
       awaitHistory(context, keys.subList(0, 2), targetPackage, 1, chooserStarted);
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       t.waitForIdleSync();
@@ -113,19 +118,21 @@ final class ShareHistoryHandoffChecks {
           check(reopened.history(key).size() == 1, "reopen retains history");
         check(reopened.history(keys.get(2)).isEmpty(), "unshared photo isolated");
       }
+      long singleStarted = SystemClock.elapsedRealtimeNanos();
       export(
           t,
           a,
           List.of(photos.get(3)),
           new ShareTargets.Target(component.flattenToString(), LABEL, false));
-      awaitText(t, "Loupe test receipt 1 OK", 15000);
+      awaitReceipt(t, Route.DIRECT_SINGLE, singleStarted);
       awaitHistory(context, List.of(keys.get(3)), targetPackage, 1, 0);
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       t.waitForIdleSync();
       checkMissingTarget(t, a, component, photos.get(4), keys.get(4), fixtures.get(4), copies);
       return "PASS share-history-handoff: actual single and multiple direct launch and Android chooser to local test APK; ordered generated JPEG stream and clip, effective read grants and no write grant; cancelled chooser no history; package dedup and DB reopen; missing target blocked with no session or callback residue and settings recovery. No external posting or real photographs.\n";
     } finally {
-      TagDetailChecks.ui(t, () -> a.finish());
+      // Close the entire dedicated task, including a chooser left on top after a failed handoff.
+      TagDetailChecks.ui(t, a::finishAndRemoveTask);
       try (ShareHistoryStore db = new ShareHistoryStore(context)) {
         android.database.sqlite.SQLiteDatabase sql = db.getWritableDatabase();
         for (String key : keys) {
@@ -382,6 +389,83 @@ final class ShareHistoryHandoffChecks {
     return null;
   }
 
+  enum Route {
+    DIRECT_PAIR,
+    CHOOSER_PAIR,
+    DIRECT_SINGLE
+  }
+
+  enum Observation {
+    NO_CURRENT_RECEIPT,
+    VALIDATING,
+    REJECTED,
+    WRONG_COUNT,
+    SCREEN_MISSING,
+    MATCH
+  }
+
+  static final class ReceiptFailure extends AssertionError {
+    private ReceiptFailure(
+        Route route, Observation observation, Receipt receipt, boolean recipientWindow) {
+      super(
+          "route="
+              + route
+              + " observation="
+              + observation
+              + " receiver="
+              + receipt.result()
+              + " count="
+              + receipt.count()
+              + " recipientWindow="
+              + recipientWindow);
+    }
+  }
+
+  private static Observation assess(Receipt receipt, long since, int expected, boolean visible) {
+    if (receipt.started() <= since || receipt.result() == Result.NONE)
+      return Observation.NO_CURRENT_RECEIPT;
+    if (receipt.result() == Result.STARTED) return Observation.VALIDATING;
+    if (receipt.result() != Result.OK) return Observation.REJECTED;
+    if (receipt.count() != expected) return Observation.WRONG_COUNT;
+    return visible ? Observation.MATCH : Observation.SCREEN_MISSING;
+  }
+
+  private static void checkReceiptRules() {
+    Receipt pair = new Receipt(2, 2, Result.OK);
+    check(assess(pair, 2, 2, true) == Observation.NO_CURRENT_RECEIPT, "stale screen");
+    check(assess(pair, 1, 1, true) == Observation.WRONG_COUNT, "wrong count");
+    check(assess(pair, 1, 2, false) == Observation.SCREEN_MISSING, "missing screen");
+    check(
+        assess(new Receipt(2, 2, Result.STARTED), 1, 2, true) == Observation.VALIDATING,
+        "unfinished");
+    for (Result reason : List.of(Result.ENVELOPE, Result.STREAM, Result.GRANT, Result.JPEG))
+      check(
+          assess(new Receipt(2, 2, reason), 1, 2, true) == Observation.REJECTED, "invalid payload");
+  }
+
+  private static void awaitReceipt(Instrumentation t, Route route, long since) throws Exception {
+    long end = SystemClock.uptimeMillis() + 15000;
+    int expected = route == Route.DIRECT_SINGLE ? 1 : 2;
+    while (true) {
+      Receipt receipt = ShareReceiptProvider.read(t.getTargetContext());
+      AccessibilityNodeInfo root = t.getUiAutomation().getRootInActiveWindow();
+      boolean recipient =
+          root != null
+              && t.getContext()
+                  .getPackageName()
+                  .contentEquals(String.valueOf(root.getPackageName()));
+      AccessibilityNodeInfo label = recipient ? find(root, receipt.label()) : null;
+      Observation observation =
+          assess(receipt, since, expected, label != null && label.isVisibleToUser());
+      if (observation == Observation.MATCH) return;
+      if (observation == Observation.REJECTED
+          || observation == Observation.WRONG_COUNT
+          || SystemClock.uptimeMillis() >= end)
+        throw new ReceiptFailure(route, observation, receipt, recipient);
+      Thread.sleep(60);
+    }
+  }
+
   private static void awaitText(Instrumentation t, String text, long timeout) throws Exception {
     long end = SystemClock.uptimeMillis() + timeout;
     do {
@@ -409,17 +493,46 @@ final class ShareHistoryHandoffChecks {
     return node.isScrollable() && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
   }
 
-  private static void choose(Instrumentation t, String label) throws Exception {
+  private static AccessibilityNodeInfo visibleTarget(AccessibilityNodeInfo node, String label) {
+    if (node == null) return null;
+    if (node.isVisibleToUser()
+        && (android.text.TextUtils.equals(label, node.getText())
+            || android.text.TextUtils.equals(label, node.getContentDescription()))) {
+      AccessibilityNodeInfo target = node;
+      while (target != null && !target.isClickable()) target = target.getParent();
+      if (target != null && target.isVisibleToUser() && target.isEnabled()) {
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        target.getBoundsInScreen(bounds);
+        if (!bounds.isEmpty()) return target;
+      }
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      AccessibilityNodeInfo found = visibleTarget(node.getChild(i), label);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  private static long choose(Instrumentation t, String label) throws Exception {
+    android.graphics.Rect previous = null;
     long deadline = SystemClock.uptimeMillis() + 15000;
     do {
       AccessibilityNodeInfo root = t.getUiAutomation().getRootInActiveWindow();
-      AccessibilityNodeInfo target = find(root, label);
+      AccessibilityNodeInfo target = visibleTarget(root, label);
       if (target == null) {
         // The chooser window can appear before its targets or scroll controls are ready.
+        previous = null;
         scroll(root);
       } else {
-        while (target != null && !target.isClickable()) target = target.getParent();
-        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        target.getBoundsInScreen(bounds);
+        // Wait for suggestions to settle before the only click.
+        if (!bounds.isEmpty() && bounds.equals(previous)) {
+          long clicked = SystemClock.elapsedRealtimeNanos();
+          check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK), "chooser rejected click");
+          return clicked;
+        }
+        previous = bounds;
       }
       Thread.sleep(150);
     } while (SystemClock.uptimeMillis() < deadline);

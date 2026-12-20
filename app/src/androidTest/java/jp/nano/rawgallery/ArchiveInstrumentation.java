@@ -1351,7 +1351,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       StringBuilder result, java.util.Set<Throwable> seen, Throwable failure, String prefix) {
     if (failure == null || !seen.add(failure)) return;
     result.append(prefix).append(failure.getClass().getName());
-    if (failure instanceof PhotoStorageChecks.CheckFailure
+    if (failure instanceof ShareHistoryHandoffChecks.ReceiptFailure
+        || failure instanceof PhotoStorageChecks.CheckFailure
         || failure instanceof PhotoEditChecks.MonoTintFailure
         || failure instanceof PhotoEditChecks.MissingAppFailure
         || failure instanceof jp.nano.rawgallery.camera.StagedLedgerChecks.CheckFailure)

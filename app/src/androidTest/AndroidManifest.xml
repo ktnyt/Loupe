@@ -13,6 +13,7 @@
         <data android:mimeType="image/x-adobe-dng" />
       </intent-filter>
     </activity>
+    <provider android:name="jp.nano.rawgallery.ShareReceiptProvider" android:authorities="jp.nano.rawgallery.test.receipt" android:exported="true" />
     <activity android:name="jp.nano.rawgallery.ShareHistoryTargetActivity" android:exported="true" android:label="Loupe 検証用共有先">
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
