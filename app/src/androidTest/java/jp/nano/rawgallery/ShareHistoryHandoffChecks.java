@@ -32,7 +32,8 @@ final class ShareHistoryHandoffChecks {
     MainActivity a =
         (MainActivity)
             t.startActivitySync(
-                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                new Intent(context, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK));
     List<File> copies = Collections.synchronizedList(new ArrayList<>());
     List<PhotoRepository.Photo> photos = new ArrayList<>();
     List<String> keys = new ArrayList<>();
@@ -130,7 +131,8 @@ final class ShareHistoryHandoffChecks {
       checkMissingTarget(t, a, component, photos.get(4), keys.get(4), fixtures.get(4), copies);
       return "PASS share-history-handoff: actual single and multiple direct launch and Android chooser to local test APK; ordered generated JPEG stream and clip, effective read grants and no write grant; cancelled chooser no history; package dedup and DB reopen; missing target blocked with no session or callback residue and settings recovery. No external posting or real photographs.\n";
     } finally {
-      TagDetailChecks.ui(t, () -> a.finish());
+      // Close the entire dedicated task, including a chooser left on top after a failed handoff.
+      TagDetailChecks.ui(t, a::finishAndRemoveTask);
       try (ShareHistoryStore db = new ShareHistoryStore(context)) {
         android.database.sqlite.SQLiteDatabase sql = db.getWritableDatabase();
         for (String key : keys) {
@@ -491,23 +493,40 @@ final class ShareHistoryHandoffChecks {
     return node.isScrollable() && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
   }
 
+  private static AccessibilityNodeInfo visibleTarget(AccessibilityNodeInfo node, String label) {
+    if (node == null) return null;
+    if (node.isVisibleToUser()
+        && (android.text.TextUtils.equals(label, node.getText())
+            || android.text.TextUtils.equals(label, node.getContentDescription()))) {
+      AccessibilityNodeInfo target = node;
+      while (target != null && !target.isClickable()) target = target.getParent();
+      if (target != null && target.isVisibleToUser() && target.isEnabled()) {
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        target.getBoundsInScreen(bounds);
+        if (!bounds.isEmpty()) return target;
+      }
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      AccessibilityNodeInfo found = visibleTarget(node.getChild(i), label);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
   private static long choose(Instrumentation t, String label) throws Exception {
     android.graphics.Rect previous = null;
     long deadline = SystemClock.uptimeMillis() + 15000;
     do {
       AccessibilityNodeInfo root = t.getUiAutomation().getRootInActiveWindow();
-      AccessibilityNodeInfo target = find(root, label);
+      AccessibilityNodeInfo target = visibleTarget(root, label);
       if (target == null) {
         // The chooser window can appear before its targets or scroll controls are ready.
         previous = null;
         scroll(root);
       } else {
-        while (target != null && !target.isClickable()) target = target.getParent();
         android.graphics.Rect bounds = new android.graphics.Rect();
-        if (target != null && target.isVisibleToUser() && target.isEnabled())
-          target.getBoundsInScreen(bounds);
-        // The chooser reorders targets while populating suggestions. Click once after layout
-        // settles.
+        target.getBoundsInScreen(bounds);
+        // Wait for suggestions to settle before the only click.
         if (!bounds.isEmpty() && bounds.equals(previous)) {
           long clicked = SystemClock.elapsedRealtimeNanos();
           check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK), "chooser rejected click");
