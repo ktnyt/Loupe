@@ -8,7 +8,11 @@ Obtainiumへ `https://github.com/ktnyt/Loupe` を追加する。stable Release�
 
 ## mainからの自動配布
 
-公式リポジトリのmainへpush（PRのマージを含む）すると、`.github/workflows/release.yml` がhost回帰検査、Androidのビルド、lint、実APKの署名と必須機能の検査を実行する。検査用apksignerはbuild-tools 35.0.0へ固定し、runnerに同居する新しいSDKへ自動で切り替えない。検査成功後の別jobで既存署名を復元し、最新mainから非デバッグのRelease APKを作り、既存のdraft/hash検査を経てstable Releaseを公開する。PRの検査jobには配布鍵や書き込みtokenを渡さない。
+公式リポジトリのmainへpush（PRのマージを含む）すると、`.github/workflows/release.yml` がhost回帰検査、Androidのビルド、lint、実APKの署名と必須機能の検査を実行する。検査用apksignerはbuild-tools 35.0.0へ固定し、runnerに同居する新しいSDKへ自動で切り替えない。ビルド時にソースのコミットとtreeをRelease APKに記録し、一時鍵で署名したAPKをエミュレータに上書き導入して検査する。PRの検査jobには配布鍵や書き込みtokenを渡さない。
+
+全件成功後の配布ジョブは、同じ実行の成果物IDを使ってRelease APKを取得する。ビルド時と更新検査時のSHA-256が取得したAPKと一致することを配布鍵の復元前に確認する。ビルドを再試行して別のAPKになった場合は、全ジョブを再実行する。
+
+`auto-release.py` は最新の公式mainと一致することを確認してから、`deploy-apk.py` の準備処理に検査済みAPKを渡す。版、ソース、必須機能、非デバッグ設定を確認し、再コンパイルせずに既存の配布鍵で署名する。署名前後のZIP項目名・順序・圧縮方式・内容、配布証明書を照合し、通常のbundle検査とドラフトからの再取得を経て公開する。ローカルの `prepare` は引き続き独立した作業ツリーでビルドする。
 
 版は `10d1f68`（0.31.3 / code 167）からmainのfirst-parentを進んだ数で決まる。1回のmergeではpatchとversionCodeが1ずつ増え、feature branch内のコミット数には影響されない。同じmain sourceの再ビルドは同じ版になる。recoveryやPRのビルドは祖先に含む最新の公式mainの版を使い、branch内のコミット数で版を増やさない。recoveryをmainへマージした後の通常版はそれより新しくなる。full historyと基点が必要で、手動での版上げコミットは不要。
 
