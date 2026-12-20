@@ -14,7 +14,10 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -184,16 +187,19 @@ final class NanoBananaChecks {
     }
     TagDetailChecks.require(rejected, "invalid job output rejected before request");
     rejected = false;
+    NanoBananaStore failing = new NanoBananaStore(new FailedCommitPreferences(prefs).prefs);
     try {
-      new NanoBananaStore(failingPreferences(prefs)).setOutput("16:9", "4K");
+      failing.setOutput("16:9", "4K");
     } catch (java.io.IOException expected) {
       rejected = true;
     }
     TagDetailChecks.require(
         rejected
+            && failing.output().aspectRatio.equals("4:3")
+            && failing.output().resolution.equals("2K")
             && store.output().aspectRatio.equals("4:3")
             && store.output().resolution.equals("2K"),
-        "failed atomic save restores original pair");
+        "failed atomic save restores original pair in memory and preserves disk");
     prefs.edit().putString("output", "{broken").commit();
     rejected = false;
     try {
@@ -230,19 +236,21 @@ final class NanoBananaChecks {
               && remaining.get(1).name.equals("Third"),
           "concurrent delete and save preserve the removal and addition");
 
-      NanoBananaStore failing = new NanoBananaStore(failingPreferences(prefs));
+      SharedPreferences memory = new FailedCommitPreferences(prefs).prefs;
+      NanoBananaStore failing = new NanoBananaStore(memory);
       String previous = prefs.getString("prompts", "");
       String secondId = remaining.get(0).id;
       assertPromptCommitFailure(
-          prefs, previous, () -> failing.savePrompt(secondId, "Edited", "Edited text"));
-      assertPromptCommitFailure(prefs, previous, () -> failing.deletePrompt(secondId));
+          memory, prefs, previous, () -> failing.savePrompt(secondId, "Edited", "Edited text"));
+      assertPromptCommitFailure(memory, prefs, previous, () -> failing.deletePrompt(secondId));
     } finally {
       prefs.edit().remove("prompts").commit();
     }
   }
 
   private static void assertPromptCommitFailure(
-      SharedPreferences prefs, String previous, PromptUpdate update) throws IOException {
+      SharedPreferences memory, SharedPreferences durable, String previous, PromptUpdate update)
+      throws IOException {
     boolean rejected = false;
     try {
       update.run();
@@ -250,8 +258,10 @@ final class NanoBananaChecks {
       rejected = true;
     }
     TagDetailChecks.require(
-        rejected && previous.equals(prefs.getString("prompts", null)),
-        "failed prompt commit throws IOException and restores original contents");
+        rejected
+            && previous.equals(memory.getString("prompts", null))
+            && previous.equals(durable.getString("prompts", null)),
+        "failed prompt commit restores original contents in memory and preserves disk");
   }
 
   private interface PromptUpdate {
@@ -325,76 +335,190 @@ final class NanoBananaChecks {
     return frames.length > 0 && frames[0].getClassName().equals(NanoBananaStore.class.getName());
   }
 
+  private static final String DISCARD_OBJECT =
+      "loupe-nano-temp/00000000-0000-0000-0000-000000000000.jpg";
+  private static final String DISCARD_VERSION = "fixture-version";
+  private static final String DISCARD_OWNER = "11111111-1111-1111-1111-111111111111";
+
   static String cancellationRestart(Context context, boolean writer) throws Exception {
     String name = "nano-discard-restart-fixture";
     SharedPreferences witness =
         context.getSharedPreferences(name + "-witness", Context.MODE_PRIVATE);
     SharedPreferences prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE);
-    NanoBananaStore store = new NanoBananaStore(prefs);
+    NanoBananaStore durable = new NanoBananaStore(prefs);
+    DiscardServices remote = new DiscardServices(durable, writer);
     if (writer) {
       TagDetailChecks.require(prefs.edit().clear().commit(), "empty fixture");
-      store.job(new org.json.JSONObject().put("stage", "generating"));
-      NanoBananaStore failing = new NanoBananaStore(failingPreferences(prefs));
+      durable.job(
+          new org.json.JSONObject()
+              .put("stage", "generating")
+              .put("object", DISCARD_OBJECT)
+              .put("version", DISCARD_VERSION)
+              .put("owner", DISCARD_OWNER));
+      String original = prefs.getString("job", null);
+      FailedCommitPreferences writes = new FailedCommitPreferences(prefs);
+      NanoBananaStore memory = new NanoBananaStore(writes.prefs);
+      NanoBananaJob cancellation = new NanoBananaJob(context, memory, remote);
+      String failed = null;
       for (int attempt = 0; attempt < 2; attempt++) {
         try {
-          NanoBananaJob.markDiscarding(failing);
-          throw new AssertionError("failed discard admitted cleanup");
+          cancellation.discard();
+          throw new AssertionError("failed cancellation intent admitted cleanup");
         } catch (IOException expected) {
+          org.json.JSONObject job = memory.job();
+          String checkpoint = job.getString("discardCheckpoint");
           TagDetailChecks.require(
-              "discarding".equals(store.job().getString("stage")), "memory changed");
+              "discarding".equals(job.getString("stage"))
+                  && job.getBoolean("discardDelete")
+                  && !checkpoint.equals(failed)
+                  && original.equals(prefs.getString("job", null))
+                  && remote.deletes == 0,
+              "each failed cancellation changes only memory and permits no deletes");
+          failed = checkpoint;
         }
       }
-      String failed = store.job().getString("discardCheckpoint");
-      NanoBananaJob.markDiscarding(store);
-      String saved = store.job().getString("discardCheckpoint");
-      TagDetailChecks.require(!saved.equals(failed), "retry must force a new write");
+      writes.failCommits = false;
+      try {
+        cancellation.discard();
+        throw new AssertionError("expected injected remote failure after durable intent");
+      } catch (IOException expected) {
+        TagDetailChecks.require(
+            expected == remote.failure && remote.deletes == 1 && !remote.checkpoint.equals(failed),
+            "retry persists a fresh checkpoint before the first delete");
+      }
       TagDetailChecks.require(
           witness
               .edit()
               .putInt("writer", android.os.Process.myPid())
-              .putString("witness", saved)
+              .putString("witness", remote.checkpoint)
               .commit(),
           "write restart witness");
       return "PASS nano cancellation write";
     }
     int pid = witness.getInt("writer", -1);
     TagDetailChecks.require(pid > 0 && pid != android.os.Process.myPid(), "independent reader");
-    org.json.JSONObject job = store.job();
+    org.json.JSONObject job = durable.job();
     TagDetailChecks.require(
         job != null
             && "discarding".equals(job.getString("stage"))
             && job.getBoolean("discardDelete")
             && job.getString("discardCheckpoint").equals(witness.getString("witness", null)),
         "durable cancellation");
-    job.put("discardDelete", false);
-    store.job(job);
-    NanoBananaJob.markDiscarding(store);
+    NanoBananaJob cancellation = new NanoBananaJob(context, durable, remote);
+    cancellation.discard();
     TagDetailChecks.require(
-        !store.job().getBoolean("discardDelete"), "do not repeat remote deletion");
+        remote.deletes == 1 && durable.job() == null, "restart deletes input and clears job");
+
+    // Resume from a separate checkpoint after remote cleanup but before the job was cleared.
+    durable.job(job.put("discardDelete", false));
+    cancellation.discard();
+    TagDetailChecks.require(
+        remote.deletes == 1 && durable.job() == null, "do not repeat completed remote deletion");
     context.deleteSharedPreferences(name);
     context.deleteSharedPreferences(name + "-witness");
     return "PASS nano cancellation read";
   }
 
-  private static SharedPreferences failingPreferences(SharedPreferences prefs) {
-    // SharedPreferences updates memory even when commit fails; simulate that exact failure.
-    return (SharedPreferences)
-        Proxy.newProxyInstance(
-            SharedPreferences.class.getClassLoader(),
-            new Class<?>[] {SharedPreferences.class},
-            (proxy, method, args) -> {
-              Object result = method.invoke(prefs, args);
-              if (!method.getName().equals("edit")) return result;
-              SharedPreferences.Editor editor = (SharedPreferences.Editor) result;
-              return Proxy.newProxyInstance(
-                  SharedPreferences.Editor.class.getClassLoader(),
-                  new Class<?>[] {SharedPreferences.Editor.class},
-                  (p, m, a) -> {
-                    Object edited = m.invoke(editor, a);
-                    if (m.getName().equals("commit")) return false;
-                    return edited == editor ? p : edited;
+  private static final class DiscardServices implements NanoBananaJob.Services {
+    final IOException failure;
+    private final NanoBananaStore durable;
+    int deletes;
+    String checkpoint;
+
+    DiscardServices(NanoBananaStore durable, boolean failDelete) {
+      this.durable = durable;
+      failure = failDelete ? new IOException("injected delete failure") : null;
+    }
+
+    public String upload(String object, byte[] jpeg, String owner) {
+      throw new AssertionError("discard must not upload");
+    }
+
+    public String generate(String prompt, String object, String version, NanoBananaOutput output) {
+      throw new AssertionError("discard must not generate");
+    }
+
+    public org.json.JSONObject status(String task) {
+      throw new AssertionError("discard must not query generation");
+    }
+
+    public byte[] download(String url) {
+      throw new AssertionError("discard must not download");
+    }
+
+    public void delete(String object, String version, String owner) throws Exception {
+      deletes++;
+      org.json.JSONObject job = durable.job();
+      TagDetailChecks.require(
+          DISCARD_OBJECT.equals(object)
+              && DISCARD_VERSION.equals(version)
+              && DISCARD_OWNER.equals(owner)
+              && job != null
+              && "discarding".equals(job.getString("stage"))
+              && job.getBoolean("discardDelete"),
+          "delete targets the fixture input only after durable cancellation");
+      checkpoint = job.getString("discardCheckpoint");
+      if (failure != null) throw failure;
+    }
+  }
+
+  private static final class FailedCommitPreferences {
+    final SharedPreferences prefs;
+    private final SharedPreferences durable;
+    private final Map<String, Object> memory;
+    boolean failCommits = true;
+
+    FailedCommitPreferences(SharedPreferences durable) {
+      this.durable = durable;
+      memory = new HashMap<>(durable.getAll());
+      prefs =
+          (SharedPreferences)
+              Proxy.newProxyInstance(
+                  SharedPreferences.class.getClassLoader(),
+                  new Class<?>[] {SharedPreferences.class},
+                  (proxy, method, args) ->
+                      switch (method.getName()) {
+                        case "getAll" -> new HashMap<>(memory);
+                        case "getString" -> memory.getOrDefault(args[0], args[1]);
+                        case "edit" -> edit();
+                        default -> throw new AssertionError("unexpected fixture read " + method);
+                      });
+    }
+
+    private SharedPreferences.Editor edit() {
+      Map<String, String> edits = new HashMap<>();
+      return (SharedPreferences.Editor)
+          Proxy.newProxyInstance(
+              SharedPreferences.Editor.class.getClassLoader(),
+              new Class<?>[] {SharedPreferences.Editor.class},
+              (proxy, method, args) ->
+                  switch (method.getName()) {
+                    case "putString", "remove" -> {
+                      edits.put((String) args[0], args.length == 2 ? (String) args[1] : null);
+                      yield proxy;
+                    }
+                    case "commit" -> commit(edits);
+                    default -> throw new AssertionError("unexpected fixture edit " + method);
                   });
-            });
+    }
+
+    private boolean commit(Map<String, String> edits) {
+      boolean changed = false;
+      for (Map.Entry<String, String> edit : edits.entrySet()) {
+        String key = edit.getKey(), value = edit.getValue();
+        Object previous = value == null ? memory.remove(key) : memory.put(key, value);
+        changed |= !Objects.equals(previous, value);
+      }
+      // A failed write leaves memory changed. Retrying identical contents may be a disk no-op.
+      if (!changed) return true;
+      if (failCommits) return false;
+      SharedPreferences.Editor editor = durable.edit();
+      for (Map.Entry<String, String> edit : edits.entrySet()) {
+        if (edit.getValue() == null) editor.remove(edit.getKey());
+        else editor.putString(edit.getKey(), edit.getValue());
+      }
+      return editor.commit();
+    }
   }
 
   private static final class LinearLayoutSearch {
