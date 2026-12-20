@@ -88,7 +88,7 @@ final class CameraImportLedgerChecks {
           }
         });
     return "PASS camera ledger: cross-route receipts, strict content identity, JPEG/RAW association, "
-        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
+        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, bounded JPEG recheck with churn, corruption and cancellation, and recovery at every publication boundary";
   }
 
   private enum Phase {
@@ -558,6 +558,126 @@ final class CameraImportLedgerChecks {
           Arrays.equals(alteredFixture, readMedia(context, corruptInitial.uri)),
           "strict check does not overwrite the externally changed saved copy");
       rejectsChangedSavedMtime(context, ledger, runId, ownedFolders);
+      for (var change : PendingChange.values())
+        checkPendingJpeg(context, ledger, runId, ownedFolders, change);
+    }
+  }
+
+  private enum PendingChange {
+    ONCE,
+    CHURN,
+    DAMAGE,
+    STOP_BEFORE_READY,
+    CANCEL
+  }
+
+  private static void checkPendingJpeg(
+      Context context,
+      CameraImportLedger ledger,
+      String runId,
+      Set<String> folders,
+      PendingChange change)
+      throws Exception {
+    String folder =
+        CameraPhotoPublisher.folder("LoupeSynthetic-" + runId + "-jpeg-" + change, false);
+    folders.add(folder);
+    byte[] bytes = jpegWithComment(0x710L + change.ordinal(), "PEND0001");
+    var source =
+        source("wifi:pending-fixture", "DCIM/100CAM/PENDING.JPG", bytes, "pending-" + change, 0);
+    long contents = ledger.contentCount(), receipts = ledger.receiptCount();
+    var reads = new AtomicInteger();
+    var received = new AtomicInteger();
+    var ready = new AtomicBoolean();
+    var cancelled = new AtomicBoolean();
+    var publisher =
+        new CameraPhotoPublisher(
+            context,
+            ledger,
+            boundary -> {
+              if (boundary == CameraPhotoPublisher.Boundary.FILE_VERIFIED) ready.set(true);
+            });
+    publisher.setReadCounter(
+        count -> {
+          if (ready.get()) return;
+          // Inject only after the final chunk of a complete read.
+          if (received.addAndGet(Math.toIntExact(count)) < bytes.length) return;
+          require(received.getAndSet(0) == bytes.length, "full fixture length");
+          int pass = reads.incrementAndGet();
+          if (pass > 1 && change != PendingChange.CHURN) return;
+          var row = ledger.pending().get(0);
+          require(
+              !row.ready
+                  && row.source.sourceStamp.equals(source.sourceStamp)
+                  && folder.equals(row.relativeFolder),
+              "own unready fixture");
+          Uri uri = Uri.parse(row.uri);
+          ContentValues values = new ContentValues();
+          values.put(MediaStore.MediaColumns.IS_FAVORITE, pass % 2);
+          var resolver = context.getContentResolver();
+          require(
+              resolver.update(
+                      uri,
+                      values,
+                      "is_pending=1 AND owner_package_name=? AND relative_path=? AND _display_name=?",
+                      new String[] {context.getPackageName(), folder, row.pendingName})
+                  == 1,
+              "advance pending fixture");
+          if (change == PendingChange.DAMAGE) {
+            byte[] damaged = bytes.clone();
+            damaged[damaged.length - 3] ^= 1;
+            try (var output = resolver.openOutputStream(uri, "wt")) {
+              output.write(damaged);
+            } catch (IOException e) {
+              throw new AssertionError(e);
+            }
+          }
+          if (change == PendingChange.CANCEL) cancelled.set(true);
+        });
+    try (var prepared =
+        CameraImportCopy.prepare(
+            context.getCacheDir(), source, out -> out.write(bytes), () -> false)) {
+      try {
+        Uri saved =
+            change == PendingChange.STOP_BEFORE_READY
+                ? jp.nano.rawgallery.camera.StagedLedgerChecks.cancelJpegBeforeReady(
+                    publisher, source, prepared, folder, cancelled)
+                : publisher.publish(
+                    source,
+                    prepared.file,
+                    prepared.sourceSha256,
+                    "JPEG",
+                    folder,
+                    "synthetic-" + change,
+                    cancelled::get);
+        require(
+            change == PendingChange.ONCE
+                && ready.get()
+                && reads.get() == 2
+                && ledger.contentCount() == contents + 1
+                && ledger.receiptCount() == receipts + 1
+                && ledger.known(source).uri.equals(saved.toString())
+                && countOwnedVisible(context, folder) == 1
+                && Arrays.equals(bytes, readMedia(context, saved)),
+            "one verified JPEG and receipt after recheck");
+      } catch (IOException refused) {
+        if (change == PendingChange.ONCE) throw refused;
+        if (change == PendingChange.CHURN
+            && (!(refused instanceof CameraPhotoPublisher.VerificationChanged drift)
+                || !"generation_modified_advanced".equals(drift.fields))) throw refused;
+        if (change == PendingChange.DAMAGE
+            && !"Saved photo fingerprint mismatch".equals(refused.getMessage())) throw refused;
+        if ((change == PendingChange.CANCEL || change == PendingChange.STOP_BEFORE_READY)
+            && (!cancelled.get() || !(refused instanceof InterruptedIOException))) throw refused;
+        require(
+            !ready.get()
+                && reads.get() == (change == PendingChange.CANCEL ? 1 : 2)
+                && ledger.contentCount() == contents
+                && ledger.receiptCount() == receipts
+                && ledger.known(source) == null
+                && countOwnedVisible(context, folder) == 0,
+            "no admission after failed recheck");
+      }
+      require(ledger.pending().isEmpty(), "no outstanding pending JPEG");
     }
   }
 

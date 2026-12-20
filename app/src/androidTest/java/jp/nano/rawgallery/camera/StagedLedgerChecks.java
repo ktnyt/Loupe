@@ -27,6 +27,24 @@ public final class StagedLedgerChecks {
     return text.toString();
   }
 
+  public static Uri cancelJpegBeforeReady(
+      CameraPhotoPublisher publisher,
+      CameraImportFile source,
+      CameraImportCopy.Prepared prepared,
+      String folder,
+      java.util.concurrent.atomic.AtomicBoolean cancelled)
+      throws IOException {
+    return publisher.publish(
+        source,
+        prepared.file,
+        prepared.sourceSha256,
+        "JPEG",
+        folder,
+        "synthetic-stop",
+        cancelled::get,
+        () -> cancelled.set(true));
+  }
+
   public static void publishInterrupted(
       Context context,
       CameraImportLedger ledger,
