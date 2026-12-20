@@ -20,7 +20,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
   private static final int METADATA_BATCH_SIZE = 64;
   private static final String COLS =
       "uri,name,folder,size,modified,taken,added,created,archive_key,tag_source,sort_time,"
-          + "media_uri,media_epoch,media_birth,media_revision";
+          + "media_uri,media_epoch,media_birth,media_revision,share_epoch,share_birth,share_revision";
   private static final String BURST_GAP_PREFIX = ":burst-gap-ms:";
   private static final String BURST_RULE_MARKER = ":burst-number-v1:";
   private static final int BURST_GAP_SIGNATURE_LENGTH =
@@ -29,7 +29,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
   private final Context context;
 
   GalleryIndex(Context c) {
-    super(c, "gallery-index.db", null, 5);
+    super(c, "gallery-index.db", null, 6);
     context = c.getApplicationContext();
     setWriteAheadLoggingEnabled(true);
   }
@@ -39,7 +39,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
         "CREATE TABLE photos (ordinal INTEGER PRIMARY KEY, bundle INTEGER, camera TEXT, uri"
             + " TEXT,name TEXT,folder TEXT,size INTEGER,modified INTEGER,taken INTEGER,added"
             + " INTEGER,created INTEGER,archive_key TEXT,tag_source TEXT,sort_time INTEGER,album_folder TEXT,"
-            + "media_uri TEXT,media_epoch TEXT,media_birth INTEGER,media_revision INTEGER)");
+            + "media_uri TEXT,media_epoch TEXT,media_birth INTEGER,media_revision INTEGER,"
+            + "share_epoch TEXT,share_birth INTEGER,share_revision INTEGER)");
     db.execSQL("CREATE INDEX photo_album_folder ON photos(album_folder,ordinal)");
     db.execSQL("CREATE TABLE albums (folder TEXT PRIMARY KEY,count INTEGER,cover INTEGER)");
     db.execSQL("CREATE TABLE state (id INTEGER PRIMARY KEY,signature TEXT,updated INTEGER)");
@@ -87,6 +88,12 @@ final class GalleryIndex extends SQLiteOpenHelper {
           db,
           RemovableGalleryAlbums.canRetainMedia(context),
           RemovableGalleryAlbums.readableTrees(context));
+    }
+    if (old < 6 && next >= 6) {
+      db.execSQL("ALTER TABLE photos ADD COLUMN share_epoch TEXT");
+      db.execSQL("ALTER TABLE photos ADD COLUMN share_birth INTEGER");
+      db.execSQL("ALTER TABLE photos ADD COLUMN share_revision INTEGER");
+      db.delete("state", null, null);
     }
   }
 
@@ -139,8 +146,18 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 Uri.parse(c.getString(o + 11)),
                 c.getString(o + 12),
                 c.getLong(o + 13),
-                c.getLong(o + 14)));
+                c.getLong(o + 14)),
+        c.isNull(o + 15)
+            ? null
+            : new ShareSourceRevision(c.getString(o + 15), c.getLong(o + 16), c.getLong(o + 17)));
   }
+
+  static final String LIVE_ALBUMS =
+      "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
+          + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
+          + "p.media_birth,p.media_revision,p.share_epoch,p.share_birth,p.share_revision,"
+          + RemovableGalleryAlbums.sortTime("p")
+          + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
 
   List<Album> albums() {
     return albums(System.currentTimeMillis());
@@ -148,17 +165,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   List<Album> albums(long now) {
     List<Album> result = new ArrayList<>();
-    String live =
-        "SELECT a.folder,a.count,p.uri,p.name,p.folder,p.size,p.modified,p.taken,p.added,"
-            + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
-            + "p.media_birth,p.media_revision,"
-            + RemovableGalleryAlbums.sortTime("p")
-            + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
     try (Cursor c =
         getReadableDatabase()
             .rawQuery(
                 RemovableGalleryAlbums.UNAVAILABLE_QUERY_PREFIX
-                    + live
+                    + LIVE_ALBUMS
                     + RemovableGalleryAlbums.UNAVAILABLE_ALBUMS
                     + " ORDER BY position DESC,1",
                 RemovableGalleryAlbums.graceArgs(
@@ -168,7 +179,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       while (c.moveToNext()) {
         result.add(
             new Album(
-                c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2), c.getLong(17)));
+                c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2), c.getLong(20)));
       }
     }
     return result;
@@ -218,7 +229,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       String firstSignature = null;
       while (c.moveToNext()) {
         int i = result.photos.size();
-        String marker = c.getString(16);
+        String marker = c.getString(19);
         if (i == 0) {
           firstSignature = marker;
           result.burstGapMillis = burstGapFromSignature(marker);
@@ -231,7 +242,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         PhotoRepository.Photo photo = photo(c, 0);
         result.photos.add(photo);
         if (observations != null) observations.read(photo);
-        groups.computeIfAbsent(c.getInt(15), k -> new ArrayList<>()).add(i);
+        groups.computeIfAbsent(c.getInt(18), k -> new ArrayList<>()).add(i);
       }
     }
     result.bundles.addAll(groups.values());
@@ -277,11 +288,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
         if (sources == null) {
           sources = new ArrayList<>();
           if (verifyPublication) {
-            signature = rows.getString(15);
-            updated = rows.getLong(16);
+            signature = rows.getString(18);
+            updated = rows.getLong(19);
           }
         } else if (verifyPublication
-            && (!Objects.equals(signature, rows.getString(15)) || updated != rows.getLong(16))) {
+            && (!Objects.equals(signature, rows.getString(18)) || updated != rows.getLong(19))) {
           throw new IllegalStateException("Photo inventory changed during the read");
         }
         if (rows.isNull(0)) continue;
@@ -695,7 +706,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         Map<String, int[]> albums = new LinkedHashMap<>();
         try (SQLiteStatement insert =
             db.compileStatement(
-                "INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                "INSERT INTO photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
           for (int i = 0; i < photos.size(); i++) {
             if (cancelled.getAsBoolean()) return false;
             PhotoRepository.Photo p = photos.get(i);
@@ -734,6 +745,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
               insert.bindString(17, p.mediaRevision.epoch());
               insert.bindLong(18, p.mediaRevision.added());
               insert.bindLong(19, p.mediaRevision.modified());
+            }
+            if (p.shareSourceRevision == null) {
+              for (int field = 20; field <= 22; field++) insert.bindNull(field);
+            } else {
+              insert.bindString(20, p.shareSourceRevision.epoch());
+              insert.bindLong(21, p.shareSourceRevision.added());
+              insert.bindLong(22, p.shareSourceRevision.modified());
             }
             insert.executeInsert();
           }
@@ -818,19 +836,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       PhotoRepository.Photo photo = photos.get(i);
       ArchiveStore.RawMetadata capture = metadata.get(photo.archiveKey());
       if (capture != null && capture.taken > 0 && capture.taken != photo.taken)
-        photos.set(
-            i,
-            new PhotoRepository.Photo(
-                photo.uri,
-                photo.name,
-                photo.folder,
-                photo.size,
-                photo.modified,
-                capture.taken,
-                photo.added,
-                photo.created,
-                photo.movedIdentity,
-                photo.mediaRevision));
+        photos.set(i, photo.withTaken(capture.taken));
     }
     photos.sort(
         Comparator.comparingLong(PhotoRepository.Photo::sortTime)

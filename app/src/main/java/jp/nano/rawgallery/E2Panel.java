@@ -238,8 +238,8 @@ final class E2Panel {
     cleanupToggle.setText(unknown || cleaning ? "端末オリジナルの整理を停止" : "端末オリジナルの整理を有効にする");
     cleanupToggle.setEnabled(
         !busy
-            && activeBucket != null
-            && (unknown || (enabled && E2SyncJob.fullMediaConsent(activity))));
+            && (unknown
+                || (activeBucket != null && enabled && E2SyncJob.fullMediaConsent(activity))));
   }
 
   private void chooseRetention() {
@@ -266,11 +266,11 @@ final class E2Panel {
 
   private void toggleCleanup() {
     String bucket = activeBucket;
-    if (bucket == null) return;
     if (E2Cleanup.consentUnknown(activity) || E2Cleanup.enabled(activity, bucket)) {
       setCleanup(bucket, 0);
       return;
     }
+    if (bucket == null) return;
     if (!android.os.Environment.isExternalStorageManager()) {
       new GalleryUi.Sheet(activity)
           .setTitle("写真を整理する権限")
@@ -1055,7 +1055,11 @@ final class E2Panel {
           } catch (Exception e) {
             post(
                 () -> {
-                  message("処理に失敗しました。設定や通信を確認してもう一度お試しください", 0xffffb4a8);
+                  message(
+                      E2Archive.isLowSpace(e)
+                          ? E2Archive.LOW_SPACE_MESSAGE
+                          : "処理に失敗しました。設定や通信を確認してもう一度お試しください",
+                      0xffffb4a8);
                   if (label.equals("接続を確認しています")) connect.setText("再試行");
                 });
           } finally {

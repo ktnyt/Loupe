@@ -99,6 +99,11 @@ final class AmazonRetirementUpgradeChecks {
             && "jp.nano.rawgallery".equals(context.getPackageName())
             && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0,
         "requires a dedicated debug emulator and -e disposable-avd true");
+    // Network callbacks can lag behind airplane mode on the CI emulator.
+    long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+    var connectivity = context.getSystemService(ConnectivityManager.class);
+    while ((connectivity.getActiveNetwork() != null || connectivity.getAllNetworks().length != 0)
+        && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(100);
     requireOffline(context);
   }
 
@@ -1407,21 +1412,19 @@ final class AmazonRetirementUpgradeChecks {
     String stopLabel = "端末オリジナルの整理を停止";
     String unknownLabel = "容量整理の設定を確認できません";
     String startLabel = "端末オリジナルの整理を有効にする";
-    var originalBucket = new AtomicReference<String>();
     var originalWrite = new AtomicReference<Boolean>();
     var staged = new AtomicBoolean();
     try {
       AlbumTagEntryChecks.main(
           test,
           () -> {
-            originalBucket.set((String) AlbumTagEntryChecks.field(panel, "activeBucket"));
-            require(originalBucket.get() == null, "absent cohort has an active panel bucket");
+            require(
+                AlbumTagEntryChecks.field(panel, "activeBucket") == null,
+                "absent cohort has an active panel bucket");
             synchronized (pendingWrites) {
               originalWrite.set(pendingWrites.put(options, true));
             }
             staged.set(true);
-            // The absent cohort has no connection. Stage a UI-only bucket without credentials.
-            AlbumTagEntryChecks.set(panel, "activeBucket", BUCKET);
             panel.refreshAuto();
             return true;
           });
@@ -1461,7 +1464,10 @@ final class AmazonRetirementUpgradeChecks {
                   && startLabel.contentEquals(stop.getText())
                   && !stop.isEnabled()
                   && "端末オリジナルの整理を停止しました".contentEquals(message.getText()));
-      require(previousOptions.equals(options.getAll()), "native stop changed raw E2 options");
+      require(
+          previousOptions.equals(options.getAll())
+              && Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS),
+          "native stop changed raw E2 options or failed to persist the stop file");
     } finally {
       try {
         if (!previousOptions.equals(options.getAll()))
@@ -1472,6 +1478,7 @@ final class AmazonRetirementUpgradeChecks {
             || !Arrays.equals(previousOptionsBytes, Files.readAllBytes(optionsFile)))
           Files.write(optionsFile, previousOptionsBytes);
         Files.deleteIfExists(optionsBackup);
+        if (staged.get()) Files.deleteIfExists(pending);
       } finally {
         if (staged.get()) {
           AlbumTagEntryChecks.main(
@@ -1481,7 +1488,6 @@ final class AmazonRetirementUpgradeChecks {
                   if (originalWrite.get() == null) pendingWrites.remove(options);
                   else pendingWrites.put(options, originalWrite.get());
                 }
-                AlbumTagEntryChecks.set(panel, "activeBucket", originalBucket.get());
                 panel.refreshAuto();
                 return true;
               });
@@ -1645,8 +1651,8 @@ final class AmazonRetirementUpgradeChecks {
                 .put("stopGlobalVisibleRect", rectCoordinates(visibleStop))
                 .put("touchThresholdPx", GalleryUi.dp(screen, 48))
                 .put(
-                    "syntheticBucketMatches",
-                    BUCKET.equals(AlbumTagEntryChecks.field(panel, "activeBucket")))
+                    "activeBucketConfigured",
+                    AlbumTagEntryChecks.field(panel, "activeBucket") != null)
                 .put("consentUnknown", E2Cleanup.consentUnknown(screen));
             return true;
           });
@@ -1687,6 +1693,8 @@ final class AmazonRetirementUpgradeChecks {
     ACCEPTED(true, true, false),
     REVOKED(false, true, true),
     LEGACY_E2(true, false, false),
+    HISTORICAL_STOP_FAILED(false, false, true),
+    FRESH_STOP_FAILED(false, true, true),
     ABSENT(false, false, false),
     FINAL_ABSENT(true, true, false),
     FINAL_RETAINED(false, true, true);
@@ -1699,6 +1707,14 @@ final class AmazonRetirementUpgradeChecks {
       this.eligible = eligible;
       this.marker = marker;
       this.pending = pending;
+    }
+
+    boolean legacyCleanup() {
+      return this != LEGACY_E2 && this != HISTORICAL_STOP_FAILED && this != FRESH_STOP_FAILED;
+    }
+
+    int retention() {
+      return this == FRESH_STOP_FAILED ? 7 : 31;
     }
   }
 
@@ -1714,15 +1730,18 @@ final class AmazonRetirementUpgradeChecks {
       var settings = consentRestartPrefs(target, root, scenario, "settings");
       var options = consentRestartPrefs(target, root, scenario, "options");
       require(
-          settings.getAll().isEmpty()
-              && options.getAll().isEmpty()
-              && settings
-                  .edit()
-                  .putBoolean("cleanupEnabled", scenario != RestartConsent.LEGACY_E2)
-                  .putInt("retentionDays", 31)
-                  .commit(),
-          "isolated settings seed " + scenario);
-      if (scenario != RestartConsent.ABSENT) {
+          settings.getAll().isEmpty() && options.getAll().isEmpty(),
+          "expected empty isolated settings " + scenario);
+      if (scenario != RestartConsent.FRESH_STOP_FAILED) {
+        require(
+            settings
+                .edit()
+                .putBoolean("cleanupEnabled", scenario.legacyCleanup())
+                .putInt("retentionDays", scenario.retention())
+                .commit(),
+            "isolated settings seed " + scenario);
+      }
+      if (scenario != RestartConsent.ABSENT && scenario != RestartConsent.FRESH_STOP_FAILED) {
         require(
             options.edit().putString("cleanupBucket", BUCKET).putInt("cleanupDays", 31).commit(),
             "old cleanup tuple seed " + scenario);
@@ -1754,10 +1773,17 @@ final class AmazonRetirementUpgradeChecks {
                 "fenced failed auto-backup pause changed backup or reopened cleanup");
           }
         }
-        case LEGACY_E2 -> {
-          Context noJournal =
-              isolatedConsentContext(target, settings, options, new File(parent, "not-created"));
-          require(E2Cleanup.enabled(noJournal, BUCKET), "old e2 consent required a journal");
+        case LEGACY_E2 ->
+            require(
+                E2Cleanup.enabled(context, BUCKET)
+                    && Files.notExists(pendingConsent(parent).toPath(), LinkOption.NOFOLLOW_LINKS),
+                "old e2 consent required a consent file");
+        case HISTORICAL_STOP_FAILED, FRESH_STOP_FAILED -> {
+          if (scenario == RestartConsent.FRESH_STOP_FAILED) {
+            require(!E2Cleanup.enabled(context, BUCKET), "fresh install granted cleanup");
+            applyConsentAfterPreconditions(context, scenario.retention());
+          }
+          checkNonlegacyStopFailure(target, settings, options, parent, scenario);
         }
         case ABSENT ->
             require(
@@ -1787,6 +1813,52 @@ final class AmazonRetirementUpgradeChecks {
         + " start="
         + android.os.Process.getStartElapsedRealtime()
         + " left all fixtures intact";
+  }
+
+  private static void checkNonlegacyStopFailure(
+      Context target,
+      SharedPreferences settings,
+      SharedPreferences options,
+      File parent,
+      RestartConsent scenario)
+      throws Exception {
+    var attempts = new java.util.concurrent.atomic.AtomicInteger();
+    var failingOptions =
+        withCommitHook(
+            options,
+            editor -> {
+              attempts.incrementAndGet();
+              return false;
+            });
+    Context failing = isolatedConsentContext(target, settings, failingOptions, parent);
+    require(E2Cleanup.enabled(failing, BUCKET), "stop fixture was never eligible " + scenario);
+
+    Os.chmod(parent.getAbsolutePath(), 0500);
+    try {
+      E2Cleanup.setEnabled(failing, BUCKET, 0);
+      throw new AssertionError("unfenced stop reported success " + scenario);
+    } catch (E2Cleanup.UnknownConsentException expected) {
+      require(
+          attempts.get() == 0 && E2Cleanup.consentUnknown(failing),
+          "unfenced stop changed settings or hid uncertainty " + scenario);
+    } finally {
+      Os.chmod(parent.getAbsolutePath(), 0700);
+    }
+    require(!E2Cleanup.enabled(failing, BUCKET), "unfenced stop lost process fence " + scenario);
+
+    try {
+      E2Cleanup.setEnabled(failing, BUCKET, 0);
+      throw new AssertionError("failed stop reported success " + scenario);
+    } catch (IOException expected) {
+      require(
+          attempts.get() == 2
+              && !E2Cleanup.consentUnknown(failing)
+              && !E2Cleanup.enabled(failing, BUCKET)
+              && pendingConsent(parent).isFile()
+              && BUCKET.equals(options.getString("cleanupBucket", ""))
+              && options.getInt("cleanupDays", 0) == scenario.retention(),
+          "failed clear and compensation did not durably veto the old grant " + scenario);
+    }
   }
 
   private static void rejectRestartGrant(
@@ -1906,6 +1978,18 @@ final class AmazonRetirementUpgradeChecks {
           "explicit persistent stop failed after restoring journal access");
       require(settings.edit().putBoolean("cleanupEnabled", false).commit(), "observer fixture");
       checkFrameworkConsentObserver(test, context, options);
+      require(
+          E2Cleanup.enabled(context, BUCKET)
+              && settings.edit().putString("cleanupEnabled", "invalid").commit(),
+          "corrupt legacy consent fixture");
+      require(
+          E2Cleanup.revokeForAutoBackupPause(context, options.edit())
+              && !options.contains("cleanupBucket")
+              && !options.contains(FRESH_CONSENT)
+              && !E2Cleanup.consentUnknown(context)
+              && !E2Cleanup.enabled(context, BUCKET)
+              && pending.isFile(),
+          "corrupt legacy consent prevented durable revocation");
     } finally {
       if (parent.isDirectory()) {
         Os.chmod(parent.getAbsolutePath(), 0700);
@@ -1971,9 +2055,8 @@ final class AmazonRetirementUpgradeChecks {
               && !E2Cleanup.consentUnknown(context)
               && options.getBoolean(FRESH_CONSENT, false) == scenario.marker
               && pendingConsent(parent).isFile() == scenario.pending
-              && E2Cleanup.days(context) == 31
-              && settings.getBoolean("cleanupEnabled", false)
-                  == (scenario != RestartConsent.LEGACY_E2),
+              && E2Cleanup.days(context) == scenario.retention()
+              && settings.getBoolean("cleanupEnabled", false) == scenario.legacyCleanup(),
           "unexpected fresh-process consent " + scenario);
       if (scenario == RestartConsent.REJECTED) {
         require(
@@ -1988,6 +2071,13 @@ final class AmazonRetirementUpgradeChecks {
                 && BUCKET.equals(options.getString("cleanupBucket", ""))
                 && options.getInt("cleanupDays", 0) == 31,
             "failed auto-backup pause unexpectedly changed the persisted tuple");
+      }
+      if (scenario == RestartConsent.HISTORICAL_STOP_FAILED
+          || scenario == RestartConsent.FRESH_STOP_FAILED) {
+        require(
+            BUCKET.equals(options.getString("cleanupBucket", ""))
+                && options.getInt("cleanupDays", 0) == scenario.retention(),
+            "failed stop lost the last durable grant " + scenario);
       }
       if (scenario == RestartConsent.ABSENT) {
         require(
@@ -2016,7 +2106,8 @@ final class AmazonRetirementUpgradeChecks {
         + readerPid
         + " start="
         + readerStart
-        + " verified rejected, accepted, revoked, legacy-e2, absent and both final outcomes";
+        + " verified rejected, accepted, revoked, historical and fresh failed stops, "
+        + "legacy-e2, absent and both final outcomes";
   }
 
   private static File consentRestartRoot(Context target, String run) {
@@ -2046,7 +2137,8 @@ final class AmazonRetirementUpgradeChecks {
         "isolated test reset failed");
     var failSettings = new AtomicBoolean();
     var failConsent = new AtomicBoolean();
-    File parent = new File(target.getFilesDir(), FIXTURE + "-unused-retention-journal");
+    File parent =
+        Files.createTempDirectory(target.getFilesDir().toPath(), FIXTURE + "-retention-").toFile();
     Context context =
         isolatedConsentContext(
             target,
@@ -2102,6 +2194,8 @@ final class AmazonRetirementUpgradeChecks {
       require(
           settings.edit().clear().commit() && e2.edit().clear().commit(),
           "isolated test cleanup failed");
+      Files.deleteIfExists(pendingConsent(parent).toPath());
+      Files.delete(parent.toPath());
     }
   }
 

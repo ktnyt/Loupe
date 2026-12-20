@@ -33,7 +33,7 @@ final class RemovableGalleryAlbums {
           + " GROUP BY volume,folder) ";
   static final String UNAVAILABLE_ALBUMS =
       " UNION ALL SELECT r.folder,r.count,"
-          + "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,"
+          + "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,"
           + "r.position FROM unavailable r"
           + " WHERE NOT EXISTS (SELECT 1 FROM albums a WHERE a.folder=r.folder)"
           + " AND NOT EXISTS (SELECT 1 FROM unavailable other"

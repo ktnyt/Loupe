@@ -9,7 +9,6 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -37,7 +36,7 @@ import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import org.json.JSONObject;
 
-/** Persists observations of each sweep and prepares offline images for verified copies. */
+/** Persists observations of each automatic backup sweep. */
 final class E2AutoSync {
   private static final int TRANSFERS = 2;
   private static final long ADMISSION_MS = 120_000;
@@ -45,6 +44,7 @@ final class E2AutoSync {
   private static final String STATE = "e2_auto_sync";
   private static final String SETTLED_MEDIA = "settledMedia";
   private static final String SETTLED_INVENTORY = "settledInventory";
+  private static final String BATCH_LOW_SPACE = "batchLowSpace";
   private static final Pattern ARCHIVE_HTTP_FAILURE =
       Pattern.compile("IDrive e2の転送失敗 \\(HTTP ([0-9]{3})\\)");
 
@@ -52,7 +52,7 @@ final class E2AutoSync {
 
   private record Publication(E2RecoveryCatalog.Snapshot snapshot, long revision) {}
 
-  record Transfer(boolean ready, String fallbackHash, boolean missingPreview) {
+  record Transfer(boolean ready, String fallbackHash, boolean lowSpace) {
     Transfer(boolean ready, String fallbackHash) {
       this(ready, fallbackHash, false);
     }
@@ -67,7 +67,7 @@ final class E2AutoSync {
     int ready, failed;
     int reportedReady, reportedFailed;
     String fallbackIdentity = "";
-    boolean missingPreviews;
+    boolean lowSpace;
 
     Batch(SharedPreferences preferences, String identity, int total) {
       this.identity = identity;
@@ -77,7 +77,7 @@ final class E2AutoSync {
       if (savedReady < 0 || savedFailed < 0 || (long) savedReady + savedFailed >= total) return;
       ready = reportedReady = savedReady;
       failed = reportedFailed = savedFailed;
-      missingPreviews = preferences.getBoolean("batchMissingPreviews", savedReady > 0);
+      lowSpace = preferences.getBoolean(BATCH_LOW_SPACE, false);
     }
 
     int processed() {
@@ -109,7 +109,7 @@ final class E2AutoSync {
         ready = reportedReady = 0;
         failed = reportedFailed = 0;
         fallbackIdentity = "";
-        missingPreviews = false;
+        lowSpace = false;
       }
     }
 
@@ -119,7 +119,7 @@ final class E2AutoSync {
     }
 
     boolean shouldContinue(int total, int readyBefore) {
-      return processed() < total && ready > readyBefore;
+      return !lowSpace && processed() < total && ready > readyBefore;
     }
 
     void save(SharedPreferences.Editor editor) {
@@ -128,7 +128,7 @@ final class E2AutoSync {
           .putInt("batchReady", ready)
           .putInt("batchFailed", failed)
           .putString("batchFallbackIdentity", fallbackIdentity)
-          .putBoolean("batchMissingPreviews", missingPreviews);
+          .putBoolean(BATCH_LOW_SPACE, lowSpace);
     }
   }
 
@@ -138,6 +138,7 @@ final class E2AutoSync {
         .remove("batchReady")
         .remove("batchFailed")
         .remove("batchFallbackIdentity")
+        .remove(BATCH_LOW_SPACE)
         .remove("batchMissingPreviews");
   }
 
@@ -323,7 +324,6 @@ final class E2AutoSync {
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       Publication published =
           e2.catalogPending(bucket) ? tryPublishCatalog(context, e2, bucket, stopped) : null;
-      PhotoRepository repository = new PhotoRepository(context, true);
       RecentTransfers recent =
           new RecentTransfers(
               bucket,
@@ -336,27 +336,21 @@ final class E2AutoSync {
           stopped,
           () -> SystemClock.elapsedRealtime() < admissionDeadline,
           context.getCacheDir()::getUsableSpace,
-          photo -> transfer(context, repository, e2, photo, bucket, originals, stopped, recent));
+          photo -> transfer(context, e2, photo, bucket, originals, stopped, recent));
       currentRate = null;
 
       requireDestination(context, bucket, stopped);
       boolean unfinished = batch.processed() < total;
       E2Cleanup.Plan cleanup =
-          unfinished ? null : E2Cleanup.plan(context, e2, photos, bucket, stopped);
+          unfinished || batch.lowSpace
+              ? null
+              : E2Cleanup.plan(context, e2, photos, bucket, stopped);
       Long snapshotRevision =
           published != null && published.snapshot() != null ? published.revision() : null;
+      boolean catalogFailed = false;
       if (needsCatalog(e2, bucket, cleanup != null, snapshotRevision)) {
         published = tryPublishCatalog(context, e2, bucket, stopped);
-        if (published == null) {
-          publish(
-              preferences,
-              failureKind(batch),
-              batch.reportedReady,
-              total,
-              batch.reportedFailed,
-              true);
-          return FollowUp.NONE;
-        }
+        catalogFailed = published == null;
       }
       requireDestination(context, bucket, stopped);
       if (cleanup != null && published != null && published.snapshot() != null)
@@ -364,9 +358,9 @@ final class E2AutoSync {
 
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
-          !unfinished
+          !catalogFailed
+              && !unfinished
               && batch.failed == 0
-              && !batch.missingPreviews
               && cleanup == null
               && media != null
               && photos.stream().allMatch(photo -> photo.generation() > 0)
@@ -374,25 +368,32 @@ final class E2AutoSync {
       synchronized (E2Settings.DESTINATION_LOCK) {
         requireDestination(context, bucket, stopped);
         SharedPreferences.Editor editor = preferences.edit();
+        // Resume the remaining candidates before retrying originals that could not be staged.
+        // After reaching the end, verified receipts let the next sweep skip completed uploads.
         if (unfinished) batch.save(editor);
         else clearBatch(editor);
         if (settle && !E2Cleanup.enabled(context, bucket))
           editor.putString(SETTLED_MEDIA, media).putString(SETTLED_INVENTORY, inventory);
+        if (batch.lowSpace) editor.putString("failureReason", E2Archive.LOW_SPACE_MESSAGE);
         if (!editor.commit()) throw new IOException("同期の進捗を保存できません");
       }
-      boolean resume = batch.shouldContinue(total, readyBefore);
+      boolean resume = !catalogFailed && batch.shouldContinue(total, readyBefore);
       JobState.Kind kind =
           resume
               ? JobState.Kind.WAITING
-              : unfinished || batch.failed != 0 ? failureKind(batch) : JobState.Kind.COMPLETE;
+              : catalogFailed || unfinished || batch.failed != 0
+                  ? failureKind(batch)
+                  : JobState.Kind.COMPLETE;
       publish(preferences, kind, batch.reportedReady, total, batch.reportedFailed, true);
       if (resume) return new FollowUp(bucket, false);
-      return kind == JobState.Kind.COMPLETE
-              && !batch.missingPreviews
-              && !E2Cleanup.enabled(context, bucket)
+      return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
     } catch (Exception e) {
+      if (!stopped.getAsBoolean()
+          && !Thread.currentThread().isInterrupted()
+          && ((batch != null && batch.lowSpace) || E2Archive.isLowSpace(e)))
+        reportLowSpace(preferences);
       publish(
           preferences,
           stopped.getAsBoolean() || Thread.currentThread().isInterrupted()
@@ -406,6 +407,10 @@ final class E2AutoSync {
     } finally {
       currentRate = null;
     }
+  }
+
+  private static void reportLowSpace(SharedPreferences preferences) {
+    preferences.edit().putString("failureReason", E2Archive.LOW_SPACE_MESSAGE).apply();
   }
 
   private static JobState.Kind failureKind(Batch batch) {
@@ -453,6 +458,7 @@ final class E2AutoSync {
         if (outcome.ready()
             && photos.get(index).generation() <= 0
             && outcome.fallbackHash() == null) outcome = new Transfer(false, null);
+        batch.lowSpace |= outcome.lowSpace();
         if (outcome.ready()) batch.reportedReady++;
         else batch.reportedFailed++;
         completed.put(index, outcome);
@@ -461,7 +467,6 @@ final class E2AutoSync {
         for (Transfer prefix; (prefix = completed.remove(batch.processed())) != null; ) {
           if (photos.get(batch.processed()).generation() <= 0)
             batch.extendFallback(prefix.fallbackHash());
-          batch.missingPreviews |= prefix.missingPreview();
           if (prefix.ready()) batch.ready++;
           else batch.failed++;
         }
@@ -618,7 +623,6 @@ final class E2AutoSync {
 
   private static Transfer transfer(
       Context context,
-      PhotoRepository repository,
       E2Photos e2,
       Candidate candidate,
       String bucket,
@@ -632,11 +636,10 @@ final class E2AutoSync {
       requireRunning(cancelled);
       requireCurrentRevision(context, candidate);
       if (candidate.generation() <= 0) fallbackHash = readFallback(candidate, originals, cancelled);
-      boolean previewReady =
-          prepare(context, repository, e2, candidate, bucket, fallbackHash, cancelled, recent);
-      return new Transfer(true, fallbackHash, !previewReady);
+      saveIfNeeded(e2, candidate, bucket, fallbackHash, cancelled, recent);
+      return new Transfer(true, fallbackHash);
     } catch (Exception e) {
-      return new Transfer(false, fallbackHash);
+      return new Transfer(false, fallbackHash, E2Archive.isLowSpace(e));
     }
   }
 
@@ -674,9 +677,7 @@ final class E2AutoSync {
     }
   }
 
-  private static boolean prepare(
-      Context context,
-      PhotoRepository repository,
+  static void saveIfNeeded(
       E2Photos e2,
       Candidate candidate,
       String bucket,
@@ -688,32 +689,13 @@ final class E2AutoSync {
     if (photo.size > E2Archive.ORIGINAL_LIMIT) throw new IOException("オリジナルのサイズが対応範囲外です");
     String revision = fallbackHash == null ? Long.toString(candidate.generation()) : fallbackHash;
     String key = key(candidate, bucket, revision);
-    File directory = new File(context.getFilesDir(), "e2-previews");
-    File preview = new File(directory, key + ".webp");
-    File thumbnail = new File(directory, key + "-thumb.webp");
     JSONObject record = e2.settings.records.get(key);
     boolean verified = record != null && "verified".equals(record.optString("state"));
     if (!verified && !stopped.getAsBoolean()) {
       long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash);
       recent.verified(photo.size, putMs);
     }
-    if (photo.isJpeg() && (!thumbnail.isFile() || !preview.isFile()) && !stopped.getAsBoolean()) {
-      try {
-        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
-          throw new IOException("プレビューを保存できません");
-        PhotoRepository.Preview original = repository.preview(photo, stopped);
-        CompactPreview.save(original, preview);
-        CompactPreview.save(original, thumbnail, 256);
-      } catch (IOException | RuntimeException unavailablePreview) {
-        // The original remains protected. Cleanup independently requires both offline images.
-        if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted())
-          throw new IOException("同期を中断しました", unavailablePreview);
-        return false;
-      }
-    }
-    if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted())
-      throw new IOException("同期を中断しました");
-    return true;
+    requireRunning(stopped);
   }
 
   private static Publication tryPublishCatalog(
@@ -738,10 +720,12 @@ final class E2AutoSync {
               + " elapsedMs="
               + (SystemClock.elapsedRealtime() - start)
               + (http.matches() ? " http=" + http.group(1) : ""));
-      state(context)
-          .edit()
-          .putString("failureReason", "復元一覧をクラウドに保存できませんでした。端末オリジナルは整理せず、次回の同期で再試行します")
-          .apply();
+      if (E2Archive.isLowSpace(failure)) reportLowSpace(state(context));
+      else
+        state(context)
+            .edit()
+            .putString("failureReason", "復元一覧をクラウドに保存できませんでした。端末オリジナルは整理せず、次回の同期で再試行します")
+            .apply();
       return null;
     } finally {
       state(context).edit().putBoolean("publishingCatalog", false).apply();

@@ -4,6 +4,7 @@ import android.app.Instrumentation;
 import android.content.*;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
@@ -26,15 +27,27 @@ final class RawEditPublishChecks {
     require(latch.await(15, TimeUnit.SECONDS), message);
   }
 
+  private enum Outcome {
+    PUBLISHED,
+    CANCEL_BEFORE_PUBLISH,
+    PUBLISHED_THEN_THROW,
+    PUBLISHED_WITH_ZERO_COUNT,
+    PUBLISHED_WITH_UNREADABLE_RESULT,
+    REJECTED
+  }
+
   private static final class FakeProvider extends ContentProvider {
     final File jpeg;
-    final boolean blockPublish;
+    final Outcome outcome;
+    boolean pending;
     final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
-    final AtomicInteger updates = new AtomicInteger(), deletes = new AtomicInteger();
+    final AtomicInteger updates = new AtomicInteger(),
+        queries = new AtomicInteger(),
+        deletes = new AtomicInteger();
 
-    FakeProvider(File jpeg, boolean blockPublish) {
+    FakeProvider(File jpeg, Outcome outcome) {
       this.jpeg = jpeg;
-      this.blockPublish = blockPublish;
+      this.outcome = outcome;
     }
 
     public boolean onCreate() {
@@ -56,11 +69,12 @@ final class RawEditPublishChecks {
       require(
           Integer.valueOf(1).equals(values.getAsInteger(MediaStore.Images.Media.IS_PENDING)),
           "insert must be pending");
+      pending = true;
       return Uri.parse("content://media/external/images/media/55");
     }
 
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-      if (!blockPublish) barrier();
+      if (outcome == Outcome.CANCEL_BEFORE_PUBLISH) barrier();
       return ParcelFileDescriptor.open(
           jpeg,
           ParcelFileDescriptor.MODE_CREATE
@@ -73,12 +87,23 @@ final class RawEditPublishChecks {
           Integer.valueOf(0).equals(values.getAsInteger(MediaStore.Images.Media.IS_PENDING)),
           "only pending publication may update");
       updates.incrementAndGet();
-      if (blockPublish) barrier();
-      return 1;
+      barrier();
+      if (outcome == Outcome.REJECTED) return 0;
+      pending = false;
+      if (outcome == Outcome.PUBLISHED_THEN_THROW)
+        throw new IllegalStateException("Synthetic provider threw after publishing");
+      return outcome == Outcome.PUBLISHED ? 1 : 0;
     }
 
     public int delete(Uri uri, String selection, String[] args) {
       deletes.incrementAndGet();
+      require(
+          (MediaStore.Images.Media.IS_PENDING + "=?").equals(selection)
+              && args != null
+              && args.length == 1
+              && "1".equals(args[0]),
+          "cleanup may delete only a pending row");
+      if (!pending) return 0;
       if (jpeg.exists()) require(jpeg.delete(), "private synthetic output deleted");
       return 1;
     }
@@ -88,7 +113,12 @@ final class RawEditPublishChecks {
     }
 
     public Cursor query(Uri uri, String[] columns, String selection, String[] args, String order) {
-      return null;
+      queries.incrementAndGet();
+      if (outcome == Outcome.PUBLISHED_WITH_UNREADABLE_RESULT)
+        throw new IllegalStateException("Synthetic provider could not confirm publication");
+      MatrixCursor row = new MatrixCursor(new String[] {MediaStore.Images.Media.IS_PENDING});
+      row.addRow(new Object[] {pending ? 1 : 0});
+      return row;
     }
   }
 
@@ -98,6 +128,7 @@ final class RawEditPublishChecks {
         prepareFailed = new AtomicInteger(),
         saved = new AtomicInteger(),
         failed = new AtomicInteger(),
+        unconfirmed = new AtomicInteger(),
         cancelled = new AtomicInteger();
     final AtomicReference<String> callbackProblem = new AtomicReference<>();
     final AtomicReference<RawEditState> savedSnapshot = new AtomicReference<>();
@@ -127,8 +158,9 @@ final class RawEditPublishChecks {
       terminal.countDown();
     }
 
-    public void saveFailed() {
-      failed.incrementAndGet();
+    public void saveFailed(boolean publicationUnconfirmed) {
+      if (publicationUnconfirmed) unconfirmed.incrementAndGet();
+      else failed.incrementAndGet();
       terminal.countDown();
     }
 
@@ -139,16 +171,14 @@ final class RawEditPublishChecks {
   }
 
   static void run(Instrumentation instrumentation) throws Exception {
-    runCase(instrumentation, true);
-    runCase(instrumentation, false);
+    for (Outcome outcome : Outcome.values()) runCase(instrumentation, outcome);
   }
 
-  private static void runCase(Instrumentation instrumentation, boolean publishWins)
-      throws Exception {
+  private static void runCase(Instrumentation instrumentation, Outcome outcome) throws Exception {
     Context base = instrumentation.getTargetContext();
     File folder = new File(base.getCacheDir(), "synthetic-publish-" + java.util.UUID.randomUUID());
     require(folder.mkdir(), "create isolated synthetic cache directory");
-    FakeProvider provider = new FakeProvider(new File(folder, "synthetic-output.jpg"), publishWins);
+    FakeProvider provider = new FakeProvider(new File(folder, "synthetic-output.jpg"), outcome);
     ProviderInfo info = new ProviderInfo();
     info.authority = "media";
     info.exported = false;
@@ -190,9 +220,9 @@ final class RawEditPublishChecks {
       main.post(() -> active.save(new RawEditState()));
       await(
           provider.entered,
-          publishWins
-              ? "publication update entered"
-              : "output open entered before publication gate");
+          outcome == Outcome.CANCEL_BEFORE_PUBLISH
+              ? "output open entered before publication gate"
+              : "publication update entered");
       CountDownLatch returned = new CountDownLatch(1);
       main.post(
           () -> {
@@ -213,33 +243,48 @@ final class RawEditPublishChecks {
       main.postDelayed(settled::countDown, 100);
       await(settled, "terminal callback settling fence");
       instrumentation.waitForIdleSync();
+      require(events.callbackProblem.get() == null, outcome + ": unexpected callback");
       require(
-          events.callbackProblem.get() == null && events.failed.get() == 0, "save must not fail");
-      require(
-          events.saved.get() + events.cancelled.get() + events.failed.get() == 1,
-          "one terminal callback only");
-      if (publishWins) {
-        require(
-            events.saved.get() == 1 && events.cancelled.get() == 0,
-            "publication gate wins cancellation and reports saved");
-        require(
-            provider.updates.get() == 1 && provider.deletes.get() == 0 && provider.jpeg.isFile(),
-            "published synthetic output survives");
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(provider.jpeg.getAbsolutePath(), bounds);
-        require(
-            bounds.outWidth == 65
-                && bounds.outHeight == 43
-                && "image/jpeg".equals(bounds.outMimeType),
-            "published JPEG validates at original dimensions");
-      } else {
-        require(
-            events.cancelled.get() == 1 && events.saved.get() == 0,
-            "cancellation before publication reports cancelled");
-        require(
-            provider.updates.get() == 0 && provider.deletes.get() == 1 && !provider.jpeg.exists(),
-            "cancelled pending output deleted without publication");
+          events.saved.get()
+                  + events.cancelled.get()
+                  + events.failed.get()
+                  + events.unconfirmed.get()
+              == 1,
+          outcome + ": one terminal callback only");
+      switch (outcome) {
+        case PUBLISHED, PUBLISHED_THEN_THROW, PUBLISHED_WITH_ZERO_COUNT -> {
+          require(events.saved.get() == 1, outcome + ": publication wins and reports saved");
+          require(
+              provider.updates.get() == 1
+                  && provider.queries.get() == (outcome == Outcome.PUBLISHED ? 0 : 1)
+                  && provider.deletes.get() == 0,
+              outcome + ": publication confirmed without cleanup");
+          requireJpeg(provider.jpeg);
+        }
+        case CANCEL_BEFORE_PUBLISH -> {
+          require(events.cancelled.get() == 1, "cancellation before publication reports cancelled");
+          require(
+              provider.updates.get() == 0 && provider.deletes.get() == 1 && !provider.jpeg.exists(),
+              "cancelled pending output deleted without publication");
+        }
+        case PUBLISHED_WITH_UNREADABLE_RESULT -> {
+          require(events.unconfirmed.get() == 1, "unreadable publication reported as unconfirmed");
+          require(
+              provider.updates.get() == 1
+                  && provider.queries.get() == 1
+                  && provider.deletes.get() == 1,
+              "unconfirmed publication attempted guarded cleanup");
+          requireJpeg(provider.jpeg);
+        }
+        case REJECTED -> {
+          require(events.failed.get() == 1, "rejected publication with confirmed cleanup failed");
+          require(
+              provider.updates.get() == 1
+                  && provider.queries.get() == 1
+                  && provider.deletes.get() == 1
+                  && !provider.jpeg.exists(),
+              "rejected pending output cleaned up");
+        }
       }
     } finally {
       // Every failure path unblocks fake I/O before closing or waiting for the GL owner.
@@ -264,5 +309,15 @@ final class RawEditPublishChecks {
       require(folder.delete(), "isolated synthetic cache directory cleanup");
       provider.shutdown();
     }
+  }
+
+  private static void requireJpeg(File jpeg) {
+    require(jpeg.isFile(), "published synthetic output survives");
+    BitmapFactory.Options bounds = new BitmapFactory.Options();
+    bounds.inJustDecodeBounds = true;
+    BitmapFactory.decodeFile(jpeg.getAbsolutePath(), bounds);
+    require(
+        bounds.outWidth == 65 && bounds.outHeight == 43 && "image/jpeg".equals(bounds.outMimeType),
+        "published JPEG validates at original dimensions");
   }
 }

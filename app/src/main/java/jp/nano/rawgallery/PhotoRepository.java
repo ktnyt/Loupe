@@ -61,6 +61,7 @@ public final class PhotoRepository {
     public final long size, modified, taken, added, created;
     final PhotoIdentity movedIdentity;
     final MediaRevision mediaRevision;
+    final ShareSourceRevision shareSourceRevision;
     private volatile String cachedLegacyArchiveKey;
 
     public Photo(Uri u, String n, String f, long s, long m, long t) {
@@ -95,6 +96,21 @@ public final class PhotoRepository {
         long birth,
         PhotoIdentity movedIdentity,
         MediaRevision mediaRevision) {
+      this(u, n, f, s, m, t, a, birth, movedIdentity, mediaRevision, null);
+    }
+
+    Photo(
+        Uri u,
+        String n,
+        String f,
+        long s,
+        long m,
+        long t,
+        long a,
+        long birth,
+        PhotoIdentity movedIdentity,
+        MediaRevision mediaRevision,
+        ShareSourceRevision shareSourceRevision) {
       uri = u;
       name = n;
       folder = f;
@@ -105,10 +121,12 @@ public final class PhotoRepository {
       created = birth;
       this.movedIdentity = movedIdentity;
       this.mediaRevision = mediaRevision;
+      this.shareSourceRevision = shareSourceRevision;
     }
 
     String snapshotCacheKey() {
       String location = uri + ":" + size + ":" + modified;
+      if (shareSourceRevision != null) location += ":" + shareSourceRevision;
       return mediaRevision == null
           ? location
           : location
@@ -124,12 +142,32 @@ public final class PhotoRepository {
 
     Photo withTaken(long capture) {
       return new Photo(
-          uri, name, folder, size, modified, capture, added, created, movedIdentity, mediaRevision);
+          uri,
+          name,
+          folder,
+          size,
+          modified,
+          capture,
+          added,
+          created,
+          movedIdentity,
+          mediaRevision,
+          shareSourceRevision);
     }
 
     Photo withIdentity(PhotoIdentity identity) {
       return new Photo(
-          uri, name, folder, size, modified, taken, added, created, identity, mediaRevision);
+          uri,
+          name,
+          folder,
+          size,
+          modified,
+          taken,
+          added,
+          created,
+          identity,
+          mediaRevision,
+          shareSourceRevision);
     }
 
     String archiveKey() throws IOException {
@@ -516,12 +554,12 @@ public final class PhotoRepository {
       MediaStore.MediaColumns.GENERATION_ADDED,
       MediaStore.MediaColumns.GENERATION_MODIFIED
     };
+    String epoch = scanEpoch(volume);
     try (Cursor c = GalleryMediaSelection.scan(context.getContentResolver(), volume, cols)) {
       if (c == null) {
         if (observation != null) observation.query = StorageDiagnostics.Outcome.null_cursor;
         return null;
       }
-      String epoch = null;
       while (c.moveToNext()) {
         if (observation != null) observation.visited++;
         String folder = c.getString(2), name = c.getString(1), rowVolume = c.getString(7);
@@ -538,16 +576,16 @@ public final class PhotoRepository {
         }
         String galleryVolume = PhotoStorage.PRIMARY.equals(volume) ? "external" : volume;
         MediaRevision revision = null;
+        ShareSourceRevision shareRevision = null;
         boolean ori = jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
-        if ((ori || !PhotoStorage.PRIMARY.equals(volume))
-            && folder.startsWith("Pictures/CameraSync/")
-            && RawFormats.accepts(name)
+        if (RawFormats.accepts(name)
+            && !epoch.isEmpty()
             && !c.isNull(8)
             && !c.isNull(9)
             && c.getLong(8) >= 0
             && c.getLong(9) >= c.getLong(8)) {
-          if (epoch == null) epoch = scanEpoch(volume);
-          if (!epoch.isEmpty())
+          if ((ori || !PhotoStorage.PRIMARY.equals(volume))
+              && folder.startsWith("Pictures/CameraSync/")) {
             revision =
                 new MediaRevision(
                     ori
@@ -557,6 +595,9 @@ public final class PhotoRepository {
                     epoch,
                     c.getLong(8),
                     c.getLong(9));
+          } else {
+            shareRevision = new ShareSourceRevision(epoch, c.getLong(8), c.getLong(9));
+          }
         }
         Photo p =
             new Photo(
@@ -570,7 +611,8 @@ public final class PhotoRepository {
                 SyncPolicy.secondsToMillis(c.getLong(6)),
                 0,
                 null,
-                revision);
+                revision,
+                shareRevision);
         result.put(PhotoIdentityIndex.path(p), p);
       }
       if (observation != null) observation.query = StorageDiagnostics.Outcome.complete;

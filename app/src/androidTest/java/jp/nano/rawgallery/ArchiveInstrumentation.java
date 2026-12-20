@@ -609,6 +609,17 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if (mode.equals("share-selection-timing") || mode.equals("e2-preview-growth")) {
+        AmazonRetirementUpgradeChecks.requireDisposable(
+            context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
+        results.putString(
+            "stream",
+            mode.equals("share-selection-timing")
+                ? ShareSelectionTiming.run(this)
+                : E2PreviewGrowthChecks.run(context));
+        finish(-1, results);
+        return;
+      }
       if ("diagnostic-log-write-cost".equals(mode)) {
         results.putString("stream", LogWriteCostChecks.run(this, cameraPilotArguments));
         finish(-1, results);
@@ -696,6 +707,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
             "stream",
             NanoBananaBackgroundChecks.run(
                 this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+        finish(-1, results);
+        return;
+      }
+      if (mode.equals("nano-cancel-write") || mode.equals("nano-cancel-read")) {
+        results.putString(
+            "stream",
+            NanoBananaChecks.cancellationRestart(context, mode.equals("nano-cancel-write")));
         finish(-1, results);
         return;
       }

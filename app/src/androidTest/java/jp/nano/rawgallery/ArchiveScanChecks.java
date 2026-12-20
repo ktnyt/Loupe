@@ -25,6 +25,28 @@ final class ArchiveScanChecks {
   private static final byte[] E2 = {7, 8, 9};
 
   static String run(Context target) throws Exception {
+    // Exercise the v5 migration without touching the installed gallery.
+    try (var db = android.database.sqlite.SQLiteDatabase.create(null);
+        var helper = new GalleryIndex(target)) {
+      db.execSQL("CREATE TABLE photos (uri TEXT)");
+      db.execSQL("INSERT INTO photos VALUES ('old')");
+      db.execSQL("CREATE TABLE state (signature TEXT)");
+      db.execSQL("INSERT INTO state VALUES ('old')");
+      helper.onUpgrade(db, 5, 6);
+      try (var rows =
+          db.rawQuery(
+              "SELECT uri,share_epoch,share_birth,share_revision,(SELECT COUNT(*) FROM state) FROM photos",
+              null)) {
+        if (!rows.moveToFirst()
+            || !"old".equals(rows.getString(0))
+            || !rows.isNull(1)
+            || !rows.isNull(2)
+            || !rows.isNull(3)
+            || rows.getInt(4) != 0)
+          throw new AssertionError(
+              "Legacy rows must survive without inheriting a current revision");
+      }
+    }
     File root = Files.createTempDirectory(target.getCacheDir().toPath(), "scan-").toFile();
     Context context =
         new ContextWrapper(target) {
@@ -145,13 +167,217 @@ final class ArchiveScanChecks {
             legacy ? AMAZON : E2);
       }
       check(entries(scanned, folder, "released.jpg").isEmpty(), "verified-only E2 excluded");
-      return "PASS archive scan, identity, preview and cached originals";
+      checkShareSourceRevision(context, repository);
+      return "PASS archive scan, identity, preview and cached originals\n"
+          + "PASS share source revision: warm and cold stale rows, changes during copy, fresh bytes";
     } finally {
       if (local != null) context.getContentResolver().delete(local, null, null);
       try (var paths = Files.walk(root.toPath())) {
         for (var path : paths.sorted(java.util.Comparator.reverseOrder()).toList())
           Files.delete(path);
       }
+    }
+  }
+
+  private static void checkShareSourceRevision(Context context, PhotoRepository repository)
+      throws Exception {
+    String folder = "DCIM/LoupeShare-" + UUID.randomUUID() + "/";
+    var resolver = context.getContentResolver();
+    Uri warm = null, cold = null, duringCopy = null;
+    try {
+      warm = publish(context, folder, "warm.jpg");
+      cold = publish(context, folder, "cold.jpg");
+      duringCopy = publish(context, folder, "during.jpg");
+      var scanned = repository.scan("すべて");
+      var warmPhoto = only(entries(scanned, folder, "warm.jpg"));
+      var coldPhoto = only(entries(scanned, folder, "cold.jpg"));
+      var duringPhoto = only(entries(scanned, folder, "during.jpg"));
+      check(warmPhoto.shareSourceRevision != null, "ordinary selection captures provider revision");
+      SharePreparation preparation = new SharePreparation(context, repository);
+      var valid = preparation.prepare(List.of(warmPhoto), true);
+      File before = valid.files.get(0);
+      check(Arrays.equals(LOCAL, Files.readAllBytes(before.toPath())), "valid warm-up bytes");
+      replace(context, warm, E2);
+      replace(context, cold, AMAZON);
+      expectStale(preparation, warmPhoto);
+      expectStale(preparation, coldPhoto);
+      File shares = new File(context.getCacheDir(), "shares");
+      check(
+          Set.of(before.getName()).equals(Set.of(shares.list())),
+          "stale attempts retain only valid output");
+
+      var fresh = only(entries(repository.scan("すべて"), folder, "warm.jpg"));
+      check(fresh.uri.equals(warmPhoto.uri) && fresh.size == warmPhoto.size, "same row and size");
+      var selected =
+          MainActivity.selectionKeys(List.of(warmPhoto.uri.toString()), List.of(warmPhoto));
+      var replacement =
+          new PhotoRepository.Photo(
+              warmPhoto.uri,
+              warmPhoto.name,
+              warmPhoto.folder,
+              warmPhoto.size,
+              warmPhoto.modified,
+              warmPhoto.taken,
+              warmPhoto.added,
+              warmPhoto.created,
+              null,
+              null,
+              fresh.shareSourceRevision);
+      check(
+          warmPhoto.tagSource().equals(replacement.tagSource())
+              && MainActivity.restoreSelection(selected, null, List.of(warmPhoto)).size() == 1
+              && MainActivity.restoreSelection(selected, null, List.of(replacement)).isEmpty()
+              && MainActivity.restoreSelection(
+                      null, List.of(warmPhoto.uri.toString()), List.of(replacement))
+                  .isEmpty(),
+          "restoring an activity must not select a new generation with identical timestamps");
+      String cameraFolder = "Pictures/CameraSync/Fixture/";
+      var camera =
+          new PhotoRepository.Photo(
+              warmPhoto.uri,
+              warmPhoto.name,
+              cameraFolder,
+              warmPhoto.size,
+              warmPhoto.modified,
+              warmPhoto.taken,
+              warmPhoto.added,
+              warmPhoto.created,
+              null,
+              null,
+              warmPhoto.shareSourceRevision);
+      var reused =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              cameraFolder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              null,
+              null,
+              fresh.shareSourceRevision);
+      var cameraKeys = MainActivity.selectionKeys(List.of(camera.uri.toString()), List.of(camera));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(reused)).isEmpty(),
+          "ordinary CameraSync replacement must not inherit selection");
+      var moved =
+          new PhotoRepository.Photo(
+                  Uri.parse("content://media/fixture/file/119"),
+                  camera.name,
+                  cameraFolder,
+                  camera.size,
+                  camera.modified,
+                  camera.taken,
+                  0,
+                  0,
+                  null,
+                  new MediaRevision(
+                      Uri.parse("content://media/fixture/images/media/119"), "fixture", 1, 1))
+              .withIdentity(
+                  new PhotoIdentity(camera.archiveKey(), camera.tagSource(), camera.sortTime()));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(reused, moved))
+              .equals(Set.of(moved.uri.toString())),
+          "only the relocated identity may inherit selection");
+      var pin = camera.shareSourceRevision;
+      var early =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              camera.folder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              null,
+              new MediaRevision(camera.uri, pin.epoch(), pin.added(), pin.modified()));
+      var earlyKeys = MainActivity.selectionKeys(List.of(early.uri.toString()), List.of(early));
+      check(
+          earlyKeys.equals(cameraKeys)
+              && MainActivity.restoreSelection(earlyKeys, null, List.of(moved))
+                  .equals(Set.of(moved.uri.toString())),
+          "primary revision pins survive indexing and relocation");
+      var sdKeys = MainActivity.selectionKeys(List.of(moved.uri.toString()), List.of(moved));
+      var returned = reused.withIdentity(moved.movedIdentity);
+      check(
+          MainActivity.restoreSelection(sdKeys, null, List.of(returned))
+                  .equals(Set.of(returned.uri.toString()))
+              && MainActivity.restoreSelection(cameraKeys, null, List.of(returned)).isEmpty(),
+          "return from SD retains selection without permitting same-row replacement");
+      var pair = List.of(moved, coldPhoto);
+      var burstKeys =
+          MainActivity.selectionKeys(List.of(moved.uri.toString(), coldPhoto.uri.toString()), pair);
+      check(
+          List.of(0, 1)
+              .equals(
+                  MainActivity.restoreBurstKeys(
+                      burstKeys, List.of(returned, coldPhoto), List.of(List.of(0, 1)))),
+          "burst survives return from SD");
+      var unknown =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              camera.folder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              moved.movedIdentity);
+      var unknownKeys =
+          MainActivity.selectionKeys(List.of(unknown.uri.toString()), List.of(unknown));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(unknown)).isEmpty()
+              && MainActivity.restoreSelection(unknownKeys, null, List.of(returned)).isEmpty(),
+          "a missing provider epoch must not bridge two revisions on the same volume");
+      var after = preparation.prepare(List.of(fresh), true).files.get(0);
+      check(
+          Arrays.equals(E2, Files.readAllBytes(after.toPath())),
+          "fresh share avoids the warm old cache");
+
+      Uri changed = duringCopy;
+      File fault = new File(context.getCacheDir(), "share-copy-fault");
+      var interrupted =
+          new SharePreparation(
+              context,
+              fault,
+              (photo, raw, output) -> {
+                Files.write(output.toPath(), LOCAL);
+                replace(context, changed, AMAZON);
+              });
+      expectStale(interrupted, duringPhoto);
+      check(Set.of(fault.list()).isEmpty(), "post-copy validation removes the stale output");
+    } finally {
+      for (Uri row : new Uri[] {warm, cold, duringCopy}) {
+        if (row != null) resolver.delete(row, null, null);
+      }
+    }
+  }
+
+  private static void replace(Context context, Uri row, byte[] bytes) throws Exception {
+    var resolver = context.getContentResolver();
+    var values = new ContentValues();
+    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+    check(resolver.update(row, values, null, null) == 1, "begin in-place replacement");
+    try (var out = resolver.openOutputStream(row, "wt")) {
+      if (out == null) throw new AssertionError("synthetic replacement stream");
+      out.write(bytes);
+    }
+    // Make the revision change observable through the provider even if its file scan is deferred.
+    values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+    check(resolver.update(row, values, null, null) == 1, "publish the replacement revision");
+  }
+
+  private static void expectStale(SharePreparation preparation, PhotoRepository.Photo photo)
+      throws Exception {
+    try {
+      preparation.prepare(List.of(photo), true);
+      throw new AssertionError("stale selection was prepared for sharing");
+    } catch (ShareSourceRevision.Changed expected) {
+      // No handoff result may be produced.
     }
   }
 

@@ -50,6 +50,8 @@ photo-edit
 video
 look-removal
 nano-banana
+nano-cancel-write
+nano-cancel-read
 nano-background
 generation-indicator
 e2-batches

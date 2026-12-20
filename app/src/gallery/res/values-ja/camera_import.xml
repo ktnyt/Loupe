@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_import_notif_delete_remained_suffix">。削除を試した%d件はカメラに残っています</string>
+    <string name="camera_import_notif_degraded_suffix">。RAWの一覧を一部確認できませんでした。不足がないか、もう一度取り込んでください</string>
+    <string name="camera_import_notif_degraded_nothing">RAWの一覧を一部確認できませんでした。取り込み0件、取り込み済み%d件。不足がないか、もう一度取り込んでください</string>
+    <string name="camera_import_notif_delete_unconfirmed_suffix">。カメラ側の%d件は削除を確認できませんでした</string>
+</resources>

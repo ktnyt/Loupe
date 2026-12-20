@@ -226,10 +226,15 @@ final class NanoBananaJob {
   /** Durable cancellation intent must precede any recovery or remote cleanup. */
   static void markDiscarding(NanoBananaStore store) throws Exception {
     JSONObject job = store.job();
-    if (job == null || job.optString("stage").equals("discarding")) return;
+    if (job == null) return;
     String stage = job.optString("stage");
-    job.put("discardDelete", !stage.equals("complete") && !stage.equals("rejected"));
-    job.put("stage", "discarding");
+    if (!stage.equals("discarding")) {
+      job.put("discardDelete", !stage.equals("complete") && !stage.equals("rejected"));
+      job.put("stage", "discarding");
+    }
+    // A failed commit can leave "discarding" in memory. Force a distinct write even on retry:
+    // committing an unchanged string may be a no-op, without a disk write.
+    job.put("discardCheckpoint", UUID.randomUUID().toString());
     store.job(job);
   }
 

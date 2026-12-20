@@ -306,7 +306,8 @@ final class RemovableAlbumPersistenceChecks {
     try (Cursor rows =
         db.rawQuery(
             RemovableGalleryAlbums.UNAVAILABLE_QUERY_PREFIX
-                + "SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL WHERE 0"
+                + GalleryIndex.LIVE_ALBUMS
+                + " WHERE 0"
                 + RemovableGalleryAlbums.UNAVAILABLE_ALBUMS,
             RemovableGalleryAlbums.graceArgs(now, grants, retainMedia))) {
       while (rows.moveToNext()) {

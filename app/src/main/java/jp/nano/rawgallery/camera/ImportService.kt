@@ -346,18 +346,23 @@ class ImportService : Service() {
                 result.error -> getString(R.string.camera_import_notif_read_error, result.imported)
                 result.aborted -> getString(R.string.camera_import_notif_aborted, result.imported)
                 result.failed > 0 -> getString(R.string.camera_import_notif_done_partial, result.imported, result.failed)
+                result.imported == 0 && result.degraded -> getString(R.string.camera_import_notif_degraded_nothing, result.skipped)
                 result.imported == 0 -> getString(R.string.camera_import_notif_done_nothing, result.skipped)
                 else -> getString(R.string.camera_import_notif_done, result.imported, result.skipped, seconds)
             }
         if (result.deleted > 0) {
             msg += getString(R.string.camera_import_notif_deleted_suffix, result.deleted)
-            // 成功応答の直後の再確認でカメラ側に残っていた分は正直に伝える
-            if (result.deleteRemained > 0) {
-                msg += getString(R.string.camera_import_notif_delete_remained_suffix, result.deleteRemained)
-            }
-        } else if (allowDeletion && camera.deleteAfterImport && isMtp && result.imported > 0 && result.deleteUnverified == 0) {
+        } else if (allowDeletion && camera.deleteAfterImport && isMtp && result.imported > 0 &&
+            result.deleteUnverified == 0 && result.deleteRemained == 0 && result.deleteUnconfirmed == 0
+        ) {
             // 設定は有効なのに 1 件も消せなかった。カメラ側が DeleteObject を拒む機種がある
             msg += getString(R.string.camera_import_notif_delete_failed_suffix)
+        }
+        if (result.deleteRemained > 0) {
+            msg += getString(R.string.camera_import_notif_delete_remained_suffix, result.deleteRemained)
+        }
+        if (result.deleteUnconfirmed > 0) {
+            msg += getString(R.string.camera_import_notif_delete_unconfirmed_suffix, result.deleteUnconfirmed)
         }
         if (result.deleteUnverified > 0) {
             msg += getString(R.string.camera_import_notif_delete_unverified_suffix, result.deleteUnverified)
@@ -367,7 +372,7 @@ class ImportService : Service() {
             // 取り込み済みなので再取得はしないが、「差分なし」の混乱を防ぐため明示する
             msg += getString(R.string.camera_import_notif_resurrected_suffix, result.resurrected)
         }
-        if (result.degraded) {
+        if (result.degraded && (result.imported > 0 || result.failed > 0)) {
             msg += getString(R.string.camera_import_notif_degraded_suffix)
         }
         if (!isMtp && !result.error && !result.aborted && !result.degraded && result.failed == 0) {

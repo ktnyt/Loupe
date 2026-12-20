@@ -21,6 +21,13 @@ final class OperationBreadcrumbChecks {
   private OperationBreadcrumbChecks() {}
 
   static void run(Context context) throws Exception {
+    // The same test APK runs against an older Debug fixture and the newer Release APK.
+    int installedVersion =
+        Math.toIntExact(
+            context
+                .getPackageManager()
+                .getPackageInfo(context.getPackageName(), 0)
+                .getLongVersionCode());
     for (Phase phase : Phase.values()) {
       OperationBreadcrumbs.record(phase, Result.STARTED);
       OperationBreadcrumbs.record(phase, Result.SUCCEEDED);
@@ -72,7 +79,7 @@ final class OperationBreadcrumbChecks {
       require(pending.size() == 1, "pending failure snapshots are coalesced");
       require(
           restarted.previous().wallMs() > 0
-              && restarted.previous().versionCode() == BuildConfig.VERSION_CODE,
+              && restarted.previous().versionCode() == installedVersion,
           "previous operation retains its capture time and app version");
       pending.remove().run();
       require(
@@ -86,7 +93,7 @@ final class OperationBreadcrumbChecks {
           fixture.toPath(),
           new JSONObject()
               .put("captured_at_ms", 1)
-              .put("version_code", BuildConfig.VERSION_CODE)
+              .put("version_code", installedVersion)
               .put("operations", cleaned)
               .toString()
               .getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -97,7 +104,7 @@ final class OperationBreadcrumbChecks {
           fixture.toPath(),
           new JSONObject()
               .put("captured_at_ms", System.currentTimeMillis())
-              .put("version_code", BuildConfig.VERSION_CODE)
+              .put("version_code", installedVersion)
               .put("operations", cleaned)
               .put("extra", new JSONArray("[[[[[[[0]]]]]]]"))
               .toString()
@@ -109,7 +116,7 @@ final class OperationBreadcrumbChecks {
       Files.deleteIfExists(fixture.toPath());
     }
 
-    recentCapture(context, cleaned);
+    recentCapture(context, cleaned, installedVersion);
 
     try (ZipInputStream archive =
         new ZipInputStream(new ByteArrayInputStream(DiagnosticExport.capture(context)))) {
@@ -130,7 +137,8 @@ final class OperationBreadcrumbChecks {
 
   private record Scheduled(Runnable job, long delayMs) {}
 
-  private static void recentCapture(Context context, JSONArray failureRows) throws Exception {
+  private static void recentCapture(Context context, JSONArray failureRows, int installedVersion)
+      throws Exception {
     require(OperationBreadcrumbs.checkpoint(Phase.RAW_EXPORT), "major RAW export checkpoints");
     require(OperationBreadcrumbs.checkpoint(Phase.PHOTO_MOVE), "major photo move checkpoints");
     require(OperationBreadcrumbs.checkpoint(Phase.GALLERY_INDEX), "normal launch checkpoints");
@@ -213,7 +221,7 @@ final class OperationBreadcrumbChecks {
                   .getString("phase")
                   .equals("CAMERA_USB_IMPORT")
               && prior.getLong("captured_at_ms") > 0
-              && prior.getInt("version_code") == BuildConfig.VERSION_CODE,
+              && prior.getInt("version_code") == installedVersion,
           "prior operation without handled failure is readable from app-private storage");
       require(
           exported

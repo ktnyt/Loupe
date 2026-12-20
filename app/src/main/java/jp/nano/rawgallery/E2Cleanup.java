@@ -64,9 +64,8 @@ final class E2Cleanup {
       try {
         return bucket.equals(consent.getString("cleanupBucket", ""))
             && days(c) == consent.getInt("cleanupDays", 0)
-            && (!legacyCleanup(c)
-                || (consent.getBoolean(FRESH_CONSENT, false)
-                    && pendingConsentAbsent(c.getDataDir())));
+            && (!legacyCleanup(c) || consent.getBoolean(FRESH_CONSENT, false))
+            && pendingConsentAbsent(c.getDataDir());
       } catch (RuntimeException invalidConsent) {
         return false;
       }
@@ -180,10 +179,11 @@ final class E2Cleanup {
   private static File beginConsentWrite(Context c, SharedPreferences consent, boolean grant)
       throws IOException {
     // Framework listeners can read the changed in-memory preferences before commit returns.
-    unconfirmedConsentWrites.putIfAbsent(consent, false);
-    if (!legacyCleanup(c)) return null;
-    boolean hasFreshGrant = Boolean.TRUE.equals(consent.getAll().get(FRESH_CONSENT));
-    if (!grant && !hasFreshGrant) return null;
+    boolean wasUnknown = Boolean.TRUE.equals(unconfirmedConsentWrites.putIfAbsent(consent, false));
+    boolean mayHaveGrant =
+        grant
+            && consent.contains("cleanupBucket")
+            && (!legacyCleanup(c) || Boolean.TRUE.equals(consent.getAll().get(FRESH_CONSENT)));
     try {
       // Android establishes this app-private directory when it installs the package.
       File parent = c.getDataDir();
@@ -191,7 +191,7 @@ final class E2Cleanup {
       unconfirmedConsentWrites.put(consent, false);
       return parent;
     } catch (ErrnoException | IOException | RuntimeException unavailable) {
-      if (!grant || hasFreshGrant) {
+      if (!grant || wasUnknown || mayHaveGrant) {
         unconfirmedConsentWrites.put(consent, true);
         throw new UnknownConsentException(unavailable);
       }
@@ -227,7 +227,7 @@ final class E2Cleanup {
         throw failure;
       }
       boolean active = true;
-      if (retention > 0 && pendingParent != null) {
+      if (retention > 0) {
         try {
           active = activatePendingConsent(pendingParent);
         } catch (ErrnoException | IOException | RuntimeException unavailable) {
@@ -366,7 +366,12 @@ final class E2Cleanup {
     } catch (Exception failure) {
       DiagnosticLog.exception(
           "e2_cleanup.plan", stopped.getAsBoolean() ? "cancelled" : "failed", failure);
-      if (!stopped.getAsBoolean()) updateStatus(c, "容量整理を中断しました。保存先や権限を確認してください");
+      if (!stopped.getAsBoolean())
+        updateStatus(
+            c,
+            E2Archive.isLowSpace(failure)
+                ? E2Archive.LOW_SPACE_MESSAGE
+                : "容量整理を中断しました。保存先や権限を確認してください");
       return null;
     }
   }
@@ -395,7 +400,12 @@ final class E2Cleanup {
     } catch (Exception failure) {
       DiagnosticLog.exception(
           "e2_cleanup.remove", stopped.getAsBoolean() ? "cancelled" : "failed", failure);
-      if (!stopped.getAsBoolean()) updateStatus(c, "容量整理を中断しました。保存先や権限を確認してください");
+      if (!stopped.getAsBoolean())
+        updateStatus(
+            c,
+            E2Archive.isLowSpace(failure)
+                ? E2Archive.LOW_SPACE_MESSAGE
+                : "容量整理を中断しました。保存先や権限を確認してください");
     }
   }
 

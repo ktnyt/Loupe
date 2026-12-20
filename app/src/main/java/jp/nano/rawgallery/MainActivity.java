@@ -1789,6 +1789,21 @@ public final class MainActivity extends DiagnosticActivity {
         && current.ranks == rankingStore.snapshot();
   }
 
+  private void showChangedShareSource() {
+    shareDialog =
+        new GalleryUi.Sheet(this)
+            .setTitle("共有を中止しました")
+            .setMessage(new ShareSourceRevision.Changed().getMessage())
+            .setPositiveButton(
+                "一覧を更新",
+                (dialog, which) -> {
+                  if (selecting) endSelection();
+                  refreshIndex(true);
+                })
+            .setNegativeButton("キャンセル", null)
+            .show();
+  }
+
   private void shareSelectionChanged() {
     if (!selecting || selectionShareNotice == null) return;
     showShareSelectionNotice(true);
@@ -2777,7 +2792,8 @@ public final class MainActivity extends DiagnosticActivity {
         && left.added == right.added
         && left.created == right.created
         && Objects.equals(left.movedIdentity, right.movedIdentity)
-        && Objects.equals(left.mediaRevision, right.mediaRevision);
+        && Objects.equals(left.mediaRevision, right.mediaRevision)
+        && Objects.equals(left.shareSourceRevision, right.shareSourceRevision);
   }
 
   private void loadIndexedPhotos() {
@@ -2903,10 +2919,11 @@ public final class MainActivity extends DiagnosticActivity {
       List<String> keys, List<PhotoRepository.Photo> available, List<List<Integer>> groups) {
     if (keys.size() < 2 || new HashSet<>(keys).size() != keys.size()) return null;
     Set<String> expected = new HashSet<>(keys);
+    var moved = relocationKeys(keys);
     for (List<Integer> members : groups) {
       if (members.size() != keys.size()) continue;
       Set<String> current = new HashSet<>();
-      for (int member : members) current.add(selectionKey(available.get(member)));
+      for (int member : members) current.add(restoredKey(available.get(member), moved));
       if (current.equals(expected)) return new ArrayList<>(members);
     }
     return null;
@@ -2929,15 +2946,17 @@ public final class MainActivity extends DiagnosticActivity {
       if (legacy == null) return result;
       Set<String> old = new HashSet<>(legacy);
       for (PhotoRepository.Photo photo : available)
-        if (old.contains(photo.uri.toString())) result.add(photo.uri.toString());
+        if (photo.shareSourceRevision == null && old.contains(photo.uri.toString()))
+          result.add(photo.uri.toString());
       return result;
     }
     if (keys.isEmpty()) return result;
     Set<String> wanted = new HashSet<>(keys);
+    var moved = relocationKeys(keys);
     Map<String, String> matches = new LinkedHashMap<>();
     Set<String> ambiguous = new HashSet<>();
     for (PhotoRepository.Photo photo : available) {
-      String key = selectionKey(photo);
+      String key = restoredKey(photo, moved);
       if (!wanted.contains(key)) continue;
       if (matches.putIfAbsent(key, photo.uri.toString()) != null) ambiguous.add(key);
     }
@@ -2946,9 +2965,48 @@ public final class MainActivity extends DiagnosticActivity {
     return result;
   }
 
+  // Only a recorded move can carry a previous selection across provider rows.
+  private static Map<String, String> relocationKeys(List<String> keys) {
+    Map<String, String> moved = new HashMap<>();
+    for (String key : keys) {
+      int separator = key.indexOf(':');
+      String identity = separator < 0 ? key : key.substring(0, separator);
+      moved.merge(identity, key, (a, b) -> "");
+    }
+    return moved;
+  }
+
+  private static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
+    String key = selectionKey(photo);
+    int separator = key.indexOf(':');
+    if (photo.movedIdentity == null || separator < 0) return key;
+    String identity = key.substring(0, separator);
+    String previous = moved.get(identity);
+    if (previous == null) return key;
+    // A failed epoch lookup is not a storage transition. Require observations
+    // on both sides in addition to the preserved logical identity.
+    boolean toSd = key.endsWith(":sd") && previous.startsWith(identity + ":primary:");
+    boolean toPhone = key.startsWith(identity + ":primary:") && previous.endsWith(":sd");
+    return toSd || toPhone ? previous : key;
+  }
+
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
-      return PhotoKeyDigest.sha256(photo.tagSource());
+      String identity = PhotoKeyDigest.sha256(photo.tagSource());
+      var revision = photo.shareSourceRevision;
+      if (photo.mediaRevision != null) {
+        var pin = photo.mediaRevision;
+        if (!PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(pin.canonical())))
+          return identity + ":sd";
+        revision = new ShareSourceRevision(pin.epoch(), pin.added(), pin.modified());
+      }
+      if (revision == null) return identity;
+      boolean primary =
+          photo.mediaRevision != null
+              || PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri));
+      return identity
+          + (primary ? ":primary:" : ":volume:")
+          + PhotoKeyDigest.sha256(revision.toString());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }
@@ -4247,11 +4305,19 @@ public final class MainActivity extends DiagnosticActivity {
       BooleanSupplier validSelection) {
     List<PhotoRepository.Photo> frozen = List.copyOf(selection);
     Set<String> best = new HashSet<>();
+    // Selection holds the gallery objects. Preserve indexOf's first match without
+    // rescanning the whole library for each member of a large selection.
+    Map<PhotoRepository.Photo, Integer> positions = new IdentityHashMap<>();
+    if (frozen.size() > 1) {
+      for (PhotoRepository.Photo photo : frozen) positions.put(photo, -1);
+      int next = 0;
+      for (PhotoRepository.Photo photo : photos) positions.replace(photo, -1, next++);
+    }
     int e2 = 0, legacy = 0;
     for (PhotoRepository.Photo photo : frozen) {
       if (E2Cleanup.archived(photo.uri)) e2++;
       else if (photo.isArchived()) legacy++;
-      int index = photos.indexOf(photo);
+      int index = frozen.size() == 1 ? photos.indexOf(photo) : positions.get(photo);
       List<Integer> group = photoBundles.get(index);
       if (group != null && snapshot.phase() == RankingStore.Phase.READY)
         try {
@@ -4398,6 +4464,11 @@ public final class MainActivity extends DiagnosticActivity {
                                     ? () -> export(selection, !raw, null, validSelection)
                                     : null);
                         shareDialog.show();
+                        return;
+                      }
+                      if (e instanceof ShareSourceRevision.Changed) {
+                        OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.REJECTED);
+                        showChangedShareSource();
                         return;
                       }
                       if (e instanceof OriginalCache.LegacyOriginalUnavailable) {

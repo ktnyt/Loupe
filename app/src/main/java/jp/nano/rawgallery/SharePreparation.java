@@ -31,18 +31,43 @@ final class SharePreparation {
     }
   }
 
+  private final Context context;
+  private final PhotoRepository repository;
   private final File directory;
   private final CopyWriter writer;
 
   SharePreparation(Context context, PhotoRepository repository) {
     this(
+        context,
+        repository,
         new File(context.getCacheDir(), "shares"),
         (photo, raw, destination) -> writeCopy(context, repository, photo, raw, destination));
   }
 
   SharePreparation(File directory, CopyWriter writer) {
+    this(null, directory, writer);
+  }
+
+  SharePreparation(Context context, File directory, CopyWriter writer) {
+    this(context, null, directory, writer);
+  }
+
+  private SharePreparation(
+      Context context, PhotoRepository repository, File directory, CopyWriter writer) {
+    this.repository = repository;
+    this.context = context;
     this.directory = directory;
     this.writer = writer;
+  }
+
+  private void requireCurrent(PhotoRepository.Photo photo) throws IOException {
+    // The source URI of a verified staged move can already be gone. Its readers
+    // validate the destination descriptor against the transfer ledger instead.
+    if (repository != null
+        && photo.folder.startsWith("Pictures/CameraSync/")
+        && photo.shareSourceRevision != null
+        && repository.readProof(photo) != null) return;
+    ShareSourceRevision.requireCurrent(context, photo);
   }
 
   /**
@@ -71,6 +96,7 @@ final class SharePreparation {
         String extension = raw ? RawFormats.originalExtension(photo.name) : "jpg";
         File file = new File(directory, UUID.randomUUID() + "." + extension);
         prepared.add(file);
+        if (context != null) requireCurrent(photo);
         writer.write(photo, raw, file);
         types.add(RawFormats.mime("file." + extension));
         if (file.length() <= 0) throw new IOException("共有用ファイルを準備できませんでした");
@@ -81,6 +107,11 @@ final class SharePreparation {
               jpegSizes);
         total += file.length();
       }
+      if (context != null)
+        for (PhotoRepository.Photo photo : selection) {
+          if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+          requireCurrent(photo);
+        }
       if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
       return new Result(
           prepared,
