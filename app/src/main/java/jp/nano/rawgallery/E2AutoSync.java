@@ -337,7 +337,9 @@ final class E2AutoSync {
       requireDestination(context, bucket, stopped);
       boolean unfinished = batch.processed() < total;
       E2Cleanup.Plan cleanup =
-          unfinished || batch.lowSpace ? null : E2Cleanup.plan(context, e2, photos, bucket, stopped);
+          unfinished || batch.lowSpace
+              ? null
+              : E2Cleanup.plan(context, e2, photos, bucket, stopped);
       Long snapshotRevision =
           published != null && published.snapshot() != null ? published.revision() : null;
       if (needsCatalog(e2, bucket, cleanup != null, snapshotRevision)) {
@@ -389,7 +391,8 @@ final class E2AutoSync {
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
     } catch (Exception e) {
-      if (!stopped.getAsBoolean() && !Thread.currentThread().isInterrupted()
+      if (!stopped.getAsBoolean()
+          && !Thread.currentThread().isInterrupted()
           && ((batch != null && batch.lowSpace) || E2Archive.isLowSpace(e)))
         reportLowSpace(preferences);
       publish(
@@ -676,7 +679,7 @@ final class E2AutoSync {
     }
   }
 
-  private static void saveIfNeeded(
+  static void saveIfNeeded(
       E2Photos e2,
       Candidate candidate,
       String bucket,

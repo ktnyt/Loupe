@@ -678,7 +678,8 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
 
   static boolean isLowSpace(Throwable failure) {
     for (int depth = 0; failure != null && depth < 16; depth++, failure = failure.getCause()) {
-      if (failure instanceof LowSpaceException || failure instanceof SQLiteFullException
+      if (failure instanceof LowSpaceException
+          || failure instanceof SQLiteFullException
           || (failure instanceof ErrnoException system && system.errno == OsConstants.ENOSPC))
         return true;
     }
