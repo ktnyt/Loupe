@@ -88,7 +88,7 @@ final class CameraImportLedgerChecks {
           }
         });
     return "PASS camera ledger: cross-route receipts, strict content identity, JPEG/RAW association, "
-        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, and recovery at every publication boundary";
+        + "ORI originals and normalized cross-format conflict, MTP history collision and bounded partial reads, missing/corrupt saved-copy recovery, bounded JPEG recheck with churn, corruption and cancellation, and recovery at every publication boundary";
   }
 
   private enum Phase {

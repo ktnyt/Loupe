@@ -276,7 +276,10 @@ public final class CameraPhotoPublisher {
         out.getFD().sync();
       }
       CameraImportStorage.checkCancellation(cancelled);
-      Revision verified = verify(p, target, true, cancelled);
+      Revision verified =
+          MediaTypes.INSTANCE.kindOf(p.source.name) == MediaTypes.Kind.JPEG
+              ? verifyWrittenJpeg(p, target, allocated, cancelled)
+              : verify(p, target, true, cancelled);
       requirePublicationContent(p);
       // READY is the durable admission to publication. A refused source check must leave
       // the row unready so recovery can only discard it, never publish it later.
@@ -819,13 +822,37 @@ public final class CameraPhotoPublisher {
       throw new IOException("Pending photo changed before writing");
   }
 
-  private Revision verify(
-      CameraImportLedger.Pending p, Uri uri, boolean pending, BooleanSupplier cancelled)
+  // A pending JPEG may receive a late metadata update after the writer closes.
+  // Never use bytes from a changing snapshot to authorize READY.
+  private Revision verifyWrittenJpeg(
+      CameraImportLedger.Pending p, Uri uri, Revision allocated, BooleanSupplier cancelled)
       throws IOException {
-    String version = epoch(p.volume);
-    State before = requirePublicationRow(p, uri, pending);
-    boolean readyOri = p.ready && pending && ori(p);
-    if (readyOri) requireReadyOriWitness(p, uri, new Revision(before, version));
+    if (p.ready || !uri.toString().equals(p.uri)) throw new IOException("Unexpected JPEG target");
+    Revision expected = allocated;
+    for (int pass = 0; ; pass++) {
+      CameraImportStorage.checkCancellation(cancelled);
+      String version = epoch(p.volume);
+      State before = requirePublicationRow(p, uri, true);
+      boolean sameEpoch = expected.epoch().equals(version);
+      // The initial write itself can advance the modification generation. A second
+      // read must start at exactly the revision observed at the end of the first.
+      if (!sameEpoch
+          || (!expected.row().equals(before)
+              && !(pass == 0 && expected.row().onlyModificationAdvanced(before))))
+        throw new VerificationChanged(expected.row(), before, sameEpoch);
+      verifyBytes(p, uri, cancelled);
+      State after = requirePublicationRow(p, uri, true);
+      CameraImportStorage.checkCancellation(cancelled);
+      sameEpoch = version.equals(epoch(p.volume));
+      if (sameEpoch && before.equals(after)) return new Revision(after, version);
+      if (pass != 0 || !sameEpoch || !before.onlyModificationAdvanced(after))
+        throw new VerificationChanged(before, after, sameEpoch);
+      expected = new Revision(after, version);
+    }
+  }
+
+  private void verifyBytes(CameraImportLedger.Pending p, Uri uri, BooleanSupplier cancelled)
+      throws IOException {
     try (InputStream in =
         resolver.openInputStream(ori(p) ? MediaStore.setRequireOriginal(uri) : uri)) {
       if (in == null) throw new IOException("Saved photo could not be read");
@@ -845,6 +872,16 @@ public final class CameraPhotoPublisher {
     } catch (NoSuchAlgorithmException impossible) {
       throw new AssertionError(impossible);
     }
+  }
+
+  private Revision verify(
+      CameraImportLedger.Pending p, Uri uri, boolean pending, BooleanSupplier cancelled)
+      throws IOException {
+    String version = epoch(p.volume);
+    State before = requirePublicationRow(p, uri, pending);
+    boolean readyOri = p.ready && pending && ori(p);
+    if (readyOri) requireReadyOriWitness(p, uri, new Revision(before, version));
+    verifyBytes(p, uri, cancelled);
     State after = requirePublicationRow(p, uri, pending);
     if (readyOri) CameraImportStorage.checkCancellation(cancelled);
     boolean sameEpoch = version.equals(epoch(p.volume));
