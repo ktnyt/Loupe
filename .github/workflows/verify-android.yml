@@ -5,12 +5,17 @@ on:
       segment:
         required: true
         type: string
+    outputs:
+      release-sha:
+        value: ${{ jobs.instrumentation.outputs.release-sha }}
 permissions:
   contents: read
   actions: read
 
 jobs:
   instrumentation:
+    outputs:
+      release-sha: ${{ steps.checks.outputs.release-sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -26,11 +31,35 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up the instrumentation emulator
+      - name: Locate Android SDK
+        id: sdk
         run: |
+          echo "home=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
           sudo chmod a+rw /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator' 'system-images;android-35;google_apis;x86_64'
+      - name: Restore Android SDK packages
+        id: packages
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: loupe-android-${{ runner.os }}-${{ runner.arch }}-emulator-system-images-android-35-google_apis-x86_64-v1-${{ steps.sdk.outputs.month }}
+          path: |
+            ${{ steps.sdk.outputs.home }}/emulator
+            ${{ steps.sdk.outputs.home }}/system-images/android-35/google_apis/x86_64
+      - name: Ensure Android SDK packages are installed
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          packages=('emulator' 'system-images;android-35;google_apis;x86_64')
+          "$sdkmanager" "${packages[@]}" || "$sdkmanager" "${packages[@]}"
+      - name: Save installed SDK packages before use
+        if: inputs.segment == 'ranking' && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+          path: |
+            ${{ steps.sdk.outputs.home }}/emulator
+            ${{ steps.sdk.outputs.home }}/system-images/android-35/google_apis/x86_64
       - name: Run the assigned checks on a disposable emulator
+        id: checks
         timeout-minutes: 35
         env:
           SEGMENT: ${{ inputs.segment }}

@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -101,8 +102,16 @@ def automatic_release(args):
     with tempfile.TemporaryDirectory(prefix='loupe-auto-release-') as temp:
         root = Path(temp)
         output = root / 'bundle'
-        deploy.prepare(argparse.Namespace(repo=repo, sdk=args.sdk, mode='main', ref=source,
-                                          issue=None, output=output))
+        preparation = argparse.Namespace(repo=repo, sdk=args.sdk, mode='main', ref=source,
+                                         issue=None, output=output)
+        if getattr(args, 'verified_apk', None):
+            if (os.environ.get('GITHUB_REPOSITORY') != REPOSITORY or
+                    os.environ.get('GITHUB_REF') != 'refs/heads/main' or
+                    os.environ.get('GITHUB_SHA') != source or os.environ.get('GITHUB_ACTIONS') != 'true'):
+                raise ValueError('Verified APK reuse requires an official main workflow')
+            preparation.verified_candidate = (args.verified_apk, os.environ.get('BUILT_APK_SHA256'),
+                                              os.environ.get('TESTED_APK_SHA256'), version)
+        deploy.prepare(preparation)
         expected_bundle(deploy.load(output / 'bundle.json'), source, version)
         notes = root / 'notes.md'
         notes.write_text(f'Loupe {version["version_name"]}\n\nSource: https://github.com/{REPOSITORY}/commit/{source}\n')
@@ -114,6 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', default='.')
     parser.add_argument('--sdk', required=True)
+    parser.add_argument('--verified-apk', type=Path)
     args = parser.parse_args()
     args.gh = 'gh'
     try:

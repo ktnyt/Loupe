@@ -5,11 +5,19 @@ on:
       checks:
         required: true
         type: boolean
+    outputs:
+      artifact-id:
+        value: ${{ jobs.build.outputs.artifact-id }}
+      release-sha:
+        value: ${{ jobs.build.outputs.release-sha }}
 permissions:
   contents: read
 
 jobs:
   build:
+    outputs:
+      artifact-id: ${{ steps.extra.outputs.artifact-id }}
+      release-sha: ${{ steps.record.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -38,9 +46,31 @@ jobs:
           path: ${{ steps.gradle-cache.outputs.path }}
           key: ${{ steps.java.outputs['cache-primary-key'] }}
           restore-keys: ${{ steps.gradle-cache.outputs.prefix }}
-      - name: Install pinned Android build tools
+      - name: Locate Android SDK
+        id: sdk
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+          echo "home=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+      - name: Restore Android SDK packages
+        id: packages
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: loupe-build-${{ runner.os }}-${{ runner.arch }}-ndk-27.0.12077973-cmake-3.22.1-v1
+          path: |
+            ${{ steps.sdk.outputs.home }}/ndk/27.0.12077973
+            ${{ steps.sdk.outputs.home }}/cmake/3.22.1
+      - name: Ensure Android SDK packages are installed
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          packages=('platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1')
+          "$sdkmanager" "${packages[@]}" || "$sdkmanager" "${packages[@]}"
+      - name: Save installed SDK packages before use
+        if: inputs.checks && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+          path: |
+            ${{ steps.sdk.outputs.home }}/ndk/27.0.12077973
+            ${{ steps.sdk.outputs.home }}/cmake/3.22.1
       - name: Create isolated verification signing key
         env:
           LOUPE_SIGNING_KEYSTORE: ${{ runner.temp }}/loupe-verification.keystore
@@ -103,7 +133,8 @@ jobs:
           LOUPE_RELEASE_KEY_PASSWORD: android
         run: |
           export LOUPE_RELEASE_KEYSTORE="$LOUPE_SIGNING_KEYSTORE"
-          python3 scripts/ci_gradle.py \
+          init=$(python3 scripts/deploy-apk.py verification-init --output "$RUNNER_TEMP/provenance")
+          python3 scripts/ci_gradle.py -I "$init" \
             :app:assembleRelease \
             :raw-experiment:assembleDebug :raw-experiment:assembleDebugAndroidTest
           fingerprint=$(keytool -exportcert -keystore "$LOUPE_RELEASE_KEYSTORE" -alias "$LOUPE_RELEASE_KEY_ALIAS" -storepass:env LOUPE_RELEASE_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)
@@ -113,6 +144,7 @@ jobs:
           python3 scripts/check-native-apk-assets.py app/build/outputs/apk/release/app-release.apk
           python3 scripts/check-native-apk-assets.py raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
       - name: Record extra APK provenance
+        id: record
         if: ${{ !inputs.checks }}
         run: |
           files=(
@@ -124,7 +156,9 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/extra/verification-source.sha"
           sha256sum "${files[@]}" > "$RUNNER_TEMP/extra/verification-apks.sha256"
           cp --parents "${files[@]}" "$RUNNER_TEMP/extra"
+          echo "sha=$(sha256sum app/build/outputs/apk/release/app-release.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Upload extra APKs
+        id: extra
         if: ${{ !inputs.checks }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

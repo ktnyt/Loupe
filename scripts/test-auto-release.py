@@ -5,6 +5,9 @@ import copy
 import importlib.util
 import io
 import json
+import os
+import shutil
+import zipfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -124,6 +127,69 @@ class AutomaticReleaseTests(unittest.TestCase):
         self.assertEqual(self.preparations[0].sdk, self.args.sdk)
         self.assertEqual(self.publications[0].sdk, self.args.sdk)
         self.assertEqual(self.sdks, [self.args.sdk])
+
+    def test_verified_apk_requires_this_main_run(self):
+        self.args.verified_apk = self.repo / 'candidate.apk'
+        env = dict(GITHUB_ACTIONS='true', GITHUB_SHA=self.source, GITHUB_REF='refs/heads/main',
+                   GITHUB_REPOSITORY='ktnyt/Loupe', BUILT_APK_SHA256='b' * 64, TESTED_APK_SHA256='b' * 64)
+        for key in ('GITHUB_SHA', 'GITHUB_REPOSITORY', 'GITHUB_ACTIONS', 'GITHUB_REF'):
+            with self.subTest(key=key), patch.dict(os.environ, {**env, key: 'other'}):
+                with self.assertRaisesRegex(ValueError, 'official main workflow'):
+                    auto.automatic_release(self.args)
+        self.assertFalse(self.preparations)
+        with patch.dict(os.environ, env):
+            auto.automatic_release(self.args)
+        self.assertEqual(self.preparations[0].verified_candidate,
+                         (self.args.verified_apk, 'b' * 64, 'b' * 64, self.version))
+
+    def test_reuse_requires_both_hashes_before_signing(self):
+        apk = self.repo / 'hash-input'
+        correct = deploy.sha256(apk)
+        for built, tested in ((None, None), (correct, None), ('wrong', correct),
+                              (correct, 'wrong'), ('wrong', 'wrong')):
+            with self.subTest(built=built, tested=tested), patch.object(deploy, 'run') as signer:
+                with self.assertRaisesRegex(ValueError, 'both build and Android verification'):
+                    deploy.sign_verified((apk, built, tested, self.version), self.repo, '', {},
+                                         self.bundle['provenance'])
+                signer.assert_not_called()
+
+    def test_reuse_refuses_changed_version_source_and_debug_build(self):
+        apk = self.repo / 'hash-input'
+        digest = deploy.sha256(apk)
+        for field, bad in [('version_name', '0.0.0'), ('version_code', 1), ('debuggable', True),
+                           ('features', []), ('package', 'other'), ('provenance', None),
+                           ('provenance', dict(self.bundle['provenance'], source_tree='other')),
+                           ('provenance', dict(self.bundle['provenance'], mode='verification'))]:
+            with self.subTest(field=field), patch.object(deploy, 'run') as signer, patch.dict(self.bundle, {field: bad}):
+                with self.assertRaises(ValueError):
+                    deploy.sign_verified((apk, digest, digest, self.version), self.repo, '', {},
+                                         dict(schema=1, source_commit=self.source, source_tree='b'*40,
+                                              mode='main', issue=None))
+                signer.assert_not_called()
+
+    def test_resigning_must_preserve_all_entries(self):
+        apk = self.repo / 'hash-input'
+        with zipfile.ZipFile(apk, 'w') as archive:
+            archive.writestr('classes.dex', b'original')
+        digest = deploy.sha256(apk)
+        env = dict(LOUPE_RELEASE_KEYSTORE='test-key', LOUPE_RELEASE_KEY_ALIAS='test-alias')
+        for change in (False, True):
+            def fake_sign(parts, env):
+                self.assertEqual(parts[1], 'sign')
+                out = parts[parts.index('--out') + 1]
+                shutil.copyfile(parts[-1], out)
+                if change:
+                    with zipfile.ZipFile(out, 'a') as archive:
+                        archive.writestr('extra', b'unexpected')
+
+            with self.subTest(change=change), patch.object(deploy, 'run', side_effect=fake_sign), \
+                    patch.object(deploy, 'tools', return_value=('analyzer', 'signer')):
+                args = ((apk, digest, digest, self.version), self.repo, '', env, self.bundle['provenance'])
+                if change:
+                    with self.assertRaisesRegex(ValueError, 'contents'):
+                        deploy.sign_verified(*args)
+                else:
+                    self.assertEqual(deploy.sign_verified(*args).name, 'signed.apk')
 
     def test_rerun_verifies_binary_assets_without_mutation(self):
         self.existing = True
