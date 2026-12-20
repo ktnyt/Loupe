@@ -12,6 +12,8 @@ import android.widget.TextView;
 import java.io.BufferedInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import jp.nano.rawgallery.ShareReceiptProvider.Receipt;
+import jp.nano.rawgallery.ShareReceiptProvider.Result;
 
 /** Test APK recipient: reads only granted synthetic JPEGs and never sends or saves them. */
 public final class ShareHistoryTargetActivity extends Activity {
@@ -22,6 +24,8 @@ public final class ShareHistoryTargetActivity extends Activity {
   @Override
   public void onCreate(Bundle state) {
     super.onCreate(state);
+    long started = android.os.SystemClock.elapsedRealtimeNanos();
+    ShareReceiptProvider.recordReceipt(new Receipt(started, 0, Result.STARTED));
     getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     ArrayList<Uri> uris = new ArrayList<>();
     Intent intent = getIntent();
@@ -43,18 +47,20 @@ public final class ShareHistoryTargetActivity extends Activity {
             && (flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
             && clip != null
             && clip.getItemCount() == uris.size();
-    for (int i = 0; valid && i < uris.size(); i++) {
+    Result result = valid ? Result.OK : Result.ENVELOPE;
+    for (int i = 0; result == Result.OK && i < uris.size(); i++) {
       Uri uri = uris.get(i);
-      valid =
-          uri != null
-              && "content".equals(uri.getScheme())
-              && "jp.nano.rawgallery.share".equals(uri.getAuthority())
-              && uri.equals(clip.getItemAt(i).getUri())
-              && realReadOnlyGrant(uri)
-              && readFixtureJpeg(uri, single ? SINGLE_WIDTH : FIRST_WIDTH + i);
+      if (uri == null
+          || !"content".equals(uri.getScheme())
+          || !"jp.nano.rawgallery.share".equals(uri.getAuthority())
+          || !uri.equals(clip.getItemAt(i).getUri())) result = Result.STREAM;
+      else if (!realReadOnlyGrant(uri)) result = Result.GRANT;
+      else if (!readFixtureJpeg(uri, single ? SINGLE_WIDTH : FIRST_WIDTH + i)) result = Result.JPEG;
     }
+    Receipt observed = new Receipt(started, uris.size(), result);
+    ShareReceiptProvider.recordReceipt(observed);
     TextView receipt = new TextView(this);
-    receipt.setText("Loupe test receipt " + uris.size() + " " + (valid ? "OK" : "FAILED"));
+    receipt.setText(observed.label());
     receipt.setTextSize(20);
     receipt.setGravity(android.view.Gravity.CENTER);
     setContentView(receipt);
