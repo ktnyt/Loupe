@@ -59,6 +59,10 @@ abstract class StageHostChecks extends DefaultTask {
 }
 
 androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+    // Only the disposable CI Debug fixture is installed as an older version.
+    if (variant.buildType == 'debug' && providers.gradleProperty('loupeUpgradeSeed').orNull == 'true') {
+        variant.outputs.each { it.versionCode.set(distributionVersion.version_code - 1) }
+    }
     def unitTest = variant.unitTest
     if (unitTest != null) {
         def stage = tasks.register(unitTest.computeTaskName('stage', 'HostChecks'), StageHostChecks) {

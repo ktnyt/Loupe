@@ -165,6 +165,17 @@ run_instrumentation camera-pilot-staged-transfer
             self.assertNotIn("private", result.stdout)
             self.assertNotIn("cd34", result.stdout)
 
+    def test_upgrade_and_restart_require_phase_specific_witness(self):
+        for mode, evidence in (
+            ("amazon-retirement-consent-write", "consent writer ci-1 pid=10"),
+            ("amazon-retirement-consent-read", "consent reader ci-1 writer pid=10"),
+            ("release-upgrade-seed", "seeded synthetic MediaStore photos, history, ranking, tags and encrypted API settings"),
+            ("release-upgrade-verify", "non-debuggable upgrade kept photos, history, ranking, tags and encrypted API settings"),
+        ):
+            with self.subTest(mode=mode):
+                self.check_result(mode, "INSTRUMENTATION_RESULT: stream=PASS " + evidence + "\n" + PASS_CODE)
+                self.check_result(mode, HISTORY + PASS_CODE, expected_status=1)
+
     def test_canonical_mode_results(self):
         for mode, stream in (
             ("camera-history-migration", HISTORY),

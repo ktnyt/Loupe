@@ -610,8 +610,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (mode.equals("share-selection-timing") || mode.equals("e2-preview-growth")) {
-        AmazonRetirementUpgradeChecks.requireDisposable(context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
-        results.putString("stream", mode.equals("share-selection-timing") ? ShareSelectionTiming.run(this) : E2PreviewGrowthChecks.run(context));
+        AmazonRetirementUpgradeChecks.requireDisposable(
+            context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
+        results.putString(
+            "stream",
+            mode.equals("share-selection-timing")
+                ? ShareSelectionTiming.run(this)
+                : E2PreviewGrowthChecks.run(context));
         finish(-1, results);
         return;
       }

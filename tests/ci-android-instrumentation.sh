@@ -342,6 +342,10 @@ run_instrumentation() {
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
+    amazon-retirement-consent-write) expected='INSTRUMENTATION_RESULT: stream=PASS consent writer ' ;;
+    amazon-retirement-consent-read) expected='INSTRUMENTATION_RESULT: stream=PASS consent reader ' ;;
+    release-upgrade-seed) expected='INSTRUMENTATION_RESULT: stream=PASS seeded synthetic MediaStore photos, history, ranking, tags and encrypted API settings'; exact=1 ;;
+    release-upgrade-verify) expected='INSTRUMENTATION_RESULT: stream=PASS non-debuggable upgrade kept photos, history, ranking, tags and encrypted API settings'; exact=1 ;;
     raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
     confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
@@ -394,6 +398,22 @@ run_instrumentation() {
 run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.txt" \
   "$work/completed-modes.txt"
 
+component=jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation
+if [[ "$segment" == sharing ]]; then
+  # Last checks on this disposable AVD. Each invocation must observe no network.
+  "$adb" -s "$serial" shell cmd connectivity airplane-mode enable
+  "$adb" -s "$serial" shell svc wifi disable
+  "$adb" -s "$serial" shell svc data disable
+  consent_run="ci-$RANDOM-$RANDOM"
+  for phase in write read; do
+    mode="amazon-retirement-consent-$phase"
+    run_instrumentation "$mode" -e mode "$mode" -e disposable-avd true -e consent-run "$consent_run" "$component"
+    if [[ "$phase" == write ]]; then
+      "$adb" -s "$serial" shell am force-stop jp.nano.rawgallery
+    fi
+  done
+fi
+
 if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
   if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     GH_TOKEN="$apk_token" bash tests/ci-android-apks.bash "$work/verification" extra
@@ -408,8 +428,14 @@ if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
     release_apk="$apk_root/app/build/outputs/apk/release/app-release.apk"
     if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
       tested_sha=$(sha256sum "$release_apk" | cut -d ' ' -f 1)
+      [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
+      "$adb" -s "$serial" shell pm grant jp.nano.rawgallery android.permission.READ_MEDIA_IMAGES
+      run_instrumentation release-upgrade-seed -e mode release-upgrade-seed "$component"
     fi
     "$adb" -s "$serial" install -r "$release_apk"
+    if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+      run_instrumentation release-upgrade-verify -e mode release-upgrade-verify "$component"
+    fi
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'diagnostic-local-export' -e mode diagnostic-local-export \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null

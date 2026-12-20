@@ -15,7 +15,7 @@ Android SDKのうち、NDKとCMakeはバージョンごとに、エミュレー�
 | `camera` | `camera-pilot-usb-launch` | あり |
 | `settings` | `sheets` | あり |
 
-`settings` は一覧の末尾まで実行し、続けてRAW実験版で `raw-edit-full`、本体を配布版に更新して `diagnostic-local-export` と `raw-edit-diagnostics` を検査する。`verify` はホスト検査とビルド、4区間すべてが成功したときだけ通過する。写真オリジナル、カメラ、サービスの認証情報は使わない。
+`settings` は一覧の末尾まで実行し、続けてRAW実験版で `raw-edit-full`、合成データを作った本体を上位versionCodeの配布版に更新し、データ保持を確認してから `diagnostic-local-export` と `raw-edit-diagnostics` を検査する。`verify` はホスト検査とビルド、4区間すべてが成功したときだけ通過する。写真オリジナル、カメラ、サービスの認証情報は使わない。
 
 CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とXvfb上のMesaによるソフトウェア描画（`-gpu host`）を使い、SurfaceFlingerのGLES情報を記録する。手元では既定の `-gpu swangle` を使う。 `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。区間を指定する場合は上表の区間名を引数にする。配布版の検査には同じ署名のRelease APKと `LOUPE_VERIFY_RELEASE_RAW=true` が必要。従来の2分割用の引数 `before-camera` と `camera-onward` も利用できる。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
 
@@ -80,7 +80,11 @@ SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の�
 | `photo-storage`、`photo-storage-{archive,archive-snapshot,archive-ui,inventory,inventory-ui,performance,ui,ui-run,ui-run-skipped}`、`photo-storage-{detach,abandon-detach}-{seed,absent,restored}`、`photo-storage-saf-{seed,verify}` | 書き込み可能な副ストレージを持つ専用エミュレータまたは検査用カードを使う。付け外し・SAF権限・別アプリ所有・移動性能はトリガーと順序をそろえる。[保存先と移動の検証](photo-storage-contract.md#検証)、[移動時間の計測](diagnostics.md#取り込み済み写真の保存先移動issue-162) |
 | `RawEditInstrumentation` の `real`、`viewportUri`、個別の編集UIと開発用キャプチャ | 実素材を使う `real` または `viewportUri` には承認済みのRAWが必要。画面・入力状態まで確認する専用検査は、対象の実験APKと計測APKを用い、目的に応じた引数と画面条件を指定する。[RAW実験アプリの検証](cnt-look-poc.md#開発と確認)、[原寸表示と保存状態](raw-full-resolution-contract.md) |
 
-CIは後半の最後に、使い捨てAVDで検証用の鍵で署名したRelease APKへ切り替え、合成テストのアプリデータを初期化して `raw-edit-diagnostics` を実行する。既存の本体計測APKを使い、対象が非デバッグで診断設定が未変更であることを確認する。有効・無効で合成DNGの表示と読取エラーを試し、キューで待つ入力の中止、読み込み途中での記録開始とレコーダーの切り替え、ZIPの項目制限を検査する。実機上の待ち時間はこの検査の対象外。
+CIの sharing 区間の最後に通信を切り、容量整理の停止を別プロセスで読み直す。Nano Bananaの取り消しも nano-cancel-write と nano-cancel-read で再起動をまたいで確認する。
+
+手動計測では使い捨ての専用Debug AVDで `-e disposable-avd true` を指定し、 `share-selection-timing`（1万枚の一括選択から共有メニュー描画まで）と `e2-preview-growth`（未設定の保存先、合成画像で保存量と容量不足の判定を確認）を使う。
+
+CIは settings 区間の最後に、使い捨てAVDで検証用の鍵で署名したRelease APKへ切り替え、合成データの引き継ぎを検査した後、アプリデータを初期化して `raw-edit-diagnostics` を実行する。既存の本体計測APKを使い、対象が非デバッグで診断設定が未変更であることを確認する。有効・無効で合成DNGの表示と読取エラーを試し、キューで待つ入力の中止、読み込み途中での記録開始とレコーダーの切り替え、ZIPの項目制限を検査する。実機上の待ち時間はこの検査の対象外。
 
 本体の専用モードは、対象の入力を準備したあと、該当手順で `adb -s SERIAL shell am instrument -w -e mode MODE jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` に必要な引数を渡す。端末の選定、実施記録、利用者データの取り扱いは[開発手順](development-workflow.md)に従う。
 
