@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import jp.nano.rawgallery.ImportedPhotoPreviews
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -33,10 +34,9 @@ object MtpImporter {
             Thread(work, "MtpPreviewDeadline").apply { isDaemon = true }
         }.apply { removeOnCancelPolicy = true }
 
-    /** スキャンで照会する format code。0 (全件) に加え、全件に含めてこない機種がある枠を明示する */
-    private val SCAN_FORMATS =
+    /** format 0 (全件) に含まれない場合がある RAW を追加で照会する */
+    private val SUPPLEMENTAL_FORMATS =
         intArrayOf(
-            0, // 全件
             MtpConstants.FORMAT_UNDEFINED, // 0x3000: ORF/RW2 など RAW はここに入る機種が多い
             0x3811, // DNG
             MtpConstants.FORMAT_TIFF, // 0x380D: RAW を TIFF 扱いで見せる機種向け
@@ -70,6 +70,8 @@ object MtpImporter {
         val resurrected: Int = 0,
         /** 保存先を最後まで照合できず、カメラ側に残した今回の取り込み件数 */
         val deleteUnverified: Int = 0,
+        /** カメラは削除成功と応答したが、再列挙で不在を確認できなかった件数 */
+        val deleteUnconfirmed: Int = 0,
     )
 
     /**
@@ -244,18 +246,18 @@ object MtpImporter {
         var imported = 0
         var skipped = 0
         var failed = 0
-        var deleted = 0
-        var deleteRemained = 0
+        var deletion = DeletionConfirmation()
+        val rawRequested = MediaTypes.Kind.RAW in kinds
+        var degraded = !fullScan && rawRequested
         var resurrected = 0
         var aborted = false
 
         // 先に全ストレージを走査して対象を確定し、進捗の分母を出す。
-        // saveName は保存時の表示名。番号使い回しの衝突時だけカメラ側の名前と変える
         data class Target(
             val handle: Int,
-            val info: MtpObjectInfo,
+            val storageId: Int,
             val key: ImportedKey,
-            val saveName: String = key.fileName,
+            val requiresSupplemental: Boolean,
         )
         val targets = ArrayList<Target>()
         val storageIds = mtp.storageIds ?: IntArray(0)
@@ -272,30 +274,16 @@ object MtpImporter {
             // format 0 (全件) の列挙に RAW を含めない機種がある (E-P7 実測: ORF が返らない) ので、
             // RAW が入りがちな format code を明示して重ねて照会し、handle を統合する。
             // RAW の format code は機種ごとにばらつく (DNG は 0x3811、未定義 0x3000 扱いも多い)
-            val handles = LinkedHashSet<Int>()
-            val formats = if (fullScan) SCAN_FORMATS else intArrayOf(0)
+            val supplementalFormats = if (fullScan) SUPPLEMENTAL_FORMATS else intArrayOf()
             if (!fullScan) ImportLog.w(TAG, "degraded scan: format 0 only")
-            for (format in formats) {
-                onScanAlive()
-                val t0 = System.currentTimeMillis()
-                val found = mtp.getObjectHandles(storageId, format, 0)
-                val dt = System.currentTimeMillis() - t0
-                if (found == null) {
-                    // 照会そのものの失敗。0 件と区別せずに捨てると取りこぼしに気づけない
-                    ImportLog.w(
-                        TAG,
-                        "storage=$storageId format=0x%04x getObjectHandles returned null (%dms)"
-                            .format(format, dt),
-                    )
-                    if (format == 0) return Result(0, skipped, failed, elapsed(start), false, error = true)
-                    continue
-                }
-                ImportLog.i(
-                    TAG,
-                    "storage=$storageId format=0x%04x handles=%d (%dms)".format(format, found.size, dt),
-                )
-                found.forEach { handles.add(it) }
-            }
+            val scan =
+                scanHandles(supplementalFormats) { format ->
+                    if (isCancelled()) return Result(0, skipped, failed, elapsed(start), true)
+                    onScanAlive()
+                    readHandles(storageId, format) { mtp.getObjectHandles(storageId, format, 0) }
+                } ?: return Result(0, skipped, failed, elapsed(start), false, error = true)
+            degraded = degraded || (rawRequested && scan.missingSupplemental)
+            val handles = scan.handles
             // カメラが何を見せているかの記録。取りこぼし調査はここを見る
             val kindCount = HashMap<MediaTypes.Kind, Int>()
             // スキャンの内訳。応答しなくなった件数と最も遅かった 1 件を残す
@@ -333,25 +321,8 @@ object MtpImporter {
                     skipped++
                     // 削除に成功したはずのキーと完全一致のファイルがまた見えている
                     if (wasDeleted) resurrected++
-                } else if (MediaTypes.isOri(name)) {
-                    // ORI adoption requires a full hash, not the legacy header comparison.
-                    targets.add(Target(handle, info, key))
                 } else {
-                    // 履歴に無くても保存先に同一ファイルが実在すれば取り込まない (整合チェック)。
-                    // ただし名前の一致だけでは足りない: E-P7 は削除後に番号を使い回すため、
-                    // 同名の別写真が撮れる (実測)。サイズと先頭バイトまで確かめる
-                    val ex = existing[key.fileName]
-                    if (ex == null) {
-                        targets.add(Target(handle, info, key))
-                    } else if (isSameAsExisting(context, mtp, handle, info, ex)) {
-                        skipped++
-                        db.recordImport(camera.model, camera.serial, key, ex.uri.toString())
-                    } else {
-                        // 同名の別写真。撮影日時付きの別名で取り込む
-                        targets.add(
-                            Target(handle, info, key, MediaSaver.collisionName(key.fileName, key.shotAt)),
-                        )
-                    }
+                    targets.add(Target(handle, storageId, key, kind == MediaTypes.Kind.RAW || handle !in scan.primaryHandles))
                 }
             }
             if (handles.isNotEmpty() && infoNull == handles.size) {
@@ -386,7 +357,7 @@ object MtpImporter {
                         mtp,
                         t.handle,
                         t.key,
-                        t.saveName,
+                        if (MediaTypes.isOri(t.key.fileName)) null else existing[t.key.fileName],
                         camera,
                         volume,
                         deleteAfterImport,
@@ -404,6 +375,10 @@ object MtpImporter {
                 // Do not proceed to camera-side deletion after a storage error.
                 throw e
             } catch (e: Exception) {
+                if (cancelledDuringProof.getAsBoolean()) {
+                    aborted = true
+                    break
+                }
                 ImportLog.w(TAG, "import failed", e)
                 failed++
             }
@@ -415,7 +390,7 @@ object MtpImporter {
         // 消すのは今回転送した分だけ。スキップ済み (過去に取り込んだ分) は触らない。
         // 中断した回 (ケーブル抜去・停止) は削除もしない
         if (deleteAfterImport && !aborted) {
-            val deletedHandles = HashSet<Int>()
+            val acknowledged = ArrayList<DeletedObject>()
             for ((index, transfer) in importedHandles.withIndex()) {
                 val (t, destination) = transfer
                 if (cancelledDuringProof.getAsBoolean()) break
@@ -426,8 +401,7 @@ object MtpImporter {
                 }
                 if (cancelledDuringProof.getAsBoolean()) break
                 if (mtp.deleteObject(t.handle)) {
-                    deleted++
-                    deletedHandles.add(t.handle)
+                    acknowledged.add(DeletedObject(t.handle, t.storageId, t.requiresSupplemental))
                     // 復活検出の基準として記録する (E-P7 実測: 成功応答後に復活する)
                     if (MediaTypes.isOri(t.key.fileName)) {
                         db.markOriDeleted(camera.model, camera.serial, t.key, destination.uri.toString())
@@ -438,17 +412,17 @@ object MtpImporter {
                     ImportLog.w(TAG, "deleteObject refused")
                 }
             }
-            // 成功応答を信用せず、列挙し直して本当に消えたか確かめる
-            if (deletedHandles.isNotEmpty()) {
-                runCatching {
-                    for (storageId in storageIds) {
-                        mtp.getObjectHandles(storageId, 0, 0)?.forEach { h ->
-                            if (h in deletedHandles) deleteRemained++
-                        }
+            // 削除直後の E-P7 では追加形式の照会が固まる。全件照会から見えない RAW は未確認にする。
+            deletion =
+                confirmDeletion(acknowledged) { storageId ->
+                    if (cancelledDuringProof.getAsBoolean()) {
+                        null
+                    } else {
+                        val found = mtp.getObjectHandles(storageId, 0, 0)
+                        if (cancelledDuringProof.getAsBoolean()) null else found
                     }
                 }
-                if (deleteRemained > 0) ImportLog.w(TAG, "$deleteRemained deleted object(s) still enumerated")
-            }
+            ImportLog.i(TAG, "delete confirmation=$deletion")
         }
         return Result(
             imported,
@@ -456,49 +430,112 @@ object MtpImporter {
             failed,
             elapsed(start),
             aborted,
-            deleted = deleted,
-            // RAW を頼まれていないなら、縮退スキャンでも取りこぼしは起きない
-            degraded = !fullScan && MediaTypes.Kind.RAW in kinds,
-            deleteRemained = deleteRemained,
+            deleted = deletion.deleted,
+            degraded = degraded,
+            deleteRemained = deletion.remained,
             resurrected = resurrected,
             deleteUnverified = deleteUnverified,
+            deleteUnconfirmed = deletion.unconfirmed,
         )
     }
 
-    /** 名前が一致した実在ファイルとの同一性確認に読む先頭バイト数 */
-    private const val HEAD_COMPARE_BYTES = 65536
+    internal data class HandleScan(
+        val handles: Set<Int>,
+        val primaryHandles: Set<Int>,
+        val missingSupplemental: Boolean,
+    )
 
-    /**
-     * カメラ上のオブジェクトと保存済みファイルが同一か。サイズ→先頭バイトの順で確かめる。
-     * 読み出しに失敗した場合は取り込み済みと判定しない。削除の許可には使わない。
-     */
-    private fun isSameAsExisting(
-        context: Context,
-        mtp: MtpDevice,
-        handle: Int,
-        info: MtpObjectInfo,
-        ex: MediaSaver.ExistingFile,
-    ): Boolean {
-        // 注意: 4GB 超の動画は MTP 側のサイズが 32bit で折り返るため一致しない。
-        // その場合は別ファイル扱いで取り込み直しになる (重複は MediaStore の別名保存で無害)
-        if (info.compressedSizeLong != ex.size) return false
-        val want = minOf(HEAD_COMPARE_BYTES.toLong(), ex.size).toInt()
-        if (want <= 0) return false
-        val buf = ByteArray(want)
-        val got =
-            try {
-                mtp.getPartialObject(handle, 0, want.toLong(), buf)
-            } catch (e: Exception) {
-                ImportLog.w(TAG, "getPartialObject failed", e)
-                -1L
+    internal inline fun scanHandles(
+        supplementalFormats: IntArray,
+        read: (Int) -> IntArray?,
+    ): HandleScan? {
+        val primary = read(0)?.toSet() ?: return null
+        val handles = LinkedHashSet(primary)
+        var missingSupplemental = false
+        for (format in supplementalFormats) {
+            val found = read(format)
+            if (found == null) {
+                missingSupplemental = true
+            } else {
+                found.forEach { handles.add(it) }
             }
-        if (got != want.toLong()) return false
-        val cameraHead = buf
-        val phoneHead = MediaSaver.readHead(context, ex.uri, want) ?: return false
-        val same = cameraHead.contentEquals(phoneHead)
-        if (!same) ImportLog.i(TAG, "name collision, different content")
-        return same
+        }
+        return HandleScan(handles, primary, missingSupplemental)
     }
+
+    private fun readHandles(
+        storageId: Int,
+        format: Int,
+        query: () -> IntArray?,
+    ): IntArray? {
+        val started = System.currentTimeMillis()
+        val found =
+            try {
+                query()
+            } catch (e: Exception) {
+                ImportLog.w(TAG, "getObjectHandles failed for storage=$storageId format=$format", e)
+                null
+            }
+        val detail = "storage=$storageId format=0x%04x handles=%s (%dms)".format(format, found?.size, elapsed(started))
+        if (found == null) ImportLog.w(TAG, detail) else ImportLog.i(TAG, detail)
+        return found
+    }
+
+    internal data class DeletedObject(
+        val handle: Int,
+        val storageId: Int,
+        val requiresSupplemental: Boolean,
+    )
+
+    internal data class DeletionConfirmation(
+        val deleted: Int = 0,
+        val remained: Int = 0,
+        val unconfirmed: Int = 0,
+    )
+
+    internal fun confirmDeletion(
+        acknowledged: List<DeletedObject>,
+        read: (Int) -> IntArray?,
+    ): DeletionConfirmation {
+        var deleted = 0
+        var remained = 0
+        var unconfirmed = 0
+        for ((storageId, objects) in acknowledged.groupBy { it.storageId }) {
+            val found =
+                try {
+                    read(storageId)?.toSet()
+                } catch (_: Exception) {
+                    null
+                }
+            for (item in objects) {
+                when {
+                    found == null -> unconfirmed++
+                    item.handle in found -> remained++
+                    item.requiresSupplemental -> unconfirmed++
+                    else -> deleted++
+                }
+            }
+        }
+        return DeletionConfirmation(deleted, remained, unconfirmed)
+    }
+
+    /** The staged copy and the saved original must agree through EOF. */
+    internal fun matchesExistingCopy(
+        source: File,
+        bytes: Long,
+        cancelled: BooleanSupplier,
+        openSaved: () -> InputStream?,
+    ): Boolean =
+        try {
+            if (source.length() != bytes) {
+                false
+            } else {
+                val fingerprint = CameraImportCopy.sha256(source, cancelled)
+                openSaved()?.use { MediaSaver.matchesSavedBytes(it, bytes, fingerprint, cancelled) } == true
+            }
+        } catch (_: Exception) {
+            false
+        }
 
     private fun elapsed(start: Long) = System.currentTimeMillis() - start
 
@@ -545,7 +582,7 @@ object MtpImporter {
         mtp: MtpDevice,
         handle: Int,
         key: ImportedKey,
-        saveName: String,
+        existing: MediaSaver.ExistingFile?,
         camera: Camera,
         volume: String,
         verifyBeforeDeletion: Boolean,
@@ -573,12 +610,24 @@ object MtpImporter {
             if (key.fileSize <= 0 || tmp.length() != key.fileSize) {
                 throw IllegalStateException("MTP transfer size could not be verified")
             }
-            // E-P7 の壊れた OffsetTime を保存前に無害化する。放置すると MediaStore の
-            // スキャナが撮影日時の解析に失敗し、datetaken が -1 (1970 扱い) になる
+            fun matchesExisting(): Boolean =
+                existing != null && existing.size == key.fileSize &&
+                    matchesExistingCopy(tmp, key.fileSize, cancelled) {
+                        context.contentResolver.openInputStream(MediaStore.setRequireOriginal(existing.uri))
+                    }
+            if (existing != null && matchesExisting()) return SavedTransfer(existing.uri, null, imported = false)
+            CameraImportStorage.checkCancellation(cancelled)
+            // E-P7 の壊れた OffsetTime を保存前に無害化する。修復されたファイルとの照合にも同じ処理を使う。
             if (!MediaTypes.isVideo(key.fileName)) {
                 val patched = ExifOffsetFix.patchIfBroken(tmp)
-                if (patched > 0) ImportLog.i(TAG, "patched $patched broken offset tag(s)")
+                if (patched > 0) {
+                    ImportLog.i(TAG, "patched $patched broken offset tag(s)")
+                    if (existing != null && matchesExisting()) return SavedTransfer(existing.uri, null, imported = false)
+                }
             }
+            CameraImportStorage.checkCancellation(cancelled)
+            val saveName =
+                if (existing == null) key.fileName else MediaSaver.collisionName(key.fileName, key.shotAt)
             val bytes = tmp.length()
             val fingerprint =
                 if (verifyBeforeDeletion) {
