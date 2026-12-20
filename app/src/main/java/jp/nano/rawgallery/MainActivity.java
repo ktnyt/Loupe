@@ -2978,22 +2978,28 @@ public final class MainActivity extends DiagnosticActivity {
 
   private static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
     String key = selectionKey(photo);
-    if (photo.movedIdentity == null) return key;
     int separator = key.indexOf(':');
-    String identity = separator < 0 ? key : key.substring(0, separator);
+    if (photo.movedIdentity == null || separator < 0) return key;
+    String identity = key.substring(0, separator);
     String previous = moved.get(identity);
-    // Primary rows have a generation suffix. Only crossing between primary
-    // and removable storage permits this suffix to appear or disappear.
-    if (previous == null || previous.isEmpty()) return key;
-    return (separator < 0) != (previous.indexOf(':') < 0) ? previous : key;
+    if (previous == null) return key;
+    // A failed epoch lookup is not a storage transition. Require observations
+    // on both sides in addition to the preserved logical identity.
+    boolean toSd = key.endsWith(":sd") && previous.startsWith(identity + ":primary:");
+    boolean toPhone = key.startsWith(identity + ":primary:") && previous.endsWith(":sd");
+    return toSd || toPhone ? previous : key;
   }
 
   private static String selectionKey(PhotoRepository.Photo photo) {
     try {
       String identity = PhotoKeyDigest.sha256(photo.tagSource());
-      return photo.shareSourceRevision == null
-          ? identity
-          : identity + ":" + PhotoKeyDigest.sha256(photo.shareSourceRevision.toString());
+      if (photo.mediaRevision != null
+          && !PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.mediaRevision.canonical())))
+        return identity + ":sd";
+      if (photo.shareSourceRevision == null) return identity;
+      String storage =
+          PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri)) ? ":primary:" : ":volume:";
+      return identity + storage + PhotoKeyDigest.sha256(photo.shareSourceRevision.toString());
     } catch (IOException unavailable) {
       throw new IllegalStateException("Could not identify selected photo", unavailable);
     }

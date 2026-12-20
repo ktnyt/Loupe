@@ -269,7 +269,12 @@ final class ArchiveScanChecks {
                   cameraFolder,
                   camera.size,
                   camera.modified,
-                  camera.taken)
+                  camera.taken,
+                  0,
+                  0,
+                  null,
+                  new MediaRevision(
+                      Uri.parse("content://media/fixture/images/media/119"), "fixture", 1, 1))
               .withIdentity(
                   new PhotoIdentity(camera.archiveKey(), camera.tagSource(), camera.sortTime()));
       check(
@@ -292,6 +297,23 @@ final class ArchiveScanChecks {
                   MainActivity.restoreBurstKeys(
                       burstKeys, List.of(returned, coldPhoto), List.of(List.of(0, 1)))),
           "burst survives return from SD");
+      var unknown =
+          new PhotoRepository.Photo(
+              camera.uri,
+              camera.name,
+              camera.folder,
+              camera.size,
+              camera.modified,
+              camera.taken,
+              camera.added,
+              camera.created,
+              moved.movedIdentity);
+      var unknownKeys =
+          MainActivity.selectionKeys(List.of(unknown.uri.toString()), List.of(unknown));
+      check(
+          MainActivity.restoreSelection(cameraKeys, null, List.of(unknown)).isEmpty()
+              && MainActivity.restoreSelection(unknownKeys, null, List.of(returned)).isEmpty(),
+          "a missing provider epoch must not bridge two revisions on the same volume");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
       check(
           Arrays.equals(E2, Files.readAllBytes(after.toPath())),
