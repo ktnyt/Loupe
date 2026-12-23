@@ -1,0 +1,25 @@
+// Loaded only by this profile. The production checkout and existing inspection profile stay intact.
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        def inputs = project.file(project.providers.gradleProperty('scrollInputs').get())
+        def output = project.file(project.providers.gradleProperty('scrollOutput').get())
+        project.layout.buildDirectory.set(new File(output, 'build/app'))
+        def components = project.extensions.getByName('androidComponents')
+        components.finalizeDsl { android ->
+            android.defaultConfig.applicationId = 'jp.nano.rawgallery.scrollmeasure'
+            android.defaultConfig.testApplicationId = 'jp.nano.rawgallery.scrollmeasure.test'
+            android.defaultConfig.testInstrumentationRunner = 'jp.nano.rawgallery.ScrollMediaPreflight'
+            android.sourceSets.debug.manifest.srcFile(new File(inputs, 'app-manifest.xml'))
+            android.sourceSets.debug.assets.srcDir(new File(output, 'identity/app'))
+            def tests = new File(inputs, 'instrumentation')
+            android.sourceSets.androidTest.setRoot(tests.absolutePath)
+            android.sourceSets.androidTest.java.setSrcDirs([new File(tests, 'java')])
+            android.sourceSets.androidTest.assets.setSrcDirs([new File(output, 'identity/test')])
+            android.externalNativeBuild.cmake.buildStagingDirectory = new File(output, 'build/cmake')
+        }
+        components.beforeVariants(components.selector().withBuildType('release')) { variant ->
+            variant.enable = false
+        }
+    }
+}

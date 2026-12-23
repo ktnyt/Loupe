@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Loupe owned-media preflight test" android:allowBackup="false" />
+    <instrumentation android:name="jp.nano.rawgallery.ScrollMediaPreflight"
+                     android:targetPackage="jp.nano.rawgallery.scrollmeasure" />
+    <instrumentation android:name="jp.nano.rawgallery.scrollmeasure.sentinel.ForeignMediaSentinel"
+                     android:targetPackage="jp.nano.rawgallery.scrollmeasure.test" />
+</manifest>
