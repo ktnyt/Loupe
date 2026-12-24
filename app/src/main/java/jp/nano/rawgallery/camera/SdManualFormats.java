@@ -5,6 +5,8 @@ import android.net.Uri;
 
 /** Manual format choices belong to the exact removable source tree and destination pairing. */
 public final class SdManualFormats {
+  public static final String DEFAULT_KINDS = "JPEG,RAW";
+
   private SdManualFormats() {}
 
   public static String saved(Context context, Uri tree, String destination) {
@@ -28,7 +30,9 @@ public final class SdManualFormats {
   }
 
   private static boolean valid(String kinds) {
-    return "JPEG".equals(kinds) || "RAW".equals(kinds) || "JPEG,RAW".equals(kinds);
+    return kinds != null
+        && kinds.equals(
+            MediaTypes.INSTANCE.kindsToString(MediaTypes.INSTANCE.kindsFromString(kinds)));
   }
 
   private static String key(Uri tree, String destination) {

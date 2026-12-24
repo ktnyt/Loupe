@@ -28,6 +28,11 @@ public final class CameraImportCopyTest {
   }
 
   private static void metadataValidation() {
+    for (String suffix : new String[] {"mp4", "MOV"}) {
+      long size = (5L << 30) + 1;
+      CameraImportFile video = new CameraImportFile("sd", "DCIM/A." + suffix, size, "stamp", 0);
+      if (video.bytes != size) throw new AssertionError("Large video size truncated");
+    }
     CameraImportFile file =
         new CameraImportFile("wifi:ep7", "DCIM/旅行/雪.JPG", 32, "raw-date-token", 1700000000L);
     check(file.name.equals("雪.JPG"), "basename is derived from relative path");

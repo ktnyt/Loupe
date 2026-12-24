@@ -25,10 +25,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -588,7 +590,8 @@ public final class CameraImportActivity extends AppCompatActivity {
     sdVerify.setOnCheckedChangeListener(
         (v, checked) -> settings.edit().putBoolean("sd_verify_all", checked).apply());
     options.addView(sdVerify);
-    options.addView(text("通常は取り込み済みの写真を読み直しません。写真の内容や保存先を確認し直すときはオンにします。", 14, GalleryUi.MUTED));
+    options.addView(
+        text("取り込み済みの写真の内容と保存先を確認し直します。動画は同じサイズの保存済み動画があれば、毎回内容を照合します。", 14, GalleryUi.MUTED));
 
     sdAuto = new MaterialSwitch(this);
     sdAuto.setText("SDカード接続時に自動で取り込む");
@@ -1066,7 +1069,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     if (lookup.expectedTarget() != null) {
       kinds = requestedUsbKinds(guardedSdTarget(usb, lookup.destination()) != null ? usb : null);
     } else {
-      kinds = lookup.manualSd() ? "JPEG,RAW" : null;
+      kinds = lookup.manualSd() ? SdManualFormats.DEFAULT_KINDS : null;
     }
     return new SourceLookupResult(lookup, sources, kinds, null);
   }
@@ -2107,7 +2110,9 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private String requestedUsbKinds(UsbDevice device) {
     String configured = configuredUsbKinds(device);
-    return configured == null ? settings.getString("initial_kinds", "JPEG,RAW,VIDEO") : configured;
+    return configured == null
+        ? settings.getString("initial_kinds", SdManualFormats.DEFAULT_KINDS)
+        : configured;
   }
 
   private String configuredUsbKinds(UsbDevice device) {
@@ -2189,11 +2194,8 @@ public final class CameraImportActivity extends AppCompatActivity {
         source,
         "取り込み元　"
             + (source == null ? "選んだSDカード" : exactCardLabel(source))
-            + (PhotoStorage.PRIMARY.equals(request.destination())
-                ? "\n保存先　" + exactCardLabel(request.destination())
-                : "\n取り込み先　内部ストレージ\n転送先　"
-                    + exactCardLabel(request.destination())
-                    + "\n取り込み後もバックグラウンドで転送します。"));
+            + "\n保存先　"
+            + exactCardLabel(request.destination()));
   }
 
   void confirmSdSource(SdStart request, boolean registrationOnly) {
@@ -2377,49 +2379,60 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   void confirmSdKinds(SdStart request, String locations) {
     var requested =
-        MediaTypes.INSTANCE.kindsFromString(request.kinds() == null ? "JPEG,RAW" : request.kinds());
-    boolean[] checked = {
-      requested.contains(MediaTypes.Kind.JPEG), requested.contains(MediaTypes.Kind.RAW)
-    };
-    LinearLayout content = new LinearLayout(this);
+        MediaTypes.INSTANCE.kindsFromString(
+            request.kinds() == null ? SdManualFormats.DEFAULT_KINDS : request.kinds());
+    var scroll = new ScrollView(this);
+    var content = new LinearLayout(this);
     content.setOrientation(LinearLayout.VERTICAL);
     content.setPadding(dp(24), 0, dp(24), 0);
+    scroll.addView(content);
     content.addView(
-        text(
-            locations
-                + (requested.contains(MediaTypes.Kind.VIDEO) ? "\nこの方法では動画を取り込めません。" : "")
-                + sdAutoRegistrationNotice(request.picked()),
-            14,
-            GalleryUi.TEXT));
-    var jpeg = new com.google.android.material.checkbox.MaterialCheckBox(this);
-    jpeg.setText("JPEG");
-    jpeg.setMinHeight(dp(48));
-    jpeg.setChecked(checked[0]);
-    content.addView(jpeg);
-    var raw = new com.google.android.material.checkbox.MaterialCheckBox(this);
-    raw.setText("RAW");
-    raw.setMinHeight(dp(48));
-    raw.setChecked(checked[1]);
-    content.addView(raw);
+        text(locations + sdAutoRegistrationNotice(request.picked()), 14, GalleryUi.TEXT));
+    var formats = new EnumMap<MediaTypes.Kind, MaterialCheckBox>(MediaTypes.Kind.class);
+    for (var kind : MediaTypes.Kind.values()) {
+      var option = new MaterialCheckBox(this);
+      option.setText(kind == MediaTypes.Kind.VIDEO ? "動画" : kind.name());
+      option.setMinHeight(dp(48));
+      option.setChecked(requested.contains(kind));
+      content.addView(option);
+      formats.put(kind, option);
+    }
+    var photoRoute = text("写真は内部ストレージに取り込んだあと、保存先へ転送します。", 14, GalleryUi.TEXT);
+    var videoRoute = text("動画は保存先へ直接書き込みます。", 14, GalleryUi.TEXT);
+    content.addView(photoRoute);
+    content.addView(videoRoute);
+    boolean externalDestination = !PhotoStorage.PRIMARY.equals(request.destination());
     var dialog =
         new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("SDカードから取り込む")
-            .setView(content)
+            .setView(scroll)
             .setNegativeButton("キャンセル", (ignored, which) -> refreshSdSource())
             .setPositiveButton("取り込む", null)
             .create();
     dialog.setOnShowListener(
         unused -> {
           Button confirm = dialog.getButton(-1);
-          Runnable refresh = () -> confirm.setEnabled(jpeg.isChecked() || raw.isChecked());
-          jpeg.setOnCheckedChangeListener((button, enabled) -> refresh.run());
-          raw.setOnCheckedChangeListener((button, enabled) -> refresh.run());
+          Runnable refresh =
+              () -> {
+                boolean photos =
+                    formats.get(MediaTypes.Kind.JPEG).isChecked()
+                        || formats.get(MediaTypes.Kind.RAW).isChecked();
+                boolean video = formats.get(MediaTypes.Kind.VIDEO).isChecked();
+                confirm.setEnabled(photos || video);
+                photoRoute.setVisibility(externalDestination && photos ? View.VISIBLE : View.GONE);
+                videoRoute.setVisibility(externalDestination && video ? View.VISIBLE : View.GONE);
+              };
+          for (var option : formats.values()) {
+            option.setOnCheckedChangeListener((button, enabled) -> refresh.run());
+          }
           refresh.run();
           confirm.setOnClickListener(
               button -> {
                 var selected = EnumSet.noneOf(MediaTypes.Kind.class);
-                if (jpeg.isChecked()) selected.add(MediaTypes.Kind.JPEG);
-                if (raw.isChecked()) selected.add(MediaTypes.Kind.RAW);
+                formats.forEach(
+                    (kind, option) -> {
+                      if (option.isChecked()) selected.add(kind);
+                    });
                 if (selected.isEmpty()) return;
                 var latency =
                     SdImportLatency.accept(

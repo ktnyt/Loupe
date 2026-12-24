@@ -50,7 +50,7 @@ public final class ImportProgressPresentation {
     String secondary;
     switch (p.getStage()) {
       case LISTING:
-        primary = "写真の一覧を確認中";
+        primary = "ファイルの一覧を確認中";
         secondary =
             p.getTotal() < 0
                 ? (p.getProcessed() < 0 ? "総数を確認中" : p.getProcessed() + "件を検出 · 総数を確認中")
@@ -63,7 +63,7 @@ public final class ImportProgressPresentation {
         break;
       case CONTENT:
       case SAVING:
-        primary = "写真を確認・取り込み中";
+        primary = "ファイルを確認・取り込み中";
         secondary = "要確認 " + count(p.getProcessed(), p.getTotal());
         if (p.getIndexPending() > 0) secondary += " · 登録待ち " + p.getIndexPending() + "件";
         if (p.getKnown() >= 0) secondary += " · " + known(p);

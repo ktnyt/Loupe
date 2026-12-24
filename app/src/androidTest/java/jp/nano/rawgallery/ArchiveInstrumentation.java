@@ -1108,7 +1108,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
           result = CameraImportPilotChecks.runSdSourceDiagnostic(this, cameraPilotArguments);
         else if (cameraPilotMode.equals("camera-pilot-sd-source-synthetic"))
           result = CameraImportPilotChecks.runSdSourceDiagnosticSyntheticChecks();
-        else if (cameraPilotMode.equals("camera-pilot-sd-original"))
+        else if (cameraPilotMode.equals("camera-pilot-sd-video")) {
+          jp.nano.rawgallery.camera.CameraDocumentSourceChecks.assertSdSwapListing(
+              getTargetContext());
+          result = jp.nano.rawgallery.camera.SdVideoImporterChecks.run(this);
+        } else if (cameraPilotMode.equals("camera-pilot-sd-original"))
           result = jp.nano.rawgallery.camera.CameraDocumentSourceChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-sd-revision"))
           result = jp.nano.rawgallery.camera.SdSavedRevisionChecks.run(this);
