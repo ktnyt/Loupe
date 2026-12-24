@@ -217,6 +217,12 @@ public final class CameraDocumentSourceChecks {
                 .size()
             == 1,
         "An unusable video must not block photo-only import");
+    require(
+        mixed.invalidVideo
+            && CameraDifferentialService.selectSdFiles(
+                    mixed, CameraDifferentialService.automaticKinds("VIDEO"))
+                .equals(mixed.photos),
+        "Mixed auto-import keeps the JPEG and reports the invalid MOV");
     try {
       CameraDifferentialService.selectSdFiles(mixed, CameraDifferentialService.sdKinds("VIDEO"));
       throw new AssertionError("Invalid selected video was silently omitted");

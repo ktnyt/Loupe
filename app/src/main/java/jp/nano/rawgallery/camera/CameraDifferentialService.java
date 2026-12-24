@@ -978,9 +978,9 @@ public final class CameraDifferentialService extends Service {
       throws MountedCameraCard.Unavailable {
     var selected = selectedPhotos(listing.photos, kinds);
     if (kinds.contains(MediaTypes.Kind.VIDEO)) {
-      if (listing.invalidVideo)
-        throw new MountedCameraCard.Unavailable("動画のサイズやファイル情報を確認できません。SDカードを確認してください。");
       selected.addAll(listing.videos);
+      if (selected.isEmpty() && listing.invalidVideo)
+        throw new MountedCameraCard.Unavailable("動画のサイズやファイル情報を確認できません。SDカードを確認してください。");
     }
     return selected;
   }
@@ -1458,6 +1458,11 @@ public final class CameraDifferentialService extends Service {
       // belongs to the next import, not the outcome of this completed batch.
       CameraImportStorage.checkCancellation(bindingStopped);
       requireSdBinding(tree, sourceVolume, target, generation, latency);
+      if (listing.invalidVideo && kinds.contains(MediaTypes.Kind.VIDEO)) {
+        String message = "ファイル情報を確認できない動画を除いて取り込みました。SDカードを確認してください。";
+        if (runMetrics.indexPending > 0) message += SD_INDEX_RETRY;
+        throw new MountedCameraCard.Unavailable(message);
+      }
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
       return runMetrics.indexPending == 0;
     } catch (InterruptedIOException interrupted) {
