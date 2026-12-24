@@ -106,6 +106,12 @@ public final class CameraDocumentSourceChecks {
             if (mode == 1 || mode == 3 || mode == 4 || mode == 7 || mode == 18)
               cursor.addRow(
                   new Object[] {"AB12-CD34:DCIM/TEST.JPG", "TEST.JPG", "image/jpeg", 8L, 1024L});
+            if (mode == 19) {
+              cursor.addRow(
+                  new Object[] {"AB12-CD34:DCIM/TEST.JPG", "TEST.JPG", "image/jpeg", 8L, 1024L});
+              cursor.addRow(
+                  new Object[] {"AB12-CD34:DCIM/BAD.MOV", "BAD.MOV", "video/quicktime", 0L, 1024L});
+            }
             if (mode == 8)
               cursor.addRow(
                   new Object[] {
@@ -204,10 +210,25 @@ public final class CameraDocumentSourceChecks {
       throw new AssertionError("cancelled camera listing was accepted");
     } catch (java.io.InterruptedIOException expected) {
     }
+    provider.mode = 19;
+    var mixed = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
+    require(
+        CameraDifferentialService.selectSdFiles(mixed, CameraDifferentialService.sdKinds(null))
+                .size()
+            == 1,
+        "An unusable video must not block photo-only import");
+    try {
+      CameraDifferentialService.selectSdFiles(mixed, CameraDifferentialService.sdKinds("VIDEO"));
+      throw new AssertionError("Invalid selected video was silently omitted");
+    } catch (MountedCameraCard.Unavailable expected) {
+      require(expected.getMessage().contains("動画"), "Video metadata error is actionable");
+    }
     provider.mode = 8;
     var video = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
     require(
-        video.photos.isEmpty()
+        CameraDifferentialService.selectSdFiles(video, CameraDifferentialService.sdKinds("VIDEO"))
+                .equals(video.videos)
+            && video.photos.isEmpty()
             && video.videos.size() == 1
             && video.videos.get(0).file.bytes == (5L << 30)
             && CameraDifferentialService.noSdCandidates(video, 0).contains("選んだ種類")

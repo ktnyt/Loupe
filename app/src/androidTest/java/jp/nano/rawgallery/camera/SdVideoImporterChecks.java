@@ -28,13 +28,37 @@ public final class SdVideoImporterChecks {
     String folder = SdVideoImporter.FOLDER + "fixture-" + UUID.randomUUID() + "/";
     File source = File.createTempFile("sd-video-fixture", ".mp4", context.getCacheDir());
     try {
-      byte[] first = new byte[131_072];
+      byte[] first;
+      try (var stream = instrumentation.getContext().getAssets().open("video-synthetic.mp4")) {
+        first = stream.readAllBytes();
+      }
       byte[] second = first.clone();
-      second[second.length - 1] = 42;
+      second[second.length - 1] ^= 1;
       Files.write(source.toPath(), first);
       CameraDocumentSource.Entry entry = entry(source, first.length);
       require(save(context, entry, folder, CameraCommitCheck.NONE), "First video was skipped");
+      var resolver = context.getContentResolver();
+      String token = "Loupe-sd-video-" + UUID.randomUUID() + ".MOV";
+      var values = new android.content.ContentValues();
+      values.put(DISPLAY_NAME, token);
+      values.put(MIME_TYPE, "video/quicktime");
+      values.put(RELATIVE_PATH, folder);
+      values.put(IS_PENDING, 1);
+      var orphan =
+          resolver.insert(MediaStore.Video.Media.getContentUri(PhotoStorage.PRIMARY), values);
+      require(orphan != null, "Allocate interrupted MOV");
+      var journal = context.getSharedPreferences("sd-video-pending", Context.MODE_PRIVATE);
+      String key =
+          PhotoStorage.PRIMARY
+              + "/"
+              + MediaStore.getVersion(context, PhotoStorage.PRIMARY)
+              + "/"
+              + folder;
+      require(journal.edit().putString(key, token).commit(), "Record interrupted allocation");
       require(!save(context, entry, folder, CameraCommitCheck.NONE), "Retry stored a second copy");
+      require(
+          !journal.contains(key) && rows(context, folder, MediaStore.MATCH_ONLY).isEmpty(),
+          "Recover interrupted MOV before duplicate check");
 
       Files.write(source.toPath(), second);
       require(

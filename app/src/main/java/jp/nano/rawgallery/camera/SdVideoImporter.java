@@ -60,6 +60,8 @@ final class SdVideoImporter {
   private final BooleanSupplier stopped;
 
   private final CameraImportMetrics metrics;
+  private final android.content.SharedPreferences journal;
+  private final String journalKey;
 
   static boolean importVideo(
       Context context,
@@ -96,10 +98,13 @@ final class SdVideoImporter {
     this.version = mountedVersion();
     this.stopped = stopped;
     this.metrics = metrics;
+    this.journal = context.getSharedPreferences("sd-video-pending", Context.MODE_PRIVATE);
+    this.journalKey = volume + "/" + version + "/" + folder;
   }
 
   private boolean save(CameraDocumentSource.Entry entry, CameraCommitCheck check)
       throws IOException {
+    recoverPending();
     CameraImportFile file = entry.file;
     List<Row> candidates = publishedRows(file.bytes);
     if (!candidates.isEmpty()) {
@@ -132,6 +137,9 @@ final class SdVideoImporter {
     values.put(MIME_TYPE, MediaTypes.INSTANCE.mimeOf(file.name));
     if (file.captureSeconds > 0) values.put(DATE_TAKEN, file.captureSeconds * 1000);
     values.put(IS_PENDING, 1);
+    // SD imports are serialized. Persist the allocation token before MediaStore can create a row.
+    if (!journal.edit().putString(journalKey, pendingName).commit())
+      throw new IOException("Cannot record pending video");
     Uri pending = resolver.insert(collection, values);
     if (pending == null) throw new IOException("SD video could not be allocated");
     String[] pendingArgs = {context.getPackageName(), folder, pendingName};
@@ -174,16 +182,32 @@ final class SdVideoImporter {
           || published.added() != verified.added()
           || published.bytes() != file.bytes)
         throw new IOException("Published SD video could not be confirmed");
+      journal.edit().remove(journalKey).apply();
       return true;
     } catch (IOException | RuntimeException failure) {
       try {
         requireSameTarget();
-        resolver.delete(pending, pendingQuery(PENDING, pendingArgs));
+        if (resolver.delete(pending, pendingQuery(PENDING, pendingArgs)) == 1)
+          journal.edit().remove(journalKey).apply();
       } catch (IOException | RuntimeException cleanup) {
         failure.addSuppressed(cleanup);
       }
       throw failure;
     }
+  }
+
+  private void recoverPending() throws IOException {
+    String name = journal.getString(journalKey, null);
+    if (name == null) return;
+    String[] args = {context.getPackageName(), folder, name};
+    Row stale = pendingRow(collection, args);
+    requireSameTarget();
+    if (stale != null) {
+      Uri uri = ContentUris.withAppendedId(collection, stale.id());
+      if (resolver.delete(uri, pendingQuery(PENDING, args)) != 1)
+        throw new IOException("Cannot clear unfinished SD video");
+    }
+    journal.edit().remove(journalKey).apply();
   }
 
   private String mountedVersion() throws IOException {

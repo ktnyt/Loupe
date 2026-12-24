@@ -184,7 +184,7 @@ public final class CameraDifferentialService extends Service {
     var delivery = CameraOperationDelivery.prepare(request, admission, null);
     if (delivery != null && confirmation.attachDelivery(delivery)) {
       if (!delivery.start(context, request)) confirmation.complete(BUSY);
-      else if (!registerOnly && !PhotoStorage.PRIMARY.equals(destination))
+      else if (!registerOnly && !"VIDEO".equals(kinds) && !PhotoStorage.PRIMARY.equals(destination))
         StagedPhotoTransfer.promote(context);
     }
   }
@@ -480,6 +480,7 @@ public final class CameraDifferentialService extends Service {
     Phase operation = sdRequest ? Phase.CAMERA_SD_IMPORT : Phase.CAMERA_WIFI_IMPORT;
     OperationBreadcrumbs.record(operation, Result.STARTED);
     boolean progressStarted = confirmation == null;
+    boolean stagingPhotos = false;
     if (progressStarted) {
       beginImport(continuation, sdRequest);
       if (automaticSd != null) {
@@ -537,7 +538,8 @@ public final class CameraDifferentialService extends Service {
           }
         }
       }
-      boolean staged = sdRequest && !PhotoStorage.PRIMARY.equals(volume);
+      boolean videoOnly = sdRequest && kinds.equals(Set.of(MediaTypes.Kind.VIDEO));
+      boolean staged = sdRequest && !videoOnly && !PhotoStorage.PRIMARY.equals(volume);
       if (!registerOnly) PhotoStorage.requireWritable(this, staged ? PhotoStorage.PRIMARY : volume);
       if (confirmation != null) {
         String mountedSource = source;
@@ -570,6 +572,7 @@ public final class CameraDifferentialService extends Service {
       BooleanSupplier stopped =
           sdRequest ? sdStopped(tree, volume, generation, cancelled, latency) : cancelled;
       CameraImportLedger ledger = CameraImportLedger.get(this);
+      stagingPhotos = staged;
       if (staged) StagedPhotoTransfer.prepareIntake(this);
       CameraPhotoImporter importer =
           staged
@@ -577,7 +580,7 @@ public final class CameraDifferentialService extends Service {
                   this, ledger, new CameraImportLedger.StagingTarget(volume, source))
               : new CameraPhotoImporter(this, ledger, volume);
       importer.setMetrics(runMetrics);
-      importer.recover(stopped);
+      if (!videoOnly) importer.recover(stopped);
       if (sdRequest) {
         boolean finished =
             sd(
@@ -640,7 +643,7 @@ public final class CameraDifferentialService extends Service {
       android.util.Log.w(
           "CameraDifferential", "Import failed: " + failure.getClass().getSimpleName());
     } finally {
-      if (sdRequest && !PhotoStorage.PRIMARY.equals(queuedVolume))
+      if (stagingPhotos)
         StagedPhotoTransfer.intakeFinished(
             this, runMetrics.saved - runMetrics.savedVideos, runMetrics.indexPending);
     }
@@ -968,6 +971,18 @@ public final class CameraDifferentialService extends Service {
     return photos.stream()
         .filter(entry -> kinds.contains(MediaTypes.INSTANCE.kindOf(entry.file.name)))
         .collect(java.util.stream.Collectors.toList());
+  }
+
+  static List<CameraDocumentSource.Entry> selectSdFiles(
+      CameraDocumentSource.Listing listing, Set<MediaTypes.Kind> kinds)
+      throws MountedCameraCard.Unavailable {
+    var selected = selectedPhotos(listing.photos, kinds);
+    if (kinds.contains(MediaTypes.Kind.VIDEO)) {
+      if (listing.invalidVideo)
+        throw new MountedCameraCard.Unavailable("動画のサイズやファイル情報を確認できません。SDカードを確認してください。");
+      selected.addAll(listing.videos);
+    }
+    return selected;
   }
 
   static String noSdCandidates(CameraDocumentSource.Listing listing, int selectedCount) {
@@ -1317,8 +1332,7 @@ public final class CameraDifferentialService extends Service {
       } finally {
         runMetrics.listingMs = SystemClock.elapsedRealtime() - listingStart;
       }
-      List<CameraDocumentSource.Entry> selected = selectedPhotos(listing.photos, kinds);
-      if (kinds.contains(MediaTypes.Kind.VIDEO)) selected.addAll(listing.videos);
+      List<CameraDocumentSource.Entry> selected = selectSdFiles(listing, kinds);
       runMetrics.listed = listing.photos.size() + listing.videos.size();
       SdImportLatency.listing(runMetrics.latency, runMetrics.listed, runMetrics.listingMs);
       String noCandidates = noSdCandidates(listing, selected.size());
@@ -1330,7 +1344,8 @@ public final class CameraDifferentialService extends Service {
         return false;
       }
       ImportProgress.INSTANCE.photoListing(selected.size(), selected.size());
-      boolean stable = listing.stable && sourceVolume != null;
+      boolean stable =
+          listing.stable && sourceVolume != null && !kinds.equals(Set.of(MediaTypes.Kind.VIDEO));
       var candidates =
           classifySd(
               selected,
