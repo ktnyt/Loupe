@@ -39,20 +39,27 @@ final class CameraDualSlotUiChecks {
   private static final String SOURCE_ID = "166A-0001";
   private static final String TARGET_ID = "166B-0002";
   private static final String TITLE = "SDカードから取り込む";
-  private static final String WARNING = "この方法では動画を取り込めません。";
+  private static final String VIDEO = "動画";
   private static final String CONFIRM = "取り込む";
+  private static final String PHOTO_ROUTE = "写真は内部ストレージに取り込んだあと、保存先へ転送します。";
+  private static final String VIDEO_ROUTE = "動画は保存先へ直接書き込みます。";
   private static final String CANCEL = "キャンセル";
   private static final String SOURCE_LABEL = "取り込み元　USBストレージ（" + SOURCE_ID + "）";
-  private static final String TARGET_LABEL = "取り込み先　内部ストレージ\n転送先　USBストレージ（" + TARGET_ID + "）";
+  private static final String TARGET_LABEL = "保存先　USBストレージ（" + TARGET_ID + "）";
   private static final String LONG_SOURCE = "取り込み元　旅行とカメラの写真を保存した長い名前のUSBストレージ（" + SOURCE_ID + "）";
-  private static final String LONG_TARGET =
-      "取り込み先　内部ストレージ\n転送先　家族の写真を整理する長い名前のUSBストレージ（" + TARGET_ID + "）";
+  private static final String LONG_TARGET = "保存先　家族の写真を整理する長い名前のUSBストレージ（" + TARGET_ID + "）";
   private static final Uri TREE =
       DocumentsContract.buildTreeDocumentUri(
           "com.android.externalstorage.documents", SOURCE_ID + ":DCIM");
 
   private record Scenario(
-      String kind, String capture, boolean jpeg, boolean raw, boolean videoWarning) {}
+      String kind,
+      String capture,
+      boolean jpeg,
+      boolean raw,
+      boolean video,
+      String toggle,
+      boolean enabledAfterToggle) {}
 
   static String run(Instrumentation test, int width, float font) throws Exception {
     var context = test.getTargetContext();
@@ -93,10 +100,12 @@ final class CameraDualSlotUiChecks {
       UiAutomation automation = test.getUiAutomation();
       for (var scenario :
           List.of(
-              new Scenario("JPEG", "jpeg-only", true, false, false),
-              new Scenario("RAW", "raw-only", false, true, false),
-              new Scenario("VIDEO", "video-only", false, false, true),
-              new Scenario("JPEG", "long-labels", true, false, false))) {
+              new Scenario(null, "default", true, true, false, VIDEO, true),
+              new Scenario("JPEG", "jpeg-only", true, false, false, "JPEG", false),
+              new Scenario("RAW", "raw-only", false, true, false, "RAW", false),
+              new Scenario("VIDEO", "video-only", false, false, true, VIDEO, false),
+              new Scenario("JPEG,RAW,VIDEO", "mixed", true, true, true, VIDEO, true),
+              new Scenario("JPEG", "long-labels", true, false, false, "JPEG", false))) {
         capture(test, automation, activity, directory, width, font, scenario);
         require(!started.get() && !progress.getActive(), "Cancel never starts import progress");
       }
@@ -120,7 +129,7 @@ final class CameraDualSlotUiChecks {
         + "dp/"
         + font
         + ": same-name cards with distinct IDs,"
-        + " JPEG-only and RAW-only choices, VIDEO-only warning and disabled confirm, 48dp targets,"
+        + " default JPEG/RAW, single and mixed formats, 48dp targets,"
         + " cancellation and remembered selections for synthetic cards. "
         + directory.getAbsolutePath();
   }
@@ -184,8 +193,10 @@ final class CameraDualSlotUiChecks {
       var review =
           showReview(test, automation, screen, initial, CameraImportActivity.SdStartMode.MANUAL);
       require(
-          hasText(review, "JPEG").isChecked() && hasText(review, "RAW").isChecked(),
-          "Initial photo formats");
+          hasText(review, "JPEG").isChecked()
+              && hasText(review, "RAW").isChecked()
+              && !hasText(review, VIDEO).isChecked(),
+          "Default to JPEG and RAW without video");
       click(hasText(review, "JPEG"));
       review =
           awaitWindow(
@@ -205,8 +216,10 @@ final class CameraDualSlotUiChecks {
       review =
           showReview(test, automation, screen, repeat, CameraImportActivity.SdStartMode.MANUAL);
       require(
-          !hasText(review, "JPEG").isChecked() && hasText(review, "RAW").isChecked(),
-          "A picker can change source registration and asks even with a saved format");
+          !hasText(review, "JPEG").isChecked()
+              && hasText(review, "RAW").isChecked()
+              && !hasText(review, VIDEO).isChecked(),
+          "A picker asks again and preserves the existing RAW-only preference");
       dismissReview(test, automation);
       require(submitted.get() == null, "A remembered format does not approve a new registration");
 
@@ -220,7 +233,9 @@ final class CameraDualSlotUiChecks {
           showReview(
               test, automation, screen, repeat, CameraImportActivity.SdStartMode.REVIEW_FORMATS);
       require(
-          !hasText(review, "JPEG").isChecked() && hasText(review, "RAW").isChecked(),
+          !hasText(review, "JPEG").isChecked()
+              && hasText(review, "RAW").isChecked()
+              && !hasText(review, VIDEO).isChecked(),
           "Explicit format review starts with saved RAW");
       saveCapture(
           automation, directory, "camera-dual-slot-" + width + "-" + font + "-saved-format-review");
@@ -231,23 +246,50 @@ final class CameraDualSlotUiChecks {
       review =
           showReview(
               test, automation, screen, repeat, CameraImportActivity.SdStartMode.REVIEW_FORMATS);
-      click(hasText(review, "JPEG"));
+      click(hasText(review, VIDEO));
       review =
           awaitWindow(
               automation,
-              window -> hasText(window, "JPEG") != null && hasText(window, "JPEG").isChecked());
+              window -> hasText(window, VIDEO) != null && hasText(window, VIDEO).isChecked());
+      click(hasText(review, CONFIRM));
+      var mixed = awaitSubmission(test, submitted);
+      require(
+          mixed.rememberFormats()
+              && "RAW,VIDEO".equals(mixed.kinds())
+              && "RAW".equals(SdManualFormats.saved(screen, TREE, destination)),
+          "Mixed confirmation submits RAW and video and defers saving to the service");
+      SdManualFormats.remember(screen, mixed.tree(), mixed.destination(), mixed.kinds());
+
+      review =
+          showReview(
+              test, automation, screen, repeat, CameraImportActivity.SdStartMode.REVIEW_FORMATS);
+      require(
+          !hasText(review, "JPEG").isChecked()
+              && hasText(review, "RAW").isChecked()
+              && hasText(review, VIDEO).isChecked(),
+          "Explicit format review starts with the stored mixed selection");
       click(hasText(review, "RAW"));
       review =
           awaitWindow(
               automation,
               window -> hasText(window, "RAW") != null && !hasText(window, "RAW").isChecked());
       click(hasText(review, CONFIRM));
-      var revised = awaitSubmission(test, submitted);
+      var videoOnly = awaitSubmission(test, submitted);
       require(
-          revised.rememberFormats()
-              && "JPEG".equals(revised.kinds())
-              && "RAW".equals(SdManualFormats.saved(screen, TREE, destination)),
-          "Explicit format change submits JPEG and defers replacing the saved selection to the service");
+          videoOnly.rememberFormats() && "VIDEO".equals(videoOnly.kinds()),
+          "Explicit format review submits video as the only selected format");
+      SdManualFormats.remember(
+          screen, videoOnly.tree(), videoOnly.destination(), videoOnly.kinds());
+      review =
+          showReview(
+              test, automation, screen, repeat, CameraImportActivity.SdStartMode.REVIEW_FORMATS);
+      require(
+          !hasText(review, "JPEG").isChecked()
+              && !hasText(review, "RAW").isChecked()
+              && hasText(review, VIDEO).isChecked()
+              && hasText(review, CONFIRM).isEnabled(),
+          "Video-only confirmation reopens with just video and is actionable");
+      dismissReview(test, automation);
 
       for (Uri tree : List.of(otherCard, otherFolder)) {
         showReview(
@@ -318,13 +360,14 @@ final class CameraDualSlotUiChecks {
             hasText(window, TITLE) != null
                 && hasText(window, "JPEG") != null
                 && hasText(window, "RAW") != null
+                && hasText(window, VIDEO) != null
                 && hasText(window, CANCEL) != null);
   }
 
   private static void dismissReview(Instrumentation test, UiAutomation automation) {
     click(hasText(automation.getRootInActiveWindow(), CANCEL));
     awaitWindow(
-        automation, window -> hasText(window, TITLE) == null && hasText(window, "取り込み") != null);
+        automation, window -> hasText(window, CONFIRM) == null && hasText(window, "取り込み") != null);
     test.waitForIdleSync();
   }
 
@@ -400,6 +443,7 @@ final class CameraDualSlotUiChecks {
     int minimum = GalleryUi.dp(activity, 48);
     var jpeg = assertTarget(root, "JPEG", minimum, safe);
     var raw = assertTarget(root, "RAW", minimum, safe);
+    var video = assertTarget(root, VIDEO, minimum, safe);
     var confirm = assertTarget(root, CONFIRM, minimum, safe);
     assertTarget(root, CANCEL, minimum, safe);
     require(
@@ -409,8 +453,17 @@ final class CameraDualSlotUiChecks {
         raw.isCheckable() && raw.isEnabled() && raw.isChecked() == scenario.raw(),
         "Default RAW selection");
     require(
-        confirm.isEnabled() == (scenario.jpeg() || scenario.raw()),
-        "Confirm enabled only when an image format is selected");
+        video.isCheckable() && video.isEnabled() && video.isChecked() == scenario.video(),
+        "Default video selection");
+    require(
+        confirm.isEnabled() == (scenario.jpeg() || scenario.raw() || scenario.video()),
+        "Confirm enabled whenever at least one format is selected");
+    require(
+        (hasText(root, PHOTO_ROUTE) != null) == (scenario.jpeg() || scenario.raw()),
+        "External save explains staged photo transfer while a photo format is selected");
+    require(
+        (hasText(root, VIDEO_ROUTE) != null) == scenario.video(),
+        "External save explains direct video storage while video is selected");
     var labels =
         find(
             root,
@@ -423,31 +476,30 @@ final class CameraDualSlotUiChecks {
     labels.getBoundsInScreen(labelBounds);
     require(safe.contains(labelBounds), "Source and destination labels fit inside system insets");
     require(
-        labels.getText().toString().contains(WARNING) == scenario.videoWarning(),
-        "VIDEO warning appears on the requested path");
-    require(
         labels.getText().toString().contains("カード接続時の自動取り込みに使います") == autoEnabled,
         "confirmation explains the auto-import effect only when it can occur");
     saveCapture(
         automation, directory, "camera-dual-slot-" + width + "-" + font + "-" + scenario.capture());
 
     // Exercise a safe edit of the native selection, then cancel without invoking the import button.
-    String toggle = scenario.raw() ? "RAW" : "JPEG";
-    boolean selectedAfterClick = !scenario.jpeg() && !scenario.raw();
-    click(hasText(root, toggle));
+    var toggled = hasText(root, scenario.toggle());
+    boolean selectedAfterClick = !toggled.isChecked();
+    click(toggled);
     awaitWindow(
         automation,
         window -> {
-          var box = hasText(window, toggle);
+          var box = hasText(window, scenario.toggle());
           var action = hasText(window, CONFIRM);
           return box != null
               && action != null
               && box.isChecked() == selectedAfterClick
-              && action.isEnabled() == selectedAfterClick;
+              && action.isEnabled() == scenario.enabledAfterToggle()
+              && (hasText(window, VIDEO_ROUTE) != null)
+                  == (VIDEO.equals(scenario.toggle()) ? selectedAfterClick : scenario.video());
         });
     click(hasText(automation.getRootInActiveWindow(), CANCEL));
     awaitWindow(
-        automation, window -> hasText(window, TITLE) == null && hasText(window, "取り込み") != null);
+        automation, window -> hasText(window, CONFIRM) == null && hasText(window, "取り込み") != null);
     test.waitForIdleSync();
   }
 

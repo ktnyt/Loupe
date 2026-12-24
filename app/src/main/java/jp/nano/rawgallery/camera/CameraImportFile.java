@@ -27,7 +27,7 @@ public final class CameraImportFile {
     this.sourceId = boundedText(sourceId, "sourceId", MAX_SOURCE_ID_BYTES, false);
     this.relativePath = validatePath(relativePath);
     this.name = relativePath.substring(relativePath.lastIndexOf('/') + 1);
-    if (bytes <= 0 || bytes > MAX_BYTES) {
+    if (bytes <= 0 || (bytes > MAX_BYTES && !isVideoName(name))) {
       throw new IllegalArgumentException("bytes must be between 1 and 512 MiB");
     }
     this.bytes = bytes;
@@ -35,6 +35,11 @@ public final class CameraImportFile {
     if (captureSeconds < 0)
       throw new IllegalArgumentException("captureSeconds must not be negative");
     this.captureSeconds = captureSeconds;
+  }
+
+  private static boolean isVideoName(String name) {
+    String upper = name.toUpperCase(java.util.Locale.ROOT);
+    return upper.endsWith(".MP4") || upper.endsWith(".MOV");
   }
 
   /** Hashes the transport receipt tuple, not the bytes of the file. */

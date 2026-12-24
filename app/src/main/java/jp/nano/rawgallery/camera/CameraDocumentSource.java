@@ -40,12 +40,14 @@ public final class CameraDocumentSource {
   public static final class Listing {
     public final List<Entry> photos;
     public final boolean stable;
-    final boolean hasVideo;
+    final List<Entry> videos;
+    final boolean invalidVideo;
 
-    Listing(List<Entry> photos, boolean stable, boolean hasVideo) {
+    Listing(List<Entry> photos, boolean stable, List<Entry> videos, boolean invalidVideo) {
       this.photos = Collections.unmodifiableList(photos);
       this.stable = stable;
-      this.hasVideo = hasVideo;
+      this.invalidVideo = invalidVideo;
+      this.videos = Collections.unmodifiableList(videos);
     }
   }
 
@@ -68,7 +70,7 @@ public final class CameraDocumentSource {
             case TIMEOUT -> "SDカードの一覧を時間内に確認できませんでした。接続を確認してからやり直してください。";
             case UNAVAILABLE -> "SDカードの一覧を確認できません。接続とフォルダを確認してください。";
             case NO_GRANT -> "SDカードの読み取り許可を確認できません。フォルダを選び直してください。";
-            case CHANGED -> "SDカード上の写真が変わりました。もう一度取り込みを開始してください。";
+            case CHANGED -> "SDカード上のファイルが変わりました。もう一度取り込みを開始してください。";
             case INCONSISTENT -> "SDカードに写真がありますが、一覧を確認できません。取り込み元のカードを接続し直してください。";
           });
       this.reason = reason;
@@ -96,7 +98,8 @@ public final class CameraDocumentSource {
   private final BooleanSupplier cancelled;
   private final CancellationSignal signal;
   private int visited, rows;
-  private boolean hasVideo;
+  private boolean invalidVideo;
+  private final List<Entry> videos = new ArrayList<>();
 
   private CameraDocumentSource(
       ContentResolver resolver,
@@ -178,7 +181,8 @@ public final class CameraDocumentSource {
                       .regionMatches(true, 0, volume + ":", 0, volume.length() + 1);
           try {
             Listing first = readListing(resolver, tree, sourceId, cancelled, signal);
-            if (!first.photos.isEmpty() || first.hasVideo || !mountedExternal) return first;
+            if (!first.photos.isEmpty() || !first.videos.isEmpty() || !mountedExternal)
+              return first;
           } catch (ListingException failure) {
             if (!mountedExternal || failure.reason != ListingException.Reason.LOADING)
               throw failure;
@@ -196,7 +200,7 @@ public final class CameraDocumentSource {
           }
           requireFreshSource.check();
           Listing retry = readListing(resolver, tree, sourceId, cancelled, signal);
-          if (retry.photos.isEmpty() && !retry.hasVideo) {
+          if (retry.photos.isEmpty() && retry.videos.isEmpty()) {
             requireFreshSource.check();
             boolean contradicted =
                 hasUnlistedMountedPhoto(resolver, tree, volume, photoRows, cancelled, signal);
@@ -519,7 +523,7 @@ public final class CameraDocumentSource {
     List<Entry> files = new ArrayList<>();
     reader.scan(DocumentsContract.getTreeDocumentId(tree), path, files, 0);
     CameraImportStorage.checkCancellation(cancelled);
-    return new Listing(files, identity != null, reader.hasVideo);
+    return new Listing(files, identity != null, reader.videos, reader.invalidVideo);
   }
 
   private static ListingException unavailable() {
@@ -580,18 +584,21 @@ public final class CameraDocumentSource {
           if (!path.isEmpty() || name.equalsIgnoreCase("DCIM"))
             scan(child, relative, files, depth + 1);
         } else if (!path.isEmpty() && MediaTypes.INSTANCE.kindOf(name) != null) {
-          if (MediaTypes.INSTANCE.isVideo(name)) {
-            hasVideo = true;
-            continue;
+          boolean video = MediaTypes.INSTANCE.isVideo(name);
+          try {
+            long size = cursor.getLong(fileSize), modified = cursor.getLong(lastModified);
+            if (files.size() + videos.size() >= 20000
+                || (!video && size > Ep7WifiClient.MAX_FILE_BYTES)) throw unavailable();
+            (video ? videos : files)
+                .add(
+                    new Entry(
+                        DocumentsContract.buildDocumentUriUsingTree(tree, child),
+                        new CameraImportFile(
+                            source, relative, size, Long.toString(modified), modified / 1000)));
+          } catch (IllegalArgumentException invalid) {
+            if (!video) throw invalid;
+            invalidVideo = true;
           }
-          long size = cursor.getLong(fileSize), modified = cursor.getLong(lastModified);
-          if (files.size() >= 20000 || size <= 0 || size > Ep7WifiClient.MAX_FILE_BYTES)
-            throw unavailable();
-          files.add(
-              new Entry(
-                  DocumentsContract.buildDocumentUriUsingTree(tree, child),
-                  new CameraImportFile(
-                      source, relative, size, Long.toString(modified), modified / 1000)));
         }
       }
       if (visitedRows != count || cursor.getCount() != count) throw unavailable();

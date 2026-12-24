@@ -106,9 +106,17 @@ public final class CameraDocumentSourceChecks {
             if (mode == 1 || mode == 3 || mode == 4 || mode == 7 || mode == 18)
               cursor.addRow(
                   new Object[] {"AB12-CD34:DCIM/TEST.JPG", "TEST.JPG", "image/jpeg", 8L, 1024L});
+            if (mode == 19) {
+              cursor.addRow(
+                  new Object[] {"AB12-CD34:DCIM/TEST.JPG", "TEST.JPG", "image/jpeg", 8L, 1024L});
+              cursor.addRow(
+                  new Object[] {"AB12-CD34:DCIM/BAD.MOV", "BAD.MOV", "video/quicktime", 0L, 1024L});
+            }
             if (mode == 8)
               cursor.addRow(
-                  new Object[] {"AB12-CD34:DCIM/TEST.MP4", "TEST.MP4", "video/mp4", 8L, 1024L});
+                  new Object[] {
+                    "AB12-CD34:DCIM/TEST.MP4", "TEST.MP4", "video/mp4", 5L << 30, 1024L
+                  });
             if (mode == 9)
               for (int i = 0; i <= 20000; i++)
                 cursor.addRow(
@@ -169,7 +177,7 @@ public final class CameraDocumentSourceChecks {
     Uri tree = DocumentsContract.buildTreeDocumentUri(info.authority, "AB12-CD34:DCIM");
     var empty = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
     require(
-        CameraDifferentialService.noSdCandidates(empty, 0).contains("取り込める写真がありません"),
+        CameraDifferentialService.noSdCandidates(empty, 0).contains("取り込める写真や動画がありません"),
         "complete empty enumeration has an explicit empty result");
     provider.mode = 1;
     var full = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
@@ -202,11 +210,36 @@ public final class CameraDocumentSourceChecks {
       throw new AssertionError("cancelled camera listing was accepted");
     } catch (java.io.InterruptedIOException expected) {
     }
+    provider.mode = 19;
+    var mixed = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
+    require(
+        CameraDifferentialService.selectSdFiles(mixed, CameraDifferentialService.sdKinds(null))
+                .size()
+            == 1,
+        "An unusable video must not block photo-only import");
+    require(
+        mixed.invalidVideo
+            && CameraDifferentialService.selectSdFiles(
+                    mixed, CameraDifferentialService.automaticKinds("VIDEO"))
+                .equals(mixed.photos),
+        "Mixed auto-import keeps the JPEG and reports the invalid MOV");
+    try {
+      CameraDifferentialService.selectSdFiles(mixed, CameraDifferentialService.sdKinds("VIDEO"));
+      throw new AssertionError("Invalid selected video was silently omitted");
+    } catch (MountedCameraCard.Unavailable expected) {
+      require(expected.getMessage().contains("動画"), "Video metadata error is actionable");
+    }
     provider.mode = 8;
     var video = CameraDocumentSource.list(resolver, tree, "fixture", () -> false);
     require(
-        CameraDifferentialService.noSdCandidates(video, 0).contains("動画があります"),
-        "unsupported videos are distinct from an empty directory");
+        CameraDifferentialService.selectSdFiles(video, CameraDifferentialService.sdKinds("VIDEO"))
+                .equals(video.videos)
+            && video.photos.isEmpty()
+            && video.videos.size() == 1
+            && video.videos.get(0).file.bytes == (5L << 30)
+            && CameraDifferentialService.noSdCandidates(video, 0).contains("選んだ種類")
+            && CameraDifferentialService.noSdCandidates(video, 1) == null,
+        "video-only folder retains large files and distinguishes an empty filter");
     provider.stallNext();
     try {
       CameraDocumentSource.list(resolver, tree, "fixture", () -> false, 500);
@@ -519,7 +552,7 @@ public final class CameraDocumentSourceChecks {
                     }),
             0);
     require(
-        noHints.photos.isEmpty() && !noHints.hasVideo,
+        noHints.photos.isEmpty() && noHints.videos.isEmpty(),
         "complete zero-row hints preserve true empty");
 
     provider.listings.add(-2);
@@ -1360,11 +1393,30 @@ public final class CameraDocumentSourceChecks {
         CameraDifferentialService.selectedPhotos(entries, CameraDifferentialService.sdKinds(null))
             .equals(entries),
         "Normal SAF defaults to both image kinds");
+    var movie =
+        new CameraDocumentSource.Entry(
+            DOCUMENT,
+            new CameraImportFile("synthetic-kind", "DCIM/TEST.mOv", 5L << 30, "stamp", 1));
+    var mixed = List.of(jpeg, raw, movie);
+    require(
+        CameraDifferentialService.selectedPhotos(
+                    mixed, CameraDifferentialService.sdKinds("JPEG,VIDEO"))
+                .equals(List.of(jpeg, movie))
+            && CameraDifferentialService.selectedPhotos(
+                    mixed, CameraDifferentialService.sdKinds("VIDEO"))
+                .equals(List.of(movie)),
+        "video-only and mixed selections");
+    require(
+        !CameraDifferentialService.automaticKinds(null).contains(MediaTypes.Kind.VIDEO)
+            && CameraDifferentialService.automaticKinds("JPEG")
+                .equals(CameraDifferentialService.sdKinds(null))
+            && CameraDifferentialService.automaticKinds("VIDEO").contains(MediaTypes.Kind.VIDEO),
+        "automatic video import needs opt-in on this source and destination");
     try {
-      CameraDifferentialService.sdKinds("JPEG,VIDEO");
-      throw new AssertionError("Unsupported video request proceeded");
+      CameraDifferentialService.sdKinds("INVALID");
+      throw new AssertionError("Unknown settings enabled all formats");
     } catch (MountedCameraCard.Unavailable expected) {
-      require(expected.getMessage().contains("動画"), "Unsupported video is reported explicitly");
+      require(expected.getMessage().contains("形式"), "Malformed format request fails closed");
     }
   }
 
@@ -2793,7 +2845,11 @@ public final class CameraDocumentSourceChecks {
                     "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index')"
                         + " AND tbl_name IN ('contents','receipts','pending') ORDER BY rowid",
                     null)) {
-      while (rows.moveToNext()) schema.add(rows.getString(0));
+      while (rows.moveToNext()) {
+        // Reconstruct the pre-staging pending table before exercising the real upgrade.
+        schema.add(
+            rows.getString(0).replaceAll(",\\s*staged_(source_volume|volume|revision) TEXT", ""));
+      }
     } finally {
       require(context.deleteDatabase(templateName), "isolated schema template removed");
     }
@@ -2885,7 +2941,7 @@ public final class CameraDocumentSourceChecks {
           var content = migrated.known(source);
           var journal = migrated.pending("legacy");
           require(
-              migrated.getReadableDatabase().getVersion() == 4
+              migrated.getReadableDatabase().getVersion() == 6
                   && migrated.contentCount() == 1
                   && migrated.receiptCount() == 1
                   && migrated.pending().size() == 1

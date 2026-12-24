@@ -20,6 +20,7 @@ public final class CameraImportMetrics {
       candidates = -1,
       processed,
       saved,
+      savedVideos,
       matches,
       indexPending,
       savedOffline;

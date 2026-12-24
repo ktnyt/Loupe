@@ -1,0 +1,322 @@
+package jp.nano.rawgallery.camera;
+
+import static android.provider.MediaStore.MediaColumns.*;
+
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import jp.nano.rawgallery.MediaStoreRow;
+import jp.nano.rawgallery.PhotoStorage;
+
+/** Copies SD originals without staging them in app storage. */
+final class SdVideoImporter {
+  static final String FOLDER = "Movies/" + MediaSaver.ROOT + "/SD/";
+  private static final String[] ROW_FIELDS = {_ID, SIZE, GENERATION_ADDED, GENERATION_MODIFIED};
+  private static final String PUBLISHED =
+      OWNER_PACKAGE_NAME
+          + "=? AND "
+          + RELATIVE_PATH
+          + "=? AND "
+          + IS_PENDING
+          + "=0 AND "
+          + IS_TRASHED
+          + "=0";
+  private static final String PENDING =
+      OWNER_PACKAGE_NAME
+          + "=? AND "
+          + RELATIVE_PATH
+          + "=? AND "
+          + IS_PENDING
+          + "=1 AND "
+          + IS_TRASHED
+          + "=0 AND "
+          + DISPLAY_NAME
+          + "=?";
+
+  private final Context context;
+  private final ContentResolver resolver;
+  private final String volume;
+  private final String folder;
+  private final Uri collection;
+  private final String version;
+  private final BooleanSupplier stopped;
+
+  private final CameraImportMetrics metrics;
+  private final android.content.SharedPreferences journal;
+  private final String journalKey;
+
+  static boolean importVideo(
+      Context context,
+      CameraDocumentSource.Entry entry,
+      String target,
+      BooleanSupplier stopped,
+      CameraCommitCheck check,
+      String folder,
+      CameraImportMetrics metrics)
+      throws IOException {
+    if (!MediaTypes.INSTANCE.isVideo(entry.file.name))
+      throw new IOException("Expected an SD video");
+    try {
+      CameraImportStorage.checkCancellation(stopped);
+      check.check();
+      return new SdVideoImporter(context, target, folder, stopped, metrics).save(entry, check);
+    } catch (RuntimeException failure) {
+      throw new IOException("SD video storage unavailable", failure);
+    }
+  }
+
+  private SdVideoImporter(
+      Context context,
+      String volume,
+      String folder,
+      BooleanSupplier stopped,
+      CameraImportMetrics metrics)
+      throws IOException {
+    this.context = context;
+    this.resolver = context.getContentResolver();
+    this.volume = volume;
+    this.folder = folder;
+    this.collection = MediaStore.Video.Media.getContentUri(volume);
+    this.version = mountedVersion();
+    this.stopped = stopped;
+    this.metrics = metrics;
+    this.journal = context.getSharedPreferences("sd-video-pending", Context.MODE_PRIVATE);
+    this.journalKey = volume + "/" + version + "/" + folder;
+  }
+
+  private boolean save(CameraDocumentSource.Entry entry, CameraCommitCheck check)
+      throws IOException {
+    recoverPending();
+    CameraImportFile file = entry.file;
+    List<Row> candidates = publishedRows(file.bytes);
+    if (!candidates.isEmpty()) {
+      byte[] original = fingerprint(entry.uri, file.bytes, null, true);
+      for (Row candidate : candidates) {
+        Uri uri = ContentUris.withAppendedId(collection, candidate.id());
+        if (candidate.equals(publishedRow(uri))
+            && Arrays.equals(
+                original,
+                fingerprint(MediaStore.setRequireOriginal(uri), file.bytes, null, false))) {
+          check.check();
+          requireSameTarget();
+          CameraImportStorage.checkCancellation(stopped);
+          if (candidate.equals(publishedRow(uri))) return false;
+        }
+      }
+    }
+
+    check.check();
+    requireSameTarget();
+    PhotoStorage.requireSpace(context, volume, file.bytes);
+    CameraImportStorage.checkCancellation(stopped);
+    // The random name scopes cleanup and publication to this exact allocation, even if a row ID
+    // has been reused. MediaStore resolves any collision when assigning the final display name.
+    String pendingName =
+        "Loupe-sd-video-" + UUID.randomUUID() + file.name.substring(file.name.lastIndexOf('.'));
+    ContentValues values = new ContentValues();
+    values.put(DISPLAY_NAME, pendingName);
+    values.put(RELATIVE_PATH, folder);
+    values.put(MIME_TYPE, MediaTypes.INSTANCE.mimeOf(file.name));
+    if (file.captureSeconds > 0) values.put(DATE_TAKEN, file.captureSeconds * 1000);
+    values.put(IS_PENDING, 1);
+    // SD imports are serialized. Persist the allocation token before MediaStore can create a row.
+    if (!journal.edit().putString(journalKey, pendingName).commit())
+      throw new IOException("Cannot record pending video");
+    Uri pending = resolver.insert(collection, values);
+    if (pending == null) throw new IOException("SD video could not be allocated");
+    String[] pendingArgs = {context.getPackageName(), folder, pendingName};
+    try {
+      requireSameTarget();
+      if (pendingRow(pending, pendingArgs) == null)
+        throw new IOException("Pending SD video changed before writing");
+      byte[] copied;
+      ParcelFileDescriptor fd = resolver.openFileDescriptor(pending, "w");
+      if (fd == null) throw new IOException("Pending SD video cannot be written");
+      try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
+        copied = fingerprint(entry.uri, file.bytes, output, true);
+        output.getFD().sync();
+      }
+      Row verified = pendingRow(pending, pendingArgs);
+      if (verified == null
+          || !Arrays.equals(
+              copied, fingerprint(MediaStore.setRequireOriginal(pending), file.bytes, null, false)))
+        throw new IOException("Saved SD video does not match the original");
+
+      check.check();
+      requireSameTarget();
+      CameraImportStorage.checkCancellation(stopped);
+      ContentValues ready = new ContentValues();
+      ready.put(DISPLAY_NAME, file.name);
+      ready.put(IS_PENDING, 0);
+      Bundle exact =
+          pendingQuery(
+              PENDING + " AND " + GENERATION_ADDED + "=? AND " + GENERATION_MODIFIED + "=?",
+              pendingArgs[0],
+              pendingArgs[1],
+              pendingArgs[2],
+              Long.toString(verified.added()),
+              Long.toString(verified.modified()));
+      if (resolver.update(pending, ready, exact) != 1)
+        throw new IOException("SD video could not be published");
+      requireSameTarget();
+      Row published = publishedRow(pending);
+      if (published == null
+          || published.added() != verified.added()
+          || published.bytes() != file.bytes)
+        throw new IOException("Published SD video could not be confirmed");
+      journal.edit().remove(journalKey).apply();
+      return true;
+    } catch (IOException | RuntimeException failure) {
+      try {
+        requireSameTarget();
+        if (resolver.delete(pending, pendingQuery(PENDING, pendingArgs)) == 1)
+          journal.edit().remove(journalKey).apply();
+      } catch (IOException | RuntimeException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      throw failure;
+    }
+  }
+
+  private void recoverPending() throws IOException {
+    String name = journal.getString(journalKey, null);
+    if (name == null) return;
+    String[] args = {context.getPackageName(), folder, name};
+    Row stale = pendingRow(collection, args);
+    requireSameTarget();
+    if (stale != null) {
+      Uri uri = ContentUris.withAppendedId(collection, stale.id());
+      if (resolver.delete(uri, pendingQuery(PENDING, args)) != 1)
+        throw new IOException("Cannot clear unfinished SD video");
+    }
+    journal.edit().remove(journalKey).apply();
+  }
+
+  private String mountedVersion() throws IOException {
+    PhotoStorage.requireWritable(context, volume);
+    String current = MediaStore.getVersion(context, volume);
+    if (current == null || current.isEmpty())
+      throw new IOException("SD video target is unavailable");
+    return current;
+  }
+
+  private void requireSameTarget() throws IOException {
+    if (!version.equals(mountedVersion())) throw new IOException("SD video target volume changed");
+  }
+
+  private List<Row> publishedRows(long expectedBytes) throws IOException {
+    List<Row> candidates = new ArrayList<>();
+    try (Cursor rows =
+        resolver.query(
+            collection,
+            ROW_FIELDS,
+            PUBLISHED + " AND " + SIZE + "=?",
+            new String[] {context.getPackageName(), folder, Long.toString(expectedBytes)},
+            null)) {
+      MediaStoreRow.requireComplete(rows);
+      while (rows.moveToNext()) {
+        CameraImportStorage.checkCancellation(stopped);
+        candidates.add(Row.from(rows));
+      }
+      MediaStoreRow.requireComplete(rows);
+    }
+    return candidates;
+  }
+
+  private Row publishedRow(Uri uri) throws IOException {
+    try (Cursor cursor =
+        resolver.query(
+            uri, ROW_FIELDS, PUBLISHED, new String[] {context.getPackageName(), folder}, null)) {
+      return MediaStoreRow.moveToOnlyRow(cursor) ? Row.from(cursor) : null;
+    }
+  }
+
+  private Row pendingRow(Uri uri, String[] args) throws IOException {
+    try (Cursor cursor = resolver.query(uri, ROW_FIELDS, pendingQuery(PENDING, args), null)) {
+      return MediaStoreRow.moveToOnlyRow(cursor) ? Row.from(cursor) : null;
+    }
+  }
+
+  private static Bundle pendingQuery(String selection, String... args) {
+    Bundle query = new Bundle();
+    query.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+    query.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args);
+    query.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY);
+    return query;
+  }
+
+  private byte[] fingerprint(Uri uri, long expected, OutputStream output, boolean source)
+      throws IOException {
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new AssertionError("SHA-256 is required by the Java runtime", impossible);
+    }
+    CameraImportStorage.checkCancellation(stopped);
+    try (InputStream original = openOriginal(uri)) {
+      if (original == null) throw new IOException("SD video stream unavailable");
+      byte[] buffer = new byte[64 * 1024];
+      long bytes = 0;
+      while (true) {
+        CameraImportStorage.checkCancellation(stopped);
+        int count = original.read(buffer);
+        CameraImportStorage.checkCancellation(stopped);
+        if (count < 0) break;
+        if (count == 0 || count > expected - bytes) throw new IOException("SD video size changed");
+        if (source) metrics.sourceBytes += count;
+        else metrics.destinationBytes += count;
+        if (output != null) output.write(buffer, 0, count);
+        digest.update(buffer, 0, count);
+        bytes += count;
+      }
+      if (bytes != expected) throw new IOException("SD video size does not match its listing");
+      return digest.digest();
+    }
+  }
+
+  private InputStream openOriginal(Uri uri) throws IOException {
+    if (Build.VERSION.SDK_INT < 31 || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
+      return resolver.openInputStream(uri);
+    Bundle options = new Bundle();
+    options.putBoolean(MediaStore.EXTRA_ACCEPT_ORIGINAL_MEDIA_FORMAT, true);
+    AssetFileDescriptor asset = resolver.openTypedAssetFileDescriptor(uri, "*/*", options);
+    if (asset == null) throw new IOException("SD video stream unavailable");
+    try {
+      return asset.createInputStream();
+    } catch (IOException | RuntimeException failure) {
+      try {
+        asset.close();
+      } catch (IOException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      throw failure;
+    }
+  }
+
+  private record Row(long id, long bytes, long added, long modified) {
+    static Row from(Cursor cursor) throws IOException {
+      if (cursor.isNull(0) || cursor.isNull(2) || cursor.isNull(3))
+        throw new IOException("SD video row identity is unavailable");
+      return new Row(cursor.getLong(0), cursor.getLong(1), cursor.getLong(2), cursor.getLong(3));
+    }
+  }
+}
