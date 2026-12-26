@@ -406,6 +406,7 @@ if [[ "$segment" == move ]]; then
     run_instrumentation "$mode" -e mode "$mode" "$component" </dev/null
   done
   run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case success "$component" </dev/null
+  run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case journal "$component" </dev/null
   exit 0
 fi
 
