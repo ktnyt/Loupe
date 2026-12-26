@@ -82,6 +82,19 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       }
     }
 
+    // These records require the complete journal entry to match on every update.
+    boolean scopedLegacyMove() {
+      return dualProof != null || sourceEpoch != null;
+    }
+
+    boolean ordinaryLegacyFolder() {
+      return !hasHistoricalProof() && sourceEpoch != null;
+    }
+
+    boolean requiresBindingWitness(boolean staged) {
+      return hasHistoricalProof() || staged || ordinaryLegacyFolder();
+    }
+
     boolean hasHistoricalProof() {
       return archiveProof != null || sourceProof != null || dualProof != null;
     }
@@ -1104,7 +1117,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
   void checkpointCopy(Item item, String sha) throws PhotoMove.Failure {
     ContentValues values = new ContentValues();
     values.put("sha", sha);
-    if (!PhotoMove.scopedLegacyMove(item)
+    if (!item.scopedLegacyMove()
         || item.stage() != COPYING
         || item.target() == null
         || item.sha() != null
@@ -1299,20 +1312,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
                   Uri.parse(item.target()),
                   item.targetPin().epoch(),
                   item.targetPin().generationAdded());
-      boolean pinned =
-          item.hasHistoricalProof() || staged != null || PhotoMove.ordinaryLegacyFolder(item);
-      if (pinned) requireUnusedBinding(db, target, version, PhotoMove.scopedLegacyMove(item));
-      PhotoIdentityIndex.save(db, target, identity, moveUri, version);
-      db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
-      if (pinned) {
-        var witness = bindingWitness(db, target, moveUri, version);
-        ContentValues values = new ContentValues();
-        values.put("stage", REMAPPED);
-        values.put("target_pin", encodeTargetPin(item.targetPin().remapped(witness)));
-        update(item, values);
-      } else {
-        setStage(item, REMAPPED);
-      }
+      bindAndMarkRemapped(db, item, target, identity, moveUri, version, staged != null);
       for (PhotoRepository.Photo old : stagedSources)
         db.execSQL(
             "INSERT INTO staged_aliases VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -1332,6 +1332,31 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
+    }
+  }
+
+  // The binding, journal checkpoint and staged aliases share the caller's transaction.
+  private void bindAndMarkRemapped(
+      SQLiteDatabase db,
+      Item item,
+      PhotoRepository.Photo target,
+      PhotoIdentity identity,
+      String moveUri,
+      String version,
+      boolean staged)
+      throws PhotoMove.Failure {
+    boolean pinned = item.requiresBindingWitness(staged);
+    if (pinned) requireUnusedBinding(db, target, version, item.scopedLegacyMove());
+    PhotoIdentityIndex.save(db, target, identity, moveUri, version);
+    db.execSQL("UPDATE revision SET value=value+1 WHERE id=1");
+    if (pinned) {
+      var witness = bindingWitness(db, target, moveUri, version);
+      ContentValues values = new ContentValues();
+      values.put("stage", REMAPPED);
+      values.put("target_pin", encodeTargetPin(item.targetPin().remapped(witness)));
+      update(item, values);
+    } else {
+      setStage(item, REMAPPED);
     }
   }
 
@@ -1442,7 +1467,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
       if (batch == null || rollback != null && !rollback.equals(next()))
         throw new IOException("The move journal changed before ending the move");
       if (rollback != null && rollback.stage() == REMAPPED) {
-        boolean strict = PhotoMove.scopedLegacyMove(rollback);
+        boolean strict = rollback.scopedLegacyMove();
         if (strict) requireRollbackBinding(rollback);
         BindingWitness witness =
             rollback.targetPin() == null ? null : rollback.targetPin().binding();
@@ -1479,7 +1504,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     db.beginTransaction();
     try {
       Batch batch = batch();
-      if (batch == null || !PhotoMove.ordinaryLegacyFolder(item) || !item.equals(next()))
+      if (batch == null || !item.ordinaryLegacyFolder() || !item.equals(next()))
         throw PhotoMove.bindingChanged();
       requireRollbackBinding(item);
       if (source != null) detachOrdinarySource(db, item, source);
@@ -1591,7 +1616,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   private void update(Item item, ContentValues values) {
     SQLiteDatabase db = getWritableDatabase();
-    if (!PhotoMove.scopedLegacyMove(item)) {
+    if (!item.scopedLegacyMove()) {
       if (db.update(items, values, "source=?", new String[] {item.source()}) != 1)
         throw new IllegalStateException("Move journal entry is missing");
       return;
