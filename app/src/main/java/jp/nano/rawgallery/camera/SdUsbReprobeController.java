@@ -233,7 +233,8 @@ public final class SdUsbReprobeController {
       BooleanSupplier usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored) {
-    return request(explicitRetry, true, usbObserved, activityObserverAvailable, restored, null, null);
+    return request(
+        explicitRetry, true, usbObserved, activityObserverAvailable, restored, null, null);
   }
 
   public boolean requestOnOpen(

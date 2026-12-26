@@ -18,6 +18,21 @@ class GalleryRemountTest {
   }
 
   @Test
+  void onlyListsReadAfterPublicationMatchTheCurrentMount() {
+    long prior = state.stableGeneration();
+    state.begin(both, 100);
+    long inFlight = state.stableGeneration();
+    assertEquals(-1, inFlight);
+    state.published(prior);
+    assertEquals(-1, state.stableGeneration());
+    state.published(state.generation());
+    assertNotEquals(prior, state.stableGeneration());
+    assertNotEquals(inFlight, state.stableGeneration());
+    state.detached();
+    assertEquals(-1, state.stableGeneration());
+  }
+
+  @Test
   void bothCardsDisappearThenOnlyOneReturns() {
     state.begin(both, 100);
     assertTrue(state.waiting(full, 101));

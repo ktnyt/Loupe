@@ -261,9 +261,10 @@ final class DiagnosticExportChecks {
                 .put("outcome", "UNSUPPORTED")
                 .put("reason", "FIRMWARE")
                 .put("firmware", SECRET),
-            event("storage.reprobe.finish", 11)
-                .put("outcome", "UNSUPPORTED")
-                .put("reason", SECRET));
+            event("storage.reprobe.finish", 11).put("outcome", "UNSUPPORTED").put("reason", SECRET),
+            event("storage.reprobe.finish", 12).put("outcome", "RECENT_READY"),
+            event("storage.album", 13).put("outcome", "WAIT_INDEX").put("elapsed_ms", 0),
+            event("storage.album", 14).put("outcome", "OPEN").put("elapsed_ms", 3210));
     var log = new StringBuilder();
     for (JSONObject row : rows) {
       log.append(row.put("request", 1).put("wall_ms", 100).put("uuid", SECRET)).append('\n');
@@ -289,6 +290,7 @@ final class DiagnosticExportChecks {
     require(!new JSONObject(safeRows[8]).has("firmware"));
     require(!new JSONObject(safeRows[9]).has("firmware"));
     require(!new JSONObject(safeRows[10]).has("reason"));
+    require(new JSONObject(safeRows[13]).getInt("elapsed_ms") == 3210);
   }
 
   static void checkPreparationTelemetry() throws Exception {

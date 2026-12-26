@@ -47,6 +47,18 @@ public final class GalleryRemount {
     state.detached();
   }
 
+  static String volume(Uri uri) {
+    if (uri == null) return null;
+    if ("media".equals(uri.getAuthority())) return VolumeUuid.normalize(PhotoStorage.volumeOf(uri));
+    if ("com.android.externalstorage.documents".equals(uri.getAuthority())
+        && DocumentsContract.isTreeUri(uri)) {
+      String id = DocumentsContract.getTreeDocumentId(uri);
+      int colon = id.indexOf(':');
+      if (colon > 0) return VolumeUuid.normalize(id.substring(0, colon));
+    }
+    return null;
+  }
+
   static boolean pending(Uri uri) {
     if (uri == null || !state.pending()) return false;
     if ("media".equals(uri.getAuthority()))

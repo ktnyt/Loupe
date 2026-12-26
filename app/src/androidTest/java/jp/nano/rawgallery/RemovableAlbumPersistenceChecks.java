@@ -68,9 +68,29 @@ final class RemovableAlbumPersistenceChecks {
       check(
           RemovableGalleryAlbums.retryDelay(context, db, expires) == -1,
           "no scheduled retries after expiry");
-      check(RemovableGalleryAlbums.needsReconciliation(db), "expiry wake-up can reconcile");
+      var absent = new RemountState.Inventory(Set.of(OTHER_CARD), Set.of(OTHER_CARD), true);
+      check(
+          !RemovableGalleryAlbums.needsReconciliation(db, absent, expires - 1),
+          "do not rescan an absent card during grace");
+      check(
+          RemovableGalleryAlbums.needsReconciliation(
+              db, new RemountState.Inventory(Set.of(CARD), Set.of(), true), expires - 1),
+          "retry after mount");
+      check(
+          RemovableGalleryAlbums.needsReconciliation(
+              db, new RemountState.Inventory(Set.of(), Set.of(CARD), true), expires - 1),
+          "retry when listed");
+      check(
+          RemovableGalleryAlbums.needsReconciliation(
+              db, new RemountState.Inventory(Set.of(), Set.of(), false), expires - 1),
+          "retry if inventory incomplete");
+      check(
+          RemovableGalleryAlbums.needsReconciliation(db, absent, expires),
+          "expiry wake-up can reconcile");
       publish(db, expires, Set.of(OTHER_CARD), true, otherCard);
-      check(!RemovableGalleryAlbums.needsReconciliation(db), "expired history was pruned");
+      check(
+          !RemovableGalleryAlbums.needsReconciliation(db, absent, expires),
+          "expired history was pruned");
 
       // Matching rows reactivate the group immediately and a later healthy scan honors edits.
       publish(db, expires, Set.of(CARD, OTHER_CARD), true, card, otherCard);

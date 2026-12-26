@@ -34,7 +34,7 @@ final class RemovableGalleryAlbums {
   static final String UNAVAILABLE_ALBUMS =
       " UNION ALL SELECT r.folder,r.count,"
           + "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,"
-          + "r.position FROM unavailable r"
+          + "r.position,r.volume FROM unavailable r"
           + " WHERE NOT EXISTS (SELECT 1 FROM albums a WHERE a.folder=r.folder)"
           + " AND NOT EXISTS (SELECT 1 FROM unavailable other"
           + " WHERE other.folder=r.folder AND other.volume<r.volume)";
@@ -229,11 +229,24 @@ final class RemovableGalleryAlbums {
     }
   }
 
-  static boolean needsReconciliation(SQLiteDatabase db) {
+  static boolean needsReconciliation(
+      SQLiteDatabase db, RemountState.Inventory inventory, long now) {
+    // An unchanged library cannot recover an absent MediaStore volume by rereading other cards.
+    // Keep probing tree grants and uncertain inventories, and always prune expired summaries.
     try (Cursor deferred =
         db.rawQuery(
-            "SELECT 1 FROM removable_albums WHERE unavailable_since IS NOT NULL LIMIT 1", null)) {
-      return deferred.moveToFirst();
+            "SELECT volume,grant_uri,unavailable_since,expires_at FROM removable_albums WHERE unavailable_since IS NOT NULL",
+            null)) {
+      while (deferred.moveToNext()) {
+        String volume = deferred.getString(0);
+        if (!inventory.known()
+            || inventory.mounted().contains(volume)
+            || inventory.listed().contains(volume)
+            || !deferred.getString(1).isEmpty()
+            || now < deferred.getLong(2)
+            || now >= deferred.getLong(3)) return true;
+      }
+      return false;
     }
   }
 
