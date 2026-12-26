@@ -1,0 +1,11 @@
+// Only for the disposable manual-move emulator. Leave the normal APK and test ID unchanged.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.defaultConfig.applicationId = 'jp.nano.rawgallery.sd162'
+                android.defaultConfig.testApplicationId = 'jp.nano.rawgallery.sd162.test'
+            }
+        }
+    }
+}

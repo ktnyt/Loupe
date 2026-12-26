@@ -7,7 +7,7 @@ apk_token=${LOUPE_APK_TOKEN:-}
 unset LOUPE_APK_TOKEN
 segment=${1:-all}
 case "$segment" in
-  all|before-camera|camera-onward|ranking|sharing|camera|settings) ;;
+  all|before-camera|camera-onward|ranking|sharing|camera|settings|move) ;;
   *) echo 'Unknown Android instrumentation segment.' >&2; exit 2 ;;
 esac
 sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}
@@ -145,8 +145,10 @@ cleanup() {
 }
 trap cleanup EXIT
 source tests/ci-android-mode-dispatch.bash
-prepare_android_modes "$segment" tests/ci-android-modes.txt "$work/expected-modes.txt"
-cp "$work/expected-modes.txt" "$work/dispatch-modes.txt"
+if [[ "$segment" != move ]]; then
+  prepare_android_modes "$segment" tests/ci-android-modes.txt "$work/expected-modes.txt"
+  cp "$work/expected-modes.txt" "$work/dispatch-modes.txt"
+fi
 # Refuse to attach to a pre-existing emulator, even if it happens to use our port.
 devices=$("$adb" devices)
 if [[ "$devices" == *"$serial"$'\t'* ]]; then
@@ -190,7 +192,7 @@ case ",$abi," in
   *,arm64-v8a,*) ;;
   *) echo "The emulator cannot install the arm64-v8a Loupe APK (ABIs: $abi)." >&2; exit 1 ;;
 esac
-if [[ "$segment" =~ ^(all|camera-onward|camera|settings)$ ]]; then
+if [[ "$segment" =~ ^(all|camera-onward|camera|settings|move)$ ]]; then
   # Only the new loop disk of this invocation's fresh emulator may be partitioned.
   hardware=$("$adb" -s "$serial" shell getprop ro.hardware | tr -d '\r')
   case "$hardware" in
@@ -340,6 +342,8 @@ run_instrumentation() {
     tag-confidence) expected='INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[0, 12000] ' ;;
     library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
+    photo-storage) expected='INSTRUMENTATION_RESULT: stream=PASS photo storage ' ;;
+    photo-storage-archive) expected='INSTRUMENTATION_RESULT: stream=PASS legacy archive move:' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
     amazon-retirement-consent-write) expected='INSTRUMENTATION_RESULT: stream=PASS consent writer ' ;;
@@ -394,6 +398,14 @@ run_instrumentation() {
     return 1
   fi
 }
+
+if [[ "$segment" == move ]]; then
+  component=jp.nano.rawgallery.sd162.test/jp.nano.rawgallery.ArchiveInstrumentation
+  for mode in photo-storage photo-storage-archive; do
+    run_instrumentation "$mode" -e mode "$mode" "$component" </dev/null
+  done
+  exit 0
+fi
 
 run_android_modes "$segment" "$work/expected-modes.txt" "$work/dispatch-modes.txt" \
   "$work/completed-modes.txt"
