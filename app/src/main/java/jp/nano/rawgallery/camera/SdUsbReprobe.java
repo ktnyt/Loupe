@@ -75,6 +75,7 @@ final class SdUsbReprobe {
     REDETECTING,
     WAITING,
     SOURCE_REQUIRED,
+    RECENT_READY,
     READY,
     BUSY,
     CHANGED,
@@ -233,6 +234,19 @@ final class SdUsbReprobe {
       }
       // An empty or invalid inventory can also mean Android's query failed.
       return volumes.equals(List.of(new Volume(destination, "mounted")));
+    }
+  }
+
+  /** A recent handoff can defer a disruptive claim, but cannot authorize a copy. */
+  record VerifiedMount(Snapshot restored, long generation, long verifiedAt) {
+    private static final long QUIET_MS = 120_000;
+
+    boolean covers(Snapshot current, long currentGeneration, long now) {
+      return generation == currentGeneration
+          && now >= verifiedAt
+          && now - verifiedAt < QUIET_MS
+          && current.admission() == State.REDETECTING
+          && restored.sameAdmission(current);
     }
   }
 

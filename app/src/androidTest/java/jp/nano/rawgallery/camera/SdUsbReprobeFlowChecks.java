@@ -342,6 +342,7 @@ public final class SdUsbReprobeFlowChecks {
       implements SdUsbReprobeController.Platform, SdUsbReprobe.Session {
     Snapshot snapshot = mounted(SOURCE, false);
     final Snapshot restored = mounted(CHANGED_SOURCE, true);
+    boolean observeRemoval;
     Consumer<Boolean> permission;
     java.util.function.Function<Consumer<Boolean>, Closeable> realPermission;
     boolean permissionClosed;
@@ -351,6 +352,10 @@ public final class SdUsbReprobeFlowChecks {
 
     @Override
     public Snapshot snapshot() {
+      if (observeRemoval) {
+        observeRemoval = false;
+        return new Snapshot(READER, TARGET, List.of(new Volume(TARGET, "mounted")), true);
+      }
       return snapshot;
     }
 
@@ -394,6 +399,8 @@ public final class SdUsbReprobeFlowChecks {
     @Override
     public void close() {
       closed++;
+      // A retry with the same UUID still needs evidence of a real remount.
+      observeRemoval = snapshot.equals(restored);
       snapshot = restored;
     }
   }

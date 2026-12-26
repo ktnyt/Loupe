@@ -714,16 +714,17 @@ public final class CameraImportActivity extends AppCompatActivity {
       discoverQuickSource(false);
       return true;
     }
-    if (!settings.getBoolean("sd_auto", false))
-      return requestSdReprobe(false, this::showRestoredSdSource);
-    if (!canImportSdOnOpen()) return false;
-    String destination = PhotoStorage.selected(this);
-    if (sdReprobe.requestIfPermitted(
+    boolean automatic = settings.getBoolean("sd_auto", false);
+    if (automatic && !canImportSdOnOpen()) return false;
+    var open = automatic ? new AutomaticSdOpen(PhotoStorage.selected(this), null, true) : null;
+    if (sdReprobe.requestOnOpen(
+        automatic,
         this::refreshUsbObservation,
         removeMountObserver != null,
-        this::continueAutomaticSdAfterReprobe,
-        () -> discoverAutomaticSd(new AutomaticSdOpen(destination, null, true)))) return true;
-    return discoverAutomaticSd(new AutomaticSdOpen(destination, null, true));
+        automatic ? this::continueAutomaticSdAfterReprobe : this::showRestoredSdSource,
+        automatic ? () -> discoverAutomaticSd(open) : null,
+        this::refreshSdAfterReprobe)) return true;
+    return automatic && discoverAutomaticSd(open);
   }
 
   private record AutomaticSdOpen(
