@@ -18,6 +18,7 @@ final class PhotoExifDialog {
 
   static void show(
       AppCompatActivity activity,
+      PhotoRepository repository,
       PhotoRepository.Photo photo,
       ExecutorService reads,
       BooleanSupplier current) {
@@ -46,7 +47,7 @@ final class PhotoExifDialog {
             () -> {
               List<PhotoExif.Field> fields;
               try {
-                fields = read(activity.getApplicationContext(), photo);
+                fields = repository.shootingInfo(photo);
               } catch (IOException | RuntimeException unavailable) {
                 fields = null;
               }
@@ -67,19 +68,6 @@ final class PhotoExifDialog {
                   });
             });
     dialog.setOnDismissListener(ignored -> task.cancel(true));
-  }
-
-  static List<PhotoExif.Field> read(Context context, PhotoRepository.Photo photo)
-      throws IOException {
-    // Ordinary MediaStore reads can omit GPS. Staged originals still require their verified handle.
-    var proof = PhotoRepository.stagedRead(context, photo);
-    try (var stream =
-        proof == null
-            ? context.getContentResolver().openInputStream(photo.uri)
-            : PhotoRepository.original(context, photo, proof)) {
-      if (stream == null) throw new IOException("Photo stream unavailable");
-      return PhotoExif.read(stream);
-    }
   }
 
   private static void addField(LinearLayout content, PhotoExif.Field field) {

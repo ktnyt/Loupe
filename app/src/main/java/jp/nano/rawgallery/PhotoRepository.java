@@ -2009,6 +2009,35 @@ public final class PhotoRepository {
     }
   }
 
+  List<PhotoExif.Field> shootingInfo(Photo photo) throws IOException {
+    var proof = readProof(photo);
+    if (proof == null) {
+      // The viewer needs only ordinary image access, including GPS-redacted MediaStore reads.
+      try (var stream = context.getContentResolver().openInputStream(photo.uri)) {
+        if (stream == null) throw new IOException("Photo stream unavailable");
+        return PhotoExif.read(stream);
+      }
+    }
+    var opened = openProof(proof);
+    try (var source = new DescriptorSource(opened.descriptor(), proof.bytes())) {
+      try (var bytes = source.rewindStream()) {
+        PhotoMove.verifyStagedBytes(
+            bytes, proof.bytes(), proof.sha(), Thread.currentThread()::isInterrupted);
+      }
+      opened.witness().requireSame(opened.descriptor());
+      List<PhotoExif.Field> result;
+      try (var stream = source.rewindStream()) {
+        result = PhotoExif.read(stream);
+      }
+      opened.witness().requireSame(opened.descriptor());
+      try (var mover = stagedReader.get()) {
+        mover.requireStagedReadCurrent(proof);
+      }
+      opened.witness().requireSame(opened.descriptor());
+      return result;
+    }
+  }
+
   void verifyStagedThumbnailDocument(PhotoMove.StagedRead proof) throws IOException {
     var opened = openProof(proof);
     try (var descriptor = opened.descriptor()) {

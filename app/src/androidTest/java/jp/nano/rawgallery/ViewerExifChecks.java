@@ -114,7 +114,12 @@ final class ViewerExifChecks {
     test.waitForIdleSync();
   }
 
+  private static boolean emulator() {
+    return List.of("ranchu", "goldfish").contains(android.os.Build.HARDWARE);
+  }
+
   private static void capture(Instrumentation test, String name) throws IOException {
+    if (!emulator()) return;
     Bitmap shot = test.getUiAutomation().takeScreenshot();
     try (var out = new FileOutputStream(new File(test.getTargetContext().getCacheDir(), name))) {
       if (!shot.compress(Bitmap.CompressFormat.PNG, 100, out))
@@ -126,8 +131,7 @@ final class ViewerExifChecks {
 
   // The disposable CI emulator copies the synthetic viewer fixture as the shell user.
   static void checkExternal(Instrumentation test) throws Exception {
-    if (!List.of("ranchu", "goldfish").contains(android.os.Build.HARDWARE))
-      throw new AssertionError("External fixture requires a disposable emulator");
+    if (!emulator()) throw new AssertionError("External fixture requires a disposable emulator");
     var context = test.getTargetContext();
     var config = context.getResources().getConfiguration();
     if (config.screenWidthDp != 320 || Math.abs(config.fontScale - 1.3f) > .01f)
@@ -160,7 +164,9 @@ final class ViewerExifChecks {
         throw new AssertionError("Require a non-owned photo");
     }
     var photo = new PhotoRepository.Photo(uri, "LoupeViewerSynthetic.jpg", "Pictures/", 0, 0, 0);
-    if (!PhotoExifDialog.read(context, photo).contains(new PhotoExif.Field("シャッター速度", "1/250 秒")))
+    if (!new PhotoRepository(context)
+        .shootingInfo(photo)
+        .contains(new PhotoExif.Field("シャッター速度", "1/250 秒")))
       throw new AssertionError("Read shooting metadata without location access");
   }
 

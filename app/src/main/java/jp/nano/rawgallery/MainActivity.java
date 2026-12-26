@@ -3507,6 +3507,7 @@ public final class MainActivity extends DiagnosticActivity {
           if (!detail || generation != token || !image.isAttachedToWindow()) return false;
           PhotoExifDialog.show(
               this,
+              repository,
               photo,
               historyReads,
               () -> detail && generation == token && image.isAttachedToWindow());

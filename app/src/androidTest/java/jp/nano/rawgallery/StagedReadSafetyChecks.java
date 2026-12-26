@@ -289,6 +289,14 @@ final class StagedReadSafetyChecks {
         require(writer != null, "Open same-inode preview fixture writer");
         writeExact(writer, edited, edited.length);
         try {
+          repository.shootingInfo(photo);
+          require(false, "Do not show metadata from an overwritten staged original");
+        } catch (PhotoMove.Failure refused) {
+          require(
+              PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(refused.reason),
+              "EXIF must match the same staged original as the preview");
+        }
+        try {
           repository.preview(photo);
           require(false, "Valid overwritten image cannot be published under intake SHA");
         } catch (PhotoMove.Failure refused) {
