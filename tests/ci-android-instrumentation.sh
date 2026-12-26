@@ -407,6 +407,7 @@ run_instrumentation() {
   fi
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal
+    "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-synthetic.jpg > "$work/viewer-synthetic.jpg"
   fi
 }
 
@@ -479,6 +480,8 @@ if [[ "$segment" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
   "$adb" -s "$serial" shell wm density 480
   "$adb" -s "$serial" shell settings put system font_scale 1.3
   "$adb" -s "$serial" shell am force-stop jp.nano.rawgallery
-  run_instrumentation viewer-load-narrow -e mode viewer-load "$component" </dev/null
+  "$adb" -s "$serial" shell pm revoke jp.nano.rawgallery android.permission.ACCESS_MEDIA_LOCATION
+  "$adb" -s "$serial" push "$work/viewer-synthetic.jpg" /sdcard/Pictures/LoupeViewerSynthetic.jpg
+  run_instrumentation viewer-load-narrow -e mode viewer-load -e viewer_external true "$component" </dev/null
   viewer_capture narrow
 fi

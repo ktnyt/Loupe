@@ -894,6 +894,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       }
       if (sortDimensionsSpecified) validateSortDimensions(context);
       if ("viewer-load".equals(cameraPilotArguments.getString("mode"))) {
+        if ("true".equals(cameraPilotArguments.getString("viewer_external"))
+            && "ranchu".equals(android.os.Build.HARDWARE)) ViewerExifChecks.checkExternal(this);
         results.putString(
             "stream",
             ViewerPhotoLoadChecks.run(this, cameraPilotArguments.getString("largeFixture")));

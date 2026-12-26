@@ -43,6 +43,24 @@ final class ViewerExifChecks {
                           && "撮影情報を表示".equals(a.getLabel())))
             throw new AssertionError("Named viewer long press");
         });
+    long first = SystemClock.uptimeMillis();
+    touch(test, image, first, MotionEvent.ACTION_DOWN);
+    touch(test, image, first, MotionEvent.ACTION_UP);
+    SystemClock.sleep(80);
+    long second = SystemClock.uptimeMillis();
+    touch(test, image, second, MotionEvent.ACTION_DOWN);
+    SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100);
+    touch(test, image, second, MotionEvent.ACTION_UP);
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          if (!image.isZoomed()
+              || WindowInspector.getGlobalWindowViews().stream()
+                  .anyMatch(root -> root.findViewWithTag("photo-exif") != null))
+            throw new AssertionError("Holding the second tap must only zoom");
+          image.toggleZoom();
+        });
+    SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout() + 50);
     capture(test, "viewer-exif-before.png");
     long start = SystemClock.uptimeMillis();
     touch(test, image, start, MotionEvent.ACTION_DOWN);
@@ -104,6 +122,37 @@ final class ViewerExifChecks {
     } finally {
       shot.recycle();
     }
+  }
+
+  // The disposable CI emulator copies the synthetic viewer fixture as the shell user.
+  static void checkExternal(Instrumentation test) throws Exception {
+    var context = test.getTargetContext();
+    if (context.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+        == android.content.pm.PackageManager.PERMISSION_GRANTED)
+      throw new AssertionError("Location access must be absent");
+    var scanned = new java.util.concurrent.CompletableFuture<android.net.Uri>();
+    android.media.MediaScannerConnection.scanFile(
+        context,
+        new String[] {"/sdcard/Pictures/LoupeViewerSynthetic.jpg"},
+        new String[] {"image/jpeg"},
+        (path, uri) -> scanned.complete(uri));
+    var uri = scanned.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    if (uri == null) throw new AssertionError("Missing external fixture");
+    try (var row =
+        context
+            .getContentResolver()
+            .query(
+                uri,
+                new String[] {android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME},
+                null,
+                null,
+                null)) {
+      if (row == null || !row.moveToFirst() || context.getPackageName().equals(row.getString(0)))
+        throw new AssertionError("Require a non-owned photo");
+    }
+    var photo = new PhotoRepository.Photo(uri, "LoupeViewerSynthetic.jpg", "Pictures/", 0, 0, 0);
+    if (!PhotoExifDialog.read(context, photo).contains(new PhotoExif.Field("シャッター速度", "1/250 秒")))
+      throw new AssertionError("Read shooting metadata without location access");
   }
 
   private static boolean contains(View view, String value) {
