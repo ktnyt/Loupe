@@ -1473,7 +1473,7 @@ final class PhotoMove implements AutoCloseable {
       this.cameraEvidence = cameraEvidence;
       this.archive = archive;
       boolean ori = OriMediaStore.filesUri(item.source());
-      scoped = scopedLegacyMove(item);
+      scoped = item.scopedLegacyMove();
       pinned = staged != null || item.hasHistoricalProof() || ori || scoped;
       manualOri = ori && staged == null && !item.hasHistoricalProof();
       retainFiles = staged != null || manualOri || scoped;
@@ -1530,7 +1530,7 @@ final class PhotoMove implements AutoCloseable {
           requireHistoricalSource(item, cameraEvidence, archive, stopped);
         if (item.stage() >= PhotoMoveState.VERIFIED && !item.proofSha().equals(item.sha()))
           throw archiveMismatch(FailureReason.SHA_MISMATCH);
-      } else if (ordinaryLegacyFolder(item) && item.stage() <= PhotoMoveState.VERIFIED) {
+      } else if (item.ordinaryLegacyFolder() && item.stage() <= PhotoMoveState.VERIFIED) {
         requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item));
       } else if (item.stage() <= PhotoMoveState.VERIFIED) {
         if (!ledger.hasMoveEvidence(item.source(), item.sourceAlias(), item.expectedSha())
@@ -1659,7 +1659,7 @@ final class PhotoMove implements AutoCloseable {
               : verifyTarget(
                   target, item.bytes(), item.sha(), !replacement.pending(), stopped, metrics);
       if (replacement.pending()) {
-        if (ordinaryLegacyFolder(item)) {
+        if (item.ordinaryLegacyFolder()) {
           faults.after(Boundary.LOWER_BEFORE_PUBLISH);
           requirePinnedPending(item, requireOwned(target), source, volume);
           requireSource(item);
@@ -1790,14 +1790,14 @@ final class PhotoMove implements AutoCloseable {
       }
       requireUnpairedLegacyFolder(item);
       requirePairedTargetAlias(item, published);
-      if (ordinaryLegacyFolder(item))
+      if (item.ordinaryLegacyFolder())
         requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item), item.target());
       if (scoped) store.requireUnusedMoveBinding(published.photo());
       check(stopped);
       relocateForMove(item, volume, stopped, metrics, cameraEvidence, archive);
       faults.after(Boundary.HISTORY_UPDATED);
       if (scoped) {
-        if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
+        if (item.ordinaryLegacyFolder()) requireOrdinaryHistory(item, item.target());
         else requireRelocatedHistory(item, cameraEvidence);
         Media current = requireOwned(target);
         requireTargetRevision(item, current, volume);
@@ -1839,7 +1839,7 @@ final class PhotoMove implements AutoCloseable {
         requireMoveTargetFolder(item, verified);
         requireMoveBinding(item, verified);
         requirePairedTargetAlias(item, verified);
-        if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
+        if (item.ordinaryLegacyFolder()) requireOrdinaryHistory(item, item.target());
         else requireRelocatedHistory(item, cameraEvidence);
       }
       if (pinned) {
@@ -1907,7 +1907,7 @@ final class PhotoMove implements AutoCloseable {
               requireScopedSourceEpoch(item);
               requireMoveBinding(item, current);
               requirePairedTargetAlias(item, current);
-              if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
+              if (item.ordinaryLegacyFolder()) requireOrdinaryHistory(item, item.target());
               else requireRelocatedHistory(item, cameraEvidence);
             }
             String exactVersion =
@@ -2107,7 +2107,7 @@ final class PhotoMove implements AutoCloseable {
 
   private boolean relocate(PhotoMoveStore.Item item, boolean reset) {
     if (staged != null) return !reset && ledger.relocateStaged(staged, item.target());
-    if (ordinaryLegacyFolder(item)) {
+    if (item.ordinaryLegacyFolder()) {
       String original = ordinaryOriginalHistoryUri(item);
       return history.relocate(
           reset ? item.target() : original,
@@ -2138,14 +2138,14 @@ final class PhotoMove implements AutoCloseable {
     String identity = null;
     if (item != null) {
       requireDualWitness(item);
-      if (scopedLegacyMove(item)) {
+      if (item.scopedLegacyMove()) {
         if (!E2SyncJob.ORIGINALS.tryLock()) throw new Failure("端末の容量整理が終わってから移動を終了してください。");
         try {
           requireScopedSourceEpoch(item);
           if (item.stage() < PhotoMoveState.UPDATING_HISTORY)
             return abandonBeforeHistory(item, batch.volume());
           if (item.dualProof() != null) return abandonPair(item, batch.volume());
-          if (ordinaryLegacyFolder(item)) return abandonOrdinaryLegacyFolder(item, batch);
+          if (item.ordinaryLegacyFolder()) return abandonOrdinaryLegacyFolder(item, batch);
           boolean rollback = abandonHistorical(item);
           return store.abandonHistorical(rollback ? item : null);
         } finally {
@@ -2221,7 +2221,7 @@ final class PhotoMove implements AutoCloseable {
 
   private void checkUnmovedHistoryForEnd(PhotoMoveStore.Item item) throws IOException {
     if (item.dualProof() != null) readPair(item, true);
-    else if (ordinaryLegacyFolder(item))
+    else if (item.ordinaryLegacyFolder())
       requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item));
     else if (history.containsMoveEvidence(item.historyId()))
       requireHistoricalHistory(item, ledger.importDestinations());
@@ -2438,7 +2438,7 @@ final class PhotoMove implements AutoCloseable {
     boolean sourcePresent = find(Uri.parse(item.source()), FailureReason.SOURCE_IDENTITY) != null;
     boolean historyPresent = history.containsMoveEvidence(item.historyId());
     if (!sourcePresent) {
-      if (scopedLegacyMove(item) && item.stage() != PhotoMoveState.REMAPPED)
+      if (item.scopedLegacyMove() && item.stage() != PhotoMoveState.REMAPPED)
         throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
       Media verified =
           verify(
@@ -2459,7 +2459,7 @@ final class PhotoMove implements AutoCloseable {
       return false;
     }
     if (historyPresent) requireHistoricalHistory(item, ledger.importDestinations());
-    if (scopedLegacyMove(item)) {
+    if (item.scopedLegacyMove()) {
       String volume = item.targetPin() == null ? null : item.targetPin().volume();
       requireTargetAllocation(item, volume);
       Media target = find(Uri.parse(item.target()), FailureReason.TARGET_PIN);
@@ -2691,7 +2691,7 @@ final class PhotoMove implements AutoCloseable {
         staged != null
             || item.hasHistoricalProof()
             || OriMediaStore.filesUri(item.source())
-            || scopedLegacyMove(item);
+            || item.scopedLegacyMove();
     if (pinned) requireTargetAllocation(item, volume);
     if (item.target() != null) {
       Uri target = Uri.parse(item.target());
@@ -2822,14 +2822,6 @@ final class PhotoMove implements AutoCloseable {
     return legacyFolder(path) ? "P" + path.substring(1) : path;
   }
 
-  static boolean scopedLegacyMove(PhotoMoveStore.Item item) {
-    return item.dualProof() != null || item.sourceEpoch() != null;
-  }
-
-  static boolean ordinaryLegacyFolder(PhotoMoveStore.Item item) {
-    return !item.hasHistoricalProof() && item.sourceEpoch() != null;
-  }
-
   static boolean legacyFolderVersion(String version) {
     return version != null && legacyFolder(originalFolder(version));
   }
@@ -2879,31 +2871,12 @@ final class PhotoMove implements AutoCloseable {
 
   private static final String ARCHIVE_MISMATCH = "取り込みの記録とバックアップを照合できません。元の写真を保持しました。";
 
-  private static Failure archiveMismatch(FailureReason reason) {
+  static Failure archiveMismatch(FailureReason reason) {
     return new Failure(ARCHIVE_MISMATCH, reason);
   }
 
   private static Failure archiveMismatch(LegacyArchiveMoveProof.Rejection reason, int scans) {
     return new Failure(ARCHIVE_MISMATCH, reason.code(), scans);
-  }
-
-  private record PairState(
-      String original,
-      String target,
-      String[] references,
-      CameraImportLedger.MoveContent contents,
-      HistoryDb.MoveEvidence history) {
-    boolean ledgerMoved() {
-      return contents != null && contents.uri().equals(target);
-    }
-
-    boolean historyMoved() {
-      return history != null && history.getUri().equals(target);
-    }
-
-    boolean bothMoved() {
-      return ledgerMoved() && historyMoved();
-    }
   }
 
   private static String[] moveReferences(PhotoMoveStore.Item item) throws Failure {
@@ -2917,40 +2890,12 @@ final class PhotoMove implements AutoCloseable {
     return new String[] {exact, alias, target == null ? exact : target, targetAlias};
   }
 
-  private PairState readPair(PhotoMoveStore.Item item, boolean allowErased) throws IOException {
-    var witness = item.dualProof();
-    String original = item.sourceAlias() == null ? item.source() : item.sourceAlias();
-    String target = item.target();
+  private PairedMoveHistory readPair(PhotoMoveStore.Item item, boolean allowErased)
+      throws IOException {
     String[] references = moveReferences(item);
-    var ledgerRows = ledger.moveContents(witness.contents().sourceSha(), references);
+    var ledgerRows = ledger.moveContents(item.dualProof().contents().sourceSha(), references);
     var historyRows = history.moveEvidenceForSelected(item.historyId(), references);
-    if (ledgerRows.size() > 1 || historyRows.size() > 1)
-      throw archiveMismatch(FailureReason.LEDGER_OR_HISTORY_CONFLICT);
-    if (!allowErased && (ledgerRows.isEmpty() || historyRows.isEmpty()))
-      throw archiveMismatch(FailureReason.HISTORY_MISSING_OR_DUPLICATE);
-    var content = ledgerRows.isEmpty() ? null : ledgerRows.get(0);
-    var record = historyRows.isEmpty() ? null : historyRows.get(0);
-    if (content != null
-        && (!witness.contents().sourceSha().equals(content.sourceSha())
-            || !witness.contents().fingerprint().equals(content.fingerprint())
-            || !item.proofSha().equals(content.storedSha())
-            || item.bytes() != content.storedBytes()
-            || !original.equals(content.uri()) && !Objects.equals(target, content.uri())))
-      throw archiveMismatch(FailureReason.HISTORY_IDENTITY);
-    if (record != null
-        && (record.getId() != item.historyId()
-            || !original.equals(record.getUri()) && !Objects.equals(target, record.getUri())))
-      throw archiveMismatch(FailureReason.HISTORY_IDENTITY);
-    if (record != null
-        && !item.historyFingerprint().equals(LegacyArchiveMoveProof.historyFingerprint(record)))
-      throw archiveMismatch(FailureReason.HISTORY_FINGERPRINT);
-    var state = new PairState(original, target, references, content, record);
-    if (record != null && content != null && state.historyMoved() && !state.ledgerMoved()
-        || item.stage() < PhotoMoveState.UPDATING_HISTORY
-            && (state.historyMoved() || state.ledgerMoved())
-        || !allowErased && item.stage() >= PhotoMoveState.REMAPPED && !state.bothMoved())
-      throw archiveMismatch(FailureReason.HISTORY_RELOCATION);
-    return state;
+    return PairedMoveHistory.match(item, allowErased, references, ledgerRows, historyRows);
   }
 
   private static void requireDualWitness(PhotoMoveStore.Item item) throws Failure {
@@ -3304,7 +3249,7 @@ final class PhotoMove implements AutoCloseable {
     if (staged != null) requireStagedSource(media);
     else if (ledger.protectsStagedPhoto(item.source()) || store.stagedProtects(item.source()))
       throw new Failure("SDカードから取り込んだ写真は、先に外部ストレージへの転送を完了してください。");
-    if (scopedLegacyMove(item)) {
+    if (item.scopedLegacyMove()) {
       if (!isJpeg(media) || !media.hasGenerationIdentity())
         throw archiveMismatch(FailureReason.SOURCE_IDENTITY);
       if (!historicalAliasMatches(media, FailureReason.SOURCE_ALIAS))
@@ -3762,7 +3707,7 @@ final class PhotoMove implements AutoCloseable {
           staged != null
               || item.hasHistoricalProof()
               || OriMediaStore.filesUri(item.source())
-              || scopedLegacyMove(item);
+              || item.scopedLegacyMove();
       if (pinned) requirePinnedPending(item, requireOwned(target), source, volume);
       ParcelFileDescriptor fd =
           pinned ? targetOpen.open(target, "rw") : resolver.openFileDescriptor(target, "rwt");
