@@ -1546,6 +1546,12 @@ final class PhotoMove implements AutoCloseable {
       faults.after(Boundary.ALLOCATED);
       item = store.next();
     }
+    // Only resumed items enter here. A target that disappears mid-run waits for a fresh attempt.
+    if (staged != null
+        && item.stage() == PhotoMoveState.UPDATING_HISTORY
+        && publishedTargetAbsent(item)) {
+      item = restartMissingPublication(item, requireSource(item), volume, stopped, metrics);
+    }
     if (staged != null
         && item.stage() == PhotoMoveState.VERIFIED
         && find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null) {
@@ -2537,6 +2543,91 @@ final class PhotoMove implements AutoCloseable {
         ContentUris.parseId(image));
   }
 
+  private boolean publishedTargetAbsent(PhotoMoveStore.Item item) throws IOException {
+    try {
+      return find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null;
+    } catch (Failure | RuntimeException unavailable) {
+      targetDiagnostic = TargetDiagnostic.TARGET_LOOKUP_FAILED;
+      throw unavailable;
+    }
+  }
+
+  private PhotoMoveStore.Item restartMissingPublication(
+      PhotoMoveStore.Item item,
+      Media source,
+      String volume,
+      BooleanSupplier stopped,
+      RunMetrics metrics)
+      throws IOException {
+    var pin = item.targetPin();
+    var previous = PhotoMoveRevision.decodePublished(pin.version());
+    Uri target = Uri.parse(item.target());
+    if (previous == null
+        || pin.binding() != null
+        || item.identity() == null
+        || !staged.storedSha().equals(item.sha())
+        || !volume.equals(MediaStore.getVolumeName(target))
+        || !Objects.equals(pin.generationAdded(), previous.generationAdded())
+        || !Objects.equals(pin.generationModified(), previous.generationModified())
+        || previous.bytes() != item.bytes()
+        || !previous.path().equals(targetFolder(source))
+        || !previous.mime().equals(source.mime())
+        || !OriMediaStore.publishedNameMatches(source.name(), previous.name()))
+      throw publishedTargetFailure(TargetDiagnostic.TARGET_RECORD_CONFLICT);
+    if (!ledger.stagedReceiptAt(staged, item.source()))
+      throw publishedTargetFailure(TargetDiagnostic.TARGET_RECEIPT_CHANGED);
+    check(stopped);
+    long started = SystemClock.elapsedRealtimeNanos();
+    VerifiedStagedFile original;
+    try {
+      original = openVerifiedStagedFile(source.uri(), item, stopped);
+    } finally {
+      metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
+    }
+    try (original) {
+      requireTargetAllocation(item, volume);
+      // The Images URI may vanish while the file is reclassified or indexed under another ID.
+      // Any conflicting row or visible file vetoes a new allocation. Never adopt it by name.
+      Bundle args =
+          queryArgs(
+              _ID + "=? OR (" + RELATIVE_PATH + "=? AND " + DISPLAY_NAME + "=?)",
+              new String[] {
+                Long.toString(ContentUris.parseId(target)), previous.path(), previous.name()
+              });
+      boolean conflict;
+      try (Cursor rows = mediaQuery.query(MediaStore.Files.getContentUri(volume), COLUMNS, args)) {
+        conflict = moveToOnlyMediaRow(rows, FailureReason.TARGET_PIN);
+      } catch (Failure | RuntimeException unavailable) {
+        targetDiagnostic = TargetDiagnostic.TARGET_LOOKUP_FAILED;
+        throw unavailable;
+      }
+      if (conflict) throw publishedTargetFailure(TargetDiagnostic.TARGET_RECORD_CONFLICT);
+      var root = PhotoStorage.requireWritable(context, volume);
+      var file = new java.io.File(new java.io.File(root, previous.path()), previous.name());
+      try {
+        Os.lstat(file.getAbsolutePath());
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_FILE_PRESENT);
+      } catch (ErrnoException error) {
+        if (error.errno != OsConstants.ENOENT)
+          throw publishedTargetFailure(TargetDiagnostic.TARGET_PATH_UNAVAILABLE);
+      }
+      requireSource(item);
+      original.requireLinked(resolver);
+      if (!publishedTargetAbsent(item))
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_RECORD_CONFLICT);
+      requireTargetAllocation(item, volume);
+      if (!ledger.stagedReceiptAt(staged, item.source()))
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_RECEIPT_CHANGED);
+      check(stopped);
+      store.restartStagedCopy(
+          item,
+          staged.id(),
+          moveToken(source),
+          new PhotoMoveStore.TargetPin(volume, pin.epoch(), null, null, null));
+      return store.next();
+    }
+  }
+
   private PhotoMoveStore.Item restartAbsentStagedTarget(
       PhotoMoveStore.Item item, Media source, String volume, BooleanSupplier stopped)
       throws IOException {
@@ -2558,6 +2649,7 @@ final class PhotoMove implements AutoCloseable {
     check(stopped);
     store.restartStagedCopy(
         item,
+        staged.id(),
         moveToken(source),
         new PhotoMoveStore.TargetPin(volume, item.targetPin().epoch(), null, null, null));
     return store.next();

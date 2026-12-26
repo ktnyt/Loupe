@@ -9,30 +9,29 @@ import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /** Only the tested dual-slot reader is eligible for this USB interface handoff. */
 final class SdUsbReprobe {
   static final int VENDOR = 8644;
   static final int PRODUCT = 45152;
-  private static final String ANDROID_16_FINGERPRINT =
-      "Xiaomi/dada_global/dada:16/BP2A.250605.031.A3/OS3.0.304.0.WOCMIXM:user/release-keys";
-  private static final String ANDROID_17_FINGERPRINT =
-      "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys";
 
-  /** The firmware allowlist for background destination refresh. */
-  static boolean supportedPhone(String device, int sdk, String fingerprint) {
-    return "dada".equals(device) && sdk == 36 && ANDROID_16_FINGERPRINT.equals(fingerprint);
+  static boolean supportsBackgroundRefresh(String device, int sdk, String fingerprint) {
+    return sdk == 36 && supportsForegroundRefresh(device, sdk, fingerprint);
   }
 
   static boolean supportsForegroundRefresh(String device, int sdk, String fingerprint) {
-    return supportedPhone(device, sdk, fingerprint)
-        || ("dada".equals(device) && sdk == 37 && ANDROID_17_FINGERPRINT.equals(fingerprint));
+    // Keep the product, Android release and build type. Both build numbers may change.
+    return "dada".equals(device)
+        && (sdk == 36 || sdk == 37)
+        && fingerprint != null
+        && fingerprint.matches(
+            "Xiaomi/dada_global/dada:"
+                + (sdk == 36 ? "16" : "17")
+                + "/[^/:]+/[^/:]+:user/release-keys");
   }
 
   enum UnsupportedReason {
     PLATFORM,
-    FIRMWARE,
     DESTINATION_UNSELECTED,
     NO_READER,
     MULTIPLE_DEVICES,
@@ -41,25 +40,6 @@ final class SdUsbReprobe {
     DESTINATION_MISSING,
     DESTINATION_NOT_WRITABLE,
     SOURCE_NOT_READABLE
-  }
-
-  static UnsupportedReason foregroundExclusion(String device, int sdk, String fingerprint) {
-    if (supportsForegroundRefresh(device, sdk, fingerprint)) return null;
-    return "dada".equals(device) && (sdk == 36 || sdk == 37)
-        ? UnsupportedReason.FIRMWARE
-        : UnsupportedReason.PLATFORM;
-  }
-
-  // Only a stock global release number may leave the device. Never log a build fingerprint.
-  private static final Pattern STOCK_RELEASE =
-      Pattern.compile(
-          "Xiaomi/dada_global/dada:(?:16|17)/[A-Z0-9.]{1,32}/"
-              + "(OS[34]\\.[0-9]\\.[0-9]{1,3}\\.[0-9]\\.[WX]OCMIXM):user/release-keys");
-
-  static String firmwareRelease(String fingerprint) {
-    if (fingerprint == null) return null;
-    var match = STOCK_RELEASE.matcher(fingerprint);
-    return match.matches() ? match.group(1) : null;
   }
 
   record VisibleVolume(

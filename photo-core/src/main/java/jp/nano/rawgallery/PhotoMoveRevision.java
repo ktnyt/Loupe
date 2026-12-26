@@ -37,6 +37,38 @@ record PhotoMoveRevision(
         + generationModified;
   }
 
+  /** Reject legacy revisions with ambiguous text fields or noncanonical numeric values. */
+  static PhotoMoveRevision decodePublished(String version) {
+    if (version == null) return null;
+    String[] parts = version.split("\n", -1);
+    if (parts.length != 9
+        || parts[0].isEmpty()
+        || parts[0].contains("/")
+        || parts[0].contains("\\")
+        || !parts[1].endsWith("/")
+        || parts[1].startsWith("/")
+        || parts[1].contains("\\")
+        || parts[2].isEmpty()) return null;
+    for (String segment : parts[1].split("/"))
+      if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return null;
+    try {
+      var row =
+          new PhotoMoveRevision(
+              parts[0],
+              parts[1],
+              parts[2],
+              Long.parseLong(parts[3]),
+              Long.parseLong(parts[4]),
+              Long.parseLong(parts[5]),
+              Long.parseLong(parts[6]),
+              Long.parseLong(parts[7]),
+              Long.parseLong(parts[8]));
+      return version.equals(row.encode()) ? row : null;
+    } catch (NumberFormatException malformed) {
+      return null;
+    }
+  }
+
   // Append new fields so previously retained timeline rows keep the same bit assignments.
   private enum Field {
     PIN_GENERATION_MODIFIED,

@@ -300,12 +300,7 @@ public final class SdUsbReprobeController {
     State admission = snapshot.admission();
     if (admission == State.UNSUPPORTED) {
       reservation.close();
-      UnsupportedReason reason = snapshot.unsupportedReason();
-      diagnostic.unsupported(
-          reason.name(),
-          reason == UnsupportedReason.FIRMWARE
-              ? SdUsbReprobe.firmwareRelease(Build.FINGERPRINT)
-              : null);
+      diagnostic.unsupported(snapshot.unsupportedReason().name());
       if (explicitRetry) show(State.UNSUPPORTED);
       return explicitRetry;
     }
@@ -701,9 +696,9 @@ public final class SdUsbReprobeController {
     }
 
     private Snapshot observeDestination() {
-      var exclusion =
-          SdUsbReprobe.foregroundExclusion(Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT);
-      if (exclusion != null) return Snapshot.excluded(null, exclusion);
+      if (!SdUsbReprobe.supportsForegroundRefresh(
+          Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT))
+        return Snapshot.excluded(null, UnsupportedReason.PLATFORM);
       String destination = SdSourceRegistrations.normalizeVolumeUuid(PhotoStorage.selected(app));
       if (destination == null)
         return Snapshot.excluded(null, UnsupportedReason.DESTINATION_UNSELECTED);

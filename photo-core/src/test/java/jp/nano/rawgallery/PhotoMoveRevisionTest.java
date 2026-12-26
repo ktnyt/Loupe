@@ -13,6 +13,17 @@ class PhotoMoveRevisionTest {
       new PhotoMoveRevision("a.jpg", "DCIM/", "image/jpeg", 123, 34, -1, 0, 51, 64);
 
   @Test
+  void onlyUnambiguousPublishedLocationsCanBeProbed() {
+    assertEquals(current, PhotoMoveRevision.decodePublished(STORED));
+    for (String malformed :
+        List.of(
+            STORED.replace("a.jpg", "old\na.jpg"), STORED.replace("a.jpg", "../a.jpg"),
+            STORED.replace("DCIM/", "DCIM/../"), STORED.replace("DCIM/", "/DCIM/"),
+            STORED.replace("123", "0123"), STORED.replace("64", "unknown")))
+      org.junit.jupiter.api.Assertions.assertNull(PhotoMoveRevision.decodePublished(malformed));
+  }
+
+  @Test
   void preservesJournalValuesAndLabels() {
     assertEquals(STORED, current.encode());
     assertEquals(0, current.differences(64L, STORED));

@@ -138,7 +138,8 @@ final class AndroidStagedDestinationPlatform implements StagedDestinationProbe.P
   }
 
   private static UsbDevice supportedReaderDevice(Map<String, UsbDevice> devices) {
-    if (!SdUsbReprobe.supportedPhone(Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT)
+    if (!SdUsbReprobe.supportsBackgroundRefresh(
+            Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT)
         || devices.size() != 1) return null;
     UsbDevice device = devices.values().iterator().next();
     return AndroidUsb.reader(device) == null ? null : device;

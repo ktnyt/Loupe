@@ -475,47 +475,39 @@ public final class SdUsbReprobeTest {
   }
 
   private static void phoneCompatibility() {
-    String android16 =
+    String older =
         "Xiaomi/dada_global/dada:16/BP2A.250605.031.A3/OS3.0.304.0.WOCMIXM:user/release-keys";
-    String android17 =
-        "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys";
-    String updated = android17.replace("4.0.1.0", "4.0.2.0");
+    String current =
+        "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.2.0.XOCMIXM:user/release-keys";
     require(
-        SdUsbReprobe.foregroundExclusion("dada", 37, android17) == null
-            && SdUsbReprobe.foregroundExclusion("dada", 37, updated) == UnsupportedReason.FIRMWARE
-            && SdUsbReprobe.foregroundExclusion("other", 37, android17)
-                == UnsupportedReason.PLATFORM
-            && SdUsbReprobe.foregroundExclusion("dada", 38, android17)
-                == UnsupportedReason.PLATFORM,
-        "Firmware mismatches are distinct from unsupported platforms");
-    require(
-        "OS4.0.2.0.XOCMIXM".equals(SdUsbReprobe.firmwareRelease(updated))
-            && "OS3.0.304.0.WOCMIXM".equals(SdUsbReprobe.firmwareRelease(android16))
-            && SdUsbReprobe.firmwareRelease(updated + "/private") == null
-            && SdUsbReprobe.firmwareRelease(updated.replace("XOCMIXM", "PRIVATE")) == null
-            && SdUsbReprobe.firmwareRelease(updated.replace("dada_global", "custom")) == null,
-        "Only a stock release code is eligible for diagnostics");
-    require(
-        SdUsbReprobe.supportedPhone("dada", 36, android16)
-            && SdUsbReprobe.supportsForegroundRefresh("dada", 36, android16),
-        "The existing Android 16 build remains eligible for both refresh paths");
-    require(
-        SdUsbReprobe.supportsForegroundRefresh("dada", 37, android17)
-            && !SdUsbReprobe.supportedPhone("dada", 37, android17),
-        "The exact Android 17 build is eligible only for foreground refresh");
-    require(
-        !SdUsbReprobe.supportedPhone("other", 36, android16)
-            && !SdUsbReprobe.supportedPhone("dada", 35, android16)
-            && !SdUsbReprobe.supportedPhone("dada", 36, android16.replace("304", "305")),
-        "A different phone, Android version or release is rejected for background destination"
-            + " refresh");
-    require(
-        !SdUsbReprobe.supportsForegroundRefresh("other", 37, android17)
-            && !SdUsbReprobe.supportsForegroundRefresh("dada", 36, android17)
-            && !SdUsbReprobe.supportsForegroundRefresh("dada", 37, android16)
+        SdUsbReprobe.supportsForegroundRefresh(
+                "dada", 37, current.replace("CP2A.260605.016/OS4.0.2.0.XOCMIXM", "NEW/123"))
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 37, older)
             && !SdUsbReprobe.supportsForegroundRefresh(
-                "dada", 37, android17.replace("4.0.1.0", "4.0.2.0")),
-        "Foreground refresh requires the exact device, SDK and firmware together");
+                "dada", 37, current.replace("release-keys", "test-keys"))
+            && !SdUsbReprobe.supportsForegroundRefresh(
+                "dada", 37, current.replace("dada_global", "other"))
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 37, null),
+        "Only build numbers may vary");
+    require(
+        SdUsbReprobe.supportsBackgroundRefresh("dada", 36, older)
+            && SdUsbReprobe.supportsForegroundRefresh("dada", 36, older),
+        "Android 16 on dada allows both refresh paths across OS builds");
+    require(
+        SdUsbReprobe.supportsForegroundRefresh("dada", 37, current)
+            && !SdUsbReprobe.supportsBackgroundRefresh("dada", 37, current),
+        "Android 17 on dada allows only foreground refresh across OS builds");
+    require(
+        !SdUsbReprobe.supportsBackgroundRefresh("other", 36, older)
+            && !SdUsbReprobe.supportsBackgroundRefresh("dada", 35, current)
+            && !SdUsbReprobe.supportsBackgroundRefresh("dada", 38, current),
+        "Background refresh requires dada on Android 16");
+    require(
+        !SdUsbReprobe.supportsForegroundRefresh("other", 36, older)
+            && !SdUsbReprobe.supportsForegroundRefresh("other", 37, current)
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 35, current)
+            && !SdUsbReprobe.supportsForegroundRefresh("dada", 38, current),
+        "Foreground refresh requires dada on Android 16 or 17");
   }
 
   private static void topology() {
