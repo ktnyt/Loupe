@@ -72,6 +72,9 @@ class DependencyBoundaryTest {
             Map.entry(
                 StagedPhotoTransfer.class,
                 Set.of(PhotoStorageActivity.class, StagedTransferNotification.class)),
+            Map.entry(
+                StagedTransferQueue.class,
+                Set.of(StagedPhotoTransfer.class, PhotoMove.class, PhotoMoveStore.class)),
             Map.entry(PhotoMove.class, Set.of(PhotoMoveService.class, CameraPhotoPublisher.class)),
             Map.entry(PhotoMoveStatus.class, Set.of(PhotoMoveService.class)),
             Map.entry(CameraImportLedger.class, Set.of(PhotoRepository.class)),

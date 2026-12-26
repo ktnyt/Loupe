@@ -17,8 +17,6 @@ import android.util.Log;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -27,8 +25,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
-import java.util.function.Predicate;
-import java.util.function.Supplier;
 import jp.nano.rawgallery.StagedTransferState.DestinationState;
 import jp.nano.rawgallery.StagedTransferState.Phase;
 import jp.nano.rawgallery.StagedTransferState.Step;
@@ -76,25 +72,6 @@ public final class StagedPhotoTransfer {
 
     Attempt(long trace) {
       this.trace = trace;
-    }
-
-    static CameraImportLedger.StagedTransfer selectPending(
-        List<CameraImportLedger.StagedTransfer> pending,
-        Predicate<String> writable,
-        Supplier<Set<String>> visible) {
-      var firstByVolume = new LinkedHashMap<String, CameraImportLedger.StagedTransfer>();
-      for (var item : pending) {
-        if (firstByVolume.putIfAbsent(item.volume(), item) == null && writable.test(item.volume()))
-          return item;
-      }
-      if (firstByVolume.size() == 1) return pending.get(0);
-
-      Set<String> visibleVolumes = visible.get();
-      for (var item : firstByVolume.values()) {
-        String uuid = SdSourceRegistrations.normalizeVolumeUuid(item.volume());
-        if (uuid != null && visibleVolumes.contains(uuid)) return item;
-      }
-      return pending.get(0);
     }
 
     Step step(Context context, BooleanSupplier cancelled, Runnable keepAwake) {
@@ -374,34 +351,22 @@ public final class StagedPhotoTransfer {
         var pending = ledger.stagedTransfers();
         if (current != null && journal.next() == null) {
           // DONE survives both deletion and acknowledgement; either order of restart is safe.
-          pending.stream()
-              .filter(item -> current.equals(item.id()))
-              .findFirst()
-              .ifPresent(ledger::acknowledgeStaged);
+          StagedTransferQueue.receipt(pending, current).ifPresent(ledger::acknowledgeStaged);
           journal.finish();
           publishActive(context, ledger.stagedCounts(), attempt);
           return Step.CONTINUE;
         }
-        if (pending.isEmpty()) {
-          if (current != null) throw new IOException("Missing active staged receipt");
+        var next =
+            StagedTransferQueue.next(
+                pending,
+                current,
+                volume -> PhotoStorage.directoryIfWritable(context, volume) != null,
+                () -> visiblePendingDestinations(context));
+        if (!next.isPresent()) {
           publish(ledger.stagedCounts(), Phase.IDLE, attempt.trace);
           return Step.EMPTY;
         }
-        CameraImportLedger.StagedTransfer next;
-        if (current != null) {
-          next =
-              pending.stream()
-                  .filter(item -> current.equals(item.id()))
-                  .findFirst()
-                  .orElseThrow(() -> new IOException("Missing active staged receipt"));
-        } else {
-          next =
-              Attempt.selectPending(
-                  pending,
-                  volume -> PhotoStorage.directoryIfWritable(context, volume) != null,
-                  () -> visiblePendingDestinations(context));
-        }
-        Step result = transfer(context, ledger, journal, next, attempt, cancelled, keepAwake);
+        Step result = transfer(context, ledger, journal, next.get(), attempt, cancelled, keepAwake);
         if (result == Step.PRIORITY_WAIT) leaveActivePhase(context);
         return result;
       }

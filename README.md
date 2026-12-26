@@ -18,6 +18,7 @@ LoupeからAmazon Photosへの接続、同期、原本取得は終了しまし�
 ## 開発資料
 
 - [現行の目的駆動設計](docs/current-design.md)
+- [全体のリファクタリング計画](docs/refactoring-plan.md)
 - [issue進捗記録](docs/issue-progress.md)
 
 ## 履歴資料
