@@ -114,6 +114,12 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 
 従来の `frame` だけを含む要約も扱う。ZIPを組み立てるときは、検証できた最上位の例外クラスか固定値 `unknown` を含む要約を対象とする。フレームのクラス・メソッドと原因例外のクラスも検査する。端末内に記録されていても、たとえば `org.json.JSONException` はZIPの `causes` から省かれる。アプリ版と行番号は符号付き32ビット整数の範囲に限る。
 
+### USB再認識後のアルバム選択
+
+`storage.jsonl` の `storage.reprobe.finish` が `RECENT_READY` なら、直近の再認識に成功して接続状態が一致したため、追加のUSB操作と自動取り込みを見送った。
+
+`storage.album` は保留したタップから画面遷移の判断までを同じ `request` で記録する。`WAIT_MOUNT` は接続待ちの仮表示、`WAIT_INDEX` は一覧の更新待ちを示す。同じボリュームとフォルダが最新の一覧に戻ると `OPEN`、選び直しは `REPLACED`、画面離脱は `LEFT`、90秒経過は `TIMEOUT`、更新失敗は `FAILED`、照合不一致や一覧からの消失は `CHANGED`。ボリュームを識別できない場合は `UNKNOWN_VOLUME` とし、自動で開かない。`elapsed_ms` は選択からの経過時間で、写真の描画時間を含まない。フォルダ名、UUID、写真のURIは記録しない。
+
 ## バックグラウンドのプレビュー準備
 
 記録中に受け付けた準備jobは、既存の `task.enqueue`、`task.start`、`task.end` に

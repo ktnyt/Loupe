@@ -67,6 +67,11 @@ final class RemountState {
     return generation;
   }
 
+  // A list read while dirty cannot be reused just because publication finished before UI delivery.
+  synchronized long stableGeneration() {
+    return dirty ? -1 : generation;
+  }
+
   synchronized boolean pending() {
     return dirty;
   }

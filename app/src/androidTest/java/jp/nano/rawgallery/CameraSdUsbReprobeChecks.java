@@ -360,7 +360,20 @@ final class CameraSdUsbReprobeChecks {
               activity.onNewIntent(entry);
               require(!((Boolean) invoke(consume, activity)), "Entry lacks an explicit open token");
             }
-            harness.setPermitted();
+            for (boolean automatic : new boolean[] {true, false}) {
+              require(settings.edit().putBoolean("sd_auto", automatic).commit(), "Set open mode");
+              activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
+              require((Boolean) invoke(consume, activity), "Handle the repeated open");
+              TextView hint =
+                  activity.getWindow().getDecorView().findViewWithTag("sd-reprobe-status");
+              require(
+                  harness.queued() == 0
+                      && harness.claims() == 1
+                      && lookups.get() == 1
+                      && hint.getText().toString().contains("SDカードを再認識"),
+                  "A recent restoration offers retry without reclaiming or importing stale media");
+            }
+            require(settings.edit().putBoolean("sd_auto", true).commit(), "Restore auto open");
             View retry = activity.getWindow().getDecorView().findViewWithTag("sd-reprobe-start");
             require(retry.isEnabled() && retry.performClick(), "Manual reader retry is available");
             require(harness.queued() == 1, "Manual retry refreshes the reader");

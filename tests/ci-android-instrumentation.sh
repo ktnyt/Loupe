@@ -408,6 +408,13 @@ run_instrumentation() {
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal
     "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-synthetic.jpg > "$work/viewer-synthetic.jpg"
+  elif [[ "$label" == 'removable-album (captureAlbum=true)' && "${segment:-}" == camera && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    local stage file
+    for stage in unmounted waiting; do
+      file="album-regression-$stage.png"
+      "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/$file" > "$RUNNER_TEMP/$file" || return 1
+      [[ -s "$RUNNER_TEMP/$file" ]] || return 1
+    done
   fi
 }
 

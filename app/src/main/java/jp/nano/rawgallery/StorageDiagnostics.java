@@ -69,6 +69,26 @@ public final class StorageDiagnostics {
     }
   }
 
+  enum AlbumAction {
+    WAIT_MOUNT,
+    WAIT_INDEX,
+    OPEN,
+    REPLACED,
+    LEFT,
+    TIMEOUT,
+    FAILED,
+    CHANGED,
+    UNKNOWN_VOLUME
+  }
+
+  static void album(Context context, long request, AlbumAction action, long elapsedMs) {
+    var history = history(context);
+    if (history == null) return;
+    var observation = new StorageDiagnostics(history, request);
+    observation.note("storage.album", "outcome", action.name(), "elapsed_ms", elapsedMs);
+    observation.publish();
+  }
+
   static byte[] snapshot(Context context) {
     var history = history(context);
     return history == null ? null : history.snapshot();
@@ -528,6 +548,8 @@ public final class StorageDiagnostics {
       case "storage.scan" ->
           label(input, output, "outcome", OUTCOMES)
               && counts(input, output, "gallery_media_entries", "omitted");
+      case "storage.album" ->
+          label(input, output, "outcome", ALBUM_ACTIONS) && counts(input, output, "elapsed_ms");
       case "storage.reprobe.open" -> true;
       case "storage.reprobe.request" ->
           positiveId(input, output, "import_open") && label(input, output, "mode", REPROBE_MODES);
@@ -543,6 +565,7 @@ public final class StorageDiagnostics {
     };
   }
 
+  private static final Set<String> ALBUM_ACTIONS = labels(AlbumAction.values());
   private static final Set<String> PHASES = labels(Phase.values());
   private static final Set<String> OUTCOMES = labels(Outcome.values());
 
@@ -583,6 +606,7 @@ public final class StorageDiagnostics {
           "UNAVAILABLE",
           "OBSERVER_UNAVAILABLE",
           "SOURCE_REQUIRED",
+          "RECENT_READY",
           "READY",
           "BUSY",
           "CHANGED",

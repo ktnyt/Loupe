@@ -57,6 +57,9 @@ public final class SdUsbReprobeController {
     return cycle;
   }
 
+  // Main thread only. Opening the tab again can create a new Activity.
+  private static SdUsbReprobe.VerifiedMount recentMount;
+
   private final Activity activity;
   private final Platform platform;
   private final BooleanSupplier idle;
@@ -230,15 +233,25 @@ public final class SdUsbReprobeController {
       BooleanSupplier usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored) {
-    return request(explicitRetry, true, usbObserved, activityObserverAvailable, restored, null);
+    return request(
+        explicitRetry, true, usbObserved, activityObserverAvailable, restored, null, null);
   }
 
-  public boolean requestIfPermitted(
+  public boolean requestOnOpen(
+      boolean automatic,
       BooleanSupplier usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored,
-      Runnable onMediaChanged) {
-    return request(false, false, usbObserved, activityObserverAvailable, restored, onMediaChanged);
+      Runnable onMediaChanged,
+      Runnable onRecentMount) {
+    return request(
+        false,
+        !automatic,
+        usbObserved,
+        activityObserverAvailable,
+        restored,
+        onMediaChanged,
+        onRecentMount);
   }
 
   private boolean request(
@@ -247,7 +260,8 @@ public final class SdUsbReprobeController {
       BooleanSupplier usbObserved,
       boolean activityObserverAvailable,
       Consumer<Restoration> restored,
-      Runnable onMediaChanged) {
+      Runnable onMediaChanged,
+      Runnable onRecentMount) {
     if (importOpen == null) importOpened();
     Reprobe diagnostic =
         importOpen.request(
@@ -297,6 +311,18 @@ public final class SdUsbReprobeController {
       show(State.UNAVAILABLE);
       return true;
     }
+    if (onRecentMount != null
+        && recentMount != null
+        && recentMount.covers(snapshot, MountedCameraCard.mediaGeneration(), now.getAsLong())
+        && observersReady()) {
+      reservation.close();
+      diagnostic.finish(State.RECENT_READY.name());
+      positive = snapshot;
+      show(State.RECENT_READY);
+      onRecentMount.run();
+      return true;
+    }
+    recentMount = null;
     State admission = snapshot.admission();
     if (admission == State.UNSUPPORTED) {
       reservation.close();
@@ -348,6 +374,7 @@ public final class SdUsbReprobeController {
   }
 
   private void connectionChanged() {
+    recentMount = null;
     SdMountAttribution.observeMountCycle(false, null);
     cancelPending(State.CHANGED);
     if (running != null) {
@@ -438,7 +465,8 @@ public final class SdUsbReprobeController {
   }
 
   private void show(State next) {
-    if (next != State.READY && next != State.SOURCE_REQUIRED) positive = null;
+    if (next != State.READY && next != State.RECENT_READY && next != State.SOURCE_REQUIRED)
+      positive = null;
     if (destroyed) return;
     String message =
         next == null
@@ -451,6 +479,7 @@ public final class SdUsbReprobeController {
               case REDETECTING -> "SDカードを再認識しています…";
               case WAITING -> "Androidがカードを認識するのを待っています…";
               case SOURCE_REQUIRED -> "取り込み元のフォルダを選んでください。";
+              case RECENT_READY -> "カードを交換した場合は「SDカードを再認識」を押してください。";
               case READY -> "取り込み元と保存先を確認しました。";
               case BUSY -> "処理が終わってから、もう一度お試しください。";
               case CHANGED -> "カードの接続または保存先が変わりました。接続を確認してください。";
@@ -657,6 +686,10 @@ public final class SdUsbReprobeController {
         if (restored.sameAdmission(current)
             && current.permitted()
             && restoredGeneration == MountedCameraCard.detachGeneration()) {
+          if (terminal == State.READY)
+            recentMount =
+                new SdUsbReprobe.VerifiedMount(
+                    restored, MountedCameraCard.mediaGeneration(), now.getAsLong());
           controller.positive = restored;
           controller.show(terminal);
           onRestored.accept(

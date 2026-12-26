@@ -8,6 +8,11 @@ public final class IndexRefreshRequestsTest {
   public static void main(String[] args) {
     IndexRefreshRequests requests = new IndexRefreshRequests();
     check(requests.start(false));
+    // A waiting album joins the current scan without creating a second one.
+    check(requests.running());
+    check(requests.finish() == IndexRefreshRequests.NONE);
+    check(!requests.running());
+    check(requests.start(false));
     // A camera save or import completes while the previous snapshot is being indexed.
     for (int i = 0; i < 100; i++) check(!requests.start(false));
     check(requests.finish() == IndexRefreshRequests.NORMAL);

@@ -95,7 +95,7 @@ ep7-wifi
 
 # Gallery and navigation
 camera-tabs
-removable-album
+removable-album captureAlbum true
 library-navigation libraryFixture true
 gallery-screen
 

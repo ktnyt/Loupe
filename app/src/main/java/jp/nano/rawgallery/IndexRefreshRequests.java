@@ -6,6 +6,10 @@ final class IndexRefreshRequests {
   private boolean running;
   private int pending;
 
+  boolean running() {
+    return running;
+  }
+
   boolean start(boolean force) {
     if (running) {
       pending = Math.max(pending, force ? FORCE : NORMAL);

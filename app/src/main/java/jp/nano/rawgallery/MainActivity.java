@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
+import jp.nano.rawgallery.StorageDiagnostics.AlbumAction;
 import jp.nano.rawgallery.camera.ImportProgress;
 import jp.nano.rawgallery.gallery.LibraryScreen;
 
@@ -269,11 +270,13 @@ public final class MainActivity extends DiagnosticActivity {
   private int refreshedManualMoveItems;
   private long pendingMediaChangeSince = -1;
   private final Runnable mediaChanged = this::refreshAfterMediaChange;
+  private PendingAlbum pendingAlbum;
   private final Runnable retryRemovableAlbums =
       () -> {
         if (albumRefreshActive() && libraryScreen() == LibraryScreen.ALBUMS) {
-          loadAlbums();
-          refresh();
+          // An expired placeholder can disappear from SQL before the provider has been retried.
+          // Only read the result after that retry, including when it joins an ongoing scan.
+          if (pendingAlbum != null || !refreshRequests.running()) refresh();
         }
       };
   private boolean albumForeground;
@@ -518,6 +521,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void base() {
+    finishAlbumWait(AlbumAction.LEFT);
     endViewerTrace(ViewerTrace.DETACHED);
     presentedSelection = null;
     refreshSingleBest = () -> {};
@@ -1988,6 +1992,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void libraryMenu() {
+    finishAlbumWait(AlbumAction.LEFT);
     MoreMenuUi.show(
         this,
         "ライブラリ",
@@ -2629,14 +2634,28 @@ public final class MainActivity extends DiagnosticActivity {
     DiagnosticLog.event("screen.loadAlbums", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
+    PendingAlbum selected = pendingAlbum;
     Map<String, VisibleThumbnail> visibleCovers = visibleThumbnails(albumGridView);
     scans.execute(
         () -> {
           try (GalleryIndex catalog = new GalleryIndex(this)) {
+            long mountGeneration = GalleryRemount.state.stableGeneration();
             long albumSnapshotTime = System.currentTimeMillis();
             long snapshotUptime = SystemClock.uptimeMillis();
             List<GalleryIndex.Album> albums =
                 EarlyGallery.albums(this, catalog.albums(albumSnapshotTime));
+            boolean otherCover =
+                selected != null
+                    && albums.stream()
+                        .anyMatch(
+                            album ->
+                                album.cover != null
+                                    && selected.folder.equals(album.folder)
+                                    && !selected.matches(album));
+            boolean selectedMember =
+                otherCover
+                    && GalleryIndex.containsAlbumOn(
+                        catalog.getReadableDatabase(), selected.folder, selected.volume);
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
             if (!visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);
@@ -2654,6 +2673,12 @@ public final class MainActivity extends DiagnosticActivity {
                   if (albumRefreshActive() && retryDelay >= 0)
                     main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
                   OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
+                  if (pendingAlbum != null && pendingAlbum != selected) {
+                    loadAlbums();
+                    return;
+                  }
+                  if (resumeAlbum(albums, selectedMember, mountGeneration)) return;
+                  displayedMountGeneration = mountGeneration;
                   applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
@@ -2664,6 +2689,7 @@ public final class MainActivity extends DiagnosticActivity {
                       && token == generation
                       && updateVersion == indexUpdateVersion) {
                     OperationBreadcrumbs.failure(Phase.GALLERY_INDEX, Result.FAILED);
+                    finishAlbumWait(AlbumAction.FAILED);
                     listStatus.show(
                         StatusView.Symbol.FAILED, "", "アルバムを読み込めません", this::refresh, "再試行");
                   }
@@ -2715,8 +2741,13 @@ public final class MainActivity extends DiagnosticActivity {
               TextView caption = (TextView) cell.getChildAt(1);
               caption.setText(album.name());
               boolean available = album.cover != null;
-              cell.setEnabled(available);
-              String status = available ? album.count + "枚" : "SDカードの接続を確認中";
+              boolean waiting = pendingAlbum != null && pendingAlbum.matches(album);
+              cell.setEnabled(true);
+              cell.setAccessibilityLiveRegion(
+                  waiting
+                      ? View.ACCESSIBILITY_LIVE_REGION_POLITE
+                      : View.ACCESSIBILITY_LIVE_REGION_NONE);
+              String status = waiting ? "接続後に開きます" : available ? album.count + "枚" : "SDカードの接続を確認中";
               ((TextView) cell.getChildAt(2)).setText(status);
               cell.setContentDescription("アルバム、" + album.folder + "、" + status);
               if (available) {
@@ -2735,19 +2766,7 @@ public final class MainActivity extends DiagnosticActivity {
       albumGridView.setCells(albumAdapter);
       albumGridView.onCellClick(
           (p, v, pos, id) -> {
-            if (pos < 0 || pos >= shownAlbums.size() || shownAlbums.get(pos).cover == null) return;
-            if (GalleryRemount.pending(shownAlbums.get(pos).cover.uri)) {
-              refreshIndex(false);
-              return;
-            }
-            rememberAlbums();
-            albumFolder = shownAlbums.get(pos).folder;
-            filter = "すべて";
-            rankCache.clear();
-            photos = new ArrayList<>();
-            bundles = new ArrayList<>();
-            gallery();
-            loadIndexedPhotos();
+            if (pos >= 0 && pos < shownAlbums.size()) selectAlbum(shownAlbums.get(pos));
           });
       body.addView(albumGridView, new LinearLayout.LayoutParams(-1, -1));
     } else {
@@ -2760,12 +2779,100 @@ public final class MainActivity extends DiagnosticActivity {
     }
   }
 
+  private record PendingAlbum(String folder, String volume, long request, long started) {
+    boolean matches(GalleryIndex.Album album) {
+      return volume.equals(album.volume) && folder.equals(album.folder);
+    }
+  }
+
+  private long displayedMountGeneration = -1;
+  private final Runnable albumTimeout =
+      () -> {
+        if (pendingAlbum == null) return;
+        finishAlbumWait(AlbumAction.TIMEOUT);
+        feedback(StatusView.Symbol.FAILED, "SDカードの接続を確認して、もう一度タップしてください", null, "");
+      };
+
+  private static boolean stableAlbums(long mountGeneration) {
+    return mountGeneration >= 0 && mountGeneration == GalleryRemount.state.stableGeneration();
+  }
+
+  private void selectAlbum(GalleryIndex.Album album) {
+    if (!albumRefreshActive()) return;
+    if (pendingAlbum != null && pendingAlbum.matches(album)) return;
+    finishAlbumWait(AlbumAction.REPLACED);
+    if (album.cover != null
+        && !GalleryRemount.pending(album.cover.uri)
+        && (album.volume == null || stableAlbums(displayedMountGeneration))) {
+      openAlbum(album.folder);
+      return;
+    }
+    long request = DiagnosticLog.id();
+    if (album.volume == null) {
+      StorageDiagnostics.album(this, request, AlbumAction.UNKNOWN_VOLUME, 0);
+      feedback(StatusView.Symbol.PAUSED, "SDカードの接続を確認してください", null, "");
+    } else {
+      pendingAlbum =
+          new PendingAlbum(album.folder, album.volume, request, SystemClock.elapsedRealtime());
+      StorageDiagnostics.album(
+          this, request, album.cover == null ? AlbumAction.WAIT_MOUNT : AlbumAction.WAIT_INDEX, 0);
+      albumAdapter.notifyDataSetChanged();
+      main.postDelayed(albumTimeout, 90_000);
+    }
+    // Only a real change should request another pass after a scan already in flight.
+    if (!refreshRequests.running()) {
+      if (stableAlbums(displayedMountGeneration) && album.cover == null)
+        return; // The volume callback restarts indexing.
+      if (GalleryRemount.state.pending()) refreshIndex(false);
+      else loadAlbums();
+    }
+  }
+
+  private boolean resumeAlbum(
+      List<GalleryIndex.Album> albums, boolean selectedMember, long mountGeneration) {
+    if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums(mountGeneration))
+      return false;
+    if (refreshRequests.running()) return true; // Keep the pending tile until the result is known.
+    for (var album : albums) {
+      if (!pendingAlbum.folder.equals(album.folder)) continue;
+      if (!pendingAlbum.matches(album) && !selectedMember) break;
+      if (album.cover == null) return false;
+      finishAlbumWait(AlbumAction.OPEN);
+      openAlbum(album.folder);
+      return true;
+    }
+    finishAlbumWait(AlbumAction.CHANGED);
+    feedback(StatusView.Symbol.PAUSED, "アルバムを確認できません。もう一度選んでください", null, "");
+    return false;
+  }
+
+  private void finishAlbumWait(AlbumAction action) {
+    if (pendingAlbum == null) return;
+    main.removeCallbacks(albumTimeout);
+    StorageDiagnostics.album(
+        this, pendingAlbum.request, action, SystemClock.elapsedRealtime() - pendingAlbum.started);
+    pendingAlbum = null;
+    if (albumAdapter != null) albumAdapter.notifyDataSetChanged();
+  }
+
+  private void openAlbum(String folder) {
+    rememberAlbums();
+    albumFolder = folder;
+    filter = "すべて";
+    rankCache.clear();
+    photos = new ArrayList<>();
+    bundles = new ArrayList<>();
+    gallery();
+    loadIndexedPhotos();
+  }
+
   private static boolean sameAlbums(
       List<GalleryIndex.Album> current, List<GalleryIndex.Album> next) {
     if (current == null || current.size() != next.size()) return false;
     for (int i = 0; i < current.size(); i++) {
       GalleryIndex.Album left = current.get(i), right = next.get(i);
       if (!left.folder.equals(right.folder)
+          || !Objects.equals(left.volume, right.volume)
           || left.count != right.count
           || !samePhoto(left.cover, right.cover)) return false;
     }
@@ -3046,6 +3153,7 @@ public final class MainActivity extends DiagnosticActivity {
                 int next = refreshRequests.finish();
                 if (isDestroyed()) return;
                 if (failed) {
+                  finishAlbumWait(AlbumAction.FAILED);
                   feedback(
                       StatusView.Symbol.FAILED,
                       "写真の一覧を更新できませんでした。保存済みの一覧を表示しています。",
@@ -4602,6 +4710,7 @@ public final class MainActivity extends DiagnosticActivity {
   @Override
   protected void onPause() {
     EarlyDisplay.stop(earlyChanged);
+    finishAlbumWait(AlbumAction.LEFT);
     albumForeground = false;
     if (watchingVolumes) {
       try {

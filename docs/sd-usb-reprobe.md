@@ -4,6 +4,8 @@ On the supported phone and USB reader, Android can retain the previous SD card's
 
 ## Import actions
 
+For two minutes after a successful reader refresh with a verified source and destination, reopening the tab normally skips both the USB claim and automatic copying if the reader, permission, volumes and media generation still match. This window does not renew on reopen. The previous observation cannot authorize a new automatic copy. Explicit retry and long press still check the reader, including after a swap that Android did not report. The following rules apply outside this window or when the observed connection changes.
+
 - On opening the import screen from the library tab or gallery menu with automatic SD import enabled, Loupe refreshes a supported reader once if Android has already granted USB access. Otherwise it checks Android’s mounted storage directly. Loupe starts one import if exactly one registered source is readable and its destination is valid. If no card is mounted yet, Loupe checks once more while the screen is still open. This path leaves originals on the card and uses existing permissions without showing a picker or confirmation. With automatic SD import disabled, opening the screen retains the manual reader refresh.
 - Long-pressing the library import tab refreshes once before continuing keep-originals quick import. An actionable registered source follows the existing import flow. A newly mounted source without a usable registration opens Android's normal folder picker.
 - 「SDカードを再認識」 is an explicit retry. It refreshes the displayed source state without starting a copy.

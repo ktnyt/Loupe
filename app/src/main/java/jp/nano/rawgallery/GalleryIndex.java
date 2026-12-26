@@ -102,12 +102,23 @@ final class GalleryIndex extends SQLiteOpenHelper {
     final int count;
     final PhotoRepository.Photo cover;
     final long position;
+    final String volume;
 
     Album(String folder, int count, PhotoRepository.Photo cover) {
       this(folder, count, cover, cover == null ? Long.MIN_VALUE : cover.sortTime());
     }
 
     Album(String folder, int count, PhotoRepository.Photo cover, long position) {
+      this(folder, count, cover, position, null);
+    }
+
+    Album(
+        String folder,
+        int count,
+        PhotoRepository.Photo cover,
+        long position,
+        String unavailableVolume) {
+      this.volume = cover == null ? unavailableVolume : GalleryRemount.volume(cover.uri);
       this.position = position;
       this.folder = folder;
       this.count = count;
@@ -157,7 +168,18 @@ final class GalleryIndex extends SQLiteOpenHelper {
           + "p.created,p.archive_key,p.tag_source,p.sort_time,p.media_uri,p.media_epoch,"
           + "p.media_birth,p.media_revision,p.share_epoch,p.share_birth,p.share_revision,"
           + RemovableGalleryAlbums.sortTime("p")
-          + " AS position FROM albums a JOIN photos p ON p.ordinal=a.cover";
+          + " AS position, NULL AS unavailable_volume FROM albums a JOIN photos p ON p.ordinal=a.cover";
+
+  // Folders can span multiple cards. A different cover alone is not a card change.
+  static boolean containsAlbumOn(SQLiteDatabase db, String folder, String volume) {
+    try (Cursor rows =
+        db.rawQuery("SELECT uri FROM photos WHERE album_folder=?", new String[] {folder})) {
+      while (rows.moveToNext()) {
+        if (volume.equals(GalleryRemount.volume(Uri.parse(rows.getString(0))))) return true;
+      }
+      return false;
+    }
+  }
 
   List<Album> albums() {
     return albums(System.currentTimeMillis());
@@ -179,7 +201,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
       while (c.moveToNext()) {
         result.add(
             new Album(
-                c.getString(0), c.getInt(1), c.isNull(2) ? null : photo(c, 2), c.getLong(20)));
+                c.getString(0),
+                c.getInt(1),
+                c.isNull(2) ? null : photo(c, 2),
+                c.getLong(20),
+                c.getString(21)));
       }
     }
     return result;
@@ -524,7 +550,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (!force
           && !GalleryRemount.state.pending()
           && !previous.deferred()
-          && !RemovableGalleryAlbums.needsReconciliation(index.getReadableDatabase())
+          && !RemovableGalleryAlbums.needsReconciliation(
+              index.getReadableDatabase(), inventory, System.currentTimeMillis())
           && before.equals(previous.base())
           && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
         var priorCandidates =

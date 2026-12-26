@@ -26,6 +26,7 @@ public final class SdUsbReprobeTest {
   public static void main(String[] args) throws Exception {
     admission();
     unsupportedReasons();
+    verifiedMount();
     claimAuthorization();
     runPaths();
     transitionalInventoryKeepsPermission();
@@ -109,6 +110,34 @@ public final class SdUsbReprobeTest {
     require(
         new Snapshot(null, TARGET, MOUNTED.volumes(), true).admission() == State.UNSUPPORTED,
         "Invalid or extra USB topology is rejected");
+  }
+
+  private static void verifiedMount() {
+    var recent = new SdUsbReprobe.VerifiedMount(MOUNTED, 5, 1_000);
+    require(
+        recent.covers(MOUNTED, 5, 24_000) && recent.covers(MOUNTED, 5, 87_000),
+        "Repeated opens at 23 and 86 seconds can avoid a second USB claim");
+    require(
+        !recent.covers(MOUNTED, 5, 121_000) && !recent.covers(MOUNTED, 5, 999),
+        "The quiet period expires from verification, even after repeated opens");
+    require(!recent.covers(MOUNTED, 6, 2_000), "A same-UUID media event forces a new check");
+    var replacement = new Reader(READER.name(), 15, 8644, 45152, 0);
+    for (Snapshot changed :
+        List.of(
+            TARGET_ONLY,
+            EJECTED,
+            Snapshot.unobserved(TARGET),
+            Snapshot.connectionOnly(READER, TARGET),
+            new Snapshot(READER, TARGET, MOUNTED.volumes(), false),
+            new Snapshot(replacement, TARGET, MOUNTED.volumes(), true),
+            new Snapshot(READER, SOURCE, MOUNTED.volumes(), true),
+            new Snapshot(
+                READER,
+                TARGET,
+                List.of(new Volume(TARGET, "mounted"), new Volume("3456-7890", "mounted")),
+                true))) {
+      require(!recent.covers(changed, 5, 2_000), "Changed admission needs fresh observation");
+    }
   }
 
   private static void claimAuthorization() {
