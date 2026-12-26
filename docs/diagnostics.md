@@ -95,7 +95,8 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 - `operations.jsonl` の `sd.import` は同じ `request` で一度のSD取り込みを追える。`START` からの経過時間は `elapsed_ms`、処理済み・保存済み・Androidの登録待ちは `processed`、`saved`、`pending`。登録待ちの開始・解消や処理中の節目を `PROGRESS`、再確認までの待機を `INDEX_WAIT` に記録する。`waits` は待機開始回数で、`delay_ms` は予定時間。処理が戻らない間は定期記録も進まない。
 - `ITEM_FAILURE` は先頭から16件まで、候補の順番（`ordinal` は1始まり）、写真か動画か、失敗した処理と理由を示す。順番は再確認時にも保持する。別の取り込みでは順番が変わり得る。`failures` は記録上限を超えても件数を数える。ファイル名、URI、例外メッセージは含めない。
 - 取り込み画面の中止操作は `STOP_BUTTON`、サービス破棄の通知は `SERVICE_DESTROYED`。終了時は `END` の `reason` と照合する。終了記録がない場合は、ログの保持範囲やプロセス終了の記録も確認する。
-- `storage.jsonl` の `storage.reprobe.finish` が `UNSUPPORTED` のときは `reason` で端末、ファームウェア、USB機器、ボリューム構成、保存先の判定を区別する。`FIRMWARE` では既知の書式に合う公開版番号だけを `firmware` に残す。ビルドフィンガープリントは出力しない。
+- `storage.jsonl` の `storage.reprobe.finish` が `UNSUPPORTED` のときは、`reason` で端末とAndroidのバージョン、USB機器、ボリューム構成、保存先のどの条件に合わなかったかを確認できる。過去の記録に `FIRMWARE` がある場合は、既知の書式に合う公開版番号だけを `firmware` に残して書き出す。ビルドフィンガープリントは出力しない。
+- 転送再開時は、移動先の照会失敗（`TARGET_LOOKUP_FAILED`）、記録の矛盾や既存の登録（`TARGET_RECORD_CONFLICT`）、ファイルの残存（`TARGET_FILE_PRESENT`）、パスの確認失敗（`TARGET_PATH_UNAVAILABLE`）、原本を指す履歴の不一致（`TARGET_RECEIPT_CHANGED`）を区別する。いずれも原本を保持する。
 - 公開後の履歴更新時（`stage=3`）も、移動先の行の取得、所有者、ゴミ箱、未公開状態、保存先の割り当て、行の同一性、版の差分を `MOVE_TARGET_DIAGNOSTIC` で区別する。
 - 段階転送で検証済みの移動先を公開できなかった場合は、同じ `request` の `MOVE_TARGET_DIAGNOSTIC` と `MOVE_FAILURE` を照合する。`REVISION_MISMATCH` の `fields` は台帳に記録した更新世代（`pin_generation_modified`）や版情報のうち差があった項目名を示す。未公開の転送先を読み戻す前後で情報が変わった場合は、コピー中でも検証済みでも `READBACK_CHANGED` の `fields` に差分を残す。`is_pending` は公開状態の変化を示す。値は記録しない。文字列の境界が不明な場合は `version_text_ambiguous`、版を解釈できない場合は `version_unavailable` とする。`PUBLISH_SECURITY_EXCEPTION` は条件付き更新が拒否された場合、`PUBLISH_ZERO_ROWS` は更新件数が0件の場合を示す。どちらも原因や変更した主体までは特定できない。
 - 同じ表示内容を別の実行で再確認した場合は `UNCHANGED` とし、表示中の状態に元の番号を保つ。`STATE` で状態の変化を、`BANNER_DRAW` と `DETAILS_DRAW` で各表示欄がその状態を最初に描画した時刻を確認する。画面に表示欄がない期間は描画記録がなく、描画はディスプレイへの反映を保証しない。

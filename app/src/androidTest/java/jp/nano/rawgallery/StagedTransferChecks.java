@@ -124,7 +124,12 @@ final class StagedTransferChecks {
     try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
       cancelsAndRejectsChangedTarget(fixture);
     }
-    for (var interruptedAt : List.of(PhotoMove.Boundary.ATTACHED, PhotoMove.Boundary.VERIFIED)) {
+    for (var interruptedAt :
+        List.of(
+            PhotoMove.Boundary.ATTACHED,
+            PhotoMove.Boundary.VERIFIED,
+            PhotoMove.Boundary.BEFORE_HISTORY_VERIFY,
+            PhotoMove.Boundary.HISTORY_UPDATED)) {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
         recoversPurgedPartialTarget(fixture, interruptedAt);
       }
@@ -1004,18 +1009,85 @@ final class StagedTransferChecks {
         mover.prepareStaged(item, () -> true);
         try {
           mover.run(() -> false, batch -> {});
-          throw new AssertionError("Expected interruption before publication");
+          throw new AssertionError("Expected interruption before remapping");
         } catch (SimulatedStop expected) {
-          var partial = fixture.row(Uri.parse(journal.next().target()));
+          var before = journal.next();
+          Uri target = Uri.parse(before.target());
+          var partial = fixture.row(target);
           int stage =
-              interruptedAt == PhotoMove.Boundary.VERIFIED
-                  ? PhotoMoveState.VERIFIED
-                  : PhotoMoveState.COPYING;
+              switch (interruptedAt) {
+                case ATTACHED -> PhotoMoveState.COPYING;
+                case VERIFIED -> PhotoMoveState.VERIFIED;
+                default -> PhotoMoveState.UPDATING_HISTORY;
+              };
           require(
-              partial.pending() && journal.next().stage() == stage,
-              "Only the expected unpublished target may be purged");
+              partial.pending() == (stage != PhotoMoveState.UPDATING_HISTORY)
+                  && before.stage() == stage,
+              "Expected target before simulated loss");
+          if (interruptedAt == PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) {
+            refusesFalseAbsence(
+                fixture, ledger, history, item, source, origin, bytes, interruptedAt);
+            for (String diagnostic :
+                List.of("TARGET_RECORD_CONFLICT", "TARGET_FILE_PRESENT", "TARGET_LOOKUP_FAILED")) {
+              Uri files = android.provider.MediaStore.Files.getContentUri(fixture.secondary);
+              try (var stale =
+                  new PhotoMove(
+                      context,
+                      ledger,
+                      history,
+                      new PhotoMoveStore(context, true),
+                      point -> {},
+                      fixture.resolver::openInputStream,
+                      fixture.resolver::openFileDescriptor,
+                      () -> {},
+                      (uri, columns, args) -> {
+                        if (uri.equals(target)) return new android.database.MatrixCursor(columns);
+                        if (uri.equals(files)) {
+                          if (diagnostic.equals("TARGET_LOOKUP_FAILED"))
+                            throw new SecurityException();
+                          if (diagnostic.equals("TARGET_FILE_PRESENT"))
+                            return new android.database.MatrixCursor(columns);
+                        }
+                        return fixture.resolver.query(uri, columns, args, null);
+                      })) {
+                stale.prepareStaged(item, () -> true);
+                try {
+                  stale.run(() -> false, batch -> {});
+                  throw new AssertionError("Unsafe recopy for " + diagnostic);
+                } catch (PhotoMove.Failure | SecurityException conflict) {
+                  require(
+                      diagnostic.equals(stale.targetDiagnostic())
+                          && before.equals(journal.next())
+                          && fixture.rows(fixture.secondary).size() == 1
+                          && Arrays.equals(bytes, fixture.read(origin)),
+                      "Expected " + diagnostic + ", got " + stale.targetDiagnostic());
+                }
+              }
+            }
+          }
           fixture.removeOwned(partial);
         }
+      }
+      if (interruptedAt == PhotoMove.Boundary.HISTORY_UPDATED) {
+        var before = journal.next();
+        try (var resumed =
+            new PhotoMove(
+                context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+          resumed.prepareStaged(item, () -> true);
+          try {
+            resumed.run(() -> false, batch -> {});
+            throw new AssertionError("Already relocated receipt must not restart");
+          } catch (PhotoMove.Failure changed) {
+            require(
+                "TARGET_RECEIPT_CHANGED".equals(resumed.targetDiagnostic())
+                    && before.equals(journal.next())
+                    && ledger.stagedReceiptAt(item, before.target())
+                    && fixture.rows(fixture.secondary).isEmpty()
+                    && Arrays.equals(bytes, fixture.read(origin)),
+                "A moved receipt and the exact original must remain unchanged");
+          }
+        }
+        return;
       }
       require(
           Arrays.equals(bytes, fixture.read(origin)) && fixture.rows(fixture.secondary).isEmpty(),
@@ -1027,8 +1099,10 @@ final class StagedTransferChecks {
         require(
             mover.run(() -> false, batch -> {}).done() == 1
                 && Arrays.equals(bytes, fixture.read(Uri.parse(ledger.known(source).uri)))
-                && fixture.rows(PhotoStorage.PRIMARY).isEmpty(),
-            "Previously purged work converges");
+                && fixture.rows(PhotoStorage.PRIMARY).isEmpty()
+                && fixture.rows(fixture.secondary).size() == 1
+                && journal.next() == null,
+            "Previously purged work converges to one verified copy");
       }
       ledger.acknowledgeStaged(item);
       journal.finish();

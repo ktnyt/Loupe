@@ -271,18 +271,9 @@ public final class StorageDiagnostics {
       if (REPROBE_OUTCOMES.contains(outcome)) record("storage.reprobe.finish", "outcome", outcome);
     }
 
-    public void unsupported(String reason, String firmware) {
-      if (!REPROBE_REASONS.contains(reason)) {
+    public void unsupported(String reason) {
+      if (!REPROBE_REASONS.contains(reason) || "FIRMWARE".equals(reason)) {
         finish("UNSUPPORTED");
-      } else if ("FIRMWARE".equals(reason) && validRelease(firmware)) {
-        record(
-            "storage.reprobe.finish",
-            "outcome",
-            "UNSUPPORTED",
-            "reason",
-            reason,
-            "firmware",
-            firmware);
       } else {
         record("storage.reprobe.finish", "outcome", "UNSUPPORTED", "reason", reason);
       }

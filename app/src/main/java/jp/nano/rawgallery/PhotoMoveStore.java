@@ -1062,22 +1062,35 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     update(item, values);
   }
 
-  void restartStagedCopy(Item item, String token, TargetPin pin) {
+  void restartStagedCopy(Item item, String intakeId, String token, TargetPin pin) {
     ContentValues values = new ContentValues();
     values.put("token", token);
     values.putNull("target");
     values.putNull("sha");
     values.put("stage", COPYING);
     values.put("target_pin", encodeTargetPin(pin));
-    if (!"staged_items".equals(items)
-        || item.stage() != COPYING && item.stage() != VERIFIED
-        || getWritableDatabase()
-                .update(
-                    items,
-                    values,
-                    "source=? AND stage=? AND target=?",
-                    new String[] {item.source(), Integer.toString(item.stage()), item.target()})
-            != 1) throw new IllegalStateException("Staged copy allocation changed");
+    values.putNull("archive_key");
+    values.putNull("tag_source");
+    values.putNull("sort_time");
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      if (!"staged_items".equals(items)
+          || !intakeId.equals(stagedId())
+          || !item.equals(next())
+          || item.stage() != COPYING && item.stage() != VERIFIED && item.stage() != UPDATING_HISTORY
+          || item.target() == null
+          || item.targetPin() == null
+          || item.targetPin().binding() != null
+          || !pin.volume().equals(item.targetPin().volume())
+          || !pin.epoch().equals(item.targetPin().epoch())
+          || pin.generationAdded() != null)
+        throw new IllegalStateException("Staged copy allocation changed");
+      update(item, values);
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
   }
 
   void attach(Item item, String target, TargetPin pin) {
