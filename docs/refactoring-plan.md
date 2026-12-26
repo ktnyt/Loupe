@@ -16,8 +16,8 @@
 | --- | --- | --- | --- |
 | 1 | 保存先と移動 22件（保存先、手動移動、段階転送） | 次の1件の選択、移動段階の実行、手動計画と事前検証、永続化 | 下記の再開検査。保存先変更だけでは既存の写真を動かさない |
 | 2 | 取り込み 53件（接続、SD、取り込み、設定） | CameraImportActivity の画面更新から接続元の選択、権限応答、開始条件を順に分ける。経路別の読み取りと共通の受領記録を分ける | camera-dual-slot.sh とカメラのAndroid検査で自動・手動・長押し、重複防止、接続中断を確認。USB再認識とカメラ側削除は専用機器で別途確認 |
-| 3 | 閲覧・整理・共有 81件（閲覧、動画、連写、順位、選択、タグ、共有） | PhotoRepository の索引と画像取得、MainActivity の画面復元、順位と一時選択、TagActivity の判断と学習、共有準備と履歴を別々に扱う | library-navigation、ranking-result、selected-tags、tag-confidence、share-history-restart で位置・同順位・判断・共有履歴の保持を確認。動画の再生位置も確認 |
-| 4 | 編集と生成 57件（編集、現像、現像基盤、AI編集、実験版、ルック） | RawEditActivity の編集状態、描画、JPEG公開を分ける。外部編集用コピーとNano Bananaの送信・復旧は別に扱う | 合成DNGと RawEditInstrumentation の full、nano-banana、nano-cancel-write で向き・原寸出力・中止・二重送信防止を確認。廃止済みルックの保管領域を変更しない |
+| 3 | 閲覧・整理・共有 81件（閲覧、動画、連写、順位、選択、タグ、共有） | PhotoRepository の索引と画像取得、MainActivity の画面復元、順位と一時選択、TagActivity の判断と学習、共有準備と履歴を別々に扱う | library-navigation、ranking-result、selected-tags、tag-confidence、share-history-restart-seed → share-history-restart-verify で位置・同順位・判断・共有履歴の保持を確認。動画の再生位置も確認 |
+| 4 | 編集と生成 57件（編集、現像、現像基盤、AI編集、実験版、ルック） | RawEditActivity の編集状態、描画、JPEG公開を分ける。外部編集用コピーとNano Bananaの送信・復旧は別に扱う | 合成DNGと RawEditInstrumentation の full=true で向きと原寸出力を確認。ArchiveInstrumentation の nano-banana と nano-cancel-write → nano-cancel-read で中止後の復旧と二重送信防止を確認。廃止済みルックの保管領域を変更しない |
 | 5 | クラウド 13件（クラウド保管、復元と容量整理、旧クラウド） | E2Panel の表示、E2AutoSync の再開判断、復元一覧の公開、E2Cleanup の削除判定を分ける | e2-batches、e2-catalog-local と合成データで保存先変更、再開、復元失敗、整理の同意撤回を確認。旧保管記録と転送中の原本を守る |
 | 6 | 設定と診断 14件（アクセスと設定、処理状況、診断） | 権限と設定の読み出し、DashboardActivity の表示、診断の記録と書き出しを分ける | diagnostics、diagnostic-failures、preparation-diagnostics で未計測と前回値、過去の記録、ZIPの出力項目を確認 |
 
