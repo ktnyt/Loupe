@@ -444,57 +444,79 @@ public final class CameraPhotoImporter {
               source.bytes,
               source.sourceStamp,
               metadata.getCaptureSeconds());
-      String kind = MediaTypes.INSTANCE.isRaw(source.name) ? "RAW" : "JPEG";
-      if (existing != null) {
-        beforeCommit.check();
-        ledger.bind(eventSource, existing);
-        return new Result(Uri.parse(existing.uri), false, true, source.bytes);
-      }
-      String group = ledger.captureGroup(eventSource, prepared.sourceSha256, kind);
-      if (adopted != null) {
-        if (missing != null
-            && CameraPhotoPublisher.savedPhotoExists(context, Uri.parse(missing.uri)))
-          throw new IOException("Previous saved photo still exists");
-        beforeCommit.check();
-        CameraImportLedger.Content content =
-            ledger.adopt(
-                eventSource,
-                prepared.sourceSha256,
-                adopted.getSha256(),
-                adopted.getBytes(),
-                adopted.getUri(),
-                kind,
-                group,
-                missing);
-        return new Result(Uri.parse(content.uri), false, true, source.bytes);
-      }
-      String folder =
-          folderHint == null || folderHint.isEmpty()
-              ? (defaultFolder == null ? metadata.getModel() : defaultFolder)
-              : folderHint;
-      if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PUBLISH;
-      if (metrics != null) metrics.saving();
-      String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
-      long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
-      Uri uri;
-      try {
-        uri =
-            publisher.publishWithPreview(
-                eventSource,
-                prepared.file,
-                prepared.sourceSha256,
-                kind,
-                destinationFolder,
-                group,
-                cancelled,
-                beforeCommit,
-                missing,
-                staged || source.sourceId.startsWith(CameraDocumentSource.originalSourceId("")));
-      } finally {
-        if (phases != null)
-          phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;
-      }
-      return new Result(uri, true, true, source.bytes);
+      var photo = new VerifiedPhoto(eventSource, prepared, metadata, existing, missing, adopted);
+      return commitReceipt(photo, folderHint, cancelled, beforeCommit, phases);
     }
+  }
+
+  /** The prepared copy stays open through the receipt write and any publication. */
+  private record VerifiedPhoto(
+      CameraImportFile eventSource,
+      CameraImportCopy.Prepared prepared,
+      CameraImportLegacy.Metadata metadata,
+      CameraImportLedger.Content existing,
+      CameraImportLedger.Content missing,
+      CameraImportLegacy.Evidence adopted) {}
+
+  private Result commitReceipt(
+      VerifiedPhoto photo,
+      String folderHint,
+      BooleanSupplier cancelled,
+      CameraCommitCheck beforeCommit,
+      CameraImportMetrics phases)
+      throws IOException {
+    CameraImportFile eventSource = photo.eventSource;
+    CameraImportCopy.Prepared prepared = photo.prepared;
+    String kind = MediaTypes.INSTANCE.isRaw(eventSource.name) ? "RAW" : "JPEG";
+    if (photo.existing != null) {
+      beforeCommit.check();
+      ledger.bind(eventSource, photo.existing);
+      return new Result(Uri.parse(photo.existing.uri), false, true, eventSource.bytes);
+    }
+    String group = ledger.captureGroup(eventSource, prepared.sourceSha256, kind);
+    if (photo.adopted != null) {
+      if (photo.missing != null
+          && CameraPhotoPublisher.savedPhotoExists(context, Uri.parse(photo.missing.uri)))
+        throw new IOException("Previous saved photo still exists");
+      beforeCommit.check();
+      CameraImportLedger.Content content =
+          ledger.adopt(
+              eventSource,
+              prepared.sourceSha256,
+              photo.adopted.getSha256(),
+              photo.adopted.getBytes(),
+              photo.adopted.getUri(),
+              kind,
+              group,
+              photo.missing);
+      return new Result(Uri.parse(content.uri), false, true, eventSource.bytes);
+    }
+    String folder =
+        folderHint == null || folderHint.isEmpty()
+            ? (defaultFolder == null ? photo.metadata.getModel() : defaultFolder)
+            : folderHint;
+    if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PUBLISH;
+    if (metrics != null) metrics.saving();
+    String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
+    long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();
+    Uri uri;
+    try {
+      uri =
+          publisher.publishWithPreview(
+              eventSource,
+              prepared.file,
+              prepared.sourceSha256,
+              kind,
+              destinationFolder,
+              group,
+              cancelled,
+              beforeCommit,
+              photo.missing,
+              staged || eventSource.sourceId.startsWith(CameraDocumentSource.originalSourceId("")));
+    } finally {
+      if (phases != null)
+        phases.internalPublishNs += SystemClock.elapsedRealtimeNanos() - publishing;
+    }
+    return new Result(uri, true, true, eventSource.bytes);
   }
 }

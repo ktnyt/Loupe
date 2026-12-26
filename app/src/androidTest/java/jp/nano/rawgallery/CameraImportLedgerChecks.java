@@ -818,7 +818,7 @@ final class CameraImportLedgerChecks {
               1794737472L);
       CameraPhotoImporter.Result first = importPhoto(importer, wifi, jpeg, folder, false, true);
       require(
-          first.imported && first.contentChecked,
+          first.imported && first.contentChecked && first.sourceBytesRead == jpeg.length,
           "first synthetic Wi-Fi import publishes verified content");
       CameraImportLedger.Content original = ledger.find(sha256(jpeg), jpeg.length);
       require(
@@ -834,7 +834,10 @@ final class CameraImportLedgerChecks {
               1794737472L);
       CameraPhotoImporter.Result second = importPhoto(importer, sd, jpeg, folder, false, true);
       require(
-          !second.imported && second.contentChecked && first.uri.equals(second.uri),
+          !second.imported
+              && second.contentChecked
+              && second.sourceBytesRead == jpeg.length
+              && first.uri.equals(second.uri),
           "same original from SD binds to the Wi-Fi publication");
       require(
           ledger.contentCount() == 1 && ledger.receiptCount() == 2,
@@ -859,7 +862,11 @@ final class CameraImportLedgerChecks {
       CameraPhotoImporter.Result fast =
           importer.importPhoto(wifi, out -> reads[0]++, folder, true, false, () -> false);
       require(
-          reads[0] == 0 && !fast.contentChecked && !fast.imported && fast.uri.equals(first.uri),
+          reads[0] == 0
+              && fast.sourceBytesRead == 0
+              && !fast.contentChecked
+              && !fast.imported
+              && fast.uri.equals(first.uri),
           "verified known source uses the explicit stable-source fast path without reading bytes");
 
       CameraPhotoImporter.Result strictChanged =

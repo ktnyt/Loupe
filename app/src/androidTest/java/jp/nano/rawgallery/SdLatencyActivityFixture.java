@@ -94,7 +94,7 @@ final class SdLatencyActivityFixture {
       TagDetailChecks.ui(
           test,
           () -> {
-            var restored = (CameraImportActivity.SdStart) field(recreated, "pendingSdStart");
+            var restored = (SdImportRequest) field(recreated, "pendingSdStart");
             require(
                 restored != null
                     && restored.latency() == pending
@@ -290,8 +290,8 @@ final class SdLatencyActivityFixture {
     };
   }
 
-  private static CameraImportActivity.SdStart request(CameraImportActivity activity) {
-    return new CameraImportActivity.SdStart(
+  private static SdImportRequest request(CameraImportActivity activity) {
+    return new SdImportRequest(
         DocumentsContract.buildTreeDocumentUri(
             "com.android.externalstorage.documents", "0D43-E001:DCIM"),
         null,
@@ -357,8 +357,7 @@ final class SdLatencyActivityFixture {
     }
   }
 
-  private static void setPending(
-      CameraImportActivity activity, CameraImportActivity.SdStart request) {
+  private static void setPending(CameraImportActivity activity, SdImportRequest request) {
     try {
       Field start = CameraImportActivity.class.getDeclaredField("pendingSdStart");
       Field permission = CameraImportActivity.class.getDeclaredField("pendingSdPermission");

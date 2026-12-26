@@ -799,7 +799,7 @@ final class CameraSdUsbReprobeChecks {
             long beforeConfirmation = MountedCameraCard.detachGeneration();
 
             activity.confirmSdKinds(
-                new CameraImportActivity.SdStart(
+                new SdImportRequest(
                     source, null, PhotoStorage.PRIMARY, "RAW", beforeConfirmation, false, null),
                 "取り込み元と保存先");
             var dialog = (androidx.appcompat.app.AlertDialog) confirmation.get(activity);

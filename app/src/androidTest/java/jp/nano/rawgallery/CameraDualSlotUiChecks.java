@@ -159,7 +159,7 @@ final class CameraDualSlotUiChecks {
     var otherCard = DocumentsContract.buildTreeDocumentUri(TREE.getAuthority(), "166A-0002:DCIM");
     var otherFolder =
         DocumentsContract.buildTreeDocumentUri(TREE.getAuthority(), SOURCE_ID + ":DCIM/Subfolder");
-    var submitted = new AtomicReference<CameraImportActivity.SdStart>();
+    var submitted = new AtomicReference<SdImportRequest>();
     CameraImportActivity.SdSourceProbe realProbe = screen.sdSourceProbe;
     CameraImportActivity.SdSubmission realSubmission = screen.sdSubmission;
     try {
@@ -335,9 +335,9 @@ final class CameraDualSlotUiChecks {
     }
   }
 
-  private static CameraImportActivity.SdStart pickedRequest(
+  private static SdImportRequest pickedRequest(
       CameraImportActivity screen, Uri tree, String destination) {
-    return new CameraImportActivity.SdStart(
+    return new SdImportRequest(
         tree,
         destination,
         destination,
@@ -351,7 +351,7 @@ final class CameraDualSlotUiChecks {
       Instrumentation test,
       UiAutomation automation,
       CameraImportActivity screen,
-      CameraImportActivity.SdStart request,
+      SdImportRequest request,
       CameraImportActivity.SdStartMode mode) {
     TagDetailChecks.ui(test, () -> screen.confirmSdSource(request, false, mode));
     return awaitWindow(
@@ -371,8 +371,8 @@ final class CameraDualSlotUiChecks {
     test.waitForIdleSync();
   }
 
-  private static CameraImportActivity.SdStart awaitSubmission(
-      Instrumentation test, AtomicReference<CameraImportActivity.SdStart> submitted) {
+  private static SdImportRequest awaitSubmission(
+      Instrumentation test, AtomicReference<SdImportRequest> submitted) {
     long deadline = SystemClock.uptimeMillis() + 6000;
     do {
       test.waitForIdleSync();
@@ -422,7 +422,7 @@ final class CameraDualSlotUiChecks {
         () -> {
           String target = TARGET_ID.toLowerCase(Locale.ROOT);
           var request =
-              new CameraImportActivity.SdStart(
+              new SdImportRequest(
                   TREE,
                   target,
                   target,

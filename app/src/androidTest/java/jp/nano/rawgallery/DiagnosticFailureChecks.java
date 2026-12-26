@@ -939,15 +939,15 @@ final class DiagnosticFailureChecks {
         Method verify =
             CameraImportActivity.class.getDeclaredMethod(
                 "verifySdSourceAsync",
-                CameraImportActivity.SdStart.class,
+                SdImportRequest.class,
                 CameraImportActivity.SdStartMode.class,
                 boolean.class,
                 java.util.function.Consumer.class);
         Method confirmPicked =
             CameraImportActivity.class.getDeclaredMethod(
-                "confirmPickedSubmission", CameraImportActivity.SdStart.class, boolean.class);
-        CameraImportActivity.SdStart picked =
-            new CameraImportActivity.SdStart(
+                "confirmPickedSubmission", SdImportRequest.class, boolean.class);
+        SdImportRequest picked =
+            new SdImportRequest(
                 Uri.parse("content://com.android.externalstorage.documents/tree/ABCD-1234%3ADCIM"),
                 null,
                 PhotoStorage.selected(context),
