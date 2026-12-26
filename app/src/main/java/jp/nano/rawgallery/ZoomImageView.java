@@ -40,7 +40,7 @@ public final class ZoomImageView extends View {
         (getHeight() + h) / 2 + dy);
   }
 
-  private boolean multiTouch;
+  private boolean multiTouch, doubleTap;
   private float zoom = 1, dx = 0, dy = 0, lastX, lastY;
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
   private final RectF drawDestination = new RectF();
@@ -111,6 +111,18 @@ public final class ZoomImageView extends View {
                 return true;
               }
 
+              @Override
+              public void onLongPress(MotionEvent event) {
+                if (!isLongClickable()
+                    || multiTouch
+                    || doubleTap
+                    || scale.isInProgress()
+                    || !isAttachedToWindow()) return;
+                RectF bounds = photoBounds();
+                if (bounds != null && bounds.contains(event.getX(), event.getY()))
+                  performLongClick();
+              }
+
               public boolean onFling(MotionEvent first, MotionEvent last, float vx, float vy) {
                 if (pageListener == null || multiTouch || zoom > 1 || first == null) return false;
                 float dx = last.getX() - first.getX(), dy = last.getY() - first.getY();
@@ -122,6 +134,7 @@ public final class ZoomImageView extends View {
               }
 
               public boolean onDoubleTap(MotionEvent e) {
+                doubleTap = true;
                 zoom = zoom > 1 ? 1 : 2.5f;
                 dx = 0;
                 dy = 0;
@@ -260,7 +273,10 @@ public final class ZoomImageView extends View {
   }
 
   public boolean onTouchEvent(MotionEvent e) {
-    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) multiTouch = false;
+    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+      multiTouch = false;
+      doubleTap = false;
+    }
     if (e.getPointerCount() > 1) multiTouch = true;
     scale.onTouchEvent(e);
     gesture.onTouchEvent(e);

@@ -49,6 +49,10 @@ final class ViewerPhotoLoadChecks {
       GalleryScreenChecks.finishInitialIndex(test, original);
       PhotoRepository.Photo first = jpg(folder, "first.jpg", 96, Color.RED);
       PhotoRepository.Photo second = jpg(folder, "second.jpg", 120, Color.GREEN);
+      Files.copy(
+          new File(folder, "second.jpg").toPath(),
+          new File(context.getCacheDir(), "viewer-synthetic.jpg").toPath(),
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING);
       PhotoRepository.Photo odd = jpg(folder, "odd-size.jpg", 801, 601, Color.CYAN);
       checkThumbnailLimit(original, odd);
       String providerResult = checkProviderThumbnailLimit(test, original, odd, folder.getName());
@@ -120,6 +124,7 @@ final class ViewerPhotoLoadChecks {
             click(original, "前の写真");
           });
       waitForFrame(test, original, 120);
+      ViewerExifChecks.longPress(test, viewer(original).image);
       TagDetailChecks.ui(
           test,
           () -> {
@@ -138,7 +143,7 @@ final class ViewerPhotoLoadChecks {
                   "leaving the viewer discards its pending image"));
       checkZoomReplacement(test, original, jpg(folder, "zoom.jpg", 1800, 1200, Color.BLUE), second);
       checkRecreation(test, original, recreated);
-      return "PASS viewer stages and gallery click, rapid next/previous, stale/current failure, Back, "
+      return "PASS viewer stages and gallery click, long-press EXIF, rapid next/previous, stale/current failure, Back, "
           + "recreation, rejected delivery, odd-edge thumbnail, cache trim with in-flight gallery and placeholder delivery, reload, zoom/pan across "
           + "original replacement and reset on paging"
           + providerResult
@@ -732,6 +737,7 @@ final class ViewerPhotoLoadChecks {
     } finally {
       image.recycle();
     }
+    if ("second.jpg".equals(filename)) ViewerExifChecks.seed(file);
     return new PhotoRepository.Photo(
         Uri.fromFile(file), filename, folder.getPath(), file.length(), 0, 0);
   }

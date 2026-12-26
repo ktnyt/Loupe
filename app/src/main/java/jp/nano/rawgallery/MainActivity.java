@@ -3502,6 +3502,23 @@ public final class MainActivity extends DiagnosticActivity {
     root.addView(viewer, new LinearLayout.LayoutParams(-1, 0, 1));
     FrameLayout photoFrame = viewer.stage;
     ZoomImageView image = viewer.image;
+    image.setOnLongClickListener(
+        v -> {
+          if (!detail || generation != token || !image.isAttachedToWindow()) return false;
+          PhotoExifDialog.show(
+              this,
+              repository,
+              photo,
+              historyReads,
+              () -> detail && generation == token && image.isAttachedToWindow());
+          return true;
+        });
+    androidx.core.view.ViewCompat.replaceAccessibilityAction(
+        image,
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
+            .ACTION_LONG_CLICK,
+        "撮影情報を表示",
+        (view, args) -> view.performLongClick());
     if (trace != null) viewerTraceImage = image;
     String photoDescription = image.getContentDescription().toString();
     refreshShareBadges =
