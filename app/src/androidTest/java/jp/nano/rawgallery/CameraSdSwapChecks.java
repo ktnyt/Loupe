@@ -228,27 +228,24 @@ final class CameraSdSwapChecks {
 
       long epoch = MountedCameraCard.detachGeneration();
       var stale =
-          new CameraImportActivity.SdStart(
+          new SdImportRequest(
               PICKED, null, PhotoStorage.selected(screen), "JPEG", epoch - 1, true, OLD.toString());
       require(
-          !CameraImportActivity.matchesSelection(
-              stale, PhotoStorage.selected(screen), epoch, OLD.toString()),
+          !stale.matchesSelection(PhotoStorage.selected(screen), epoch, OLD.toString()),
           "same UUID with an older generation cannot start");
       var current =
-          new CameraImportActivity.SdStart(
+          new SdImportRequest(
               PICKED, "aa16-6003", "aa16-6003", "JPEG", epoch, true, OLD.toString());
       require(
-          !CameraImportActivity.matchesSelection(current, "aa16-6004", epoch, OLD.toString()),
+          !current.matchesSelection("aa16-6004", epoch, OLD.toString()),
           "a changed destination invalidates the selected source request");
       require(
-          !CameraImportActivity.matchesSelection(current, "aa16-6003", epoch, PICKED.toString()),
+          !current.matchesSelection("aa16-6003", epoch, PICKED.toString()),
           "a changed registration invalidates the selected source request");
       var registered =
-          new CameraImportActivity.SdStart(
-              OLD, null, PhotoStorage.selected(screen), "JPEG", epoch, false, null);
+          new SdImportRequest(OLD, null, PhotoStorage.selected(screen), "JPEG", epoch, false, null);
       require(
-          CameraImportActivity.matchesSelection(
-              registered, PhotoStorage.selected(screen), epoch, PICKED.toString()),
+          registered.matchesSelection(PhotoStorage.selected(screen), epoch, PICKED.toString()),
           "an already registered tree does not depend on the most recent picker registration");
       test.runOnMainSync(() -> screen.confirmSdKinds(stale, "取り込み元　選んだSDカード\n保存先　内部ストレージ"));
       var dialog = (androidx.appcompat.app.AlertDialog) field(screen, "sdConfirmation");
@@ -263,7 +260,7 @@ final class CameraSdSwapChecks {
           DocumentsContract.buildTreeDocumentUri(
               "com.android.externalstorage.documents", "AA16-6002:Pictures");
       var invalidPick =
-          new CameraImportActivity.SdStart(
+          new SdImportRequest(
               invalidTree,
               null,
               PhotoStorage.selected(screen),
@@ -281,7 +278,7 @@ final class CameraSdSwapChecks {
           DocumentsContract.buildTreeDocumentUri(
               "com.android.externalstorage.documents", "primary:DCIM");
       var internalPick =
-          new CameraImportActivity.SdStart(
+          new SdImportRequest(
               primary, null, PhotoStorage.selected(screen), "JPEG", epoch, true, OLD.toString());
       test.runOnMainSync(() -> screen.confirmSdSource(internalPick, true));
       awaitText(test, sdStatus, "接続したSDカードのDCIMフォルダを選んでください。");
@@ -291,7 +288,7 @@ final class CameraSdSwapChecks {
           "a primary DCIM tree cannot be newly registered as a removable camera source");
 
       var externalPick =
-          new CameraImportActivity.SdStart(
+          new SdImportRequest(
               PICKED, null, PhotoStorage.selected(screen), "JPEG", epoch, true, OLD.toString());
       assertRegistrationReview(test, screen, externalPick, captures, prefix, sdStatus);
       serviceFixtureStarted = true;
@@ -451,10 +448,7 @@ final class CameraSdSwapChecks {
   }
 
   private static void startAdmittedFixture(
-      Instrumentation test,
-      CameraImportActivity screen,
-      CameraImportActivity.SdStart request,
-      TextView sdStatus)
+      Instrumentation test, CameraImportActivity screen, SdImportRequest request, TextView sdStatus)
       throws Exception {
     test.runOnMainSync(
         () -> {
@@ -508,7 +502,7 @@ final class CameraSdSwapChecks {
   private static void assertRegistrationReview(
       Instrumentation test,
       CameraImportActivity screen,
-      CameraImportActivity.SdStart request,
+      SdImportRequest request,
       File captures,
       String prefix,
       TextView sdStatus)
@@ -577,10 +571,7 @@ final class CameraSdSwapChecks {
   }
 
   private static void assertBusyAfterFinalProbe(
-      Instrumentation test,
-      CameraImportActivity screen,
-      CameraImportActivity.SdStart request,
-      TextView status)
+      Instrumentation test, CameraImportActivity screen, SdImportRequest request, TextView status)
       throws Exception {
     var workStarted = new java.util.concurrent.CountDownLatch(1);
     var finishWork = new java.util.concurrent.CountDownLatch(1);
