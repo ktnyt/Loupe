@@ -104,7 +104,9 @@ final class SdVideoImporter {
 
   private boolean save(CameraDocumentSource.Entry entry, CameraCommitCheck check)
       throws IOException {
+    metrics.itemPhase = SdItemFailure.Phase.RECOVER;
     recoverPending();
+    metrics.itemPhase = SdItemFailure.Phase.SAVED_CHECK;
     CameraImportFile file = entry.file;
     List<Row> candidates = publishedRows(file.bytes);
     if (!candidates.isEmpty()) {
@@ -125,6 +127,7 @@ final class SdVideoImporter {
 
     check.check();
     requireSameTarget();
+    metrics.itemPhase = SdItemFailure.Phase.PREPARE;
     PhotoStorage.requireSpace(context, volume, file.bytes);
     CameraImportStorage.checkCancellation(stopped);
     // The random name scopes cleanup and publication to this exact allocation, even if a row ID
@@ -152,8 +155,10 @@ final class SdVideoImporter {
       if (fd == null) throw new IOException("Pending SD video cannot be written");
       try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
         copied = fingerprint(entry.uri, file.bytes, output, true);
+        metrics.itemPhase = SdItemFailure.Phase.PREPARE;
         output.getFD().sync();
       }
+      metrics.itemPhase = SdItemFailure.Phase.VIDEO_VERIFY;
       Row verified = pendingRow(pending, pendingArgs);
       if (verified == null
           || !Arrays.equals(
@@ -163,6 +168,7 @@ final class SdVideoImporter {
       check.check();
       requireSameTarget();
       CameraImportStorage.checkCancellation(stopped);
+      metrics.itemPhase = SdItemFailure.Phase.PUBLISH;
       ContentValues ready = new ContentValues();
       ready.put(DISPLAY_NAME, file.name);
       ready.put(IS_PENDING, 0);
@@ -189,6 +195,7 @@ final class SdVideoImporter {
         requireSameTarget();
         if (resolver.delete(pending, pendingQuery(PENDING, pendingArgs)) == 1)
           journal.edit().remove(journalKey).apply();
+        else failure.addSuppressed(new IOException("Could not confirm pending video removal"));
       } catch (IOException | RuntimeException cleanup) {
         failure.addSuppressed(cleanup);
       }
@@ -272,25 +279,48 @@ final class SdVideoImporter {
       throw new AssertionError("SHA-256 is required by the Java runtime", impossible);
     }
     CameraImportStorage.checkCancellation(stopped);
-    try (InputStream original = openOriginal(uri)) {
-      if (original == null) throw new IOException("SD video stream unavailable");
+    metrics.itemPhase = source ? SdItemFailure.Phase.VIDEO_COPY : SdItemFailure.Phase.VIDEO_VERIFY;
+    InputStream input;
+    try {
+      input = openOriginal(uri);
+      if (input == null) throw new IOException("SD video stream unavailable");
+    } catch (IOException failure) {
+      throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
+    }
+    try (InputStream original = input) {
       byte[] buffer = new byte[64 * 1024];
       long bytes = 0;
       while (true) {
         CameraImportStorage.checkCancellation(stopped);
-        int count = original.read(buffer);
+        int count;
+        try {
+          count = original.read(buffer);
+        } catch (IOException failure) {
+          throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
+        }
         CameraImportStorage.checkCancellation(stopped);
         if (count < 0) break;
-        if (count == 0 || count > expected - bytes) throw new IOException("SD video size changed");
+        if (count == 0 || count > expected - bytes) throw sizeMismatch(source);
         if (source) metrics.sourceBytes += count;
         else metrics.destinationBytes += count;
-        if (output != null) output.write(buffer, 0, count);
+        if (output != null) {
+          metrics.itemPhase = SdItemFailure.Phase.PREPARE;
+          output.write(buffer, 0, count);
+          metrics.itemPhase = SdItemFailure.Phase.VIDEO_COPY;
+        }
         digest.update(buffer, 0, count);
         bytes += count;
       }
-      if (bytes != expected) throw new IOException("SD video size does not match its listing");
+      if (bytes != expected) throw sizeMismatch(source);
       return digest.digest();
     }
+  }
+
+  private static IOException sizeMismatch(boolean source) {
+    if (source)
+      return new CameraDocumentSource.OriginalAccessException(
+          CameraDocumentSource.OriginalAccessException.Reason.LENGTH);
+    return new IOException("Saved SD video size changed");
   }
 
   private InputStream openOriginal(Uri uri) throws IOException {

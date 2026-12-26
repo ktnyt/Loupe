@@ -38,7 +38,70 @@ final class DiagnosticExportChecks {
   private static final String PATH = "/sdcard/DCIM/private-photo.JPG";
   private static final String SESSION = "abcdef01-23ab-45cd-67ef-0123456789ab";
 
+  private static void checkIntakeTimeline() throws Exception {
+    JSONObject item =
+        event("sd.import", 1)
+            .put("wall_ms", 10)
+            .put("request", 99)
+            .put("point", "ITEM_FAILURE")
+            .put("ordinal", 2)
+            .put("kind", "PHOTO")
+            .put("phase", "COPY")
+            .put("reason", "ORIGINAL_LENGTH")
+            .put("elapsed_ms", 25)
+            .put("processed", 1)
+            .put("saved", 1)
+            .put("pending", 0)
+            .put("waits", 0)
+            .put("failures", 1)
+            .put("path", PATH);
+    JSONObject target =
+        event("transfer", 2)
+            .put("wall_ms", 11)
+            .put("point", "MOVE_TARGET_DIAGNOSTIC")
+            .put("a", PhotoMoveState.UPDATING_HISTORY)
+            .put("label", "REVISION_MISMATCH")
+            .put("b", 1);
+    String rows =
+        item
+            + "\n"
+            + item.put("phase", SECRET)
+            + "\n"
+            + item.put("phase", "COPY").put("reason", PATH)
+            + "\n"
+            + item.put("point", "STOP_BUTTON")
+            + "\n"
+            + item.put("point", "INDEX_WAIT").put("delay_ms", 2000)
+            + "\n"
+            + item.put("point", "END").put("reason", "STOP_REQUESTED")
+            + "\n"
+            + item.put("saved", SECRET)
+            + "\n"
+            + target
+            + "\n"
+            + target.put("label", "TARGET_TRASHED").put("b", 0)
+            + "\n"
+            + target.put("label", "PUBLISH_ZERO_ROWS")
+            + "\n";
+    String safe =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of(OperationTimeline.FILE, rows.getBytes(StandardCharsets.UTF_8))))
+            .get(OperationTimeline.FILE);
+    require(safe != null && !safe.contains(PATH) && !safe.contains(SECRET));
+    String[] lines = safe.split("\n");
+    require(lines.length == 6);
+    require(
+        new JSONObject(lines[0]).getInt("ordinal") == 2
+            && new JSONObject(lines[1]).getString("point").equals("STOP_BUTTON")
+            && new JSONObject(lines[2]).getInt("delay_ms") == 2000
+            && new JSONObject(lines[3]).getString("reason").equals("STOP_REQUESTED")
+            && new JSONObject(lines[4]).getInt("stage") == PhotoMoveState.UPDATING_HISTORY
+            && new JSONObject(lines[5]).getString("label").equals("TARGET_TRASHED"));
+  }
+
   private static void checkTimeline() throws Exception {
+    checkIntakeTimeline();
     JSONObject op =
         event("operation", 1)
             .put("wall_ms", 100)
@@ -167,7 +230,22 @@ final class DiagnosticExportChecks {
             event("storage.reprobe.mount", 7)
                 .put("state", "mounted")
                 .put("volume", 2)
-                .put("admitted", true));
+                .put("admitted", true),
+            event("storage.reprobe.finish", 8)
+                .put("outcome", "UNSUPPORTED")
+                .put("reason", "FIRMWARE")
+                .put("firmware", "OS4.0.2.0.XOCMIXM"),
+            event("storage.reprobe.finish", 9)
+                .put("outcome", "UNSUPPORTED")
+                .put("reason", "READER")
+                .put("firmware", "OS4.0.2.0.XOCMIXM"),
+            event("storage.reprobe.finish", 10)
+                .put("outcome", "UNSUPPORTED")
+                .put("reason", "FIRMWARE")
+                .put("firmware", SECRET),
+            event("storage.reprobe.finish", 11)
+                .put("outcome", "UNSUPPORTED")
+                .put("reason", SECRET));
     var log = new StringBuilder();
     for (JSONObject row : rows) {
       log.append(row.put("request", 1).put("wall_ms", 100).put("uuid", SECRET)).append('\n');
@@ -188,6 +266,11 @@ final class DiagnosticExportChecks {
       require(safe.getLong("request") == 1 && !safe.has("uuid"));
     }
     require(new JSONObject(safeRows[6]).getBoolean("admitted"));
+    require(new JSONObject(safeRows[7]).getString("firmware").equals("OS4.0.2.0.XOCMIXM"));
+    require(new JSONObject(safeRows[8]).getString("reason").equals("READER"));
+    require(!new JSONObject(safeRows[8]).has("firmware"));
+    require(!new JSONObject(safeRows[9]).has("firmware"));
+    require(!new JSONObject(safeRows[10]).has("reason"));
   }
 
   static void checkPreparationTelemetry() throws Exception {

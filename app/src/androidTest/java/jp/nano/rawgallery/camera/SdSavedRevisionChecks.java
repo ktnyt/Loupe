@@ -238,6 +238,7 @@ public final class SdSavedRevisionChecks {
   private static void indexPendingGuards(
       Context context, CameraPhotoImporter importer, List<CameraDocumentSource.Entry> old)
       throws IOException {
+    isolatedReadFailure(context, old);
     var pending = CameraDocumentSourceChecks.registrationFailure(false);
     var ambiguous = CameraDocumentSourceChecks.registrationFailure(true);
     require(
@@ -352,6 +353,73 @@ public final class SdSavedRevisionChecks {
     require(
         metrics.saved == 2 && metrics.indexPending == 0 && metrics.processed == 2,
         "A delayed registration resolves once within the same import");
+  }
+
+  private static void isolatedReadFailure(Context context, List<CameraDocumentSource.Entry> entries)
+      throws IOException {
+    var unreadable =
+        CameraDocumentSource.originalReadFailure(
+            new IOException(
+                new android.system.ErrnoException("read", android.system.OsConstants.EIO)));
+    var pending = CameraDocumentSourceChecks.registrationFailure(false);
+    var metrics = new CameraImportMetrics(context, "synthetic-saf-sd");
+    metrics.candidates = 3;
+    var first = entries.get(0);
+    var second = entries.get(1);
+    var third = entries.get(2);
+    var waiting =
+        CameraDifferentialService.importSdCandidates(
+            List.of(first, second, third),
+            () -> false,
+            metrics,
+            entry -> {
+              if (entry == first) throw unreadable;
+              if (entry == second) throw pending;
+              return new CameraPhotoImporter.Result(Uri.EMPTY, true, true, 1);
+            },
+            CHECK,
+            () -> {});
+    require(
+        waiting.equals(List.of(second))
+            && metrics.processed == 2
+            && metrics.saved == 1
+            && metrics.failedItems == 1
+            && metrics.pendingOrdinals.get(second) == 2
+            && metrics.indexPending == 1,
+        "An unreadable original allows a later save and only an unindexed item waits");
+    require(
+        CameraDifferentialService.retryPendingEntry(
+                second,
+                metrics,
+                entry -> {
+                  throw unreadable;
+                },
+                CHECK,
+                () -> {})
+            && metrics.processed == 3
+            && metrics.failedItems == 2
+            && metrics.saved == 1
+            && metrics.pendingOrdinals.isEmpty()
+            && metrics.indexPending == 0,
+        "A failed read after indexing leaves the queue exactly once");
+
+    var lost = new CameraImportMetrics(context, "synthetic-saf-sd");
+    try {
+      CameraDifferentialService.importSdCandidates(
+          entries,
+          () -> false,
+          lost,
+          entry -> {
+            throw unreadable;
+          },
+          () -> {
+            throw new java.io.InterruptedIOException("stopped");
+          },
+          () -> {});
+      throw new AssertionError("Cancellation ignored after isolated read");
+    } catch (java.io.InterruptedIOException expected) {
+      require(lost.processed == 0 && lost.failedItems == 0, "Stop wins over source read failure");
+    }
   }
 
   private static void mixedIndexPending(

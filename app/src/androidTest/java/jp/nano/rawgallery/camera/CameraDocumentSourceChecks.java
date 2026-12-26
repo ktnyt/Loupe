@@ -727,6 +727,10 @@ public final class CameraDocumentSourceChecks {
     Fake missing = new Fake();
     missing.nullOpen = true;
     expect(missing, CameraDocumentSource.OriginalAccessException.Reason.UNAVAILABLE);
+    Fake failedClose = new Fake();
+    failedClose.failClose = true;
+    expect(failedClose, CameraDocumentSource.OriginalAccessException.Reason.CLOSE);
+    require(failedClose.closes == 1, "The completed stream must close successfully");
     Fake successful = new Fake();
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     CameraDocumentSource.copy(successful, entry(), output, () -> false);
@@ -3024,7 +3028,7 @@ public final class CameraDocumentSourceChecks {
   }
 
   private static final class Fake implements CameraDocumentSource.OriginalAccess {
-    boolean permitted = true, required, failOpen, nullOpen;
+    boolean permitted = true, required, failOpen, nullOpen, failClose;
     int maps, pins, opens, closes, readBytes;
     Uri mapped = MEDIA, pinned;
     String expectedPath = "DCIM/TEST.JPG";
@@ -3085,8 +3089,9 @@ public final class CameraDocumentSourceChecks {
         }
 
         @Override
-        public void close() {
+        public void close() throws IOException {
           closes++;
+          if (failClose) throw new IOException("synthetic-provider-detail");
         }
       };
     }

@@ -1739,6 +1739,8 @@ final class PhotoMove implements AutoCloseable {
       // changed.
       faults.after(Boundary.BEFORE_HISTORY_VERIFY);
       Media published = verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics);
+      if (staged != null)
+        item = recheckPublishedGeneration(item, published, pinnedSource, volume, stopped, metrics);
       if (pinnedSource != null) {
         requireTargetRevision(item, published, volume);
         requirePinnedMetadata(pinnedSource, published, volume);
@@ -1751,7 +1753,9 @@ final class PhotoMove implements AutoCloseable {
       if (staged != null) {
         try (var fd = resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "r")) {
           fileModified = StagedFileWitness.read(fd, item.bytes()).modified().tv_sec;
-          requireTargetRevision(item, requireOwned(target), volume);
+          Media current = requireOwned(target);
+          if (current.pending()) throw publishedTargetFailure(TargetDiagnostic.TARGET_PENDING);
+          requireTargetRevision(item, current, volume);
         }
       }
       if (scoped) {
@@ -2967,13 +2971,64 @@ final class PhotoMove implements AutoCloseable {
     return new Failure("移動先の写真を確認できません。元の写真を保持しました。", FailureReason.TARGET_PIN);
   }
 
+  private Failure publishedTargetFailure(TargetDiagnostic diagnostic) {
+    if (staged != null) {
+      targetDiagnostic = diagnostic;
+      targetRevisionChanges = 0;
+    }
+    return targetChanged();
+  }
+
+  // Called only before staged history relocation, after a stable full readback of the published
+  // target. A provider rescan can advance GENERATION_MODIFIED after publication.
+  private PhotoMoveStore.Item recheckPublishedGeneration(
+      PhotoMoveStore.Item item,
+      Media published,
+      Media source,
+      String volume,
+      BooleanSupplier stopped,
+      RunMetrics metrics)
+      throws IOException {
+    var pin = item.targetPin();
+    if (!published.revision().onlyGenerationAdvanced(pin.generationModified(), pin.version()))
+      return item;
+    requireTargetBirth(item, published, volume);
+    requirePinnedMetadata(source, published, volume);
+    if (pin.binding() != null || !staged.storedSha().equals(item.sha())) throw targetChanged();
+    long started = SystemClock.elapsedRealtimeNanos();
+    VerifiedStagedFile original;
+    try {
+      original = openVerifiedStagedFile(source.uri(), item, stopped);
+    } finally {
+      metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
+    }
+    try (original) {
+      requireSource(item);
+      original.requireLinked(resolver);
+      Media current = requireOwned(published.uri());
+      requireTargetBirth(item, current, volume);
+      if (current.pending() || !published.version().equals(current.version())) {
+        recordReadbackChange(published, current);
+        throw targetChanged();
+      }
+      if (!ledger.stagedReceiptAt(staged, item.source()))
+        throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
+      check(stopped);
+      return store.refreshStagedRevision(
+          item, pin.verified(current.generationModified(), current.version()));
+    }
+  }
+
   private void requireTargetAllocation(PhotoMoveStore.Item item, String volume) throws Failure {
     var pin = item.targetPin();
     if (pin == null
         || staged != null && !stagedTargetWritable.getAsBoolean()
         || !volume.equals(pin.volume())
-        || !pin.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume)))
+        || !pin.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume))) {
+      if (item.stage() == PhotoMoveState.UPDATING_HISTORY)
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_ALLOCATION_CHANGED);
       throw targetChanged();
+    }
   }
 
   private void requireTargetBirth(PhotoMoveStore.Item item, Media target, String volume)
@@ -2984,7 +3039,11 @@ final class PhotoMove implements AutoCloseable {
         || !target.hasGenerationIdentity()
         || !volume.equals(target.volume())
         || !target.uri().toString().equals(item.target())
-        || pin.generationAdded() != target.generationAdded()) throw targetChanged();
+        || pin.generationAdded() != target.generationAdded()) {
+      if (item.stage() == PhotoMoveState.UPDATING_HISTORY)
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_BIRTH_CHANGED);
+      throw targetChanged();
+    }
   }
 
   private void requireTargetRevision(PhotoMoveStore.Item item, Media target, String volume)
@@ -2994,7 +3053,9 @@ final class PhotoMove implements AutoCloseable {
     if (pin.generationModified() == null
         || pin.generationModified() != target.generationModified()
         || !target.version().equals(pin.version())) {
-      if (staged != null && item.stage() == PhotoMoveState.VERIFIED && target.pending()) {
+      if (staged != null
+          && (item.stage() == PhotoMoveState.VERIFIED && target.pending()
+              || item.stage() == PhotoMoveState.UPDATING_HISTORY)) {
         targetDiagnostic = TargetDiagnostic.REVISION_MISMATCH;
         targetRevisionChanges =
             target.revision().differences(pin.generationModified(), pin.version());
@@ -3438,7 +3499,19 @@ final class PhotoMove implements AutoCloseable {
   }
 
   private Media requireOwned(Uri uri, FailureReason reason) throws IOException {
-    Media media = find(uri, reason);
+    Media media;
+    try {
+      media = find(uri, reason);
+    } catch (Failure failure) {
+      if (staged != null && reason == FailureReason.TARGET_PIN)
+        targetDiagnostic = TargetDiagnostic.TARGET_ROW_UNAVAILABLE;
+      throw failure;
+    }
+    if (staged != null && reason == FailureReason.TARGET_PIN) {
+      if (media == null) throw publishedTargetFailure(TargetDiagnostic.TARGET_ROW_UNAVAILABLE);
+      if (!owned(media)) throw publishedTargetFailure(TargetDiagnostic.TARGET_NOT_OWNED);
+      if (media.trashed()) throw publishedTargetFailure(TargetDiagnostic.TARGET_TRASHED);
+    }
     if (!owned(media) || media.trashed()) throw new Failure("写真の所有者を確認できません。", reason);
     return media;
   }
@@ -3700,23 +3773,30 @@ final class PhotoMove implements AutoCloseable {
       FailureReason reason)
       throws IOException {
     Media media = requireOwned(uri, reason);
-    if (published == media.pending()) throw new Failure("写真の公開状態を確認できません。", reason);
+    if (published == media.pending()) {
+      if (staged != null && published && reason == FailureReason.TARGET_PIN)
+        throw publishedTargetFailure(TargetDiagnostic.TARGET_PENDING);
+      throw new Failure("写真の公開状態を確認できません。", reason);
+    }
     try (InputStream in = original(uri)) {
       if (!sha.equals(hash(in, null, bytes, stopped, meter, null)))
         throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
     }
     Media current = requireOwned(uri, reason);
     if (published == current.pending() || !media.version().equals(current.version())) {
-      if (staged != null && !published && reason == FailureReason.TARGET_PIN) {
-        targetDiagnostic = TargetDiagnostic.READBACK_CHANGED;
-        targetRevisionChanges =
-            current
-                .revision()
-                .readbackDifferences(media.revision(), media.pending() != current.pending());
-      }
+      if (staged != null && reason == FailureReason.TARGET_PIN)
+        recordReadbackChange(media, current);
       throw new Failure("照合中に写真が変更されました。", reason);
     }
     return current;
+  }
+
+  private void recordReadbackChange(Media before, Media current) {
+    targetDiagnostic = TargetDiagnostic.READBACK_CHANGED;
+    targetRevisionChanges =
+        current
+            .revision()
+            .readbackDifferences(before.revision(), before.pending() != current.pending());
   }
 
   private InputStream original(Uri uri) throws IOException {

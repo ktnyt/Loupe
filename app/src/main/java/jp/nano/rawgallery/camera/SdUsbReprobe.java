@@ -9,6 +9,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /** Only the tested dual-slot reader is eligible for this USB interface handoff. */
 final class SdUsbReprobe {
@@ -27,6 +28,38 @@ final class SdUsbReprobe {
   static boolean supportsForegroundRefresh(String device, int sdk, String fingerprint) {
     return supportedPhone(device, sdk, fingerprint)
         || ("dada".equals(device) && sdk == 37 && ANDROID_17_FINGERPRINT.equals(fingerprint));
+  }
+
+  enum UnsupportedReason {
+    PLATFORM,
+    FIRMWARE,
+    DESTINATION_UNSELECTED,
+    NO_READER,
+    MULTIPLE_DEVICES,
+    READER,
+    LAYOUT,
+    DESTINATION_MISSING,
+    DESTINATION_NOT_WRITABLE,
+    SOURCE_NOT_READABLE
+  }
+
+  static UnsupportedReason foregroundExclusion(String device, int sdk, String fingerprint) {
+    if (supportsForegroundRefresh(device, sdk, fingerprint)) return null;
+    return "dada".equals(device) && (sdk == 36 || sdk == 37)
+        ? UnsupportedReason.FIRMWARE
+        : UnsupportedReason.PLATFORM;
+  }
+
+  // Only a stock global release number may leave the device. Never log a build fingerprint.
+  private static final Pattern STOCK_RELEASE =
+      Pattern.compile(
+          "Xiaomi/dada_global/dada:(?:16|17)/[A-Z0-9.]{1,32}/"
+              + "(OS[34]\\.[0-9]\\.[0-9]{1,3}\\.[0-9]\\.[WX]OCMIXM):user/release-keys");
+
+  static String firmwareRelease(String fingerprint) {
+    if (fingerprint == null) return null;
+    var match = STOCK_RELEASE.matcher(fingerprint);
+    return match.matches() ? match.group(1) : null;
   }
 
   record VisibleVolume(
@@ -126,27 +159,42 @@ final class SdUsbReprobe {
       String destination,
       List<Volume> volumes,
       boolean permitted,
-      Observation observation) {
+      Observation observation,
+      UnsupportedReason exclusion) {
     Snapshot {
       volumes = List.copyOf(volumes);
     }
 
     Snapshot(Reader reader, String destination, List<Volume> volumes, boolean permitted) {
-      this(reader, destination, volumes, permitted, Observation.COMPLETE);
+      this(reader, destination, volumes, permitted, Observation.COMPLETE, null);
+    }
+
+    static Snapshot excluded(String destination, UnsupportedReason reason) {
+      return new Snapshot(null, destination, List.of(), false, Observation.COMPLETE, reason);
     }
 
     static Snapshot fromVisibleVolumes(
         Reader reader, String destination, List<VisibleVolume> visible, boolean permitted) {
       var portable = portableLayout(visible);
-      return new Snapshot(reader, destination, portable == null ? List.of() : portable, permitted);
+      if (portable == null) {
+        return new Snapshot(
+            reader,
+            destination,
+            List.of(),
+            permitted,
+            Observation.COMPLETE,
+            UnsupportedReason.LAYOUT);
+      }
+      return new Snapshot(reader, destination, portable, permitted);
     }
 
     static Snapshot unobserved(String destination) {
-      return new Snapshot(null, destination, List.of(), false, Observation.CONNECTION_UNKNOWN);
+      return new Snapshot(
+          null, destination, List.of(), false, Observation.CONNECTION_UNKNOWN, null);
     }
 
     static Snapshot connectionOnly(Reader reader, String destination) {
-      return new Snapshot(reader, destination, List.of(), false, Observation.CONNECTION_ONLY);
+      return new Snapshot(reader, destination, List.of(), false, Observation.CONNECTION_ONLY, null);
     }
 
     static Snapshot observe(Supplier<Snapshot> query, Snapshot onError) {
@@ -163,17 +211,23 @@ final class SdUsbReprobe {
 
     State admission() {
       if (!complete()) return State.UNAVAILABLE;
-      if (reader == null || !reader.supported() || destination == null) return State.UNSUPPORTED;
+      if (unsupportedReason() != null) return State.UNSUPPORTED;
+      return permitted ? State.REDETECTING : State.PERMISSION;
+    }
+
+    UnsupportedReason unsupportedReason() {
+      if (exclusion != null) return exclusion;
+      if (reader == null || !reader.supported()) return UnsupportedReason.READER;
+      if (destination == null) return UnsupportedReason.DESTINATION_UNSELECTED;
+      if (volumes.size() > 2) return UnsupportedReason.LAYOUT;
       Set<String> seen = new HashSet<>();
       for (Volume volume : volumes) {
-        if (volume.uuid == null
-            || !seen.add(volume.uuid)
-            || !(destination.equals(volume.uuid)
-                ? "mounted".equals(volume.state)
-                : readable(volume.state))) return State.UNSUPPORTED;
+        if (volume.uuid == null || !seen.add(volume.uuid)) return UnsupportedReason.LAYOUT;
+        if (destination.equals(volume.uuid)) {
+          if (!"mounted".equals(volume.state)) return UnsupportedReason.DESTINATION_NOT_WRITABLE;
+        } else if (!readable(volume.state)) return UnsupportedReason.SOURCE_NOT_READABLE;
       }
-      if (seen.size() > 2 || !seen.contains(destination)) return State.UNSUPPORTED;
-      return permitted ? State.REDETECTING : State.PERMISSION;
+      return seen.contains(destination) ? null : UnsupportedReason.DESTINATION_MISSING;
     }
 
     boolean sameConnection(Snapshot current) {

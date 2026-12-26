@@ -1,6 +1,8 @@
 package jp.nano.rawgallery;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,25 @@ class PhotoMoveRevisionTest {
             PhotoMoveState.UPDATING_HISTORY,
             PhotoMoveState.REMAPPED,
             PhotoMoveState.DONE));
+  }
+
+  @Test
+  void permitsOnlyStrictGenerationAdvancesOverAnExactJournalRevision() {
+    String previous = STORED.replace("64", "63");
+    assertTrue(current.onlyGenerationAdvanced(63L, previous));
+    assertFalse(current.onlyGenerationAdvanced(64L, STORED));
+    assertFalse(current.onlyGenerationAdvanced(65L, STORED.replace("64", "65")));
+    assertFalse(current.onlyGenerationAdvanced(50L, STORED.replace("64", "50")));
+    assertFalse(current.onlyGenerationAdvanced(null, null));
+    assertFalse(current.onlyGenerationAdvanced(62L, previous));
+    String[] fields = previous.split("\n");
+    for (int i = 0; i < fields.length; i++) {
+      String[] altered = fields.clone();
+      altered[i] += "0";
+      assertFalse(current.onlyGenerationAdvanced(63L, String.join("\n", altered)));
+    }
+    var ambiguous = new PhotoMoveRevision("a\nb", "DCIM/", "image/jpeg", 123, 34, -1, 0, 51, 64);
+    assertFalse(ambiguous.onlyGenerationAdvanced(63L, ambiguous.encode().replace("64", "63")));
   }
 
   @Test

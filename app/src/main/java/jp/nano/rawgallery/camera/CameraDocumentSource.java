@@ -624,12 +624,19 @@ public final class CameraDocumentSource {
       INDEX_PENDING,
       VOLUME,
       UNAVAILABLE,
+      CLOSE,
       LENGTH
     }
 
     public final Reason reason;
 
-    private OriginalAccessException(Reason reason) {
+    final boolean isolatedRead;
+
+    OriginalAccessException(Reason reason) {
+      this(reason, reason == Reason.LENGTH);
+    }
+
+    private OriginalAccessException(Reason reason, boolean isolatedRead) {
       super(
           switch (reason) {
             case PERMISSION -> "写真のオリジナルを取り込むには、写真の位置情報へのアクセスを許可してください";
@@ -638,6 +645,7 @@ public final class CameraDocumentSource {
             default -> "写真のオリジナルを取得できません。SDカードのDCIMフォルダを選び直し、写真へのアクセスを確認してください";
           });
       this.reason = reason;
+      this.isolatedRead = isolatedRead;
     }
   }
 
@@ -1096,15 +1104,16 @@ public final class CameraDocumentSource {
       input = access.openOriginal(original);
     } catch (SecurityException denied) {
       throw new OriginalAccessException(OriginalAccessException.Reason.PERMISSION);
-    } catch (IOException | RuntimeException unavailable) {
+    } catch (IOException unavailable) {
+      throw originalReadFailure(unavailable);
+    } catch (RuntimeException unavailable) {
       throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE);
     }
     if (input == null)
-      throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE);
+      throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE, true);
     byte[] buffer = new byte[65536];
-    boolean completed = false;
-    try {
-      InputStream in = input;
+    boolean copied = false;
+    try (InputStream in = input) {
       long bytes = 0;
       while (true) {
         CameraImportStorage.checkCancellation(cancelled);
@@ -1114,7 +1123,9 @@ public final class CameraDocumentSource {
           count = in.read(buffer, 0, (int) Math.min(buffer.length, entry.file.bytes - bytes + 1));
         } catch (SecurityException denied) {
           throw new OriginalAccessException(OriginalAccessException.Reason.PERMISSION);
-        } catch (IOException | RuntimeException unavailable) {
+        } catch (IOException unavailable) {
+          throw originalReadFailure(unavailable);
+        } catch (RuntimeException unavailable) {
           throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE);
         }
         CameraImportStorage.checkCancellation(cancelled);
@@ -1127,21 +1138,32 @@ public final class CameraDocumentSource {
       }
       if (bytes != entry.file.bytes)
         throw new OriginalAccessException(OriginalAccessException.Reason.LENGTH);
-      completed = true;
-    } catch (InterruptedIOException cancelledRead) {
-      throw cancelledRead;
-    } catch (OriginalAccessException closed) {
-      throw closed;
+      copied = true;
+    } catch (IOException failure) {
+      if (!copied || failure instanceof InterruptedIOException) throw failure;
+      throw new OriginalAccessException(OriginalAccessException.Reason.CLOSE);
     } catch (SecurityException denied) {
       throw new OriginalAccessException(OriginalAccessException.Reason.PERMISSION);
     } finally {
       Arrays.fill(buffer, (byte) 0);
-      try {
-        input.close();
-      } catch (IOException | RuntimeException closeFailed) {
-        if (completed)
-          throw new OriginalAccessException(OriginalAccessException.Reason.UNAVAILABLE);
-      }
     }
+  }
+
+  // Preserve cancellation and compound provider failures even when the SD remains mounted.
+  static IOException originalReadFailure(IOException failure) {
+    if (failure instanceof InterruptedIOException) return failure;
+    Throwable cause = failure.getCause();
+    boolean readError =
+        cause instanceof android.system.ErrnoException errno
+            && errno.errno == android.system.OsConstants.EIO
+            && errno.getSuppressed().length == 0
+            && errno.getCause() == null;
+    var result =
+        new OriginalAccessException(
+            OriginalAccessException.Reason.UNAVAILABLE,
+            failure.getSuppressed().length == 0 && (cause == null || readError));
+    if (!result.isolatedRead) result.initCause(failure);
+    for (Throwable suppressed : failure.getSuppressed()) result.addSuppressed(suppressed);
+    return result;
   }
 }

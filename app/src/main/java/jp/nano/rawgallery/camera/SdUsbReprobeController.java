@@ -35,6 +35,7 @@ import jp.nano.rawgallery.StorageDiagnostics.Reprobe;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Reader;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Snapshot;
 import jp.nano.rawgallery.camera.SdUsbReprobe.State;
+import jp.nano.rawgallery.camera.SdUsbReprobe.UnsupportedReason;
 
 /** Coordinates a single foreground refresh with USB permission, transfer exclusion and cleanup. */
 public final class SdUsbReprobeController {
@@ -299,7 +300,12 @@ public final class SdUsbReprobeController {
     State admission = snapshot.admission();
     if (admission == State.UNSUPPORTED) {
       reservation.close();
-      diagnostic.finish(State.UNSUPPORTED.name());
+      UnsupportedReason reason = snapshot.unsupportedReason();
+      diagnostic.unsupported(
+          reason.name(),
+          reason == UnsupportedReason.FIRMWARE
+              ? SdUsbReprobe.firmwareRelease(Build.FINGERPRINT)
+              : null);
       if (explicitRetry) show(State.UNSUPPORTED);
       return explicitRetry;
     }
@@ -695,11 +701,12 @@ public final class SdUsbReprobeController {
     }
 
     private Snapshot observeDestination() {
-      if (!SdUsbReprobe.supportsForegroundRefresh(
-          Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT))
-        return new Snapshot(null, null, List.of(), false);
+      var exclusion =
+          SdUsbReprobe.foregroundExclusion(Build.DEVICE, Build.VERSION.SDK_INT, Build.FINGERPRINT);
+      if (exclusion != null) return Snapshot.excluded(null, exclusion);
       String destination = SdSourceRegistrations.normalizeVolumeUuid(PhotoStorage.selected(app));
-      if (destination == null) return new Snapshot(null, null, List.of(), false);
+      if (destination == null)
+        return Snapshot.excluded(null, UnsupportedReason.DESTINATION_UNSELECTED);
       return Snapshot.observe(() -> observeReader(destination), Snapshot.unobserved(destination));
     }
 
@@ -707,10 +714,12 @@ public final class SdUsbReprobeController {
       UserManager users = app.getSystemService(UserManager.class);
       if (users == null || !users.isUserUnlocked()) return Snapshot.unobserved(destination);
       var devices = CameraUsb.devices(app);
-      if (devices.size() != 1) return new Snapshot(null, destination, List.of(), false);
+      if (devices.isEmpty()) return Snapshot.excluded(destination, UnsupportedReason.NO_READER);
+      if (devices.size() > 1)
+        return Snapshot.excluded(destination, UnsupportedReason.MULTIPLE_DEVICES);
       UsbDevice device = devices.values().iterator().next();
       Reader reader = reader(device);
-      if (reader == null) return new Snapshot(null, destination, List.of(), false);
+      if (reader == null) return Snapshot.excluded(destination, UnsupportedReason.READER);
       Snapshot connection = Snapshot.connectionOnly(reader, destination);
       return Snapshot.observe(
           () ->

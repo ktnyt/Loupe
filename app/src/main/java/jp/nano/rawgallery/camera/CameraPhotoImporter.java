@@ -366,6 +366,7 @@ public final class CameraPhotoImporter {
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     requireLibraryPermission();
+    if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.SAVED_CHECK;
     boolean seedSd = sdProofs && SdSavedPhotoRevision.eligibleSource(source);
     if (stableSource && !verifyAll && attempt.firstMissing == null) {
       CameraImportLedger.Content known = ledger.known(source);
@@ -380,6 +381,7 @@ public final class CameraPhotoImporter {
       }
       attempt.firstMissing = known;
     }
+    if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PREPARE;
     if (staged) {
       // Intake needs its verified temporary copy and the durable MediaStore original together.
       intakeSpace.require(source.bytes * 2);
@@ -394,6 +396,7 @@ public final class CameraPhotoImporter {
       if (phases != null) phases.sourcePrepareNs += SystemClock.elapsedRealtimeNanos() - preparing;
     }
     try (prepared) {
+      if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.SAVED_CHECK;
       CameraImportLedger.Content existing = ledger.find(prepared.sourceSha256, source.bytes);
       requireExactOriMatch(source, existing);
       if (savedOffline(existing)) {
@@ -431,6 +434,7 @@ public final class CameraPhotoImporter {
       // ORI originals retain every source byte, including any broken offset tags.
       if (!MediaTypes.INSTANCE.isOri(source.name))
         ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
+      if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PREPARE;
       CameraImportLegacy.Metadata metadata =
           CameraImportLegacy.metadata(prepared.file, source.captureSeconds);
       CameraImportFile eventSource =
@@ -468,6 +472,7 @@ public final class CameraPhotoImporter {
           folderHint == null || folderHint.isEmpty()
               ? (defaultFolder == null ? metadata.getModel() : defaultFolder)
               : folderHint;
+      if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PUBLISH;
       if (metrics != null) metrics.saving();
       String destinationFolder = CameraPhotoPublisher.folder(folder, kind.equals("RAW"));
       long publishing = phases == null ? 0 : SystemClock.elapsedRealtimeNanos();

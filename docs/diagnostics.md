@@ -92,6 +92,11 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 - `INTAKE_END` は外部保存を指定したSD処理の終了時点。保存枚数とAndroid登録待ち枚数を記録する。成否は前後の `CAMERA_SD_IMPORT` で確認する。`MOUNT` はマウント通知の受信で、転送先の確定前に記録する。`storage.jsonl` のUSB接続・マウント観測と照合する。
 - `SCHEDULE` から `ACCEPTED`、`EXISTING`、`REJECTED` までが予約処理。`SKIPPED` では見送った理由を確認する。`JOB_START` は実際の起動、`JOB_STOP` はシステムの停止通知、`SERVICE_START` は前景処理の開始を示す。
 - `PROBE_START` と `PROBE_END` は初回の転送先確認。連続する成功は省き、失敗は記録する。後続の確認が失敗した場合も `PROBE_END.elapsed_ms` でその確認の所要時間を読める。`STEP` は処理結果の変化、`MOVE_FAILURE` は移動時の失敗理由と段階、`FINISH` は実行単位の終了を示す。終了だけで転送成功とは判断できない。
+- `operations.jsonl` の `sd.import` は同じ `request` で一度のSD取り込みを追える。`START` からの経過時間は `elapsed_ms`、処理済み・保存済み・Androidの登録待ちは `processed`、`saved`、`pending`。登録待ちの開始・解消や処理中の節目を `PROGRESS`、再確認までの待機を `INDEX_WAIT` に記録する。`waits` は待機開始回数で、`delay_ms` は予定時間。処理が戻らない間は定期記録も進まない。
+- `ITEM_FAILURE` は先頭から16件まで、候補の順番（`ordinal` は1始まり）、写真か動画か、失敗した処理と理由を示す。順番は再確認時にも保持する。別の取り込みでは順番が変わり得る。`failures` は記録上限を超えても件数を数える。ファイル名、URI、例外メッセージは含めない。
+- 取り込み画面の中止操作は `STOP_BUTTON`、サービス破棄の通知は `SERVICE_DESTROYED`。終了時は `END` の `reason` と照合する。終了記録がない場合は、ログの保持範囲やプロセス終了の記録も確認する。
+- `storage.jsonl` の `storage.reprobe.finish` が `UNSUPPORTED` のときは `reason` で端末、ファームウェア、USB機器、ボリューム構成、保存先の判定を区別する。`FIRMWARE` では既知の書式に合う公開版番号だけを `firmware` に残す。ビルドフィンガープリントは出力しない。
+- 公開後の履歴更新時（`stage=3`）も、移動先の行の取得、所有者、ゴミ箱、未公開状態、保存先の割り当て、行の同一性、版の差分を `MOVE_TARGET_DIAGNOSTIC` で区別する。
 - 段階転送で検証済みの移動先を公開できなかった場合は、同じ `request` の `MOVE_TARGET_DIAGNOSTIC` と `MOVE_FAILURE` を照合する。`REVISION_MISMATCH` の `fields` は台帳に記録した更新世代（`pin_generation_modified`）や版情報のうち差があった項目名を示す。未公開の転送先を読み戻す前後で情報が変わった場合は、コピー中でも検証済みでも `READBACK_CHANGED` の `fields` に差分を残す。`is_pending` は公開状態の変化を示す。値は記録しない。文字列の境界が不明な場合は `version_text_ambiguous`、版を解釈できない場合は `version_unavailable` とする。`PUBLISH_SECURITY_EXCEPTION` は条件付き更新が拒否された場合、`PUBLISH_ZERO_ROWS` は更新件数が0件の場合を示す。どちらも原因や変更した主体までは特定できない。
 - 同じ表示内容を別の実行で再確認した場合は `UNCHANGED` とし、表示中の状態に元の番号を保つ。`STATE` で状態の変化を、`BANNER_DRAW` と `DETAILS_DRAW` で各表示欄がその状態を最初に描画した時刻を確認する。画面に表示欄がない期間は描画記録がなく、描画はディスプレイへの反映を保証しない。
 
