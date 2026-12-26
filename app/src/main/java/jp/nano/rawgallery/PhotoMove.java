@@ -122,43 +122,6 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
-  private static final class PreflightMeter {
-    private final Consumer<PreflightProgress> observer;
-    private final int total;
-    private final long totalBytes;
-    private long readBytes, verifiedBytes;
-    private int successful, rejected;
-
-    PreflightMeter(List<PhotoMoveStore.Item> items, Consumer<PreflightProgress> observer) {
-      this.observer = observer;
-      int candidates = 0;
-      long bytes = 0;
-      for (var item : items) {
-        if (item.hasHistoricalProof()) {
-          candidates++;
-          bytes += item.bytes();
-        }
-      }
-      total = candidates;
-      totalBytes = bytes;
-    }
-
-    void read(int bytes) {
-      readBytes += bytes;
-      publish(false);
-    }
-
-    void publish(boolean finished) {
-      if (observer == null) return;
-      try {
-        observer.accept(
-            new PreflightProgress(total, successful, rejected, totalBytes, readBytes, finished));
-      } catch (RuntimeException ignored) {
-        // A display observer must not change which originals pass verification.
-      }
-    }
-  }
-
   record Plan(
       String volume,
       List<PhotoMoveStore.Item> items,
@@ -596,40 +559,65 @@ final class PhotoMove implements AutoCloseable {
 
   Plan plan(String volume, BooleanSupplier stopped) throws IOException {
     PhotoStorage.requireWritable(context, volume);
-    ImportEvidence evidence = readImportEvidence(stopped);
-    HistoricalCandidates historical = new HistoricalCandidates(evidence, stopped);
-    Map<String, PhotoMoveStore.Item> eligible = new LinkedHashMap<>();
-    Set<String> skipped = new LinkedHashSet<>();
-    for (String uri : evidence.imported()) {
+    var evidence = readImportEvidence(stopped);
+    var selection =
+        new ManualSelection(volume, evidence, new HistoricalCandidates(evidence, stopped));
+    for (String reference : evidence.imported()) {
       check(stopped);
+      selection.consider(reference);
+    }
+    return selection.proposal();
+  }
+
+  /** One metadata snapshot. Selecting candidates never reads original bytes or starts a move. */
+  private final class ManualSelection {
+    private final String volume;
+    private final ImportEvidence evidence;
+    private final HistoricalCandidates historical;
+    private final Map<String, PhotoMoveStore.Item> selected = new LinkedHashMap<>();
+    private final Set<String> skipped = new LinkedHashSet<>();
+
+    ManualSelection(String volume, ImportEvidence evidence, HistoricalCandidates historical) {
+      this.volume = volume;
+      this.evidence = evidence;
+      this.historical = historical;
+    }
+
+    Plan proposal() {
+      return new Plan(volume, List.copyOf(selected.values()), skipped.size());
+    }
+
+    void consider(String uri) throws IOException {
       Media row = evidence.found().get(uri);
       if (row == null) {
         if ((CameraImportHistoryPlan.validUri(uri) || OriMediaStore.filesUri(uri))
             || "existing".equals(uri)) skipped.add(uri);
-        continue;
+        return;
       }
-      if (volume.equals(row.volume())) continue;
+      if (volume.equals(row.volume())) return;
       if (evidence.ambiguous().contains(uri)
           || !eligible(row)
           || !evidence.writableSources().contains(row.volume())) {
         skipped.add(row.uri().toString());
-        continue;
+        return;
       }
       String exact = row.uri().toString();
-      if (eligible.containsKey(exact)) continue;
-      if (ledger.protectsStagedPhoto(exact) || store.stagedProtects(exact)) continue;
+      if (selected.containsKey(exact)) return;
+      if (ledger.protectsStagedPhoto(exact) || store.stagedProtects(exact)) return;
+      var candidate = candidate(row, exact);
+      if (candidate == null) skipped.add(exact);
+      else selected.put(exact, candidate);
+    }
+
+    private PhotoMoveStore.Item candidate(Media row, String exact) throws IOException {
       MoveProof proof = moveProof(evidence, row);
       if (historical.needsPair(row)) {
-        PhotoMoveStore.Item paired = historical.paired(row);
-        if (paired != null) eligible.put(exact, paired);
-        else skipped.add(exact);
-        continue;
+        return historical.paired(row);
       }
       HistoricalProof historicalProof = historical.match(row, proof);
       if ((!proof.matches() || historical.hasCompletedIdentity(row, proof))
           && historicalProof == null) {
-        skipped.add(exact);
-        continue;
+        return null;
       }
       String sourceAlias = proof.alias();
       String sourceEpoch = null;
@@ -639,42 +627,35 @@ final class PhotoMove implements AutoCloseable {
             || historicalProof != null
                 && (historicalProof.archive() == null
                     || !sourceEpoch.equals(historicalProof.archive().epoch()))) {
-          skipped.add(exact);
-          continue;
+          return null;
         }
         if (historicalProof == null) {
           String recorded = selectedLegacyUri(proof);
           if (recorded == null || !row.hasGenerationIdentity() || !historical.visibleAlias(row)) {
-            skipped.add(exact);
-            continue;
+            return null;
           }
           sourceAlias = exact.equals(recorded) ? null : recorded;
         }
       }
-      eligible.put(
+      return new PhotoMoveStore.Item(
           exact,
-          new PhotoMoveStore.Item(
-              exact,
-              sourceAlias,
-              row.version(),
-              proof.expected(),
-              historicalProof == null
-                  ? proof.legacyIds()
-                  : Long.toString(historicalProof.historyId()),
-              row.bytes(),
-              null,
-              null,
-              null,
-              PhotoMoveState.QUEUED,
-              null,
-              historicalProof == null ? null : historicalProof.archive(),
-              historicalProof == null ? null : historicalProof.completed(),
-              null,
-              null,
-              null,
-              sourceEpoch));
+          sourceAlias,
+          row.version(),
+          proof.expected(),
+          historicalProof == null ? proof.legacyIds() : Long.toString(historicalProof.historyId()),
+          row.bytes(),
+          null,
+          null,
+          null,
+          PhotoMoveState.QUEUED,
+          null,
+          historicalProof == null ? null : historicalProof.archive(),
+          historicalProof == null ? null : historicalProof.completed(),
+          null,
+          null,
+          null,
+          sourceEpoch);
     }
-    return new Plan(volume, List.copyOf(eligible.values()), skipped.size());
   }
 
   private record HistoricalProof(
@@ -871,57 +852,41 @@ final class PhotoMove implements AutoCloseable {
   Plan preflight(Plan proposal, BooleanSupplier stopped, Consumer<PreflightProgress> observer)
       throws IOException {
     check(stopped);
-    var meter = new PreflightMeter(proposal.items(), observer);
-    if (meter.total == 0) return proposal;
+    var preflight = new ManualMovePreflight(proposal.items(), observer);
+    if (preflight.total() == 0) return proposal;
     if (!CameraImportGate.lock.isHeldByCurrentThread())
       throw new IllegalStateException("Move preflight needs the import gate");
     if (!E2SyncJob.ORIGINALS.tryLock()) throw new Failure("端末の容量整理が終わってから確認してください。");
     long started = SystemClock.elapsedRealtimeNanos();
     String result = "failed";
     try {
-      meter.publish(false);
+      preflight.publish(false);
       Map<String, String> cameraEvidence = ledger.importDestinations();
       var archive = new LegacyArchiveMoveProof.Records(context);
-      List<PhotoMoveStore.Item> verified = new ArrayList<>();
-      for (var item : proposal.items()) {
-        check(stopped);
-        if (!item.hasHistoricalProof()) {
-          verified.add(item);
-          continue;
-        }
-        try {
-          Media source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
-          verify(
-              source.uri(),
-              item.bytes(),
-              item.proofSha(),
-              true,
+      var items =
+          preflight.verify(
               stopped,
-              meter,
-              FailureReason.SOURCE_IDENTITY);
-          requireHistoricalSource(item, cameraEvidence, archive, stopped);
-          check(stopped);
-          verified.add(item);
-          meter.successful++;
-          meter.verifiedBytes += item.bytes();
-        } catch (InterruptedIOException cancelled) {
-          throw cancelled;
-        } catch (IOException | RuntimeException unavailable) {
-          meter.rejected++;
-        }
-        meter.publish(false);
-      }
-      check(stopped);
-      List<PhotoMoveStore.Item> items = List.copyOf(verified);
-      int skipped = proposal.skipped() + meter.rejected;
-      meter.publish(true);
+              item -> {
+                Media source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
+                verify(
+                    source.uri(),
+                    item.bytes(),
+                    item.proofSha(),
+                    true,
+                    stopped,
+                    preflight,
+                    FailureReason.SOURCE_IDENTITY);
+                requireHistoricalSource(item, cameraEvidence, archive, stopped);
+              });
+      int skipped = proposal.skipped() + preflight.rejected();
+      preflight.publish(true);
       result = "completed";
       return new Plan(
           proposal.volume(),
           items,
           skipped,
-          meter.rejected,
-          new ArchivePreflight(proposal.volume(), items, skipped, meter.rejected));
+          preflight.rejected(),
+          new ArchivePreflight(proposal.volume(), items, skipped, preflight.rejected()));
     } catch (InterruptedIOException cancelled) {
       result = "cancelled";
       throw cancelled;
@@ -935,17 +900,17 @@ final class PhotoMove implements AutoCloseable {
           "elapsed_ns",
           SystemClock.elapsedRealtimeNanos() - started,
           "candidates",
-          meter.total,
+          preflight.total(),
           "candidate_bytes",
-          meter.totalBytes,
+          preflight.totalBytes(),
           "read_bytes",
-          meter.readBytes,
+          preflight.readBytes(),
           "verified",
-          meter.successful,
+          preflight.successful(),
           "excluded",
-          meter.rejected,
+          preflight.rejected(),
           "verified_bytes",
-          meter.verifiedBytes);
+          preflight.verifiedBytes());
     }
   }
 
@@ -3916,7 +3881,7 @@ final class PhotoMove implements AutoCloseable {
       String sha,
       boolean published,
       BooleanSupplier stopped,
-      PreflightMeter meter,
+      ManualMovePreflight meter,
       FailureReason reason)
       throws IOException {
     Media media = requireOwned(uri, reason);
@@ -3962,7 +3927,7 @@ final class PhotoMove implements AutoCloseable {
       OutputStream out,
       long bytes,
       BooleanSupplier stopped,
-      PreflightMeter meter,
+      ManualMovePreflight meter,
       RunMetrics copyMetrics)
       throws IOException {
     try {
@@ -3990,7 +3955,7 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
-  private static void check(BooleanSupplier stopped) throws InterruptedIOException {
+  static void check(BooleanSupplier stopped) throws InterruptedIOException {
     if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted())
       throw new InterruptedIOException("写真の移動を中断しました。");
   }

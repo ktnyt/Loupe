@@ -1484,7 +1484,16 @@ final class LegacyArchiveMoveChecks {
       long revision = journal.revision();
       PhotoMove.Plan confirmed = preflight(move, proposed, () -> false);
       require(
-          itemSources(confirmed).equals(Set.of(dated.uri().toString(), missing.uri().toString()))
+          confirmed
+                  .items()
+                  .equals(
+                      proposed.items().stream()
+                          .filter(item -> !item.source().equals(mismatched.uri().toString()))
+                          .collect(Collectors.toList()))
+              && confirmed.items().stream().mapToLong(PhotoMoveStore.Item::bytes).sum()
+                  == (long) dated.bytes().length + missing.bytes().length
+              && itemSources(confirmed)
+                  .equals(Set.of(dated.uri().toString(), missing.uri().toString()))
               && confirmed.skipped() == 4
               && confirmed.archiveRejected() == 1
               && itemSources(move.plan(secondary)).contains(late.uri().toString()),

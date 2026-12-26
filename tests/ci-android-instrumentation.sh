@@ -343,6 +343,7 @@ run_instrumentation() {
     library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     photo-storage) expected='INSTRUMENTATION_RESULT: stream=PASS photo storage ' ;;
+    photo-storage-legacy-folder) expected='INSTRUMENTATION_RESULT: stream=PASS legacy-folder ' ;;
     photo-storage-archive) expected='INSTRUMENTATION_RESULT: stream=PASS legacy archive move:' ;;
     storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
@@ -404,6 +405,7 @@ if [[ "$segment" == move ]]; then
   for mode in photo-storage photo-storage-archive; do
     run_instrumentation "$mode" -e mode "$mode" "$component" </dev/null
   done
+  run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case success "$component" </dev/null
   exit 0
 fi
 
