@@ -230,12 +230,13 @@ public final class MountedCameraCard {
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     if (PhotoStorage.PRIMARY.equals(expectedTarget) || !expectedTarget.equals(selectedTarget))
-      throw new Unavailable(TARGET_CHANGED);
+      throw new Unavailable(TARGET_CHANGED, Unavailable.Reason.DESTINATION_CHANGED);
     String source = mountedSourceVolume(context, tree);
     switch (CameraCardRouting.compareVolumes(expectedTarget, selectedTarget, source)) {
       case SOURCE_UNAVAILABLE -> throw new Unavailable(CHOOSE_SOURCE, true);
       case SAME_CARD -> throw new Unavailable("取り込み元と保存先が同じカードです。別のカードを選んでください。", true);
-      case TARGET_CHANGED -> throw new Unavailable(TARGET_CHANGED);
+      case TARGET_CHANGED ->
+          throw new Unavailable(TARGET_CHANGED, Unavailable.Reason.DESTINATION_CHANGED);
       case DISTINCT -> {}
     }
     if (requireRegistered) requireGrant(context, tree);

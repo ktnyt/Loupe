@@ -35,7 +35,8 @@ final class SdItemFailure {
       return "LISTING_" + listing.reason.name();
     if (failure instanceof PhotoStorage.Capacity) return "STORAGE_CAPACITY";
     if (failure instanceof PhotoStorage.Unavailable) return "STORAGE_UNAVAILABLE";
-    if (failure instanceof MountedCameraCard.Unavailable) return "SOURCE_UNAVAILABLE";
+    if (failure instanceof MountedCameraCard.Unavailable unavailable)
+      return unavailable.reason.name();
     if (failure instanceof SavedPhotoConflict) return "SAVED_CONFLICT";
     if (failure instanceof InterruptedIOException) return "INTERRUPTED";
     if (failure instanceof SecurityException || failure.getCause() instanceof SecurityException)

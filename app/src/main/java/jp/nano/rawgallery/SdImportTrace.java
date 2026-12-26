@@ -40,6 +40,8 @@ public final class SdImportTrace {
           "STORAGE_CAPACITY",
           "STORAGE_UNAVAILABLE",
           "SOURCE_UNAVAILABLE",
+          "DESTINATION_CHANGED",
+          "SOURCE_REMOVED",
           "SAVED_CONFLICT",
           "INTERRUPTED",
           "IO",
@@ -57,8 +59,6 @@ public final class SdImportTrace {
           "STOP_REQUESTED",
           "ADMISSION_CANCELLED",
           "DETACHED",
-          "DESTINATION_CHANGED",
-          "SOURCE_REMOVED",
           "FAILED");
   private static long request;
   private static long started;

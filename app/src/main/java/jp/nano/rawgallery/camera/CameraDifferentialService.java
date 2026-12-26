@@ -634,8 +634,6 @@ public final class CameraDifferentialService extends Service {
         else if (progressStarted && ImportProgress.INSTANCE.getStopRequested())
           end = "STOP_REQUESTED";
         else if (generation != MountedCameraCard.detachGeneration()) end = "DETACHED";
-        else if (failure instanceof MountedCameraCard.Unavailable unavailable)
-          end = unavailable.reason.name();
         else end = SdItemFailure.reason(failure);
       }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))
