@@ -331,6 +331,9 @@ public final class CameraDocumentSourceChecks {
         CameraDifferentialService.requireSdDestination(stale, "ab12-cd34");
         throw new AssertionError("late SD service request could use a new destination");
       } catch (MountedCameraCard.Unavailable expected) {
+        require(
+            expected.reason == MountedCameraCard.Unavailable.Reason.DESTINATION_CHANGED,
+            "The rejection must carry its own destination diagnosis");
       }
     }
 

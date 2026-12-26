@@ -634,13 +634,8 @@ public final class CameraDifferentialService extends Service {
         else if (progressStarted && ImportProgress.INSTANCE.getStopRequested())
           end = "STOP_REQUESTED";
         else if (generation != MountedCameraCard.detachGeneration()) end = "DETACHED";
-        else if (failure instanceof MountedCameraCard.Unavailable
-            && !Objects.equals(queuedVolume, PhotoStorage.selected(this)))
-          end = "DESTINATION_CHANGED";
-        else if (failure instanceof MountedCameraCard.Unavailable
-            && progressStarted
-            && request.getData() != null
-            && !SdSourceRegistrations.contains(this, request.getData())) end = "SOURCE_REMOVED";
+        else if (failure instanceof MountedCameraCard.Unavailable unavailable)
+          end = unavailable.reason.name();
         else end = SdItemFailure.reason(failure);
       }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))
@@ -1048,7 +1043,9 @@ public final class CameraDifferentialService extends Service {
       throws MountedCameraCard.Unavailable {
     if (requested == null || !requested.equals(current)) {
       SdImportLatency.destinationChanged(latency);
-      throw new MountedCameraCard.Unavailable("保存先が変わりました。取り込み元と保存先を確認してください。");
+      throw new MountedCameraCard.Unavailable(
+          "保存先が変わりました。取り込み元と保存先を確認してください。",
+          MountedCameraCard.Unavailable.Reason.DESTINATION_CHANGED);
     }
   }
 
@@ -1080,7 +1077,9 @@ public final class CameraDifferentialService extends Service {
     MountedCameraCard.requireGeneration(generation);
     requireRequestDestination(target, PhotoStorage.selected(this), latency);
     if (!SdSourceRegistrations.contains(this, tree))
-      throw new MountedCameraCard.Unavailable("取り込み元のフォルダが変わりました。DCIMフォルダを選び直してください。");
+      throw new MountedCameraCard.Unavailable(
+          "取り込み元のフォルダが変わりました。DCIMフォルダを選び直してください。",
+          MountedCameraCard.Unavailable.Reason.SOURCE_REMOVED);
     if (!CameraDocumentSource.isImportTree(tree, true))
       throw new MountedCameraCard.Unavailable(MountedCameraCard.CHOOSE_SOURCE);
     if (MountedCameraCard.isSameMountedCard(this, tree, target))
