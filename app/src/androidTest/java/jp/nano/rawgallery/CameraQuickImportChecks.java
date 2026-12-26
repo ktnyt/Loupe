@@ -37,9 +37,33 @@ import jp.nano.rawgallery.camera.SdSourceRegistrationChecks;
 final class CameraQuickImportChecks {
   private static final String QR = "OIS2,3,TVJ1CRDC,-+*%$ZYX,UKR1CRDC,-+*%$Z";
 
+  private static void checkSdPriority() {
+    var tree =
+        DocumentsContract.buildTreeDocumentUri(
+            "com.android.externalstorage.documents", "ABCD-1234:DCIM");
+    var ready =
+        new CameraQuickImportSources.SdSource(CameraQuickImportSources.SdState.READY, tree, "dst");
+    var disconnected =
+        new CameraQuickImportSources.SdSource(
+            CameraQuickImportSources.SdState.DISCONNECTED, null, "dst");
+    var sources =
+        CameraQuickImportSources.Sources.fromSd(
+            ready, List.of(new CameraQuickImportSources.Profile("wifi", "camera")));
+    var result =
+        new CameraSourceLookup.Result(
+            new CameraSourceLookup("dst", null, 7, false), sources, null, null);
+    require(
+        result.route(ready) == CameraSourceLookup.Route.READY_SD,
+        "reachable SD takes priority over Wi-Fi");
+    require(
+        result.route(disconnected) == CameraSourceLookup.Route.PICK_SD,
+        "lost SD must not fall back to Wi-Fi");
+  }
+
   static String run(Instrumentation t) throws Exception {
     require(Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("goldfish"), "emulator only");
     var context = t.getTargetContext();
+    checkSdPriority();
     var store = new CameraCredentialStore(context);
     require(store.names().isEmpty(), "requires empty dedicated-emulator registration store");
     var prefs = context.getSharedPreferences("camera_import", 0);
