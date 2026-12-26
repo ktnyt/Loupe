@@ -68,7 +68,7 @@ SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の�
 bash tests/ci-android-instrumentation.sh move
 ```
 
-`photo-storage` は現行・旧履歴、ORI、対象外と中断復旧を検査する。`photo-storage-archive` は原本の照合、候補順・容量、除外数、事前検証後に変わった候補の拒否を検査する。`photo-storage-legacy-folder` の `legacy_case success` は両方の履歴に残る写真の往復移動を含む。通常のデバッグ用APKが必要なら、検査後に初期化スクリプトを外して再ビルドする。
+`photo-storage` は現行・旧履歴、ORI、対象外と中断復旧を検査する。`photo-storage-archive` は原本の照合、候補順・容量、除外数、事前検証後に変わった候補の拒否を検査する。`photo-storage-legacy-folder` の `legacy_case success` は両方の履歴に残る写真の往復移動を含む。続く `legacy_case journal` は現行台帳の更新後、旧履歴の更新後、参照の更新後、原本の削除前後で中断し、同じ移動先で完了できることを確認する。移動の取り消しと参照が失われた場合の停止も検査する。通常のデバッグ用APKが必要なら、検査後に初期化スクリプトを外して再ビルドする。
 
 ## 専用の準備が必要なモード
 
