@@ -734,6 +734,68 @@ public final class CameraDocumentSourceChecks {
     failedClose.failClose = true;
     expect(failedClose, CameraDocumentSource.OriginalAccessException.Reason.CLOSE);
     require(failedClose.closes == 1, "The completed stream must close successfully");
+    Fake stalled = new Fake();
+    stalled.zeroRead = true;
+    ByteArrayOutputStream retryOutput = new ByteArrayOutputStream();
+    try {
+      CameraDocumentSource.copy(stalled, entry(), retryOutput, () -> false);
+      throw new AssertionError("A non-empty read returning zero must fail immediately");
+    } catch (IOException failedRead) {
+      require(
+          CameraImportRetry.canRetry(failedRead, false)
+              && CameraImportRetry.canRetry(failedRead, true)
+              && stalled.closes == 1
+              && retryOutput.size() == 0,
+          "Zero read closes the stream and permits the bounded retry on both SD destinations");
+    }
+    CameraDocumentSource.copy(stalled, entry(), retryOutput, () -> false);
+    require(
+        stalled.opens == 2
+            && stalled.closes == 2
+            && Arrays.equals(retryOutput.toByteArray(), ORIGINAL),
+        "Reopening after a zero read produces one intact original");
+    var firstEntry = entry();
+    var laterEntry = entry();
+    var metrics = new CameraImportMetrics(instrumentation.getTargetContext(), "synthetic-saf-sd");
+    metrics.candidates = 2;
+    Fake repeated = new Fake();
+    CameraDifferentialService.importSdCandidates(
+        java.util.List.of(firstEntry, laterEntry),
+        () -> false,
+        metrics,
+        candidate -> {
+          if (candidate == firstEntry) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+              repeated.zeroRead = true;
+              try {
+                CameraDocumentSource.copy(
+                    repeated, candidate, new ByteArrayOutputStream(), () -> false);
+                throw new AssertionError("Zero read must fail");
+              } catch (IOException failure) {
+                if (attempt == 1 || !CameraImportRetry.canRetry(failure, true)) throw failure;
+              }
+            }
+          }
+          return new CameraPhotoImporter.Result(Uri.EMPTY, true, true, 1);
+        },
+        () -> {},
+        () -> {});
+    require(
+        repeated.opens == 2
+            && repeated.closes == 2
+            && metrics.processed == 2
+            && metrics.failedItems == 1
+            && metrics.saved == 1,
+        "Repeated zero reads do not block the next photo");
+    repeated.failClose = repeated.zeroRead = true;
+    try {
+      CameraDocumentSource.copy(repeated, firstEntry, new ByteArrayOutputStream(), () -> false);
+      throw new AssertionError("Close failure lost");
+    } catch (IOException failure) {
+      require(
+          failure.getSuppressed().length == 1 && !SdItemFailure.isolated(failure),
+          "A simultaneous close failure still stops the batch");
+    }
     Fake successful = new Fake();
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     CameraDocumentSource.copy(successful, entry(), output, () -> false);
@@ -3031,7 +3093,7 @@ public final class CameraDocumentSourceChecks {
   }
 
   private static final class Fake implements CameraDocumentSource.OriginalAccess {
-    boolean permitted = true, required, failOpen, nullOpen, failClose;
+    boolean permitted = true, required, failOpen, nullOpen, failClose, zeroRead;
     int maps, pins, opens, closes, readBytes;
     Uri mapped = MEDIA, pinned;
     String expectedPath = "DCIM/TEST.JPG";
@@ -3085,6 +3147,10 @@ public final class CameraDocumentSourceChecks {
       return new ByteArrayInputStream(bytes) {
         @Override
         public synchronized int read(byte[] target, int offset, int count) {
+          if (zeroRead) {
+            zeroRead = false;
+            return 0;
+          }
           int result = super.read(target, offset, count);
           if (result > 0) readBytes += result;
           onRead.run();

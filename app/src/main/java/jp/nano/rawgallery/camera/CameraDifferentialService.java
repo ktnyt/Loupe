@@ -40,6 +40,7 @@ public final class CameraDifferentialService extends Service {
   private int lastStartId;
   private volatile CameraPairedSession pairedSession;
   private CameraImportMetrics runMetrics;
+  private SdImportWake sdWake;
   private AutomaticSdImport completedAutomaticSd;
 
   private record AutomaticSdImport(Uri tree, String destination, long generation) {}
@@ -447,6 +448,34 @@ public final class CameraDifferentialService extends Service {
     else ImportProgress.INSTANCE.connecting(message);
     runMetrics = new CameraImportMetrics(this, sdRequest ? "saf-sd" : "wifi");
     runMetrics.setSavingListener(this::notifyProgress);
+    if (sdRequest) protectSdIntake();
+  }
+
+  private synchronized void protectSdIntake() {
+    if (destroyed) return;
+    try {
+      var lock =
+          getSystemService(PowerManager.class)
+              .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":sd-intake");
+      lock.setReferenceCounted(false);
+      sdWake =
+          new SdImportWake(
+              lock::acquire,
+              () -> {
+                if (lock.isHeld()) lock.release();
+              });
+      runMetrics.intakeProgress = sdWake::progress;
+      sdWake.progress(SystemClock.elapsedRealtime());
+    } catch (RuntimeException unavailable) {
+      // Power protection is optional. The foreground import still owns the camera gate.
+      releaseSdWake();
+    }
+  }
+
+  private synchronized void releaseSdWake() {
+    if (sdWake == null) return;
+    sdWake.close();
+    sdWake = null;
   }
 
   private void runOwnedRequest(
@@ -667,6 +696,7 @@ public final class CameraDifferentialService extends Service {
           "CameraDifferential", "Import failed: " + failure.getClass().getSimpleName());
     } finally {
       if (sdRequest) {
+        releaseSdWake();
         if (progressStarted) runMetrics.pendingOrdinals.clear();
         SdImportTrace.end(end);
       }
@@ -1208,6 +1238,7 @@ public final class CameraDifferentialService extends Service {
           candidates.add(entry);
         }
         metrics.checked++;
+        metrics.advanced();
       }
       CameraImportStorage.checkCancellation(stopped);
       requireFreshSource.check();
@@ -1252,6 +1283,7 @@ public final class CameraDifferentialService extends Service {
         metrics.pendingOrdinals.put(entry, ordinal);
         metrics.indexPending++;
       }
+      metrics.advanced();
       metrics.traceProgress();
       metrics.content();
       ImportProgress.INSTANCE.update(metrics.processed, candidates.size());
@@ -1321,10 +1353,12 @@ public final class CameraDifferentialService extends Service {
       CameraCommitCheck fresh,
       Runnable notifyProgress)
       throws IOException {
+    SdImportTrace.stage(SdImportTrace.Stage.INDEX_RETRY);
     int ordinal = metrics.pendingOrdinals.getOrDefault(entry, metrics.processed + 1);
     if (!processSdItem(entry, ordinal, true, metrics, importer, fresh)) return false;
     metrics.pendingOrdinals.remove(entry);
     metrics.indexPending--;
+    metrics.advanced();
     metrics.traceProgress();
     metrics.content();
     ImportProgress.INSTANCE.update(metrics.processed, metrics.candidates);
@@ -1335,6 +1369,7 @@ public final class CameraDifferentialService extends Service {
   private static void waitForIndex(long ms, BooleanSupplier stopped, CameraCommitCheck fresh)
       throws IOException {
     fresh.check();
+    SdImportTrace.stage(SdImportTrace.Stage.INDEX_WAIT);
     SdImportTrace.waitForIndex(ms);
     long deadline = SystemClock.elapsedRealtime() + ms;
     long left;
@@ -1385,6 +1420,7 @@ public final class CameraDifferentialService extends Service {
           CameraImportStorage.checkCancellation(stopped);
         };
     long start = System.nanoTime();
+    SdImportTrace.stage(SdImportTrace.Stage.LISTING);
     ImportProgress.INSTANCE.begin("SDカード");
     ImportProgress.INSTANCE.photoListing(0, -1);
     notifyProgress();
@@ -1418,6 +1454,7 @@ public final class CameraDifferentialService extends Service {
       }
       List<CameraDocumentSource.Entry> selected = selectSdFiles(listing, kinds);
       runMetrics.listed = listing.photos.size() + listing.videos.size();
+      runMetrics.advanced();
       SdImportLatency.listing(runMetrics.latency, runMetrics.listed, runMetrics.listingMs);
       String noCandidates = noSdCandidates(listing, selected.size());
       if (noCandidates != null) {
@@ -1431,6 +1468,7 @@ public final class CameraDifferentialService extends Service {
       ImportProgress.INSTANCE.photoListing(selected.size(), selected.size());
       boolean stable =
           listing.stable && sourceVolume != null && !kinds.equals(Set.of(MediaTypes.Kind.VIDEO));
+      SdImportTrace.stage(SdImportTrace.Stage.CLASSIFY);
       var candidates =
           classifySd(
               selected,
@@ -1501,6 +1539,7 @@ public final class CameraDifferentialService extends Service {
                   requireFreshSource.check();
                 });
           };
+      SdImportTrace.stage(SdImportTrace.Stage.COPY);
       var pending =
           importSdCandidates(
               candidates,
@@ -1519,6 +1558,7 @@ public final class CameraDifferentialService extends Service {
               },
               requireContinuationAllowed,
               this::notifyProgress);
+      SdImportTrace.stage(SdImportTrace.Stage.INDEX_RETRY);
       SdPendingRetry.run(
           pending,
           entry ->
@@ -1541,6 +1581,7 @@ public final class CameraDifferentialService extends Service {
                   this::notifyProgress),
           SystemClock::elapsedRealtime,
           ms -> waitForIndex(ms, stopped, requireDeferralAllowed));
+      SdImportTrace.stage(SdImportTrace.Stage.FINISH);
       CameraDocumentSource.requireOriginalPermission(this);
       // Every item has already passed its last source check. A later grant change
       // belongs to the next import, not the outcome of this completed batch.
@@ -1633,6 +1674,7 @@ public final class CameraDifferentialService extends Service {
   public void onDestroy() {
     synchronized (this) {
       destroyed = true;
+      releaseSdWake();
       SdImportTrace.serviceDestroyed();
       registeredQueue.clear();
     }

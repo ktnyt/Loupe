@@ -60,9 +60,22 @@ public final class SdImportTrace {
           "ADMISSION_CANCELLED",
           "DETACHED",
           "FAILED");
+
+  public enum Stage {
+    ADMISSION,
+    LISTING,
+    CLASSIFY,
+    COPY,
+    INDEX_WAIT,
+    INDEX_RETRY,
+    FINISH
+  }
+
+  private static Stage stage;
   private static long request;
   private static long started;
   private static long lastSample;
+  private static long lastAdvance;
   private static int processed;
   private static int saved;
   private static int pending;
@@ -72,8 +85,9 @@ public final class SdImportTrace {
   private SdImportTrace() {}
 
   public static synchronized void start() {
+    stage = Stage.ADMISSION;
     request = OperationTimeline.id();
-    started = lastSample = SystemClock.elapsedRealtime();
+    started = lastSample = lastAdvance = SystemClock.elapsedRealtime();
     processed = saved = pending = waits = failures = 0;
     mark("START");
   }
@@ -85,6 +99,20 @@ public final class SdImportTrace {
     saved = added;
     pending = deferred;
     if (transition || SystemClock.elapsedRealtime() - lastSample >= 30_000) mark("PROGRESS");
+  }
+
+  public static synchronized void stage(Stage current) {
+    if (request != 0) stage = current;
+  }
+
+  public static synchronized void advanced(long now) {
+    if (request == 0) return;
+    lastAdvance = now;
+    if (lastAdvance - lastSample >= 30_000) mark("PROGRESS");
+  }
+
+  public static synchronized void importScreen(boolean started) {
+    if (request != 0) mark(started ? "SCREEN_START" : "SCREEN_STOP");
   }
 
   public static synchronized void waitForIndex(long delayMs) {
@@ -114,12 +142,17 @@ public final class SdImportTrace {
   }
 
   private static void mark(String point, Object... extra) {
-    lastSample = SystemClock.elapsedRealtime();
+    long now = SystemClock.elapsedRealtime();
+    if ("PROGRESS".equals(point) || "INDEX_WAIT".equals(point)) lastSample = now;
     Object[] fields = {
       "point",
       point,
       "elapsed_ms",
-      lastSample - started,
+      now - started,
+      "stage",
+      stage.name(),
+      "since_progress_ms",
+      now - lastAdvance,
       "processed",
       processed,
       "saved",
@@ -149,7 +182,12 @@ public final class SdImportTrace {
   static boolean copyFields(JSONObject data, JSONObject out) throws JSONException {
     String point = data.getString("point");
     switch (point) {
-      case "START", "PROGRESS", "STOP_BUTTON", "SERVICE_DESTROYED" -> {}
+      case "START",
+          "PROGRESS",
+          "STOP_BUTTON",
+          "SERVICE_DESTROYED",
+          "SCREEN_START",
+          "SCREEN_STOP" -> {}
       case "INDEX_WAIT" -> {
         if (!(data.opt("delay_ms") instanceof Integer delay) || delay < 0 || delay > 30_000)
           return false;
@@ -180,6 +218,21 @@ public final class SdImportTrace {
     Object elapsed = data.opt("elapsed_ms");
     if (!(elapsed instanceof Long || elapsed instanceof Integer) || data.getLong("elapsed_ms") < 0)
       return false;
+    if (data.has("stage")) {
+      if (!(data.opt("stage") instanceof String name)) return false;
+      try {
+        out.put("stage", Stage.valueOf(name).name());
+      } catch (IllegalArgumentException unknown) {
+        return false;
+      }
+    }
+    if (data.has("since_progress_ms")) {
+      Object gap = data.opt("since_progress_ms");
+      if (!(gap instanceof Long || gap instanceof Integer)
+          || data.getLong("since_progress_ms") < 0
+          || data.getLong("since_progress_ms") > data.getLong("elapsed_ms")) return false;
+      out.put("since_progress_ms", gap);
+    }
     out.put("point", point).put("elapsed_ms", elapsed);
     return true;
   }

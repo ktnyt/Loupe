@@ -1454,7 +1454,23 @@ final class LegacyArchiveMoveChecks {
       require(
           PhotoStorage.select(f.isolatedContext(), secondary),
           "Choose the synthetic SD destination");
+      // The old planner iterates grouped legacy URI keys, not insertion order or file names.
+      var accepted =
+          Set.of(dated.uri().toString(), missing.uri().toString(), mismatched.uri().toString());
+      var expectedOrder =
+          history.moveEvidence().stream()
+              .collect(Collectors.groupingBy(HistoryDb.MoveEvidence::getUri))
+              .keySet()
+              .stream()
+              .filter(accepted::contains)
+              .collect(Collectors.toList());
       PhotoMove.Plan proposed = move.plan(secondary);
+      require(
+          proposed.items().stream()
+              .map(PhotoMoveStore.Item::source)
+              .collect(Collectors.toList())
+              .equals(expectedOrder),
+          "Keep legacy source order before filtering originals");
       require(
           proposed.items().size() == 3
               && proposed.skipped() == 3
@@ -1484,7 +1500,16 @@ final class LegacyArchiveMoveChecks {
       long revision = journal.revision();
       PhotoMove.Plan confirmed = preflight(move, proposed, () -> false);
       require(
-          itemSources(confirmed).equals(Set.of(dated.uri().toString(), missing.uri().toString()))
+          confirmed
+                  .items()
+                  .equals(
+                      proposed.items().stream()
+                          .filter(item -> !item.source().equals(mismatched.uri().toString()))
+                          .collect(Collectors.toList()))
+              && confirmed.items().stream().mapToLong(PhotoMoveStore.Item::bytes).sum()
+                  == (long) dated.bytes().length + missing.bytes().length
+              && itemSources(confirmed)
+                  .equals(Set.of(dated.uri().toString(), missing.uri().toString()))
               && confirmed.skipped() == 4
               && confirmed.archiveRejected() == 1
               && itemSources(move.plan(secondary)).contains(late.uri().toString()),

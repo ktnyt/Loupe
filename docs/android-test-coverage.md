@@ -59,6 +59,17 @@ SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の�
 
 `camera-pilot-staged-transfer` verifies synthetic staged publication, durable queue recovery and verified relocation. `camera-pilot-staged-transfer-ui` captures distinct intake/external-transfer states on a USB-free emulator. Its `ui_profile narrow` variant uses an actual 320dp display width and font1.3, then restores the previous display overrides. The `width 320` and `font 1.3` variants also cover 320dp/font1.0 and 400dp/font1.3. These checks never authorize physical USB refresh or original-card writes. Real-card intake, source-absent background continuation, destination identity and readback are separate device checks. See [the staged transfer contract](staged-sd-transfer.md).
 
+## 手動移動と事前検証
+
+ホスト検査の `move` は通常の4区間とは別の使い捨てエミュレータで、専用の仮想SDを用意する。検査専用のアプリIDは `jp.nano.rawgallery.sd162`。配布版と通常のDebug APKはこの検査には使わない。
+
+```sh
+./gradlew -I tests/isolated-move.gradle :app:assembleDebug :app:assembleDebugAndroidTest
+bash tests/ci-android-instrumentation.sh move
+```
+
+`photo-storage` は現行・旧履歴、ORI、対象外と中断復旧を検査する。`photo-storage-archive` は原本の照合、候補順・容量、除外数、事前検証後に変わった候補の拒否を検査する。`photo-storage-legacy-folder` の `legacy_case success` は両方の履歴に残る写真の往復移動を含む。通常のデバッグ用APKが必要なら、検査後に初期化スクリプトを外して再ビルドする。
+
 ## 専用の準備が必要なモード
 
 | モード | 必要な準備と確認先 |
@@ -77,7 +88,7 @@ SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の�
 | `amazon-retirement-consent-write`、`amazon-retirement-consent-read` | オフラインの使い捨て専用Debug AVDで、同じ一意の `-e consent-run <ID>` と `-e disposable-avd true` を指定し、別々に起動する。旧Amazon Photosの整理が有効でなかった端末について、既存のe2同意と新規インストール後の同意の両方で、停止の設定保存と再試行が失敗しても、次のプロセスで容量整理が止まっていることを確認する。旧同意の引き継ぎ、有効化、他の保存障害も同じ検査で確認する。 |
 | `e2-archive`、`e2-background`、`e2-large-original`、`e2-mixed-{backup,consent,restore}`、`e2-catalog-{publish,republish,restore,previous}` | 認証情報と隔離されたバージョニング有効の検査用バケットが必要。復元専用モードは発行したカタログまたは元の検査IDにも依存する。[e2接続試行](e2-android-pilot.md)、[実運用契約](e2-production-contract.md) |
 | `e2-large-cache`、`e2-cleanup-boundary`、`e2-cleanup-product-{seed,sync,offline,restore,stop}`、`e2-cleanup-shared-{seed,denied,allowed,live,preview}` | `e2verify` や `e2fixture` の別APK、空のライブラリ、権限とユーザーの切り替え、各試行固有のIDが必要。サービスとの照合を含むモードには隔離バケットも用意する。[e2の実運用移行 #117](https://github.com/ktnyt/Loupe/issues/117) |
-| `photo-storage`、`photo-storage-{archive,archive-snapshot,archive-ui,inventory,inventory-ui,performance,ui,ui-run,ui-run-skipped}`、`photo-storage-{detach,abandon-detach}-{seed,absent,restored}`、`photo-storage-saf-{seed,verify}` | 書き込み可能な副ストレージを持つ専用エミュレータまたは検査用カードを使う。付け外し・SAF権限・別アプリ所有・移動性能はトリガーと順序をそろえる。[保存先と移動の検証](photo-storage-contract.md#検証)、[移動時間の計測](diagnostics.md#取り込み済み写真の保存先移動issue-162) |
+| `photo-storage-{archive-snapshot,archive-ui,inventory,inventory-ui,performance,ui,ui-run,ui-run-skipped}`、`photo-storage-{detach,abandon-detach}-{seed,absent,restored}`、`photo-storage-saf-{seed,verify}` | 書き込み可能な副ストレージを持つ専用エミュレータまたは検査用カードを使う。付け外し・SAF権限・別アプリ所有・移動性能はトリガーと順序をそろえる。[保存先と移動の検証](photo-storage-contract.md#検証)、[移動時間の計測](diagnostics.md#取り込み済み写真の保存先移動issue-162) |
 | `RawEditInstrumentation` の `real`、`viewportUri`、個別の編集UIと開発用キャプチャ | 実素材を使う `real` または `viewportUri` には承認済みのRAWが必要。画面・入力状態まで確認する専用検査は、対象の実験APKと計測APKを用い、目的に応じた引数と画面条件を指定する。[RAW実験アプリの検証](cnt-look-poc.md#開発と確認)、[原寸表示と保存状態](raw-full-resolution-contract.md) |
 
 CIの sharing 区間の最後に通信を切り、容量整理の停止を別プロセスで読み直す。Nano Bananaの取り消しも nano-cancel-write と nano-cancel-read で再起動をまたいで確認する。

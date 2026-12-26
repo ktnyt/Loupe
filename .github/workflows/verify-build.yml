@@ -94,6 +94,16 @@ jobs:
           export LOUPE_RELEASE_KEYSTORE="$LOUPE_SIGNING_KEYSTORE"
           python3 scripts/ci_gradle.py spotlessCheck :photo-core:test :app:testDebugUnitTest \
             :app:lintDebug :raw-experiment:lintDebug :app:lintRelease
+      - name: Verify manual photo moves on a fresh virtual SD card
+        if: inputs.checks
+        timeout-minutes: 25
+        run: |
+          python3 scripts/ci_gradle.py -I tests/isolated-move.gradle :app:assembleDebug :app:assembleDebugAndroidTest
+          sudo chmod a+rw /dev/kvm
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          packages=('emulator' 'system-images;android-35;google_apis;x86_64')
+          "$sdkmanager" "${packages[@]}" || "$sdkmanager" "${packages[@]}"
+          LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 xvfb-run -a bash tests/ci-android-instrumentation.sh move
       - name: Build and inspect the Debug pair
         if: ${{ !inputs.checks }}
         run: |

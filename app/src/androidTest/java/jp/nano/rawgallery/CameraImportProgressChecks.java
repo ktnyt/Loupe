@@ -1,13 +1,18 @@
 package jp.nano.rawgallery;
 
+import android.app.ActivityManager;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.os.SystemClock;
 import android.view.View;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
+import androidx.lifecycle.Lifecycle;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.ImportProgress;
 
 /** Synthetic progress only: no import service, source reads, photo or profile writes. */
@@ -148,6 +153,7 @@ final class CameraImportProgressChecks {
             refresh.run();
           });
       capture(t, screen, dir, size + "-stable-saving");
+      checkReturn(t, activity, p);
       TagDetailChecks.ui(
           t,
           () -> {
@@ -422,6 +428,53 @@ final class CameraImportProgressChecks {
               }
           });
     }
+  }
+
+  private static void checkReturn(
+      Instrumentation t, CameraImportActivity activity, ImportProgress p) {
+    var task =
+        activity.getSystemService(ActivityManager.class).getAppTasks().stream()
+            .filter(item -> item.getTaskInfo().taskId == activity.getTaskId())
+            .findFirst()
+            .orElseThrow();
+    t.runOnMainSync(() -> require(activity.moveTaskToBack(true), "background import task"));
+    awaitUi(
+        t,
+        () -> activity.getLifecycle().getCurrentState() == Lifecycle.State.CREATED,
+        "import screen stopped");
+    p.photoContent(2, 20, 2, 0, 8192, 8192);
+    task.moveToFront();
+    awaitCount(t, activity, p, 2);
+    p.photoContent(3, 20, 3, 0, 12288, 12288);
+    awaitCount(t, activity, p, 3);
+  }
+
+  private static void awaitCount(
+      Instrumentation t, CameraImportActivity activity, ImportProgress p, int count) {
+    awaitUi(
+        t,
+        () -> {
+          TextView counts =
+              activity.getWindow().getDecorView().findViewWithTag("camera-import-counts");
+          return activity.getLifecycle().getCurrentState() == Lifecycle.State.RESUMED
+              && p.getActive()
+              && !p.getStopRequested()
+              && counts != null
+              && counts.isShown()
+              && counts.getText().toString().contains("新規保存 " + count + "件");
+        },
+        "automatic progress after return: " + count);
+  }
+
+  private static void awaitUi(Instrumentation t, BooleanSupplier condition, String message) {
+    long deadline = SystemClock.elapsedRealtime() + 10000;
+    var ready = new AtomicBoolean();
+    do {
+      t.runOnMainSync(() -> ready.set(condition.getAsBoolean()));
+      if (ready.get()) return;
+      SystemClock.sleep(50);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    throw new AssertionError(message);
   }
 
   private static void capture(Instrumentation t, CameraImportActivity screen, File dir, String name)

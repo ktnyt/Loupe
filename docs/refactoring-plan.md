@@ -26,7 +26,7 @@
 ## 第1段階の手順
 
 1. **選択と再開（#430）**　StagedTransferQueue は台帳の同じスナップショットから次の写真を選ぶ。StagedPhotoTransfer が排他、待機、実行、完了通知を担当する。PhotoMove.ItemMove は1件の開始時に決めた条件を保ち、永続記録に従って下表の処理を進める。
-2. **手動計画と事前検証（後続候補）**　旧履歴、現行履歴、両方に載る写真、ORI、対象外を含む同じ入力で、候補の順序、件数、容量、除外理由を比較する。専用の副ストレージで photo-storage と photo-storage-archive を実行できる状態を先に整える。
+2. **手動計画と事前検証（#432）**　PhotoMove.ManualSelection は履歴から候補を選び、ManualMovePreflight は候補順に原本の照合結果を反映する。旧アーカイブの移動開始には、PhotoMove が照合済みと認めた計画を必要とする。旧履歴、現行履歴、両方に載る写真、ORI、対象外を含む同じ入力で、候補の順序、件数、容量、除外理由を比較する。[専用の仮想SD](android-test-coverage.md#手動移動と事前検証)で手動移動と履歴の検査を行う。
 3. **履歴と参照更新（後続候補）**　旧履歴と現行履歴の片方だけ更新した中断点も含め、再開時の照合結果を固定する。PhotoMoveStore の更新条件と呼び出し側の判断を分け、記録形式とトランザクション境界を保つ。
 
 | 再開時の状態 | 守る条件 |
@@ -38,7 +38,7 @@
 | UPDATING_HISTORY | 公開済みの内容を再検証して履歴と参照を更新する。照会失敗を消失と扱わない。消失時の再コピーは段階転送の既存条件に従う |
 | REMAPPED / DONE | 移動先と原本を再確認して削除可能な原本だけを削除する。削除後の中断からも完了を記録し、移動済み件数を重複加算しない |
 
-StagedPhotoTransferSelectionTest で選択順と台帳不一致、DependencyBoundaryTest で選択処理から実行側への依存を検査する。Androidでは camera-pilot-staged-transfer の中断・再開、原本と転送先の内容、表示の重複、タグと保管記録の対応を確認する。手動移動の副ストレージ検査と実機のカード交換は [通常CIとは別の検査](android-test-coverage.md) として記録する。
+StagedPhotoTransferSelectionTest で選択順と台帳不一致、DependencyBoundaryTest で選択処理から実行側への依存を検査する。Androidでは camera-pilot-staged-transfer の中断・再開、原本と転送先の内容、表示の重複、タグと保管記録の対応を確認する。実機のカード交換や取り外しを伴う手動移動は [通常CIとは別の検査](android-test-coverage.md) として記録する。
 
 待ち行列の全件読み出しはこの段階で維持する。読み出しの最適化には同じ件数・保存先構成での計測が必要になる。失敗した1枚のスキップは処理順と復旧仕様を変えるため、別の要件として扱う。
 
