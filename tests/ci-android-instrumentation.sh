@@ -301,6 +301,13 @@ staged_exit_reason() {
   printf 'staged_transfer_exit reason=%s\n' "${reason:-unavailable}"
 }
 
+viewer_capture() {
+  local file
+  for file in viewer-exif-before viewer-exif; do
+    "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/$file.png" > "$RUNNER_TEMP/$file-$1.png"
+  done
+}
+
 run_instrumentation() {
   local label=$1 result status=0 expected exact=0 stderr_file="$work/instrumentation.stderr"
   shift
@@ -398,8 +405,8 @@ run_instrumentation() {
     echo "$label did not report PASS." >&2
     return 1
   fi
-  if [[ "$label" == viewer-load && "$segment" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
-    "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-exif.png > "$RUNNER_TEMP/viewer-exif.png"
+  if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    viewer_capture normal
   fi
 }
 
@@ -464,4 +471,14 @@ if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
       echo "release-sha=$tested_sha" >> "$GITHUB_OUTPUT"
     fi
   fi
+fi
+
+# Last check on the disposable ranking AVD. Keep the normal viewport for every other mode.
+if [[ "$segment" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+  "$adb" -s "$serial" shell wm size 960x1920
+  "$adb" -s "$serial" shell wm density 480
+  "$adb" -s "$serial" shell settings put system font_scale 1.3
+  "$adb" -s "$serial" shell am force-stop jp.nano.rawgallery
+  run_instrumentation viewer-load-narrow -e mode viewer-load "$component" </dev/null
+  viewer_capture narrow
 fi

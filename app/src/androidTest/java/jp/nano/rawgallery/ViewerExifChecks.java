@@ -31,6 +31,19 @@ final class ViewerExifChecks {
   }
 
   static void longPress(Instrumentation test, ZoomImageView image) throws Exception {
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          var actions = image.createAccessibilityNodeInfo().getActionList();
+          if (actions.stream()
+              .noneMatch(
+                  a ->
+                      a.getId()
+                              == android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
+                          && "撮影情報を表示".equals(a.getLabel())))
+            throw new AssertionError("Named viewer long press");
+        });
+    capture(test, "viewer-exif-before.png");
     long start = SystemClock.uptimeMillis();
     touch(test, image, start, MotionEvent.ACTION_DOWN);
     SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 250);
@@ -63,14 +76,17 @@ final class ViewerExifChecks {
     if (dialog.get() == null) throw new AssertionError("EXIF dialog after holding viewer photo");
     test.waitForIdleSync();
     SystemClock.sleep(300);
-    Bitmap shot = test.getUiAutomation().takeScreenshot();
-    try (var out =
-        new FileOutputStream(new File(test.getTargetContext().getCacheDir(), "viewer-exif.png"))) {
-      if (!shot.compress(Bitmap.CompressFormat.PNG, 100, out))
-        throw new AssertionError("EXIF capture");
-    } finally {
-      shot.recycle();
-    }
+    capture(test, "viewer-exif.png");
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          var fields = (android.widget.LinearLayout) dialog.get().findViewWithTag("photo-exif");
+          var scroll = (android.widget.ScrollView) fields.getParent();
+          if (scroll.canScrollVertically(1)) {
+            scroll.scrollTo(0, fields.getHeight());
+            if (scroll.getScrollY() <= 0) throw new AssertionError("Reach last EXIF row");
+          }
+        });
     TagDetailChecks.ui(
         test,
         () -> {
@@ -78,6 +94,16 @@ final class ViewerExifChecks {
             throw new AssertionError("Close EXIF dialog");
         });
     test.waitForIdleSync();
+  }
+
+  private static void capture(Instrumentation test, String name) throws IOException {
+    Bitmap shot = test.getUiAutomation().takeScreenshot();
+    try (var out = new FileOutputStream(new File(test.getTargetContext().getCacheDir(), name))) {
+      if (!shot.compress(Bitmap.CompressFormat.PNG, 100, out))
+        throw new AssertionError("EXIF capture");
+    } finally {
+      shot.recycle();
+    }
   }
 
   private static boolean contains(View view, String value) {
