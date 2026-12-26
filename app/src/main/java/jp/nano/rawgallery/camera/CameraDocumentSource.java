@@ -617,6 +617,9 @@ public final class CameraDocumentSource {
     return "original-byte-v1:" + previousSourceId;
   }
 
+  // Retry once before treating a stalled stream as an unreadable individual original.
+  static final class ZeroRead extends IOException {}
+
   public static final class OriginalAccessException extends IOException {
     public enum Reason {
       PERMISSION,
@@ -1132,7 +1135,7 @@ public final class CameraDocumentSource {
         requireOriginalPermission(access);
         if (count < 0) break;
         // A non-empty read must advance or signal EOF. Reopen through the bounded photo retry.
-        if (count == 0) throw new IOException("SD original read made no progress");
+        if (count == 0) throw new ZeroRead();
         bytes += count;
         if (bytes > entry.file.bytes || bytes > Ep7WifiClient.MAX_FILE_BYTES)
           throw new OriginalAccessException(OriginalAccessException.Reason.LENGTH);

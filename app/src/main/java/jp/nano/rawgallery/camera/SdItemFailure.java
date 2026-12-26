@@ -24,11 +24,13 @@ final class SdItemFailure {
 
   static boolean isolated(IOException failure) {
     if (failure.getSuppressed().length != 0 || failure.getCause() != null) return false;
-    return failure instanceof OriginalAccessException original && original.isolatedRead;
+    return failure instanceof CameraDocumentSource.ZeroRead
+        || (failure instanceof OriginalAccessException original && original.isolatedRead);
   }
 
   static String reason(Exception failure) {
     if (failure.getSuppressed().length != 0) return "CLEANUP_FAILED";
+    if (failure instanceof CameraDocumentSource.ZeroRead) return "ORIGINAL_UNAVAILABLE";
     if (failure instanceof OriginalAccessException original)
       return "ORIGINAL_" + original.reason.name();
     if (failure instanceof CameraDocumentSource.ListingException listing)

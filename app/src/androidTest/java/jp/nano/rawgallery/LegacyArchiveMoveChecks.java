@@ -1454,7 +1454,23 @@ final class LegacyArchiveMoveChecks {
       require(
           PhotoStorage.select(f.isolatedContext(), secondary),
           "Choose the synthetic SD destination");
+      // The old planner iterates grouped legacy URI keys, not insertion order or file names.
+      var accepted =
+          Set.of(dated.uri().toString(), missing.uri().toString(), mismatched.uri().toString());
+      var expectedOrder =
+          history.moveEvidence().stream()
+              .collect(Collectors.groupingBy(HistoryDb.MoveEvidence::getUri))
+              .keySet()
+              .stream()
+              .filter(accepted::contains)
+              .collect(Collectors.toList());
       PhotoMove.Plan proposed = move.plan(secondary);
+      require(
+          proposed.items().stream()
+              .map(PhotoMoveStore.Item::source)
+              .collect(Collectors.toList())
+              .equals(expectedOrder),
+          "Keep legacy source order before filtering originals");
       require(
           proposed.items().size() == 3
               && proposed.skipped() == 3
