@@ -170,6 +170,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
           + RemovableGalleryAlbums.sortTime("p")
           + " AS position, NULL AS unavailable_volume FROM albums a JOIN photos p ON p.ordinal=a.cover";
 
+  // Folders can span multiple cards. A different cover alone is not a card change.
+  static boolean containsAlbumOn(SQLiteDatabase db, String folder, String volume) {
+    try (Cursor rows =
+        db.rawQuery("SELECT uri FROM photos WHERE album_folder=?", new String[] {folder})) {
+      while (rows.moveToNext()) {
+        if (volume.equals(GalleryRemount.volume(Uri.parse(rows.getString(0))))) return true;
+      }
+      return false;
+    }
+  }
+
   List<Album> albums() {
     return albums(System.currentTimeMillis());
   }

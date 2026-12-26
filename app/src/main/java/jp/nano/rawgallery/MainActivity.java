@@ -270,12 +270,13 @@ public final class MainActivity extends DiagnosticActivity {
   private int refreshedManualMoveItems;
   private long pendingMediaChangeSince = -1;
   private final Runnable mediaChanged = this::refreshAfterMediaChange;
+  private PendingAlbum pendingAlbum;
   private final Runnable retryRemovableAlbums =
       () -> {
         if (albumRefreshActive() && libraryScreen() == LibraryScreen.ALBUMS) {
-          loadAlbums();
-          // A timer, unlike a storage change, does not invalidate an ongoing scan.
-          if (!refreshRequests.running()) refresh();
+          // An expired placeholder can disappear from SQL before the provider has been retried.
+          // Only read the result after that retry, including when it joins an ongoing scan.
+          if (pendingAlbum != null || !refreshRequests.running()) refresh();
         }
       };
   private boolean albumForeground;
@@ -2633,6 +2634,7 @@ public final class MainActivity extends DiagnosticActivity {
     DiagnosticLog.event("screen.loadAlbums", burstRequest);
     int token = generation;
     long updateVersion = indexUpdateVersion;
+    PendingAlbum selected = pendingAlbum;
     Map<String, VisibleThumbnail> visibleCovers = visibleThumbnails(albumGridView);
     scans.execute(
         () -> {
@@ -2642,6 +2644,18 @@ public final class MainActivity extends DiagnosticActivity {
             long snapshotUptime = SystemClock.uptimeMillis();
             List<GalleryIndex.Album> albums =
                 EarlyGallery.albums(this, catalog.albums(albumSnapshotTime));
+            boolean otherCover =
+                selected != null
+                    && albums.stream()
+                        .anyMatch(
+                            album ->
+                                album.cover != null
+                                    && selected.folder.equals(album.folder)
+                                    && !selected.matches(album));
+            boolean selectedMember =
+                otherCover
+                    && GalleryIndex.containsAlbumOn(
+                        catalog.getReadableDatabase(), selected.folder, selected.volume);
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
             if (!visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);
@@ -2660,7 +2674,11 @@ public final class MainActivity extends DiagnosticActivity {
                     main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
                   OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
                   displayedMountGeneration = mountGeneration;
-                  if (!resumeAlbum(albums)) applyAlbums(albums, relocations);
+                  if (pendingAlbum != null && pendingAlbum != selected) {
+                    loadAlbums();
+                    return;
+                  }
+                  if (!resumeAlbum(albums, selectedMember)) applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
             main.post(
@@ -2767,7 +2785,6 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private long displayedMountGeneration = -1;
-  private PendingAlbum pendingAlbum;
   private final Runnable albumTimeout =
       () -> {
         if (pendingAlbum == null) return;
@@ -2810,11 +2827,12 @@ public final class MainActivity extends DiagnosticActivity {
     }
   }
 
-  private boolean resumeAlbum(List<GalleryIndex.Album> albums) {
+  private boolean resumeAlbum(List<GalleryIndex.Album> albums, boolean selectedMember) {
     if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums()) return false;
+    if (refreshRequests.running()) return true; // Keep the pending tile until the result is known.
     for (var album : albums) {
       if (!pendingAlbum.folder.equals(album.folder)) continue;
-      if (!pendingAlbum.matches(album)) break;
+      if (!pendingAlbum.matches(album) && !selectedMember) break;
       if (album.cover == null) return false;
       finishAlbumWait(AlbumAction.OPEN);
       openAlbum(album.folder);

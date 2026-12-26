@@ -44,6 +44,7 @@ final class RemovableAlbumPersistenceChecks {
               "content://com.android.externalstorage.documents/tree/1234-ABCD%3ATest/document/1234-ABCD%3ATest%2Ftest.jpg",
               "Test/");
       var archive = photo("archive://item", "Pictures/Archived/");
+      checkSharedFolder(db);
       deletionDuringGenerationChange(db, card);
       publish(db, NOW, Set.of(CARD), true, card, second, primary, document, archive);
       check(placeholders(db, NOW).isEmpty(), "successful SD scan has no unavailable album");
@@ -204,7 +205,7 @@ final class RemovableAlbumPersistenceChecks {
               .isEmpty(),
           "complete SAF scan expires missing album");
 
-      // The disabled tile sorts against fresh live covers using its last observed sort time.
+      // The temporary tile sorts against fresh live covers using its last observed sort time.
       long orderCheck = treeRemoval + RemovableGalleryAlbums.GRACE_MILLIS;
       publish(db, orderCheck, Set.of(CARD), true, card);
       publish(db, orderCheck + 1, Set.of(), true);
@@ -219,6 +220,23 @@ final class RemovableAlbumPersistenceChecks {
       }
     }
     return "v151 migration, exact SD volume, remount and expiry, deletion during generation change, permissions";
+  }
+
+  private static void checkSharedFolder(SQLiteDatabase db) {
+    for (var order : List.of(List.of(CARD, OTHER_CARD), List.of(OTHER_CARD, CARD))) {
+      db.delete("photos", null, null);
+      for (String volume : order)
+        db.execSQL(
+            "INSERT INTO photos(album_folder,uri) VALUES(?,?)",
+            new Object[] {ALBUM, "content://media/" + volume + "/file/1"});
+      check(GalleryIndex.containsAlbumOn(db, ALBUM, CARD), "tap survives either cover order");
+      check(
+          !GalleryIndex.containsAlbumOn(db, OTHER_ALBUM, CARD),
+          "another folder cannot release tap");
+      db.delete("photos", "uri=?", new String[] {"content://media/" + CARD + "/file/1"});
+      check(!GalleryIndex.containsAlbumOn(db, ALBUM, CARD), "replacement card cannot release tap");
+    }
+    db.delete("photos", null, null);
   }
 
   private static void deletionDuringGenerationChange(
