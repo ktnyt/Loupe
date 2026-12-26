@@ -126,7 +126,16 @@ final class ViewerExifChecks {
 
   // The disposable CI emulator copies the synthetic viewer fixture as the shell user.
   static void checkExternal(Instrumentation test) throws Exception {
+    if (!List.of("ranchu", "goldfish").contains(android.os.Build.HARDWARE))
+      throw new AssertionError("External fixture requires a disposable emulator");
     var context = test.getTargetContext();
+    var config = context.getResources().getConfiguration();
+    if (config.screenWidthDp != 320 || Math.abs(config.fontScale - 1.3f) > .01f)
+      throw new AssertionError(
+          "Expected 320dp at 1.3 font scale, got "
+              + config.screenWidthDp
+              + " at "
+              + config.fontScale);
     if (context.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
         == android.content.pm.PackageManager.PERMISSION_GRANTED)
       throw new AssertionError("Location access must be absent");
