@@ -2673,12 +2673,13 @@ public final class MainActivity extends DiagnosticActivity {
                   if (albumRefreshActive() && retryDelay >= 0)
                     main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
                   OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
-                  displayedMountGeneration = mountGeneration;
                   if (pendingAlbum != null && pendingAlbum != selected) {
                     loadAlbums();
                     return;
                   }
-                  if (!resumeAlbum(albums, selectedMember)) applyAlbums(albums, relocations);
+                  if (resumeAlbum(albums, selectedMember, mountGeneration)) return;
+                  displayedMountGeneration = mountGeneration;
+                  applyAlbums(albums, relocations);
                 });
           } catch (Exception e) {
             main.post(
@@ -2792,9 +2793,8 @@ public final class MainActivity extends DiagnosticActivity {
         feedback(StatusView.Symbol.FAILED, "SDカードの接続を確認して、もう一度タップしてください", null, "");
       };
 
-  private boolean stableAlbums() {
-    return displayedMountGeneration >= 0
-        && displayedMountGeneration == GalleryRemount.state.stableGeneration();
+  private static boolean stableAlbums(long mountGeneration) {
+    return mountGeneration >= 0 && mountGeneration == GalleryRemount.state.stableGeneration();
   }
 
   private void selectAlbum(GalleryIndex.Album album) {
@@ -2803,7 +2803,7 @@ public final class MainActivity extends DiagnosticActivity {
     finishAlbumWait(AlbumAction.REPLACED);
     if (album.cover != null
         && !GalleryRemount.pending(album.cover.uri)
-        && (album.volume == null || stableAlbums())) {
+        && (album.volume == null || stableAlbums(displayedMountGeneration))) {
       openAlbum(album.folder);
       return;
     }
@@ -2821,14 +2821,17 @@ public final class MainActivity extends DiagnosticActivity {
     }
     // Only a real change should request another pass after a scan already in flight.
     if (!refreshRequests.running()) {
-      if (stableAlbums() && album.cover == null) return; // The volume callback restarts indexing.
+      if (stableAlbums(displayedMountGeneration) && album.cover == null)
+        return; // The volume callback restarts indexing.
       if (GalleryRemount.state.pending()) refreshIndex(false);
       else loadAlbums();
     }
   }
 
-  private boolean resumeAlbum(List<GalleryIndex.Album> albums, boolean selectedMember) {
-    if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums()) return false;
+  private boolean resumeAlbum(
+      List<GalleryIndex.Album> albums, boolean selectedMember, long mountGeneration) {
+    if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums(mountGeneration))
+      return false;
     if (refreshRequests.running()) return true; // Keep the pending tile until the result is known.
     for (var album : albums) {
       if (!pendingAlbum.folder.equals(album.folder)) continue;
