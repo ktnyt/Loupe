@@ -37,6 +37,23 @@ import jp.nano.rawgallery.camera.SdSourceRegistrationChecks;
 final class CameraQuickImportChecks {
   private static final String QR = "OIS2,3,TVJ1CRDC,-+*%$ZYX,UKR1CRDC,-+*%$Z";
 
+  private static void checkSdPermissions() {
+    var expected = new ArrayList<String>();
+    if (Build.VERSION.SDK_INT <= 32)
+      expected.add(android.Manifest.permission.READ_EXTERNAL_STORAGE);
+    else expected.add(android.Manifest.permission.READ_MEDIA_IMAGES);
+    if (Build.VERSION.SDK_INT >= 34)
+      expected.add(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+    expected.add(android.Manifest.permission.ACCESS_MEDIA_LOCATION);
+    var access = SdImportAccess.current();
+    require(
+        expected.equals(List.of(access.missing(p -> -1))),
+        "SD permission request for this Android version");
+    require(
+        access.check(p -> expected.get(0).equals(p) ? -1 : 0) == SdImportAccess.NEED_PHOTOS,
+        "only full photo access permits SD intake");
+  }
+
   private static void checkSdPriority() {
     var tree =
         DocumentsContract.buildTreeDocumentUri(
@@ -64,6 +81,7 @@ final class CameraQuickImportChecks {
     require(Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("goldfish"), "emulator only");
     var context = t.getTargetContext();
     checkSdPriority();
+    checkSdPermissions();
     var store = new CameraCredentialStore(context);
     require(store.names().isEmpty(), "requires empty dedicated-emulator registration store");
     var prefs = context.getSharedPreferences("camera_import", 0);
