@@ -415,6 +415,7 @@ public final class CameraImportActivity extends AppCompatActivity {
             "中止",
             () -> {
               cancelSdOpenRecheck();
+              SdImportTrace.stopButton();
               PROGRESS.requestStop();
               renderStatus();
             });

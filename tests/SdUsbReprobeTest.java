@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Reader;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Snapshot;
 import jp.nano.rawgallery.camera.SdUsbReprobe.State;
+import jp.nano.rawgallery.camera.SdUsbReprobe.UnsupportedReason;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Volume;
 
 public final class SdUsbReprobeTest {
@@ -24,6 +25,7 @@ public final class SdUsbReprobeTest {
 
   public static void main(String[] args) throws Exception {
     admission();
+    unsupportedReasons();
     claimAuthorization();
     runPaths();
     transitionalInventoryKeepsPermission();
@@ -38,6 +40,38 @@ public final class SdUsbReprobeTest {
   private static Snapshot snapshot(String target, String source) {
     return new Snapshot(
         READER, TARGET, List.of(new Volume(TARGET, target), new Volume(SOURCE, source)), true);
+  }
+
+  private static void unsupportedReasons() {
+    require(MOUNTED.unsupportedReason() == null, "Admitted readers have no exclusion reason");
+    for (var reason : UnsupportedReason.values()) {
+      var excluded = Snapshot.excluded(null, reason);
+      require(
+          excluded.admission() == State.UNSUPPORTED && excluded.unsupportedReason() == reason,
+          "A positive exclusion preserves the ordinary import fallback: " + reason);
+    }
+    require(
+        snapshot("mounted_ro", "mounted").unsupportedReason()
+            == UnsupportedReason.DESTINATION_NOT_WRITABLE,
+        "A read-only destination is distinct from an unreadable source");
+    require(
+        snapshot("mounted", "unmounted").unsupportedReason()
+            == UnsupportedReason.SOURCE_NOT_READABLE,
+        "A visible source must be readable");
+    require(
+        new Snapshot(READER, TARGET, List.of(new Volume(SOURCE, "mounted")), true)
+                .unsupportedReason()
+            == UnsupportedReason.DESTINATION_MISSING,
+        "The selected destination is absent");
+    var primary = new SdUsbReprobe.VisibleVolume(null, "mounted", true, true, false);
+    require(
+        Snapshot.fromVisibleVolumes(READER, TARGET, List.of(primary), true).unsupportedReason()
+            == UnsupportedReason.DESTINATION_MISSING,
+        "Primary-only storage has no mounted destination");
+    require(
+        Snapshot.fromVisibleVolumes(READER, TARGET, List.of(), true).unsupportedReason()
+            == UnsupportedReason.LAYOUT,
+        "An invalid inventory cannot authorize a claim");
   }
 
   private static void admission() {
@@ -445,6 +479,22 @@ public final class SdUsbReprobeTest {
         "Xiaomi/dada_global/dada:16/BP2A.250605.031.A3/OS3.0.304.0.WOCMIXM:user/release-keys";
     String android17 =
         "Xiaomi/dada_global/dada:17/CP2A.260605.016/OS4.0.1.0.XOCMIXM:user/release-keys";
+    String updated = android17.replace("4.0.1.0", "4.0.2.0");
+    require(
+        SdUsbReprobe.foregroundExclusion("dada", 37, android17) == null
+            && SdUsbReprobe.foregroundExclusion("dada", 37, updated) == UnsupportedReason.FIRMWARE
+            && SdUsbReprobe.foregroundExclusion("other", 37, android17)
+                == UnsupportedReason.PLATFORM
+            && SdUsbReprobe.foregroundExclusion("dada", 38, android17)
+                == UnsupportedReason.PLATFORM,
+        "Firmware mismatches are distinct from unsupported platforms");
+    require(
+        "OS4.0.2.0.XOCMIXM".equals(SdUsbReprobe.firmwareRelease(updated))
+            && "OS3.0.304.0.WOCMIXM".equals(SdUsbReprobe.firmwareRelease(android16))
+            && SdUsbReprobe.firmwareRelease(updated + "/private") == null
+            && SdUsbReprobe.firmwareRelease(updated.replace("XOCMIXM", "PRIVATE")) == null
+            && SdUsbReprobe.firmwareRelease(updated.replace("dada_global", "custom")) == null,
+        "Only a stock release code is eligible for diagnostics");
     require(
         SdUsbReprobe.supportedPhone("dada", 36, android16)
             && SdUsbReprobe.supportsForegroundRefresh("dada", 36, android16),

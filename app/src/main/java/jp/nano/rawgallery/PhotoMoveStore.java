@@ -1121,6 +1121,21 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     update(item, values);
   }
 
+  Item refreshStagedRevision(Item item, TargetPin pin) {
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      if (stagedId() == null || item.stage() != UPDATING_HISTORY || !item.equals(next()))
+        throw new IllegalStateException("The staged move journal changed");
+      updatingHistory(item, item.identity(), pin);
+      Item updated = next();
+      db.setTransactionSuccessful();
+      return updated;
+    } finally {
+      db.endTransaction();
+    }
+  }
+
   private static String encodeTargetPin(TargetPin pin) {
     return encodeTargetPin(pin, 0);
   }

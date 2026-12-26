@@ -52,3 +52,7 @@ Report physical read baselines separately from application throughput. `source_p
 For external transfer, retain the existing copy-with-sync, source verification, target verification, allocation, publication, history and deletion counters. Count copied and completed bytes separately from verification bytes. When local diagnostics are enabled, expose only these closed numeric counters and fixed result labels to the diagnostic log stream so a long transfer can be measured without losing early samples to file rotation. Never log photo names, paths, identities or credentials.
 
 Real-card measurement records format counts, selected bytes, cache/direct-I/O conditions, background/foreground state, charging and temperature conditions. Preserve source originals; compare saved bytes and hashes, and distinguish the small pilot from a subsequent resumed full-card run. Unavailable measurements remain unknown rather than zero.
+
+### Published target revalidation
+
+At the staged history-update boundary, a MediaStore rescan may advance only the published row's modification generation. Revalidate both copies and the original receipt before replacing that generation in the journal. The volume, epoch, URI, addition generation, recorded metadata, ownership and published state must still match. A changed journal, changed bytes or a receipt that has already moved prevents this repair. A successful recheck does not authorize deletion. The normal history remap and source deletion checks still apply.

@@ -24,6 +24,13 @@ public final class MountedCameraCard {
   private static final String TARGET_CHANGED = "保存先が変わりました。取り込み元と保存先を確認してください。";
 
   public static final class Unavailable extends IOException {
+    enum Reason {
+      SOURCE_UNAVAILABLE,
+      DESTINATION_CHANGED,
+      SOURCE_REMOVED
+    }
+
+    final Reason reason;
     private final boolean reselect;
 
     Unavailable(String message) {
@@ -31,8 +38,17 @@ public final class MountedCameraCard {
     }
 
     private Unavailable(String message, boolean reselect) {
+      this(message, reselect, Reason.SOURCE_UNAVAILABLE);
+    }
+
+    Unavailable(String message, Reason reason) {
+      this(message, false, reason);
+    }
+
+    private Unavailable(String message, boolean reselect, Reason reason) {
       super(message);
       this.reselect = reselect;
+      this.reason = reason;
     }
 
     public boolean canReselect() {
@@ -214,12 +230,13 @@ public final class MountedCameraCard {
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     if (PhotoStorage.PRIMARY.equals(expectedTarget) || !expectedTarget.equals(selectedTarget))
-      throw new Unavailable(TARGET_CHANGED);
+      throw new Unavailable(TARGET_CHANGED, Unavailable.Reason.DESTINATION_CHANGED);
     String source = mountedSourceVolume(context, tree);
     switch (CameraCardRouting.compareVolumes(expectedTarget, selectedTarget, source)) {
       case SOURCE_UNAVAILABLE -> throw new Unavailable(CHOOSE_SOURCE, true);
       case SAME_CARD -> throw new Unavailable("取り込み元と保存先が同じカードです。別のカードを選んでください。", true);
-      case TARGET_CHANGED -> throw new Unavailable(TARGET_CHANGED);
+      case TARGET_CHANGED ->
+          throw new Unavailable(TARGET_CHANGED, Unavailable.Reason.DESTINATION_CHANGED);
       case DISTINCT -> {}
     }
     if (requireRegistered) requireGrant(context, tree);

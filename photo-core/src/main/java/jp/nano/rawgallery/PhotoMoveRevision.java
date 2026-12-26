@@ -73,6 +73,23 @@ record PhotoMoveRevision(
     return fields | versionDifferences(savedVersion);
   }
 
+  /** A rescan may advance the row generation. Never infer identity from a diagnostic bit mask. */
+  boolean onlyGenerationAdvanced(Long savedGeneration, String savedVersion) {
+    if (savedGeneration == null
+        || savedGeneration < generationAdded
+        || generationModified <= savedGeneration
+        || name == null
+        || path == null
+        || mime == null
+        || name.contains("\n")
+        || path.contains("\n")
+        || mime.contains("\n")) return false;
+    return new PhotoMoveRevision(
+            name, path, mime, bytes, modified, added, taken, generationAdded, savedGeneration)
+        .encode()
+        .equals(savedVersion);
+  }
+
   int readbackDifferences(PhotoMoveRevision before, boolean pendingChanged) {
     return versionDifferences(before.encode()) | (pendingChanged ? Field.IS_PENDING.bit() : 0);
   }

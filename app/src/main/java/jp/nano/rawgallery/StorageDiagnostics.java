@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import jp.nano.rawgallery.StorageInventory.Mount;
 import jp.nano.rawgallery.StorageInventory.MountInventory;
 import jp.nano.rawgallery.StorageInventory.UsbInventory;
@@ -268,6 +269,23 @@ public final class StorageDiagnostics {
 
     public void finish(String outcome) {
       if (REPROBE_OUTCOMES.contains(outcome)) record("storage.reprobe.finish", "outcome", outcome);
+    }
+
+    public void unsupported(String reason, String firmware) {
+      if (!REPROBE_REASONS.contains(reason)) {
+        finish("UNSUPPORTED");
+      } else if ("FIRMWARE".equals(reason) && validRelease(firmware)) {
+        record(
+            "storage.reprobe.finish",
+            "outcome",
+            "UNSUPPORTED",
+            "reason",
+            reason,
+            "firmware",
+            firmware);
+      } else {
+        record("storage.reprobe.finish", "outcome", "UNSUPPORTED", "reason", reason);
+      }
     }
 
     private void record(String event, Object... fields) {
@@ -525,7 +543,7 @@ public final class StorageDiagnostics {
       case "storage.reprobe.claim_start" -> integer(input, output, "volumes", 1, 2);
       case "storage.reprobe.claim_result", "storage.reprobe.release" ->
           label(input, output, "result", REPROBE_RESULTS);
-      case "storage.reprobe.finish" -> label(input, output, "outcome", REPROBE_OUTCOMES);
+      case "storage.reprobe.finish" -> reprobeFinish(input, output);
       case "storage.reprobe.mount" ->
           label(input, output, "state", VOLUME_STATES)
               && counts(input, output, "volume")
@@ -539,6 +557,35 @@ public final class StorageDiagnostics {
 
   private static final Set<String> REPROBE_MODES = labels(Reprobe.Mode.values());
   private static final Set<String> REPROBE_RESULTS = labels(Reprobe.Result.values());
+  private static final Set<String> REPROBE_REASONS =
+      Set.of(
+          "PLATFORM",
+          "FIRMWARE",
+          "DESTINATION_UNSELECTED",
+          "NO_READER",
+          "MULTIPLE_DEVICES",
+          "READER",
+          "LAYOUT",
+          "DESTINATION_MISSING",
+          "DESTINATION_NOT_WRITABLE",
+          "SOURCE_NOT_READABLE");
+  private static final Pattern RELEASE =
+      Pattern.compile("OS[34]\\.[0-9]\\.[0-9]{1,3}\\.[0-9]\\.[WX]OCMIXM");
+
+  private static boolean validRelease(Object value) {
+    return value instanceof String release && RELEASE.matcher(release).matches();
+  }
+
+  private static boolean reprobeFinish(JSONObject in, JSONObject out) throws JSONException {
+    if (!label(in, out, "outcome", REPROBE_OUTCOMES)) return false;
+    if (!"UNSUPPORTED".equals(in.opt("outcome"))) return true;
+    if (!label(in, out, "reason", REPROBE_REASONS)) return true;
+    if ("FIRMWARE".equals(in.opt("reason")) && validRelease(in.opt("firmware"))) {
+      out.put("firmware", in.opt("firmware"));
+    }
+    return true;
+  }
+
   private static final Set<String> REPROBE_OUTCOMES =
       Set.of(
           "UNSUPPORTED",

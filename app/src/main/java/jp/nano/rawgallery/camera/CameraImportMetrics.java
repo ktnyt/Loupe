@@ -3,6 +3,7 @@ package jp.nano.rawgallery.camera;
 import android.content.Context;
 import java.io.*;
 import jp.nano.rawgallery.SdImportLatency;
+import jp.nano.rawgallery.SdImportTrace;
 
 /** Closed counters only: never writes photo names, paths, source IDs, or credentials. */
 public final class CameraImportMetrics {
@@ -25,6 +26,14 @@ public final class CameraImportMetrics {
       indexPending,
       savedOffline;
   public int attempt;
+  int failedItems;
+  final java.util.Map<CameraDocumentSource.Entry, Integer> pendingOrdinals =
+      new java.util.IdentityHashMap<>();
+  SdItemFailure.Phase itemPhase = SdItemFailure.Phase.SOURCE_CHECK;
+
+  void traceProgress() {
+    if ("saf-sd".equals(route)) SdImportTrace.progress(processed, saved, indexPending);
+  }
 
   /** Classification belongs to the current attempt; committed saves and body bytes span retries. */
   public void beginAttempt() {
@@ -36,6 +45,8 @@ public final class CameraImportMetrics {
     processed = 0;
     matches = 0;
     indexPending = 0;
+    failedItems = 0;
+    pendingOrdinals.clear();
     savedOffline = 0;
     listingMs = -1;
     historyMs = -1;
@@ -159,7 +170,8 @@ public final class CameraImportMetrics {
             + historyMs
             + " elapsedMs="
             + (android.os.SystemClock.elapsedRealtime() - start);
-    if ("saf-sd".equals(route)) line += " firstSavedMs=" + firstSavedMs;
+    if ("saf-sd".equals(route))
+      line += " firstSavedMs=" + firstSavedMs + " failedItems=" + failedItems;
     if (stagedPhases)
       line +=
           " phaseScope=operation source_prepare_ns="

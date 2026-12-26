@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
@@ -70,6 +71,9 @@ final class StagedTransferChecks {
     }
     try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
       rejectsChangedVerifiedTarget(fixture);
+    }
+    try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
+      rechecksPublishedRevision(fixture);
     }
     for (var boundary : PhotoStorageChecks.BASE_MOVE_BOUNDARIES) {
       try (var fixture = new PhotoStorageChecks.Fixture(context, target)) {
@@ -611,7 +615,8 @@ final class StagedTransferChecks {
               && Arrays.equals(bytes, fixture.read(origin))
               && ledger.stagedCounts().pending() == 1,
           "Readback mismatch preserves the pending journal and original");
-      verifyChangedTargetExport(context, duringRead, "READBACK_CHANGED", "date_modified");
+      verifyChangedTargetExport(
+          context, duringRead, PhotoMoveState.VERIFIED, "READBACK_CHANGED", "date_modified");
       // A different saved revision models a stale pin without racing MediaProvider scans.
       var pin = verified.targetPin();
       String staleVersion = pin.version().replaceFirst("^[^\n]+", "SAVED-STALE-TARGET.JPG");
@@ -641,12 +646,115 @@ final class StagedTransferChecks {
       require(
           stale.equals(journal.next()) && fixture.row(target).pending(),
           "A changed VERIFIED target remains pending with no journal advancement");
-      verifyChangedTargetExport(context, trace, "REVISION_MISMATCH", "display_name");
+      verifyChangedTargetExport(
+          context, trace, PhotoMoveState.VERIFIED, "REVISION_MISMATCH", "display_name");
+    }
+  }
+
+  private static void rechecksPublishedRevision(PhotoStorageChecks.Fixture fixture)
+      throws Exception {
+    Context context = fixture.isolatedContext();
+    byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
+    var source = fixture.source("sd-usb:", "PUBLISHED-REVISION.JPG", bytes);
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true)) {
+      Uri origin =
+          StagedLedgerChecks.stage(context, ledger, fixture.secondary, fixture.path, source, bytes);
+      var transfer = ledger.stagedTransfers().get(0);
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              boundary -> {
+                if (boundary == PhotoMove.Boundary.BEFORE_HISTORY_VERIFY) throw new SimulatedStop();
+              })) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Expected interruption before published readback");
+        } catch (SimulatedStop expected) {
+          require(journal.next().stage() == PhotoMoveState.UPDATING_HISTORY, "Published pin saved");
+        }
+      }
+      var published = journal.next();
+      var pin = published.targetPin();
+      Uri target = Uri.parse(published.target());
+      require(!fixture.row(target).pending(), "The target is already published");
+      long prior = pin.generationModified() - 1;
+      require(prior >= pin.generationAdded(), "Publication advanced the pending generation");
+      String previous = pin.version().substring(0, pin.version().lastIndexOf('\n') + 1) + prior;
+      journal.updatingHistory(
+          published,
+          published.identity(),
+          pin.verified(prior, previous.replaceFirst("^[^\n]+", "DIFFERENT.JPG")));
+      var changed = journal.next();
+      long trace = OperationTimeline.id();
+      try (var mover =
+          new PhotoMove(context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {}, trace);
+          throw new AssertionError("Accepted a changed published name with a new generation");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              PhotoMoveState.FailureReason.TARGET_PIN.code().equals(expected.reason)
+                  && changed.equals(journal.next())
+                  && origin.toString().equals(ledger.known(source).uri)
+                  && Arrays.equals(bytes, fixture.read(origin))
+                  && Arrays.equals(bytes, fixture.read(target)),
+              "Changed published metadata keeps both copies and the unmodified receipt");
+        }
+      }
+      verifyChangedTargetExport(
+          context, trace, PhotoMoveState.UPDATING_HISTORY, "REVISION_MISMATCH", "display_name");
+      journal.updatingHistory(published, published.identity(), pin.verified(prior, previous));
+      var earlier = journal.next();
+      byte[] corrupt = bytes.clone();
+      corrupt[corrupt.length - 5] ^= 1;
+      try (var mover =
+          new PhotoMove(
+              context,
+              ledger,
+              history,
+              new PhotoMoveStore(context, true),
+              point -> {},
+              uri ->
+                  uri.equals(MediaStore.setRequireOriginal(target))
+                      ? new ByteArrayInputStream(corrupt)
+                      : fixture.resolver.openInputStream(uri))) {
+        mover.prepareStaged(transfer, () -> true);
+        try {
+          mover.run(() -> false, batch -> {});
+          throw new AssertionError("Accepted different bytes with generation-only metadata drift");
+        } catch (PhotoMove.Failure expected) {
+          require(
+              PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(expected.reason)
+                  && earlier.equals(journal.next())
+                  && origin.toString().equals(ledger.known(source).uri)
+                  && Arrays.equals(bytes, fixture.read(origin)),
+              "Full readback must match before refreshing the published revision");
+        }
+      }
+      try (var mover =
+          new PhotoMove(context, ledger, history, new PhotoMoveStore(context, true), point -> {})) {
+        mover.prepareStaged(transfer, () -> true);
+        require(
+            mover.run(() -> false, batch -> {}).done() == 1
+                && journal.next() == null
+                && target.toString().equals(ledger.known(source).uri)
+                && fixture.rows(PhotoStorage.PRIMARY).isEmpty()
+                && fixture.rows(fixture.secondary).size() == 1
+                && Arrays.equals(bytes, fixture.read(target)),
+            "Generation-only recovery verifies both files and reuses the exact published row");
+      }
     }
   }
 
   private static void verifyChangedTargetExport(
-      Context context, long trace, String label, String field) throws Exception {
+      Context context, long trace, int stage, String label, String field) throws Exception {
     String timeline =
         DiagnosticExportChecks.unzip(DiagnosticExport.capture(context)).get(OperationTimeline.FILE);
     require(timeline != null, "The ZIP contains the transfer timeline");
@@ -658,7 +766,7 @@ final class StagedTransferChecks {
       require(
           !found
               && label.equals(row.getString("label"))
-              && row.getInt("stage") == PhotoMoveState.VERIFIED
+              && row.getInt("stage") == stage
               && row.getJSONArray("fields").toString().contains(JSONObject.quote(field)),
           "The ZIP gives the failing stage and changed field for the real move request");
       found = true;

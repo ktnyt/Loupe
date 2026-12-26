@@ -20,6 +20,7 @@ import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 import jp.nano.rawgallery.PhotoStorage;
 import jp.nano.rawgallery.SdImportLatency;
+import jp.nano.rawgallery.SdImportTrace;
 import jp.nano.rawgallery.StagedPhotoTransfer;
 
 /** Read-only Wi-Fi and mounted SD imports, serialized with the existing USB importer. */
@@ -478,21 +479,24 @@ public final class CameraDifferentialService extends Service {
                     SdImportLatency.input(), SdImportLatency.Action.AUTOMATIC_SD)
                 : null;
     Phase operation = sdRequest ? Phase.CAMERA_SD_IMPORT : Phase.CAMERA_WIFI_IMPORT;
-    OperationBreadcrumbs.record(operation, Result.STARTED);
-    boolean progressStarted = confirmation == null;
+    String end = "FAILED";
+    if (sdRequest) SdImportTrace.start();
+    boolean progressStarted = false;
     boolean stagingPhotos = false;
-    if (progressStarted) {
-      beginImport(continuation, sdRequest);
-      if (automaticSd != null) {
-        runMetrics.latency = latency;
-        SdImportLatency.expectedDestination(latency, queuedVolume);
-        SdImportLatency.stage(latency, SdImportLatency.Stage.WORKER_STARTED);
-      }
-    }
     // A prior operation's stop flag must not cancel a new, explicitly confirmed request.
     BooleanSupplier preparing =
         confirmation == null ? cancelled : () -> destroyed || !confirmation.isOpen();
     try {
+      OperationBreadcrumbs.record(operation, Result.STARTED);
+      if (confirmation == null) {
+        beginImport(continuation, sdRequest);
+        progressStarted = true;
+        if (automaticSd != null) {
+          runMetrics.latency = latency;
+          SdImportLatency.expectedDestination(latency, queuedVolume);
+          SdImportLatency.stage(latency, SdImportLatency.Stage.WORKER_STARTED);
+        }
+      }
       CameraImportStorage.checkCancellation(preparing);
       Uri tree = request.getData();
       boolean picked = confirmation != null && request.getBooleanExtra(SD_PICKED, false);
@@ -553,11 +557,13 @@ public final class CameraDifferentialService extends Service {
               }
             })) {
           OperationBreadcrumbs.record(operation, Result.CANCELLED);
+          end = destroyed ? "SERVICE_DESTROYED" : "ADMISSION_CANCELLED";
           return;
         }
         if (registerOnly) {
           OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
           confirmation.complete(null);
+          end = "REGISTERED";
           return;
         }
         if (request.getBooleanExtra(SD_REMEMBER_FORMATS, false)
@@ -595,7 +601,14 @@ public final class CameraDifferentialService extends Service {
                 generation,
                 latency);
         if (automaticSd != null && finished) completedAutomaticSd = automaticSd;
-        if (runMetrics.indexPending > 0) OperationBreadcrumbs.failure(operation, Result.PARTIAL);
+        end =
+            runMetrics.failedItems > 0
+                ? "PARTIAL"
+                : runMetrics.indexPending > 0
+                    ? "INDEX_PENDING"
+                    : finished ? "COMPLETE" : "NO_CANDIDATES";
+        if (runMetrics.indexPending > 0 || runMetrics.failedItems > 0)
+          OperationBreadcrumbs.failure(operation, Result.PARTIAL);
         else if (!finished) OperationBreadcrumbs.record(operation, Result.REJECTED);
         else OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
       } else if (PAIRED.equals(request.getAction()))
@@ -614,6 +627,15 @@ public final class CameraDifferentialService extends Service {
       else throw new IOException("接続元がありません");
       if (!sdRequest) OperationBreadcrumbs.record(operation, Result.SUCCEEDED);
     } catch (Exception failure) {
+      if (sdRequest) {
+        if (destroyed) end = "SERVICE_DESTROYED";
+        else if (!progressStarted && confirmation != null && !confirmation.isOpen())
+          end = "ADMISSION_CANCELLED";
+        else if (progressStarted && ImportProgress.INSTANCE.getStopRequested())
+          end = "STOP_REQUESTED";
+        else if (generation != MountedCameraCard.detachGeneration()) end = "DETACHED";
+        else end = SdItemFailure.reason(failure);
+      }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))
         OperationBreadcrumbs.record(operation, Result.CANCELLED);
       else {
@@ -635,6 +657,7 @@ public final class CameraDifferentialService extends Service {
               ? failure.getMessage()
               : "取り込みを完了できませんでした。接続とファイルへのアクセスを確認してください";
       if (progressStarted) {
+        if (sdRequest) runMetrics.traceProgress();
         runMetrics.terminal(cancelled.getAsBoolean() ? "cancelled" : "failed");
         ImportProgress.INSTANCE.finish(cancelled.getAsBoolean() ? "取り込みを中断しました" : message);
       } else if (confirmation != null) {
@@ -643,6 +666,10 @@ public final class CameraDifferentialService extends Service {
       android.util.Log.w(
           "CameraDifferential", "Import failed: " + failure.getClass().getSimpleName());
     } finally {
+      if (sdRequest) {
+        if (progressStarted) runMetrics.pendingOrdinals.clear();
+        SdImportTrace.end(end);
+      }
       if (stagingPhotos)
         StagedPhotoTransfer.intakeFinished(
             this, runMetrics.saved - runMetrics.savedVideos, runMetrics.indexPending);
@@ -914,7 +941,10 @@ public final class CameraDifferentialService extends Service {
     var attempt = new CameraPhotoImporter.Attempt();
     for (int i = 0; i < 2; i++)
       try {
-        if (sdOriginal) CameraDocumentSource.requireOriginalPermission(this);
+        if (sdOriginal) {
+          runMetrics.itemPhase = SdItemFailure.Phase.SOURCE_CHECK;
+          CameraDocumentSource.requireOriginalPermission(this);
+        }
         if (check != null) check.check();
         return importer.importPhoto(
             f,
@@ -927,11 +957,20 @@ public final class CameraDifferentialService extends Service {
             attempt,
             sdOriginal && stable);
       } catch (IOException e) {
+        if (sdOriginal && e.getSuppressed().length != 0) throw e;
         if (!CameraImportRetry.canRetry(e, importer.staged())) throw e;
         if (first == null) first = e;
+        var failedPhase = sdOriginal ? runMetrics.itemPhase : null;
         CameraImportStorage.checkCancellation(operationCancelled);
-        if (sdOriginal) CameraDocumentSource.requireOriginalPermission(this);
+        if (sdOriginal) {
+          CameraDocumentSource.requireOriginalPermission(this);
+          runMetrics.itemPhase = SdItemFailure.Phase.RECOVER;
+        }
         importer.recover(operationCancelled);
+        if (sdOriginal && i == 1) {
+          runMetrics.itemPhase = failedPhase;
+          throw e;
+        }
       }
     throw first;
   }
@@ -1002,7 +1041,9 @@ public final class CameraDifferentialService extends Service {
       throws MountedCameraCard.Unavailable {
     if (requested == null || !requested.equals(current)) {
       SdImportLatency.destinationChanged(latency);
-      throw new MountedCameraCard.Unavailable("保存先が変わりました。取り込み元と保存先を確認してください。");
+      throw new MountedCameraCard.Unavailable(
+          "保存先が変わりました。取り込み元と保存先を確認してください。",
+          MountedCameraCard.Unavailable.Reason.DESTINATION_CHANGED);
     }
   }
 
@@ -1034,7 +1075,9 @@ public final class CameraDifferentialService extends Service {
     MountedCameraCard.requireGeneration(generation);
     requireRequestDestination(target, PhotoStorage.selected(this), latency);
     if (!SdSourceRegistrations.contains(this, tree))
-      throw new MountedCameraCard.Unavailable("取り込み元のフォルダが変わりました。DCIMフォルダを選び直してください。");
+      throw new MountedCameraCard.Unavailable(
+          "取り込み元のフォルダが変わりました。DCIMフォルダを選び直してください。",
+          MountedCameraCard.Unavailable.Reason.SOURCE_REMOVED);
     if (!CameraDocumentSource.isImportTree(tree, true))
       throw new MountedCameraCard.Unavailable(MountedCameraCard.CHOOSE_SOURCE);
     if (MountedCameraCard.isSameMountedCard(this, tree, target))
@@ -1178,16 +1221,6 @@ public final class CameraDifferentialService extends Service {
     }
   }
 
-  private static void deferUnindexed(
-      CameraDocumentSource.OriginalAccessException failure,
-      CameraCommitCheck requireFreshSource,
-      CameraImportMetrics metrics)
-      throws IOException {
-    if (!isUnindexed(failure)) throw failure;
-    requireFreshSource.check();
-    metrics.indexPending++;
-  }
-
   private static boolean isUnindexed(CameraDocumentSource.OriginalAccessException failure) {
     // A failed cleanup may be attached to the source exception by the staged copy.
     return failure.reason == CameraDocumentSource.OriginalAccessException.Reason.INDEX_PENDING
@@ -1210,19 +1243,67 @@ public final class CameraDifferentialService extends Service {
     metrics.content();
     notifyProgress.run();
     var pending = new ArrayList<CameraDocumentSource.Entry>();
+    int ordinal = 0;
     for (CameraDocumentSource.Entry entry : candidates) {
       CameraImportStorage.checkCancellation(stopped);
-      try {
-        recordSdResult(metrics, importer.importEntry(entry));
-      } catch (CameraDocumentSource.OriginalAccessException failure) {
-        deferUnindexed(failure, requireFreshSource, metrics);
+      ordinal++;
+      if (!processSdItem(entry, ordinal, false, metrics, importer, requireFreshSource)) {
         pending.add(entry);
+        metrics.pendingOrdinals.put(entry, ordinal);
+        metrics.indexPending++;
       }
+      metrics.traceProgress();
       metrics.content();
       ImportProgress.INSTANCE.update(metrics.processed, candidates.size());
       notifyProgress.run();
     }
     return pending;
+  }
+
+  // Only an explicit missing registration remains in the retry queue. A failed original is
+  // processed once and stays absent from the ledger, so a later import can try it again.
+  private static boolean processSdItem(
+      CameraDocumentSource.Entry entry,
+      int ordinal,
+      boolean retry,
+      CameraImportMetrics metrics,
+      SdImport importer,
+      CameraCommitCheck fresh)
+      throws IOException {
+    metrics.itemPhase = retry ? SdItemFailure.Phase.INDEX_RETRY : SdItemFailure.Phase.SOURCE_CHECK;
+    try {
+      if (retry) fresh.check();
+      try {
+        recordSdResult(metrics, importer.importEntry(entry));
+      } catch (IOException failure) {
+        if (failure instanceof CameraDocumentSource.OriginalAccessException original
+            && isUnindexed(original)) {
+          fresh.check();
+          return false;
+        }
+        if (!SdItemFailure.isolated(failure)) throw failure;
+        fresh.check();
+        traceItemFailure(entry, ordinal, metrics, failure);
+        metrics.failedItems++;
+        metrics.processed++;
+      }
+      return true;
+    } catch (IOException | RuntimeException fatal) {
+      traceItemFailure(entry, ordinal, metrics, fatal);
+      throw fatal;
+    }
+  }
+
+  private static void traceItemFailure(
+      CameraDocumentSource.Entry entry,
+      int ordinal,
+      CameraImportMetrics metrics,
+      Exception failure) {
+    SdImportTrace.item(
+        ordinal,
+        MediaTypes.INSTANCE.isVideo(entry.file.name) ? "VIDEO" : "PHOTO",
+        metrics.itemPhase.name(),
+        SdItemFailure.reason(failure));
   }
 
   private static void recordSdResult(
@@ -1240,15 +1321,11 @@ public final class CameraDifferentialService extends Service {
       CameraCommitCheck fresh,
       Runnable notifyProgress)
       throws IOException {
-    fresh.check();
-    try {
-      recordSdResult(metrics, importer.importEntry(entry));
-    } catch (CameraDocumentSource.OriginalAccessException failure) {
-      if (!isUnindexed(failure)) throw failure;
-      fresh.check();
-      return false;
-    }
+    int ordinal = metrics.pendingOrdinals.getOrDefault(entry, metrics.processed + 1);
+    if (!processSdItem(entry, ordinal, true, metrics, importer, fresh)) return false;
+    metrics.pendingOrdinals.remove(entry);
     metrics.indexPending--;
+    metrics.traceProgress();
     metrics.content();
     ImportProgress.INSTANCE.update(metrics.processed, metrics.candidates);
     notifyProgress.run();
@@ -1258,6 +1335,7 @@ public final class CameraDifferentialService extends Service {
   private static void waitForIndex(long ms, BooleanSupplier stopped, CameraCommitCheck fresh)
       throws IOException {
     fresh.check();
+    SdImportTrace.waitForIndex(ms);
     long deadline = SystemClock.elapsedRealtime() + ms;
     long left;
     while ((left = deadline - SystemClock.elapsedRealtime()) > 0) {
@@ -1300,6 +1378,12 @@ public final class CameraDifferentialService extends Service {
           requireFreshSource.check();
           requirePhotoLibraryPermission();
         };
+    CameraCommitCheck requireContinuationAllowed =
+        () -> {
+          requireDeferralAllowed.check();
+          PhotoStorage.requireWritable(this, importer.staged() ? PhotoStorage.PRIMARY : target);
+          CameraImportStorage.checkCancellation(stopped);
+        };
     long start = System.nanoTime();
     ImportProgress.INSTANCE.begin("SDカード");
     ImportProgress.INSTANCE.photoListing(0, -1);
@@ -1339,6 +1423,7 @@ public final class CameraDifferentialService extends Service {
       if (noCandidates != null) {
         CameraImportStorage.checkCancellation(stopped);
         runMetrics.candidates = 0;
+        runMetrics.traceProgress();
         runMetrics.terminal("no_candidates");
         ImportProgress.INSTANCE.finish(noCandidates);
         return false;
@@ -1399,7 +1484,9 @@ public final class CameraDifferentialService extends Service {
                 entry.file,
                 out -> {
                   requireFreshSource.check();
+                  runMetrics.itemPhase = SdItemFailure.Phase.COPY;
                   CameraDocumentSource.copy(this, entry, out, stopped, sourceVolume);
+                  runMetrics.itemPhase = SdItemFailure.Phase.PREPARE;
                   requireFreshSource.check();
                 },
                 stableReceipt,
@@ -1423,13 +1510,14 @@ public final class CameraDifferentialService extends Service {
                 try {
                   return importOriginal.importEntry(entry);
                 } catch (CameraDocumentSource.OriginalAccessException failure) {
-                  if (!isUnindexed(failure)
-                      || !indexRecovery.recover(entry, stopped, requireDeferralAllowed))
-                    throw failure;
+                  if (!isUnindexed(failure)) throw failure;
+                  runMetrics.itemPhase = SdItemFailure.Phase.INDEX_RECOVERY;
+                  if (!indexRecovery.recover(entry, stopped, requireDeferralAllowed)) throw failure;
+                  runMetrics.itemPhase = SdItemFailure.Phase.SOURCE_CHECK;
                   return importOriginal.importEntry(entry);
                 }
               },
-              requireDeferralAllowed,
+              requireContinuationAllowed,
               this::notifyProgress);
       SdPendingRetry.run(
           pending,
@@ -1449,7 +1537,7 @@ public final class CameraDifferentialService extends Service {
                         CameraDocumentSource.DocumentCheck.RETRY);
                     return importOriginal.importEntry(candidate);
                   },
-                  requireDeferralAllowed,
+                  requireContinuationAllowed,
                   this::notifyProgress),
           SystemClock::elapsedRealtime,
           ms -> waitForIndex(ms, stopped, requireDeferralAllowed));
@@ -1460,11 +1548,13 @@ public final class CameraDifferentialService extends Service {
       requireSdBinding(tree, sourceVolume, target, generation, latency);
       if (listing.invalidVideo && kinds.contains(MediaTypes.Kind.VIDEO)) {
         String message = "ファイル情報を確認できない動画を除いて取り込みました。SDカードを確認してください。";
+        if (runMetrics.failedItems > 0)
+          message += "ほかに読み取れなかったファイルが" + runMetrics.failedItems + "件あります。";
         if (runMetrics.indexPending > 0) message += SD_INDEX_RETRY;
         throw new MountedCameraCard.Unavailable(message);
       }
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
-      return runMetrics.indexPending == 0;
+      return runMetrics.indexPending == 0 && runMetrics.failedItems == 0;
     } catch (InterruptedIOException interrupted) {
       if (!cancelled.getAsBoolean()) {
         requireSdBinding(tree, sourceVolume, target, generation, latency);
@@ -1486,8 +1576,13 @@ public final class CameraDifferentialService extends Service {
         runMetrics.savedOffline == 0
             ? ""
             : "。保存先が未接続のため既存の" + runMetrics.savedOffline + "枚は照合を保留しました";
+    runMetrics.traceProgress();
     boolean pending = runMetrics.indexPending > 0;
-    if (pending) {
+    if (runMetrics.failedItems > 0) {
+      String message = "SDカードから" + runMetrics.failedItems + "件を読み取れませんでした。カードを確認して、もう一度取り込んでください。";
+      if (pending) message += SD_INDEX_RETRY;
+      runMetrics.terminal("failed", message + offline);
+    } else if (pending) {
       runMetrics.terminal("index_pending", SD_INDEX_RETRY + offline);
     } else {
       String matches = runMetrics.matches > 0 ? "・内容一致 " + runMetrics.matches + "件" : "";
@@ -1504,11 +1599,11 @@ public final class CameraDifferentialService extends Service {
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentIntent(progressPendingIntent())
             .setAutoCancel(true);
-    if (pending) {
+    if (pending || runMetrics.failedItems > 0) {
       var presentation = jp.nano.rawgallery.ImportProgressPresentation.current();
       notification
           .setContentTitle(presentation.primary)
-          .setContentText(SD_INDEX_RETRY)
+          .setContentText(presentation.secondary)
           .setStyle(new Notification.BigTextStyle().bigText(presentation.secondary));
     } else {
       notification
@@ -1538,6 +1633,7 @@ public final class CameraDifferentialService extends Service {
   public void onDestroy() {
     synchronized (this) {
       destroyed = true;
+      SdImportTrace.serviceDestroyed();
       registeredQueue.clear();
     }
     for (Runnable task : worker.shutdownNow()) ((CameraOperationTask) task).discardBeforeStart();
