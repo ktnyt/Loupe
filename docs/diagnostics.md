@@ -93,6 +93,7 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 - `SCHEDULE` から `ACCEPTED`、`EXISTING`、`REJECTED` までが予約処理。`SKIPPED` では見送った理由を確認する。`JOB_START` は実際の起動、`JOB_STOP` はシステムの停止通知、`SERVICE_START` は前景処理の開始を示す。
 - `PROBE_START` と `PROBE_END` は初回の転送先確認。連続する成功は省き、失敗は記録する。後続の確認が失敗した場合も `PROBE_END.elapsed_ms` でその確認の所要時間を読める。`STEP` は処理結果の変化、`MOVE_FAILURE` は移動時の失敗理由と段階、`FINISH` は実行単位の終了を示す。終了だけで転送成功とは判断できない。
 - `operations.jsonl` の `sd.import` は同じ `request` で一度のSD取り込みを追える。`START` からの経過時間は `elapsed_ms`、処理済み・保存済み・Androidの登録待ちは `processed`、`saved`、`pending`。登録待ちの開始・解消や処理中の節目を `PROGRESS`、再確認までの待機を `INDEX_WAIT` に記録する。`waits` は待機開始回数で、`delay_ms` は予定時間。処理が戻らない間は定期記録も進まない。
+- `SCREEN_STOP` と `SCREEN_START` は取り込み画面が非表示になった時点と再び表示された時点を示す。画面の再作成でも記録される。`stage` は受理前後の確認（`ADMISSION`）、一覧取得（`LISTING`）、履歴照合（`CLASSIFY`）、候補の取り込み（`COPY`）、登録待ち（`INDEX_WAIT`）、再確認（`INDEX_RETRY`）、終了処理（`FINISH`）を示す。`since_progress_ms` は一覧取得の完了、履歴照合、写真・動画の読み書き、候補の処理などで最後に進捗を確認してからの経過時間。最初の進捗までは取り込み開始から計る。画面の表示・非表示や通知だけではこの時間をリセットしない。数値だけでは待機の原因や読み込みの停止を判定できない。
 - `ITEM_FAILURE` は先頭から16件まで、候補の順番（`ordinal` は1始まり）、写真か動画か、失敗した処理と理由を示す。順番は再確認時にも保持する。別の取り込みでは順番が変わり得る。`failures` は記録上限を超えても件数を数える。ファイル名、URI、例外メッセージは含めない。
 - 取り込み画面の中止操作は `STOP_BUTTON`、サービス破棄の通知は `SERVICE_DESTROYED`。終了時は `END` の `reason` と照合する。終了記録がない場合は、ログの保持範囲やプロセス終了の記録も確認する。
 - `storage.jsonl` の `storage.reprobe.finish` が `UNSUPPORTED` のときは、`reason` で端末とAndroidのバージョン、USB機器、ボリューム構成、保存先のどの条件に合わなかったかを確認できる。過去の記録に `FIRMWARE` がある場合は、既知の書式に合う公開版番号だけを `firmware` に残して書き出す。ビルドフィンガープリントは出力しない。

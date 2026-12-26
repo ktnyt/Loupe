@@ -77,6 +77,19 @@ final class DiagnosticExportChecks {
             + "\n"
             + item.put("saved", SECRET)
             + "\n"
+            + item.put("saved", 1)
+                .put("point", "SCREEN_STOP")
+                .put("stage", "COPY")
+                .put("since_progress_ms", 12)
+            + "\n"
+            + item.put("point", "SCREEN_START").put("since_progress_ms", 25)
+            + "\n"
+            + item.put("stage", SECRET)
+            + "\n"
+            + item.put("stage", "LISTING").put("since_progress_ms", PATH)
+            + "\n"
+            + item.put("since_progress_ms", 26)
+            + "\n"
             + target
             + "\n"
             + target.put("label", "TARGET_TRASHED").put("b", 0)
@@ -90,14 +103,19 @@ final class DiagnosticExportChecks {
             .get(OperationTimeline.FILE);
     require(safe != null && !safe.contains(PATH) && !safe.contains(SECRET));
     String[] lines = safe.split("\n");
-    require(lines.length == 6);
+    require(lines.length == 8);
     require(
         new JSONObject(lines[0]).getInt("ordinal") == 2
             && new JSONObject(lines[1]).getString("point").equals("STOP_BUTTON")
             && new JSONObject(lines[2]).getInt("delay_ms") == 2000
             && new JSONObject(lines[3]).getString("reason").equals("STOP_REQUESTED")
-            && new JSONObject(lines[4]).getInt("stage") == PhotoMoveState.UPDATING_HISTORY
-            && new JSONObject(lines[5]).getString("label").equals("TARGET_TRASHED"));
+            && new JSONObject(lines[4]).getString("point").equals("SCREEN_STOP")
+            && new JSONObject(lines[4]).getString("stage").equals("COPY")
+            && new JSONObject(lines[4]).getLong("since_progress_ms") == 12
+            && new JSONObject(lines[5]).getString("point").equals("SCREEN_START")
+            && new JSONObject(lines[5]).getLong("since_progress_ms") == 25
+            && new JSONObject(lines[6]).getInt("stage") == PhotoMoveState.UPDATING_HISTORY
+            && new JSONObject(lines[7]).getString("label").equals("TARGET_TRASHED"));
   }
 
   private static void checkTimeline() throws Exception {

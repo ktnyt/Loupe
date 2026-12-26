@@ -645,6 +645,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   @Override
   protected void onStart() {
     super.onStart();
+    SdImportTrace.importScreen(true);
     handler.post(refresh);
     loadCameras();
     loadLedgerCounts();
@@ -653,6 +654,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   @Override
   protected void onStop() {
+    SdImportTrace.importScreen(false);
     cancelSdOpenRecheck();
     sdReprobe.stop();
     handler.removeCallbacks(refresh);

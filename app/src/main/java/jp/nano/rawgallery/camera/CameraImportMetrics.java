@@ -31,6 +31,20 @@ public final class CameraImportMetrics {
       new java.util.IdentityHashMap<>();
   SdItemFailure.Phase itemPhase = SdItemFailure.Phase.SOURCE_CHECK;
 
+  java.util.function.LongConsumer intakeProgress;
+
+  void advanced() {
+    if (!"saf-sd".equals(route)) return;
+    long now = android.os.SystemClock.elapsedRealtime();
+    if (intakeProgress != null) intakeProgress.accept(now);
+    SdImportTrace.advanced(now);
+  }
+
+  void readDestination(long n) {
+    destinationBytes += n;
+    if (n > 0) advanced();
+  }
+
   void traceProgress() {
     if ("saf-sd".equals(route)) SdImportTrace.progress(processed, saved, indexPending);
   }
@@ -80,12 +94,14 @@ public final class CameraImportMetrics {
               public void write(int b) throws IOException {
                 sourceBytes++;
                 out.write(b);
+                advanced();
               }
 
               @Override
               public void write(byte[] b, int off, int len) throws IOException {
                 sourceBytes += len;
                 out.write(b, off, len);
+                if (len > 0) advanced();
               }
             });
   }

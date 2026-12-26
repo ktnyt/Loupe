@@ -61,7 +61,7 @@ public final class CameraPhotoImporter {
     if (staged && metrics != null) metrics.stagedPhases = true;
     publisher.setReadCounter(
         n -> {
-          if (this.metrics != null) this.metrics.destinationBytes += n;
+          if (this.metrics != null) this.metrics.readDestination(n);
         });
   }
 
@@ -186,7 +186,7 @@ public final class CameraPhotoImporter {
         while ((n = in.read(buf)) != -1) {
           CameraImportStorage.checkCancellation(cancelled);
           size += n;
-          if (metrics != null) metrics.destinationBytes += n;
+          if (metrics != null) metrics.readDestination(n);
           savedReadObserver.accept(n);
           if (size > content.storedBytes) break;
           digest.update(buf, 0, n);

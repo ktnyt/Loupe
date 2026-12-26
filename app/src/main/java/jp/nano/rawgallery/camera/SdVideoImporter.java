@@ -310,6 +310,7 @@ final class SdVideoImporter {
         }
         digest.update(buffer, 0, count);
         bytes += count;
+        metrics.advanced();
       }
       if (bytes != expected) throw sizeMismatch(source);
       return digest.digest();

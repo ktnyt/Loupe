@@ -1131,6 +1131,8 @@ public final class CameraDocumentSource {
         CameraImportStorage.checkCancellation(cancelled);
         requireOriginalPermission(access);
         if (count < 0) break;
+        // A non-empty read must advance or signal EOF. Reopen through the bounded photo retry.
+        if (count == 0) throw new IOException("SD original read made no progress");
         bytes += count;
         if (bytes > entry.file.bytes || bytes > Ep7WifiClient.MAX_FILE_BYTES)
           throw new OriginalAccessException(OriginalAccessException.Reason.LENGTH);

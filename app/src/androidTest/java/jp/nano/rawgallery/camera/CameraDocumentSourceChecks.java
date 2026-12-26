@@ -734,6 +734,26 @@ public final class CameraDocumentSourceChecks {
     failedClose.failClose = true;
     expect(failedClose, CameraDocumentSource.OriginalAccessException.Reason.CLOSE);
     require(failedClose.closes == 1, "The completed stream must close successfully");
+    Fake stalled = new Fake();
+    stalled.zeroRead = true;
+    ByteArrayOutputStream retryOutput = new ByteArrayOutputStream();
+    try {
+      CameraDocumentSource.copy(stalled, entry(), retryOutput, () -> false);
+      throw new AssertionError("A non-empty read returning zero must fail immediately");
+    } catch (IOException failedRead) {
+      require(
+          CameraImportRetry.canRetry(failedRead, false)
+              && CameraImportRetry.canRetry(failedRead, true)
+              && stalled.closes == 1
+              && retryOutput.size() == 0,
+          "Zero read closes the stream and permits the bounded retry on both SD destinations");
+    }
+    CameraDocumentSource.copy(stalled, entry(), retryOutput, () -> false);
+    require(
+        stalled.opens == 2
+            && stalled.closes == 2
+            && Arrays.equals(retryOutput.toByteArray(), ORIGINAL),
+        "Reopening after a zero read produces one intact original");
     Fake successful = new Fake();
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     CameraDocumentSource.copy(successful, entry(), output, () -> false);
@@ -3031,7 +3051,7 @@ public final class CameraDocumentSourceChecks {
   }
 
   private static final class Fake implements CameraDocumentSource.OriginalAccess {
-    boolean permitted = true, required, failOpen, nullOpen, failClose;
+    boolean permitted = true, required, failOpen, nullOpen, failClose, zeroRead;
     int maps, pins, opens, closes, readBytes;
     Uri mapped = MEDIA, pinned;
     String expectedPath = "DCIM/TEST.JPG";
@@ -3085,6 +3105,10 @@ public final class CameraDocumentSourceChecks {
       return new ByteArrayInputStream(bytes) {
         @Override
         public synchronized int read(byte[] target, int offset, int count) {
+          if (zeroRead) {
+            zeroRead = false;
+            return 0;
+          }
           int result = super.read(target, offset, count);
           if (result > 0) readBytes += result;
           onRead.run();
