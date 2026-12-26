@@ -2,6 +2,7 @@ package jp.nano.rawgallery;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import java.util.ArrayList;
 import java.util.function.ToIntFunction;
 
@@ -13,29 +14,33 @@ enum SdImportAccess {
   NEED_ORIGINALS,
   GRANTED;
 
-  private static String photos(int sdk) {
-    return sdk >= 33
-        ? Manifest.permission.READ_MEDIA_IMAGES
-        : Manifest.permission.READ_EXTERNAL_STORAGE;
+  static Permissions current() {
+    return new Permissions(
+        Build.VERSION.SDK_INT >= 33
+            ? Manifest.permission.READ_MEDIA_IMAGES
+            : Manifest.permission.READ_EXTERNAL_STORAGE,
+        Build.VERSION.SDK_INT >= 34 ? Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED : null);
   }
 
-  static SdImportAccess check(int sdk, ToIntFunction<String> permission) {
-    if (permission.applyAsInt(photos(sdk)) != PackageManager.PERMISSION_GRANTED) return NEED_PHOTOS;
-    return permission.applyAsInt(Manifest.permission.ACCESS_MEDIA_LOCATION)
-            == PackageManager.PERMISSION_GRANTED
-        ? GRANTED
-        : NEED_ORIGINALS;
-  }
-
-  static String[] missing(int sdk, ToIntFunction<String> permission) {
-    var missing = new ArrayList<String>();
-    if (permission.applyAsInt(photos(sdk)) != PackageManager.PERMISSION_GRANTED) {
-      missing.add(photos(sdk));
-      if (sdk >= 34) missing.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+  record Permissions(String photos, String partial) {
+    SdImportAccess check(ToIntFunction<String> permission) {
+      if (permission.applyAsInt(photos) != PackageManager.PERMISSION_GRANTED) return NEED_PHOTOS;
+      return permission.applyAsInt(Manifest.permission.ACCESS_MEDIA_LOCATION)
+              == PackageManager.PERMISSION_GRANTED
+          ? GRANTED
+          : NEED_ORIGINALS;
     }
-    if (permission.applyAsInt(Manifest.permission.ACCESS_MEDIA_LOCATION)
-        != PackageManager.PERMISSION_GRANTED)
-      missing.add(Manifest.permission.ACCESS_MEDIA_LOCATION);
-    return missing.toArray(new String[0]);
+
+    String[] missing(ToIntFunction<String> permission) {
+      var missing = new ArrayList<String>();
+      if (permission.applyAsInt(photos) != PackageManager.PERMISSION_GRANTED) {
+        missing.add(photos);
+        if (partial != null) missing.add(partial);
+      }
+      if (permission.applyAsInt(Manifest.permission.ACCESS_MEDIA_LOCATION)
+          != PackageManager.PERMISSION_GRANTED)
+        missing.add(Manifest.permission.ACCESS_MEDIA_LOCATION);
+      return missing.toArray(new String[0]);
+    }
   }
 }

@@ -76,22 +76,23 @@ class CameraSourceLookupTest {
 
   @Test
   void partialPhotoAccessIsInsufficientForOriginals() {
+    var legacy = new SdImportAccess.Permissions(READ_EXTERNAL_STORAGE, null);
+    var images = new SdImportAccess.Permissions(READ_MEDIA_IMAGES, null);
+    var selectable =
+        new SdImportAccess.Permissions(READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED);
     assertArrayEquals(
-        new String[] {READ_EXTERNAL_STORAGE, ACCESS_MEDIA_LOCATION},
-        SdImportAccess.missing(32, p -> -1));
+        new String[] {READ_EXTERNAL_STORAGE, ACCESS_MEDIA_LOCATION}, legacy.missing(p -> -1));
     assertArrayEquals(
-        new String[] {READ_MEDIA_IMAGES, ACCESS_MEDIA_LOCATION},
-        SdImportAccess.missing(33, p -> -1));
+        new String[] {READ_MEDIA_IMAGES, ACCESS_MEDIA_LOCATION}, images.missing(p -> -1));
     assertArrayEquals(
         new String[] {READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED},
-        SdImportAccess.missing(34, p -> READ_MEDIA_IMAGES.equals(p) ? -1 : 0));
+        selectable.missing(p -> READ_MEDIA_IMAGES.equals(p) ? -1 : 0));
     assertEquals(
-        SdImportAccess.NEED_PHOTOS,
-        SdImportAccess.check(34, p -> READ_MEDIA_IMAGES.equals(p) ? -1 : 0));
+        SdImportAccess.NEED_PHOTOS, selectable.check(p -> READ_MEDIA_IMAGES.equals(p) ? -1 : 0));
     assertEquals(
         SdImportAccess.NEED_ORIGINALS,
-        SdImportAccess.check(34, p -> ACCESS_MEDIA_LOCATION.equals(p) ? -1 : 0));
-    assertEquals(SdImportAccess.GRANTED, SdImportAccess.check(34, p -> 0));
-    assertEquals(0, SdImportAccess.missing(34, p -> 0).length);
+        selectable.check(p -> ACCESS_MEDIA_LOCATION.equals(p) ? -1 : 0));
+    assertEquals(SdImportAccess.GRANTED, selectable.check(p -> 0));
+    assertEquals(0, selectable.missing(p -> 0).length);
   }
 }

@@ -774,8 +774,7 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private boolean canImportSdOnOpen() {
     return settings.getBoolean("sd_auto", false)
-        && SdImportAccess.check(Build.VERSION.SDK_INT, this::checkSelfPermission)
-            == SdImportAccess.GRANTED;
+        && SdImportAccess.current().check(this::checkSelfPermission) == SdImportAccess.GRANTED;
   }
 
   private void retrySdReprobe() {
@@ -1699,7 +1698,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private boolean ensureSdPermissions() {
-    String[] missing = SdImportAccess.missing(Build.VERSION.SDK_INT, this::checkSelfPermission);
+    String[] missing = SdImportAccess.current().missing(this::checkSelfPermission);
     if (missing.length == 0) return true;
     showSdPermissionStatus(
         Manifest.permission.ACCESS_MEDIA_LOCATION.equals(missing[0])
@@ -1713,7 +1712,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(request, permissions, results);
     if (request != 406) return;
-    switch (SdImportAccess.check(Build.VERSION.SDK_INT, this::checkSelfPermission)) {
+    switch (SdImportAccess.current().check(this::checkSelfPermission)) {
       case NEED_PHOTOS -> {
         rejectPendingSdStart();
         showSdPermissionStatus("写真すべてへのアクセスが必要です。再度許可するか、アプリの権限設定を確認してください。");
