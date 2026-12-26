@@ -1433,7 +1433,7 @@ final class PhotoMove implements AutoCloseable {
         try {
           if (item.hasHistoricalProof() && cameraEvidence == null)
             cameraEvidence = ledger.importDestinations();
-          advance(item, batch.volume(), stopped, metrics, cameraEvidence, archive);
+          new ItemMove(item, batch.volume(), stopped, metrics, cameraEvidence, archive).advance();
           if (item.dualProof() != null) cameraEvidence = null;
           metrics.completed++;
           metrics.completedBytes += item.bytes();
@@ -1481,83 +1481,130 @@ final class PhotoMove implements AutoCloseable {
     }
   }
 
-  private void advance(
-      PhotoMoveStore.Item item,
-      String volume,
-      BooleanSupplier stopped,
-      RunMetrics metrics,
-      Map<String, String> cameraEvidence,
-      LegacyArchiveMoveProof.Records archive)
-      throws IOException {
-    boolean ori = OriMediaStore.filesUri(item.source());
-    boolean scoped = scopedLegacyMove(item);
-    boolean pinned = staged != null || item.hasHistoricalProof() || ori || scoped;
-    boolean manualOri = ori && staged == null && !item.hasHistoricalProof();
-    boolean retainFiles = staged != null || manualOri || scoped;
-    requireUnpairedLegacyFolder(item);
-    if (scoped) requireScopedSourceEpoch(item);
-    if (staged != null) {
-      if (!staged.sourceUri().equals(item.source())
-          || !staged.storedSha().equals(item.expectedSha())
-          || staged.bytes() != item.bytes())
-        throw new Failure("内部ストレージの移動記録が変わりました。", FailureReason.SOURCE_IDENTITY);
-      if (item.stage() > PhotoMoveState.QUEUED) requireTargetAllocation(item, volume);
-      if (item.stage() <= PhotoMoveState.VERIFIED && !ledger.stagedReceiptAt(staged, item.source()))
-        throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
-    } else if (item.hasHistoricalProof()) {
-      if (item.stage() > PhotoMoveState.QUEUED && item.targetPin() == null) {
-        // A completed deletion can still recover from the independently durable destination proof.
-        if (!scoped
-            && item.stage() == PhotoMoveState.REMAPPED
-            && item.pendingCompletion() != null
-            && find(Uri.parse(item.source()), FailureReason.SOURCE_IDENTITY) == null) {
-          Media verified =
-              verifyTarget(
-                  Uri.parse(item.target()), item.bytes(), item.proofSha(), true, stopped, metrics);
-          finishHistoricalMove(item, verified, cameraEvidence);
-          return;
+  /** One move, with the same policy and evidence across all durable journal stages. */
+  private final class ItemMove {
+    private final String volume;
+    private final BooleanSupplier stopped;
+    private final RunMetrics metrics;
+    private final Map<String, String> cameraEvidence;
+    private final LegacyArchiveMoveProof.Records archive;
+    private final boolean scoped;
+    private final boolean pinned;
+    private final boolean manualOri;
+    private final boolean retainFiles;
+    private final PhotoMoveStore.Item initial;
+
+    ItemMove(
+        PhotoMoveStore.Item item,
+        String volume,
+        BooleanSupplier stopped,
+        RunMetrics metrics,
+        Map<String, String> cameraEvidence,
+        LegacyArchiveMoveProof.Records archive) {
+      initial = item;
+      this.volume = volume;
+      this.stopped = stopped;
+      this.metrics = metrics;
+      this.cameraEvidence = cameraEvidence;
+      this.archive = archive;
+      boolean ori = OriMediaStore.filesUri(item.source());
+      scoped = scopedLegacyMove(item);
+      pinned = staged != null || item.hasHistoricalProof() || ori || scoped;
+      manualOri = ori && staged == null && !item.hasHistoricalProof();
+      retainFiles = staged != null || manualOri || scoped;
+    }
+
+    void advance() throws IOException {
+      var item = initial;
+      if (validateAndRecoverCompletion(item)) return;
+      item = prepareCopy(item);
+      if (item.stage() == PhotoMoveState.COPYING) item = copyAndVerify(item);
+      Uri target = Uri.parse(item.target());
+      if (item.stage() == PhotoMoveState.VERIFIED) item = publishTarget(item, target);
+      if (item.stage() == PhotoMoveState.UPDATING_HISTORY) item = updateHistory(item, target);
+      verifyAndFinish(item, target);
+    }
+
+    // A historical move may have finished deleting its source before the process stopped.
+    private boolean validateAndRecoverCompletion(PhotoMoveStore.Item item) throws IOException {
+      requireUnpairedLegacyFolder(item);
+      if (scoped) requireScopedSourceEpoch(item);
+      if (staged != null) {
+        if (!staged.sourceUri().equals(item.source())
+            || !staged.storedSha().equals(item.expectedSha())
+            || staged.bytes() != item.bytes())
+          throw new Failure("内部ストレージの移動記録が変わりました。", FailureReason.SOURCE_IDENTITY);
+        if (item.stage() > PhotoMoveState.QUEUED) requireTargetAllocation(item, volume);
+        if (item.stage() <= PhotoMoveState.VERIFIED
+            && !ledger.stagedReceiptAt(staged, item.source()))
+          throw new Failure("内部ストレージの取り込み記録が変わりました。", FailureReason.HISTORY_RELOCATION);
+      } else if (item.hasHistoricalProof()) {
+        if (item.stage() > PhotoMoveState.QUEUED && item.targetPin() == null) {
+          // A completed deletion can still recover from the independently durable destination
+          // proof.
+          if (!scoped
+              && item.stage() == PhotoMoveState.REMAPPED
+              && item.pendingCompletion() != null
+              && find(Uri.parse(item.source()), FailureReason.SOURCE_IDENTITY) == null) {
+            Media verified =
+                verifyTarget(
+                    Uri.parse(item.target()),
+                    item.bytes(),
+                    item.proofSha(),
+                    true,
+                    stopped,
+                    metrics);
+            finishHistoricalMove(item, verified, cameraEvidence);
+            return true;
+          }
+          throw targetChanged();
         }
-        throw targetChanged();
+        requireHistoricalHistory(item, cameraEvidence);
+        requireHistoricalEpoch(item);
+        if (item.stage() <= PhotoMoveState.VERIFIED)
+          requireHistoricalSource(item, cameraEvidence, archive, stopped);
+        if (item.stage() >= PhotoMoveState.VERIFIED && !item.proofSha().equals(item.sha()))
+          throw archiveMismatch(FailureReason.SHA_MISMATCH);
+      } else if (ordinaryLegacyFolder(item) && item.stage() <= PhotoMoveState.VERIFIED) {
+        requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item));
+      } else if (item.stage() <= PhotoMoveState.VERIFIED) {
+        if (!ledger.hasMoveEvidence(item.source(), item.sourceAlias(), item.expectedSha())
+            && !history.hasMoveEvidence(item.source(), item.sourceAlias(), item.legacyIds()))
+          throw new Failure("取り込みの記録を確認できません。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
       }
-      requireHistoricalHistory(item, cameraEvidence);
-      requireHistoricalEpoch(item);
-      if (item.stage() <= PhotoMoveState.VERIFIED)
-        requireHistoricalSource(item, cameraEvidence, archive, stopped);
-      if (item.stage() >= PhotoMoveState.VERIFIED && !item.proofSha().equals(item.sha()))
-        throw archiveMismatch(FailureReason.SHA_MISMATCH);
-    } else if (ordinaryLegacyFolder(item) && item.stage() <= PhotoMoveState.VERIFIED) {
-      requireOrdinaryHistory(item, ordinaryOriginalHistoryUri(item));
-    } else if (item.stage() <= PhotoMoveState.VERIFIED) {
-      if (!ledger.hasMoveEvidence(item.source(), item.sourceAlias(), item.expectedSha())
-          && !history.hasMoveEvidence(item.source(), item.sourceAlias(), item.legacyIds()))
-        throw new Failure("取り込みの記録を確認できません。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
+      return false;
     }
-    if (item.stage() == PhotoMoveState.QUEUED) {
-      Media original = requireSource(item);
-      String token = moveToken(original);
-      PhotoMoveStore.TargetPin allocation = null;
-      if (pinned) {
-        if (staged != null && !stagedTargetWritable.getAsBoolean()) throw targetChanged();
-        String epoch = LegacyArchiveMoveProof.epoch(context, volume);
-        if (epoch == null) throw targetChanged();
-        allocation = new PhotoMoveStore.TargetPin(volume, epoch, null, null, null);
+
+    private PhotoMoveStore.Item prepareCopy(PhotoMoveStore.Item item) throws IOException {
+      if (item.stage() == PhotoMoveState.QUEUED) {
+        Media original = requireSource(item);
+        String token = moveToken(original);
+        PhotoMoveStore.TargetPin allocation = null;
+        if (pinned) {
+          if (staged != null && !stagedTargetWritable.getAsBoolean()) throw targetChanged();
+          String epoch = LegacyArchiveMoveProof.epoch(context, volume);
+          if (epoch == null) throw targetChanged();
+          allocation = new PhotoMoveStore.TargetPin(volume, epoch, null, null, null);
+        }
+        store.writing(item, token, allocation);
+        faults.after(Boundary.ALLOCATED);
+        item = store.next();
       }
-      store.writing(item, token, allocation);
-      faults.after(Boundary.ALLOCATED);
-      item = store.next();
+      // Only resumed items enter here. A target that disappears mid-run waits for a fresh attempt.
+      if (staged != null
+          && item.stage() == PhotoMoveState.UPDATING_HISTORY
+          && publishedTargetAbsent(item)) {
+        item = restartMissingPublication(item, requireSource(item), volume, stopped, metrics);
+      }
+      if (staged != null
+          && item.stage() == PhotoMoveState.VERIFIED
+          && find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null) {
+        item = restartAbsentStagedTarget(item, requireSource(item), volume, stopped);
+      }
+      return item;
     }
-    // Only resumed items enter here. A target that disappears mid-run waits for a fresh attempt.
-    if (staged != null
-        && item.stage() == PhotoMoveState.UPDATING_HISTORY
-        && publishedTargetAbsent(item)) {
-      item = restartMissingPublication(item, requireSource(item), volume, stopped, metrics);
-    }
-    if (staged != null
-        && item.stage() == PhotoMoveState.VERIFIED
-        && find(Uri.parse(item.target()), FailureReason.TARGET_PIN) == null) {
-      item = restartAbsentStagedTarget(item, requireSource(item), volume, stopped);
-    }
-    if (item.stage() == PhotoMoveState.COPYING) {
+
+    private PhotoMoveStore.Item copyAndVerify(PhotoMoveStore.Item item) throws IOException {
       Media original = requireSource(item);
       long started = SystemClock.elapsedRealtimeNanos();
       Uri target;
@@ -1624,10 +1671,11 @@ final class PhotoMove implements AutoCloseable {
       requireSource(item);
       store.verified(item, sha, pin);
       faults.after(Boundary.VERIFIED);
-      item = store.next();
+      return store.next();
     }
-    Uri target = Uri.parse(item.target());
-    if (item.stage() == PhotoMoveState.VERIFIED) {
+
+    private PhotoMoveStore.Item publishTarget(PhotoMoveStore.Item item, Uri target)
+        throws IOException {
       Media source = requireSource(item);
       Media replacement = requireOwned(target);
       if (scoped && !replacement.pending()) {
@@ -1734,9 +1782,11 @@ final class PhotoMove implements AutoCloseable {
       }
       store.updatingHistory(item, identity, pin);
       if (scoped) faults.after(Boundary.PUBLISHED);
-      item = store.next();
+      return store.next();
     }
-    if (item.stage() == PhotoMoveState.UPDATING_HISTORY) {
+
+    private PhotoMoveStore.Item updateHistory(PhotoMoveStore.Item item, Uri target)
+        throws IOException {
       Media pinnedSource =
           item.hasHistoricalProof()
               ? requireHistoricalSource(item, cameraEvidence, archive, stopped)
@@ -1808,151 +1858,156 @@ final class PhotoMove implements AutoCloseable {
                 published.generationAdded()));
       }
       faults.after(Boundary.REMAPPED);
-      item = store.next();
+      return store.next();
     }
-    // A process can die after deletion. The mounted source query must distinguish absence from
-    // failure.
-    String targetEpoch = pinned ? LegacyArchiveMoveProof.epoch(context, volume) : null;
-    Media verified =
-        staged == null
-            ? verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics)
-            : requireOwned(target);
-    if (verified.pending()) throw targetChanged();
-    if (scoped) {
-      requireMoveTargetFolder(item, verified);
-      requireMoveBinding(item, verified);
-      requirePairedTargetAlias(item, verified);
-      if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
-      else requireRelocatedHistory(item, cameraEvidence);
-    }
-    if (pinned) {
-      requireTargetRevision(item, verified, volume);
-      if (!item.targetPin().epoch().equals(targetEpoch)) throw targetChanged();
-    }
-    if (staged != null
-        && (!ledger.stagedReceiptAt(staged, item.target()) || !store.stagedBindingCurrent(item)))
-      throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
-    Uri sourceUri = Uri.parse(item.source());
-    Media source = find(sourceUri, FailureReason.SOURCE_IDENTITY);
-    if (source != null) {
-      Media exactSource = requireSource(item);
-      if (pinned) requirePinnedMetadata(exactSource, verified, volume);
-      String sourceEpoch =
-          manualOri ? LegacyArchiveMoveProof.epoch(context, exactSource.volume()) : null;
-      if (manualOri && (sourceEpoch == null || !exactSource.hasGenerationIdentity()))
-        throw new Failure("移動元の写真を確認できません。", FailureReason.SOURCE_IDENTITY);
-      long started = SystemClock.elapsedRealtimeNanos();
-      VerifiedStagedFile stagedSource = null;
-      try {
-        if (retainFiles) stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
-        else
-          verify(sourceUri, item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
-      } finally {
-        metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
+
+    private void verifyAndFinish(PhotoMoveStore.Item item, Uri target) throws IOException {
+      // A process can die after deletion. The mounted source query must distinguish absence from
+      // failure.
+      String targetEpoch = pinned ? LegacyArchiveMoveProof.epoch(context, volume) : null;
+      Media verified =
+          staged == null
+              ? verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics)
+              : requireOwned(target);
+      if (verified.pending()) throw targetChanged();
+      if (scoped) {
+        requireMoveTargetFolder(item, verified);
+        requireMoveBinding(item, verified);
+        requirePairedTargetAlias(item, verified);
+        if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
+        else requireRelocatedHistory(item, cameraEvidence);
       }
-      try (VerifiedStagedFile retained = stagedSource) {
-        if (!scoped) relocateForMove(item, volume, stopped, metrics, cameraEvidence, archive);
-        check(stopped);
-        requireSource(item);
-        PhotoStorage.requireWritable(context, source.volume());
-        PhotoStorage.requireWritable(context, volume);
-        if (item.hasHistoricalProof()) {
-          requireRelocatedHistory(item, cameraEvidence);
-          store.prepareCompletion(item, historicalDestination(item, verified, targetEpoch));
-          item = store.next();
+      if (pinned) {
+        requireTargetRevision(item, verified, volume);
+        if (!item.targetPin().epoch().equals(targetEpoch)) throw targetChanged();
+      }
+      if (staged != null
+          && (!ledger.stagedReceiptAt(staged, item.target()) || !store.stagedBindingCurrent(item)))
+        throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
+      Uri sourceUri = Uri.parse(item.source());
+      Media source = find(sourceUri, FailureReason.SOURCE_IDENTITY);
+      if (source != null) {
+        Media exactSource = requireSource(item);
+        if (pinned) requirePinnedMetadata(exactSource, verified, volume);
+        String sourceEpoch =
+            manualOri ? LegacyArchiveMoveProof.epoch(context, exactSource.volume()) : null;
+        if (manualOri && (sourceEpoch == null || !exactSource.hasGenerationIdentity()))
+          throw new Failure("移動元の写真を確認できません。", FailureReason.SOURCE_IDENTITY);
+        long started = SystemClock.elapsedRealtimeNanos();
+        VerifiedStagedFile stagedSource = null;
+        try {
+          if (retainFiles) stagedSource = openVerifiedStagedFile(exactSource.uri(), item, stopped);
+          else
+            verify(
+                sourceUri, item.bytes(), item.sha(), true, stopped, FailureReason.SOURCE_IDENTITY);
+        } finally {
+          metrics.sourceVerifyNs += SystemClock.elapsedRealtimeNanos() - started;
         }
-        faults.after(Boundary.BEFORE_SOURCE_DELETE);
-        if (item.hasHistoricalProof())
-          source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
-        else if (retainFiles) source = requireSource(item);
-        // A raw write can precede a MediaStore revision notification. Hash the
-        // target again after remapping, with its descriptor held until deletion.
-        try (VerifiedStagedFile retainedTarget =
-            retainFiles ? verifyStagedTargetForDeletion(target, item, stopped, metrics) : null) {
-          Media current = requireOwned(target);
-          if (pinned) {
-            requireTargetRevision(item, current, volume);
-            requirePinnedMetadata(source, current, volume);
-          }
-          if (staged != null
-              && (!ledger.stagedReceiptAt(staged, item.target())
-                  || !store.stagedBindingCurrent(item)))
-            throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
-          if (current.pending()
-              || !verified.version().equals(current.version())
-              || item.hasHistoricalProof() && !matchesCompleted(item.pendingCompletion(), current))
-            throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
-          if (retainFiles) source = requireSource(item);
-          if (scoped) {
-            requireUnpairedLegacyFolder(item);
-            requireScopedSourceEpoch(item);
-            requireMoveBinding(item, current);
-            requirePairedTargetAlias(item, current);
-            if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
-            else requireRelocatedHistory(item, cameraEvidence);
-          }
-          String exactVersion =
-              GENERATION_MODIFIED
-                  + "=? AND "
-                  + OWNER_PACKAGE_NAME
-                  + "=? AND "
-                  + IS_PENDING
-                  + "=0 AND "
-                  + IS_TRASHED
-                  + "=0";
-          var args =
-              new ArrayList<>(
-                  List.of(Long.toString(source.generationModified()), context.getPackageName()));
-          if (retainFiles) {
-            exactVersion += " AND " + GENERATION_ADDED + "=?";
-            args.add(Long.toString(source.generationAdded()));
-          }
+        try (VerifiedStagedFile retained = stagedSource) {
+          if (!scoped) relocateForMove(item, volume, stopped, metrics, cameraEvidence, archive);
           check(stopped);
-          started = SystemClock.elapsedRealtimeNanos();
-          try {
-            if (retained != null) {
-              requireSource(item);
-              retainedTarget.requireLinked(resolver);
-              retained.requireLinked(resolver);
-              if (manualOri
-                  && !sourceEpoch.equals(LegacyArchiveMoveProof.epoch(context, source.volume())))
-                throw new Failure("移動元の保存先が変更されました。", FailureReason.SOURCE_IDENTITY);
-              if (scoped) requireScopedSourceEpoch(item);
-              check(stopped);
-              retainedTarget.requireUnchanged();
-              retained.requireUnchanged();
-            }
-            if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(new String[0])))
-                    != 1
-                || find(sourceUri, FailureReason.SOURCE_IDENTITY) != null)
-              throw new Failure("移動元の写真を削除できません。");
-          } finally {
-            metrics.deleteNs += SystemClock.elapsedRealtimeNanos() - started;
+          requireSource(item);
+          PhotoStorage.requireWritable(context, source.volume());
+          PhotoStorage.requireWritable(context, volume);
+          if (item.hasHistoricalProof()) {
+            requireRelocatedHistory(item, cameraEvidence);
+            store.prepareCompletion(item, historicalDestination(item, verified, targetEpoch));
+            item = store.next();
           }
+          faults.after(Boundary.BEFORE_SOURCE_DELETE);
+          if (item.hasHistoricalProof())
+            source = requireHistoricalSource(item, cameraEvidence, archive, stopped);
+          else if (retainFiles) source = requireSource(item);
+          // A raw write can precede a MediaStore revision notification. Hash the
+          // target again after remapping, with its descriptor held until deletion.
+          try (VerifiedStagedFile retainedTarget =
+              retainFiles ? verifyStagedTargetForDeletion(target, item, stopped, metrics) : null) {
+            Media current = requireOwned(target);
+            if (pinned) {
+              requireTargetRevision(item, current, volume);
+              requirePinnedMetadata(source, current, volume);
+            }
+            if (staged != null
+                && (!ledger.stagedReceiptAt(staged, item.target())
+                    || !store.stagedBindingCurrent(item)))
+              throw new Failure("移動後の取り込み記録が変わりました。元の写真を保持しました。", FailureReason.HISTORY_RELOCATION);
+            if (current.pending()
+                || !verified.version().equals(current.version())
+                || item.hasHistoricalProof()
+                    && !matchesCompleted(item.pendingCompletion(), current))
+              throw new Failure("移動先の写真が変更されました。元の写真を保持しました。", FailureReason.TARGET_PIN);
+            if (retainFiles) source = requireSource(item);
+            if (scoped) {
+              requireUnpairedLegacyFolder(item);
+              requireScopedSourceEpoch(item);
+              requireMoveBinding(item, current);
+              requirePairedTargetAlias(item, current);
+              if (ordinaryLegacyFolder(item)) requireOrdinaryHistory(item, item.target());
+              else requireRelocatedHistory(item, cameraEvidence);
+            }
+            String exactVersion =
+                GENERATION_MODIFIED
+                    + "=? AND "
+                    + OWNER_PACKAGE_NAME
+                    + "=? AND "
+                    + IS_PENDING
+                    + "=0 AND "
+                    + IS_TRASHED
+                    + "=0";
+            var args =
+                new ArrayList<>(
+                    List.of(Long.toString(source.generationModified()), context.getPackageName()));
+            if (retainFiles) {
+              exactVersion += " AND " + GENERATION_ADDED + "=?";
+              args.add(Long.toString(source.generationAdded()));
+            }
+            check(stopped);
+            started = SystemClock.elapsedRealtimeNanos();
+            try {
+              if (retained != null) {
+                requireSource(item);
+                retainedTarget.requireLinked(resolver);
+                retained.requireLinked(resolver);
+                if (manualOri
+                    && !sourceEpoch.equals(LegacyArchiveMoveProof.epoch(context, source.volume())))
+                  throw new Failure("移動元の保存先が変更されました。", FailureReason.SOURCE_IDENTITY);
+                if (scoped) requireScopedSourceEpoch(item);
+                check(stopped);
+                retainedTarget.requireUnchanged();
+                retained.requireUnchanged();
+              }
+              if (resolver.delete(sourceUri, queryArgs(exactVersion, args.toArray(new String[0])))
+                      != 1
+                  || find(sourceUri, FailureReason.SOURCE_IDENTITY) != null)
+                throw new Failure("移動元の写真を削除できません。");
+            } finally {
+              metrics.deleteNs += SystemClock.elapsedRealtimeNanos() - started;
+            }
+          }
+          faults.after(Boundary.DELETED);
         }
-        faults.after(Boundary.DELETED);
+      } else if (staged != null) {
+        // A crash after deletion must prove the same replacement before acknowledging the item.
+        var recovered = verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics);
+        requireTargetRevision(item, recovered, volume);
       }
-    } else if (staged != null) {
-      // A crash after deletion must prove the same replacement before acknowledging the item.
-      var recovered = verifyTarget(target, item.bytes(), item.sha(), true, stopped, metrics);
-      requireTargetRevision(item, recovered, volume);
-    }
-    if (item.hasHistoricalProof()) finishHistoricalMove(item, verified, cameraEvidence);
-    else store.done(item);
-    if (staged != null && verified.bytes() == item.bytes()) {
-      PhotoIdentity identity = item.identity();
-      EarlyPublication.moved(
-          new MediaRevision(sourceUri, staged.epoch(), staged.added(), staged.modified()),
-          identity,
-          () ->
-              verified
-                  .photo(
-                      new MediaRevision(
-                          verified.uri(),
-                          targetEpoch,
-                          verified.generationAdded(),
-                          verified.generationModified()))
-                  .withIdentity(identity));
+      if (item.hasHistoricalProof()) finishHistoricalMove(item, verified, cameraEvidence);
+      else store.done(item);
+      if (staged != null && verified.bytes() == item.bytes()) {
+        PhotoIdentity identity = item.identity();
+        EarlyPublication.moved(
+            new MediaRevision(sourceUri, staged.epoch(), staged.added(), staged.modified()),
+            identity,
+            () ->
+                verified
+                    .photo(
+                        new MediaRevision(
+                            verified.uri(),
+                            targetEpoch,
+                            verified.generationAdded(),
+                            verified.generationModified()))
+                    .withIdentity(identity));
+      }
     }
   }
 
