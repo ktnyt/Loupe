@@ -77,3 +77,13 @@ jobs:
           path: ${{ runner.temp }}/viewer-exif-*.png
           retention-days: 3
           if-no-files-found: error
+      - name: Save synthetic removable album captures
+        if: inputs.segment == 'camera'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: removable-album-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/album-regression-unmounted.png
+            ${{ runner.temp }}/album-regression-waiting.png
+          retention-days: 3
+          if-no-files-found: error

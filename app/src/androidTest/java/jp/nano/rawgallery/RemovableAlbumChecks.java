@@ -16,6 +16,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.provider.MediaStore;
+import android.view.KeyEvent;
 import android.view.View;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -34,6 +35,9 @@ import org.json.JSONObject;
 
 /** Real MediaStore albums on the CI AVD's loop-backed removable volume. */
 final class RemovableAlbumChecks {
+  private static final String CHECKING = "SDカードの接続を確認中";
+  private static final String WAITING = "接続後に開きます";
+
   private record Card(String id, String volume) {}
 
   static final class DeletionFailure extends AssertionError {
@@ -105,6 +109,17 @@ final class RemovableAlbumChecks {
       absentMillis = SystemClock.elapsedRealtime() - started;
       if (capture) capture(test, activity, legacy ? "legacy-unmounted" : "unmounted");
 
+      if (!legacy) {
+        tapAlbum(test, activity, camera);
+        require(
+            cameraPosition.equals(tile(test, activity, camera, 2, WAITING)),
+            "only the tapped CameraSync tile waits in place");
+        require(
+            dcimPosition.equals(tile(test, activity, dcim, 1, CHECKING)),
+            "DCIM stays idle while CameraSync waits");
+        if (capture) capture(test, activity, "waiting");
+      }
+
       started = SystemClock.elapsedRealtime();
       mount(test, app, card);
       remount = false;
@@ -114,7 +129,12 @@ final class RemovableAlbumChecks {
       require(
           mediaIds(app, card.volume(), dcim).equals(ids(other)),
           "same DCIM MediaStore row returns");
-      if (legacy) refresh(test, activity);
+      if (legacy) {
+        refresh(test, activity);
+      } else {
+        awaitAlbum(test, activity, camera, ids(first, second));
+        test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+      }
       List<Point> recoveredPositions =
           List.of(
               tile(test, activity, camera, 2, false),
@@ -164,7 +184,9 @@ final class RemovableAlbumChecks {
     return "PASS removable album: "
         + (legacy ? "forced refresh" : "storage volume callback")
         + ", mounted counts 2+1, unmounted "
-        + (legacy ? "both card albums gone" : "both card albums visible and disabled")
+        + (legacy
+            ? "both card albums gone"
+            : "both card albums tappable, selected album opens on remount")
         + " in "
         + absentMillis
         + "ms, remounted original unique rows with enabled counts 2+1 in "
@@ -320,8 +342,8 @@ final class RemovableAlbumChecks {
               index
                   .getReadableDatabase()
                   .rawQuery(
-                      "SELECT (SELECT count(*) FROM photos WHERE album_folder=?1),"
-                          + " (SELECT expires_at FROM removable_albums WHERE folder=?1 AND volume=?2)",
+                      "SELECT (SELECT count(*) FROM photos WHERE album_folder=?1), (SELECT"
+                          + " expires_at FROM removable_albums WHERE folder=?1 AND volume=?2)",
                       new String[] {folder, card.volume()})) {
         detail.append(", provider rows=");
         try {
@@ -361,11 +383,48 @@ final class RemovableAlbumChecks {
     }
   }
 
+  private static void tapAlbum(Instrumentation test, MainActivity activity, String folder)
+      throws Exception {
+    Rect bounds = new Rect();
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          View cell =
+              ExpressiveUiChecks.description(
+                  activity.getWindow().getDecorView(), "アルバム、" + folder + "、" + CHECKING);
+          require(cell != null && cell.getGlobalVisibleRect(bounds), "visible album tap target");
+        });
+    shell(test, "input tap " + bounds.centerX() + " " + bounds.centerY());
+  }
+
+  private static void awaitAlbum(
+      Instrumentation test, MainActivity activity, String folder, Set<Long> expected)
+      throws Exception {
+    AlbumTagEntryChecks.waitFor(
+        test,
+        "remount automatically opens the tapped CameraSync album with both fixture photos",
+        () -> {
+          if ((boolean) RankingResultChecks.get(activity, "albumHome")
+              || !folder.equals(RankingResultChecks.get(activity, "albumFolder"))) return false;
+          List<?> photos = (List<?>) RankingResultChecks.get(activity, "photos");
+          ThumbnailCell first =
+              GalleryScreenChecks.firstPhoto((View) RankingResultChecks.get(activity, "grid"));
+          if (first == null || !first.isShown() || photos.size() != expected.size()) return false;
+          Set<Long> shown = new HashSet<>();
+          for (Object photo : photos)
+            shown.add(ContentUris.parseId(((PhotoRepository.Photo) photo).uri));
+          return shown.equals(expected);
+        });
+  }
+
   private static Point tile(
       Instrumentation test, MainActivity activity, String folder, int count, boolean unavailable) {
-    String label = "アルバム、" + folder + "、";
-    String available = label + count + "枚";
-    String missing = label + "SDカードの接続を確認中";
+    return tile(test, activity, folder, count, unavailable ? CHECKING : count + "枚");
+  }
+
+  private static Point tile(
+      Instrumentation test, MainActivity activity, String folder, int count, String status) {
+    String label = "アルバム、" + folder + "、" + status;
     if (count == 0) {
       await(
           () -> {
@@ -392,7 +451,7 @@ final class RemovableAlbumChecks {
               test,
               () -> {
                 View root = activity.getWindow().getDecorView();
-                View cell = ExpressiveUiChecks.description(root, unavailable ? missing : available);
+                View cell = ExpressiveUiChecks.description(root, label);
                 List<?> albums = (List<?>) RankingResultChecks.get(activity, "shownAlbums");
                 long rows =
                     albums == null
@@ -406,13 +465,15 @@ final class RemovableAlbumChecks {
                     && cell != null
                     && cell.isShown()
                     && cell.getGlobalVisibleRect(visible)
-                    && cell.isEnabled() != unavailable) {
+                    && cell.isEnabled()
+                    && cell.isClickable()
+                    && ExpressiveUiChecks.hasText(cell, status)) {
                   position.set(new Point(visible.left, visible.top));
                 }
               });
           return position.get() != null;
         },
-        "visible " + (unavailable ? "disabled " : "enabled ") + "album tile: " + folder);
+        "visible tappable album tile: " + label);
     return position.get();
   }
 
