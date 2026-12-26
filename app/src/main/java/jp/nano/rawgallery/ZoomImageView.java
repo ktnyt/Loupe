@@ -111,6 +111,14 @@ public final class ZoomImageView extends View {
                 return true;
               }
 
+              @Override
+              public void onLongPress(MotionEvent event) {
+                if (!isLongClickable() || multiTouch || !isAttachedToWindow()) return;
+                RectF bounds = photoBounds();
+                if (bounds != null && bounds.contains(event.getX(), event.getY()))
+                  performLongClick();
+              }
+
               public boolean onFling(MotionEvent first, MotionEvent last, float vx, float vy) {
                 if (pageListener == null || multiTouch || zoom > 1 || first == null) return false;
                 float dx = last.getX() - first.getX(), dy = last.getY() - first.getY();

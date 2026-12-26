@@ -398,6 +398,9 @@ run_instrumentation() {
     echo "$label did not report PASS." >&2
     return 1
   fi
+  if [[ "$label" == viewer-load && "$segment" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-exif.png > "$RUNNER_TEMP/viewer-exif.png"
+  fi
 }
 
 if [[ "$segment" == move ]]; then

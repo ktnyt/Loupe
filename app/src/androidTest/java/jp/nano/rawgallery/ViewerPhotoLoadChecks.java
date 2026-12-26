@@ -120,6 +120,7 @@ final class ViewerPhotoLoadChecks {
             click(original, "前の写真");
           });
       waitForFrame(test, original, 120);
+      ViewerExifChecks.longPress(test, viewer(original).image);
       TagDetailChecks.ui(
           test,
           () -> {
@@ -138,7 +139,7 @@ final class ViewerPhotoLoadChecks {
                   "leaving the viewer discards its pending image"));
       checkZoomReplacement(test, original, jpg(folder, "zoom.jpg", 1800, 1200, Color.BLUE), second);
       checkRecreation(test, original, recreated);
-      return "PASS viewer stages and gallery click, rapid next/previous, stale/current failure, Back, "
+      return "PASS viewer stages and gallery click, long-press EXIF, rapid next/previous, stale/current failure, Back, "
           + "recreation, rejected delivery, odd-edge thumbnail, cache trim with in-flight gallery and placeholder delivery, reload, zoom/pan across "
           + "original replacement and reset on paging"
           + providerResult
@@ -732,6 +733,7 @@ final class ViewerPhotoLoadChecks {
     } finally {
       image.recycle();
     }
+    if ("second.jpg".equals(filename)) ViewerExifChecks.seed(file);
     return new PhotoRepository.Photo(
         Uri.fromFile(file), filename, folder.getPath(), file.length(), 0, 0);
   }
