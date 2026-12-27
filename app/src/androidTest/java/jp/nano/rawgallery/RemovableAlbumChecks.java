@@ -89,6 +89,13 @@ final class RemovableAlbumChecks {
                 db, camera, card.volume(), GalleryRemount.Access.read(app)),
             "the selected folder is readable on the current card");
         require(
+            GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(true, false, false, false, Set.of())),
+            "photo album needs no video access");
+        require(
             !GalleryIndex.containsAlbumOn(
                 db,
                 camera,

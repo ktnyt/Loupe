@@ -184,13 +184,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
   static boolean containsAlbumOn(
       SQLiteDatabase db, String folder, String volume, GalleryRemount.Access access) {
     try (Cursor rows =
-        db.rawQuery("SELECT uri FROM photos WHERE album_folder=?", new String[] {folder})) {
+        db.rawQuery("SELECT uri,name FROM photos WHERE album_folder=?", new String[] {folder})) {
       while (rows.moveToNext()) {
         Uri uri = Uri.parse(rows.getString(0));
         if (!volume.equals(GalleryRemount.volume(uri))) continue;
         if (access == null) return true;
         if ("media".equals(uri.getAuthority())) {
-          if (access.retain()) return true;
+          if (access.retain()
+              || (VideoFormats.accepts(rows.getString(1)) ? access.videos() : access.images()))
+            return true;
         } else {
           Uri tree =
               android.provider.DocumentsContract.buildTreeDocumentUri(
@@ -723,12 +725,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
           || !captures.isEmpty() && !captures.equals(OriGalleryCapture.candidates(ledger, photos)))
         return false;
       orderByCapture(photos, metadata);
+      var recentCaptures = EarlyGallery.recentCaptures();
       List<BurstGroups.Entry> entries = new ArrayList<>();
       for (int i = 0; i < photos.size(); i++) {
         if (cancelled.getAsBoolean()) return false;
         PhotoRepository.Photo p = photos.get(i);
         ArchiveStore.RawMetadata meta = metadata.get(p.archiveKey());
-        entries.add(burstEntry(i, p, meta));
+        var recent = EarlyGallery.captureFor(p, recentCaptures);
+        entries.add(
+            recent == null
+                ? burstEntry(i, p, meta)
+                : burstEntry(i, recent.source(), recent.metadata()));
       }
       if (sdRebuild != null)
         sdRebuild.metadataFinished(inspectNs, inspected, probeNs, probes, writeNs, writes);

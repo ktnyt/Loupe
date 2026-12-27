@@ -32,8 +32,15 @@ final class GalleryWaitChecks {
             try {
               var patch = MainActivity.class.getDeclaredMethod("refreshPhotoCells", List.class);
               patch.setAccessible(true);
-              if (!Boolean.TRUE.equals(
-                      patch.invoke(activity, RankingResultChecks.get(activity, "photos")))
+              @SuppressWarnings("unchecked")
+              var current =
+                  (List<PhotoRepository.Photo>) RankingResultChecks.get(activity, "photos");
+              var prior = new ArrayList<>(current);
+              var other = (ThumbnailCell) ((android.view.ViewGroup) cell.getParent()).getChildAt(1);
+              Object otherBinding = other.image.getTag();
+              prior.set(1, current.get(1).withTaken(current.get(1).taken + 1));
+              if (!Boolean.TRUE.equals(patch.invoke(activity, prior))
+                  || otherBinding == other.image.getTag()
                   || binding != cell.image.getTag())
                 throw new AssertionError("unchanged cell rebound");
             } catch (ReflectiveOperationException e) {

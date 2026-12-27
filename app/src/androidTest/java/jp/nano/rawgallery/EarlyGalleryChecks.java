@@ -224,23 +224,56 @@ final class EarlyGalleryChecks {
       EarlyGallery.add(frame, header.metadata());
     }
     require(earlyGroups(context, first.folder) == 1, "fresh verified imports before cache writes");
-    var moved =
-        second.withIdentity(new PhotoIdentity("missing-" + UUID.randomUUID(), second.tagSource()));
-    EarlyGallery.move(second.uri, second.mediaRevision, moved.movedIdentity, moved);
+    EarlyGallery.published(List.of(first));
+    var partial = new GalleryIndex.Snapshot();
+    partial.photos.add(first);
+    partial.bundles.add(List.of(0));
+    partial.burstGapMillis = 1;
+    EarlyGallery.merge(context, partial, first.folder, "すべて", null);
     require(
-        earlyGroups(context, first.folder) == 1,
-        "verified publication survives handoff without cache");
-    var changed =
+        partial.photos.size() == 2 && partial.bundles.size() == 1,
+        "pending frame joins its indexed neighbour");
+    EarlyGallery.published(frames);
+    var destination =
         new MediaRevision(
-            first.mediaRevision.canonical(),
-            first.mediaRevision.epoch(),
-            first.mediaRevision.added(),
-            first.mediaRevision.modified() + 1);
-    EarlyGallery.move(first.uri, changed, first.movedIdentity, first);
-    require(
-        earlyGroups(context, first.folder) == 2,
-        "reused row cannot inherit another revision's header");
-    EarlyGallery.published(List.of(first, moved));
+            ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri("abcd-1234"), 901),
+            "card-epoch",
+            4,
+            7);
+    var moved =
+        new PhotoRepository.Photo(
+            ContentUris.withAppendedId(MediaStore.Files.getContentUri("abcd-1234"), 901),
+            second.name,
+            second.folder,
+            second.size,
+            second.modified,
+            second.taken,
+            second.added,
+            0,
+            new PhotoIdentity("missing-" + UUID.randomUUID(), second.tagSource()),
+            destination);
+    EarlyGallery.move(second.uri, second.mediaRevision, moved.movedIdentity, moved);
+    try {
+      int[] groups = {0, 1};
+      EarlyGallery.groupPending(
+          context,
+          List.of(first, moved),
+          List.of(0, 1),
+          1,
+          1,
+          groups,
+          EarlyGallery.recentCaptures());
+      require(groups[0] == groups[1], "cross-volume handoff after index publication");
+      var changed =
+          new MediaRevision(
+              destination.canonical(),
+              destination.epoch(),
+              destination.added(),
+              destination.modified() + 1);
+      require(!EarlyGallery.recentCaptures().containsKey(changed), "revision mismatch");
+    } finally {
+      EarlyGallery.published(List.of(moved));
+    }
   }
 
   private static int earlyGroups(Context context, String folder) {

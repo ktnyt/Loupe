@@ -78,6 +78,42 @@ final class EarlyGallery {
 
   private record Moved(Uri source, MediaRevision revision, PhotoIdentity identity, Entry target) {}
 
+  // The index can publish between two receipts, or before the first staged move.
+  // Keep a bounded history of metadata only, never pixels or unverified path aliases.
+  private static final LinkedHashMap<MediaRevision, Capture> recent = new LinkedHashMap<>();
+
+  static synchronized Map<MediaRevision, Capture> recentCaptures() {
+    return new HashMap<>(recent);
+  }
+
+  private static void remember(MediaRevision revision, Capture capture) {
+    if (capture == null) recent.remove(revision);
+    else recent.put(revision, capture);
+    if (recent.size() > 2048) recent.remove(recent.keySet().iterator().next());
+  }
+
+  static Capture captureFor(PhotoRepository.Photo photo, Map<MediaRevision, Capture> captures) {
+    if (captures.isEmpty()) return null;
+    MediaRevision revision = photo.mediaRevision;
+    if (revision == null
+        && photo.shareSourceRevision != null
+        && "media".equals(photo.uri.getAuthority())
+        && photo.folder.startsWith("Pictures/CameraSync/")
+        && RawFormats.extension(photo.name).equals("orf")
+        && PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri))) {
+      var share = photo.shareSourceRevision;
+      revision =
+          new MediaRevision(
+              android.content.ContentUris.withAppendedId(
+                  MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY),
+                  android.content.ContentUris.parseId(photo.uri)),
+              share.epoch(),
+              share.added(),
+              share.modified());
+    }
+    return revision == null ? null : captures.get(revision);
+  }
+
   private EarlyGallery() {}
 
   static void add(PhotoRepository.Photo photo) {
@@ -85,9 +121,9 @@ final class EarlyGallery {
   }
 
   static synchronized void add(PhotoRepository.Photo photo, ArchiveStore.RawMetadata metadata) {
-    pending.put(
-        photo.mediaRevision.canonical(),
-        new Entry(photo, metadata == null ? null : new Capture(photo, metadata)));
+    var capture = metadata == null ? null : new Capture(photo, metadata);
+    remember(photo.mediaRevision, capture);
+    pending.put(photo.mediaRevision.canonical(), new Entry(photo, capture));
   }
 
   static synchronized PhotoIdentity movedSource(PhotoRepository.Photo photo) {
@@ -98,11 +134,12 @@ final class EarlyGallery {
   static synchronized void move(
       Uri source, MediaRevision revision, PhotoIdentity identity, PhotoRepository.Photo target) {
     Entry old = pending.get(revision.canonical());
-    Capture capture = null;
+    Capture capture = recent.get(revision);
     if (old != null && revision.equals(old.photo.mediaRevision)) {
       pending.remove(revision.canonical());
       capture = old.capture;
     }
+    remember(target.mediaRevision, capture);
     Entry entry = new Entry(target, capture);
     pending.put(target.mediaRevision.canonical(), entry);
     moved.put(source, new Moved(source, revision, identity, entry));
@@ -376,7 +413,7 @@ final class EarlyGallery {
         snapshot.burstGapMillis = gap;
       }
       if (gap > 0) {
-        Map<MediaRevision, Capture> captures = new HashMap<>();
+        Map<MediaRevision, Capture> captures = recentCaptures();
         for (Entry entry : entries)
           if (entry.capture != null) captures.put(entry.photo.mediaRevision, entry.capture);
         groupPending(context, all, order, indexed, gap, groups, captures);
@@ -421,13 +458,15 @@ final class EarlyGallery {
       }
     }
 
-    // Do not join across an already published bundle or a row with unknown metadata.
+    // Only a revision-matched header may bridge an already indexed row.
+    // Merge links between groups without splitting any previously published bundle.
     List<BurstGroups.Entry> run = new ArrayList<>();
-    int ready = 0, numbered = 0, joined = 0;
+    int ready = 0, numbered = 0;
+    Map<Integer, Integer> links = new HashMap<>();
     for (int item : order) {
       var photo = photos.get(item);
-      if (item >= indexed) {
-        Capture capture = photo.mediaRevision == null ? null : captures.get(photo.mediaRevision);
+      Capture capture = captureFor(photo, captures);
+      if (item >= indexed || capture != null) {
         var entry =
             capture != null
                 ? GalleryIndex.burstEntry(item, capture.source, capture.metadata)
@@ -438,15 +477,22 @@ final class EarlyGallery {
                         ? null
                         : metadata.get(photo.movedIdentity.archiveKey()));
         if (entry.time > 0 && !entry.stream.isEmpty()) {
-          ready++;
-          if (entry.frame > 0) numbered++;
+          if (item >= indexed) {
+            ready++;
+            if (entry.frame > 0) numbered++;
+          }
           run.add(entry);
           continue;
         }
       }
-      joined += assignRun(run, gap, groups);
+      assignRun(run, gap, groups, links);
     }
-    joined += assignRun(run, gap, groups);
+    assignRun(run, gap, groups, links);
+    Set<Integer> pendingGroups = new HashSet<>();
+    for (int item : order) {
+      groups[item] = root(groups[item], links);
+      if (item >= indexed) pendingGroups.add(groups[item]);
+    }
     DiagnosticLog.event(
         "index.early_bursts",
         0,
@@ -457,19 +503,27 @@ final class EarlyGallery {
         "numbered",
         numbered,
         "groups",
-        count - joined);
+        pendingGroups.size());
   }
 
-  private static int assignRun(List<BurstGroups.Entry> run, int gap, int[] groups) {
-    if (run.isEmpty()) return 0;
-    var bundles = BurstGroups.group(run, gap);
-    for (var bundle : bundles) {
-      int group = groups[bundle.get(0)];
-      for (int item : bundle) groups[item] = group;
+  private static int root(int group, Map<Integer, Integer> links) {
+    int result = group;
+    while (links.containsKey(result)) result = links.get(result);
+    if (result != group) links.put(group, result);
+    return result;
+  }
+
+  private static void assignRun(
+      List<BurstGroups.Entry> run, int gap, int[] groups, Map<Integer, Integer> links) {
+    if (run.isEmpty()) return;
+    for (var bundle : BurstGroups.group(run, gap)) {
+      int group = root(groups[bundle.get(0)], links);
+      for (int item : bundle) {
+        int current = root(groups[item], links);
+        if (current != group) links.put(current, group);
+      }
     }
-    int joined = run.size() - bundles.size();
     run.clear();
-    return joined;
   }
 
   private static void validate(
