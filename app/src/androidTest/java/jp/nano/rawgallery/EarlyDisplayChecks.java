@@ -16,8 +16,8 @@ final class EarlyDisplayChecks {
   static String run(Instrumentation test, MainActivity activity, Context logging, String secondary)
       throws Exception {
     var batch = new EarlyDisplay.Batch();
-    var delays = new java.util.ArrayList<Long>();
-    java.util.function.ObjLongConsumer<Runnable> post = (task, delay) -> delays.add(delay);
+    var deadlines = new java.util.ArrayList<Long>();
+    java.util.function.ObjLongConsumer<Runnable> post = (task, at) -> deadlines.add(at);
     Runnable update = () -> {};
     batch.schedule(0, post, update);
     batch.schedule(1, post, update);
@@ -26,8 +26,12 @@ final class EarlyDisplayChecks {
     batch.schedule(359, post, update);
     batch.dispatched(360);
     batch.schedule(710, post, update);
-    if (!delays.equals(java.util.List.of(0L, 349L, 0L)))
-      throw new AssertionError("first receipt or coalescing deadline " + delays);
+    batch.dispatched(720);
+    batch.schedule(100, post, update); // A caller paused before acquiring the batch lock.
+    batch.dispatched(1070);
+    batch.schedule(2000, post, update);
+    if (!deadlines.equals(java.util.List.of(0L, 360L, 710L, 1070L, 2000L)))
+      throw new AssertionError("first receipt or coalescing deadline " + deadlines);
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
       showFolder(test, activity, fixture.path);

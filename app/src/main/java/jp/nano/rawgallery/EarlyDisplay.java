@@ -22,7 +22,7 @@ final class EarlyDisplay {
     synchronized void schedule(long now, ObjLongConsumer<Runnable> post, Runnable update) {
       if (queued) return;
       queued = true;
-      post.accept(update, Math.max(0, INTERVAL_MS - (now - lastDispatch)));
+      post.accept(update, Math.max(now, lastDispatch + INTERVAL_MS));
     }
 
     synchronized void dispatched(long now) {
@@ -32,7 +32,7 @@ final class EarlyDisplay {
   }
 
   static void changed() {
-    batch.schedule(SystemClock.uptimeMillis(), MAIN::postDelayed, EarlyDisplay::dispatch);
+    batch.schedule(SystemClock.uptimeMillis(), MAIN::postAtTime, EarlyDisplay::dispatch);
   }
 
   private static void dispatch() {
