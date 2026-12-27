@@ -63,6 +63,15 @@ public final class MountedCameraCard {
 
   public record MountChange(String volumeUuid, boolean detached, String state) {}
 
+  // StorageManager can keep returning the old "mounted" row after an eject notification.
+  // A readable notification for that same volume is the only event that clears its removal.
+  private static final java.util.Set<String> removedVolumes =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  static boolean removed(String uuid) {
+    return uuid != null && removedVolumes.contains(uuid);
+  }
+
   private static final AtomicLong mediaGeneration = new AtomicLong();
   private static volatile boolean observing;
   private static java.util.function.BiConsumer<Context, BroadcastReceiver> registerPrimaryMedia =
@@ -186,6 +195,11 @@ public final class MountedCameraCard {
     boolean readable =
         Environment.MEDIA_MOUNTED.equals(state)
             || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state);
+    String key = SdSourceRegistrations.normalizeVolumeUuid(uuid);
+    if (key != null) {
+      if (readable) removedVolumes.remove(key);
+      else removedVolumes.add(key);
+    }
     publishMountChange(new MountChange(uuid, !readable, state));
   }
 

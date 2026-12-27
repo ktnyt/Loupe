@@ -225,7 +225,7 @@ public final class SdSourceRegistrations {
   }
 
   private static String mountedVolume(List<Volume> volumes, String uuid) {
-    if (uuid == null) return null;
+    if (uuid == null || MountedCameraCard.removed(uuid)) return null;
     Volume matched = null;
     for (Volume volume : volumes) {
       if (!volume.removable() || !uuid.equals(volume.uuid())) continue;

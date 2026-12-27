@@ -264,7 +264,8 @@ final class DiagnosticExportChecks {
             event("storage.reprobe.finish", 11).put("outcome", "UNSUPPORTED").put("reason", SECRET),
             event("storage.reprobe.finish", 12).put("outcome", "RECENT_READY"),
             event("storage.album", 13).put("outcome", "WAIT_INDEX").put("elapsed_ms", 0),
-            event("storage.album", 14).put("outcome", "OPEN").put("elapsed_ms", 3210));
+            event("storage.album", 14).put("outcome", "OPEN").put("elapsed_ms", 3210),
+            event("storage.reprobe.finish", 15).put("outcome", "PERMISSION_REQUIRED"));
     var log = new StringBuilder();
     for (JSONObject row : rows) {
       log.append(row.put("request", 1).put("wall_ms", 100).put("uuid", SECRET)).append('\n');

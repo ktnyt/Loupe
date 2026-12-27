@@ -700,16 +700,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         if (cancelled.getAsBoolean()) return false;
         PhotoRepository.Photo p = photos.get(i);
         ArchiveStore.RawMetadata meta = metadata.get(p.archiveKey());
-        String model = burstCamera(meta);
-        RawPreview.BurstFrame frame = burstFrame(p, meta);
-        entries.add(
-            new BurstGroups.Entry(
-                i,
-                meta == null ? 0 : meta.taken,
-                p.isVideo() || model.isEmpty() ? "" : burstStream(p, model),
-                p.name,
-                frame.mode(),
-                frame.number()));
+        entries.add(burstEntry(i, p, meta));
       }
       if (sdRebuild != null)
         sdRebuild.metadataFinished(inspectNs, inspected, probeNs, probes, writeNs, writes);
@@ -819,6 +810,19 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (sdRebuild != null) sdRebuild.finished();
       DiagnosticLog.event("index.end", request);
     }
+  }
+
+  static BurstGroups.Entry burstEntry(
+      int i, PhotoRepository.Photo p, ArchiveStore.RawMetadata meta) {
+    String model = burstCamera(meta);
+    RawPreview.BurstFrame frame = burstFrame(p, meta);
+    return new BurstGroups.Entry(
+        i,
+        meta == null ? 0 : meta.taken,
+        p.isVideo() || model.isEmpty() ? "" : burstStream(p, model),
+        p.name,
+        frame.mode(),
+        frame.number());
   }
 
   static RawPreview.BurstFrame burstFrame(

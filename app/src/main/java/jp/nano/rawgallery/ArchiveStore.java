@@ -332,6 +332,21 @@ final class ArchiveStore extends SQLiteOpenHelper {
     }
   }
 
+  Map<String, RawMetadata> cachedMetadata(List<String> keys) {
+    Map<String, RawMetadata> result = new HashMap<>();
+    for (int start = 0; start < keys.size(); start += 512) {
+      String[] args =
+          keys.subList(start, Math.min(start + 512, keys.size())).toArray(new String[0]);
+      String where = "key IN (" + String.join(",", Collections.nCopies(args.length, "?")) + ")";
+      try (Cursor rows =
+          getReadableDatabase()
+              .query("metadata", METADATA_COLUMNS, where, args, null, null, null)) {
+        while (rows.moveToNext()) result.put(rows.getString(0), rawMetadata(rows));
+      }
+    }
+    return result;
+  }
+
   Map<String, RawMetadata> metadataSnapshot() {
     Map<String, RawMetadata> result = new HashMap<>();
     try (Cursor c =

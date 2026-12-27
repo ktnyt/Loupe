@@ -126,6 +126,7 @@ final class DiagnosticExport {
           "image.provisional",
           "image.request",
           "index.burst_probe",
+          "index.early_bursts",
           "index.end",
           "index.metadata_end",
           "index.metadata_start",

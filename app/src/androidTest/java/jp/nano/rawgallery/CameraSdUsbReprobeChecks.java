@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import jp.nano.rawgallery.camera.CameraAttachActivity;
+import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.ImportProgress;
 import jp.nano.rawgallery.camera.MountedCameraCard;
 import jp.nano.rawgallery.camera.SdUsbReprobeController;
@@ -118,7 +119,7 @@ final class CameraSdUsbReprobeChecks {
       CameraUsbBoundaryChecks.checkPermissionResults(test, activity);
       checkCardNotificationOrdering(test, activity);
       checkManualEntry(test, activity, directory, width, font);
-      checkAutomaticEntry(test, activity);
+      checkAutomaticEntry(test, activity, directory, width, font);
     } finally {
       test.runOnMainSync(activity::finish);
       test.waitForIdleSync();
@@ -277,7 +278,8 @@ final class CameraSdUsbReprobeChecks {
     }
   }
 
-  private static void checkAutomaticEntry(Instrumentation test, CameraImportActivity activity)
+  private static void checkAutomaticEntry(
+      Instrumentation test, CameraImportActivity activity, File directory, int width, float font)
       throws Exception {
     var app = test.getTargetContext();
     var settings = app.getSharedPreferences("camera_import", 0);
@@ -394,13 +396,41 @@ final class CameraSdUsbReprobeChecks {
       awaitAutoLookup(test, activity, lookups, 2, CameraQuickImportSources.SdState.UNREGISTERED);
       test.runOnMainSync(
           () -> {
+            activity.renderSdSource(CameraQuickImportSources.SdState.READY);
+            bringIntoView(activity.getWindow().getDecorView().findViewWithTag("sd-import-status"));
+          });
+      capture(test, activity.getWindow(), directory, width, font, "prior-source");
+      test.runOnMainSync(
+          () -> {
             harness.setUnpermitted();
             activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
             require(
                 (Boolean) invoke(consume, activity)
                     && harness.queued() == 0
                     && !harness.permissionRequested(),
-                "Auto open without USB permission falls back without prompting");
+                "Auto open without USB permission does not claim or prompt");
+            View root = activity.getWindow().getDecorView();
+            TextView status = root.findViewWithTag("sd-reprobe-status");
+            require(
+                status.getText().toString().contains("USBの使用を許可")
+                    && status.isShown()
+                    && !root.findViewWithTag("sd-import-status").isShown()
+                    && root.findViewWithTag("sd-reprobe-start").isEnabled()
+                    && !root.findViewWithTag("sd-import-start").isEnabled()
+                    && lookups.get() == 2
+                    && !CameraImportGate.isPreparationReserved(),
+                "clear the stale source, avoid cached discovery and offer an explicit retry");
+            bringIntoView(status);
+          });
+      capture(test, activity.getWindow(), directory, width, font, "permission-required");
+      test.runOnMainSync(
+          () -> {
+            require(lookups.get() == 2, "permission gate must not fall back to Android rows");
+            harness.setUnsupportedLayout();
+            activity.onNewIntent(CameraImportActivity.manualImportIntent(app, false));
+            require(
+                (Boolean) invoke(consume, activity),
+                "normal Android discovery remains available for unsupported layouts");
           });
       awaitAutoLookup(test, activity, lookups, 4, CameraQuickImportSources.SdState.NO_GRANT);
       test.runOnMainSync(

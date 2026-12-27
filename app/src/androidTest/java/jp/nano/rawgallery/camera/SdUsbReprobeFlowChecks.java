@@ -28,6 +28,27 @@ public final class SdUsbReprobeFlowChecks {
   public static void run(Instrumentation test, Activity activity) {
     test.runOnMainSync(
         () -> {
+          var state = new android.os.Bundle();
+          try (var original = new Harness(activity)) {
+            original.setUnpermitted();
+            original.controller.requestOnOpen(
+                true, () -> true, true, ignored -> {}, () -> {}, () -> {});
+            original.controller.saveState(state);
+          }
+          try (var recreated = new Harness(activity)) {
+            recreated.setUnpermitted();
+            recreated.controller.restoreState(state);
+            recreated.start();
+            require(
+                recreated.controller.permissionRequired()
+                    && !recreated.permissionRequested()
+                    && recreated.claims() == 0,
+                "Restored permission gate waits without prompting or claiming");
+            recreated.controller.pause();
+            recreated.setPermitted();
+            recreated.start();
+            require(!recreated.controller.permissionRequired(), "Recheck permission on resume");
+          }
           try (var flow = new Harness(activity);
               var queued = CameraImportGate.tryAdmit()) {
             require(queued != null, "Acquire admission before a transfer runs");
