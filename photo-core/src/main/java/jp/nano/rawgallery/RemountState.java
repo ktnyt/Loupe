@@ -56,11 +56,15 @@ final class RemountState {
     }
   }
 
-  synchronized void detached() {
+  // Android reports all USB devices. Unknown event type or inventory is represented by -1.
+  synchronized void detached(int eventMassStorage, int remaining) {
+    if (eventMassStorage == 0) return;
     generation++;
     dirty = true;
-    deadline = 0;
-    expected.clear();
+    if (eventMassStorage == 1 && remaining == 0) {
+      deadline = 0;
+      expected.clear();
+    }
   }
 
   synchronized long generation() {

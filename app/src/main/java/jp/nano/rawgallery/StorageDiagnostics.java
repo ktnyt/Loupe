@@ -3,7 +3,6 @@ package jp.nano.rawgallery;
 import static jp.nano.rawgallery.StorageInventory.VOLUME_STATES;
 
 import android.content.Context;
-import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -13,6 +12,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import jp.nano.rawgallery.StorageInventory.Mount;
@@ -36,7 +36,9 @@ public final class StorageDiagnostics {
       new ConcurrentHashMap<>();
 
   static void install(
-      Context context, Consumer<StorageVolume> volumeChanged, Runnable usbDetached) {
+      Context context,
+      Consumer<StorageVolume> volumeChanged,
+      BiConsumer<Integer, Integer> usbDetached) {
     Context app = context.getApplicationContext();
     HISTORIES.computeIfAbsent(
         app,
@@ -50,8 +52,15 @@ public final class StorageDiagnostics {
                     volumeChanged(history, volume);
                   },
                   (intent, detached) -> {
-                    if (detached) usbDetached.run();
-                    usbChanged(key, history, intent, detached);
+                    int kind = StorageInventory.eventMassStorage(intent);
+                    UsbInventory usb = StorageInventory.usbInventory(key);
+                    if (detached)
+                      usbDetached.accept(
+                          kind,
+                          usb.outcome() == StorageInventory.Outcome.complete
+                              ? usb.massStorage()
+                              : -1);
+                    usbChanged(key, history, kind, detached, usb);
                   });
           monitor.start(
               (usb, volumes) -> listeners(history, usb, volumes),
@@ -221,12 +230,13 @@ public final class StorageDiagnostics {
   }
 
   private static void usbChanged(
-      Context context, StorageDiagnosticRetention history, Intent intent, boolean detached) {
+      Context context,
+      StorageDiagnosticRetention history,
+      int kind,
+      boolean detached,
+      UsbInventory usb) {
     var observation = new StorageDiagnostics(history, 0);
-    observation.inventory(
-        context,
-        detached ? Phase.usb_detach : Phase.usb_attach,
-        StorageInventory.eventMassStorage(intent));
+    observation.inventory(context, detached ? Phase.usb_detach : Phase.usb_attach, kind, usb);
     observation.publish();
   }
 
@@ -308,7 +318,10 @@ public final class StorageDiagnostics {
   }
 
   private void inventory(Context context, Phase phase, int eventMassStorage) {
-    UsbInventory usb = StorageInventory.usbInventory(context);
+    inventory(context, phase, eventMassStorage, StorageInventory.usbInventory(context));
+  }
+
+  private void inventory(Context context, Phase phase, int eventMassStorage, UsbInventory usb) {
     note(
         "storage.usb",
         "phase",

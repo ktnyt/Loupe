@@ -28,7 +28,7 @@ class GalleryRemountTest {
     state.published(state.generation());
     assertNotEquals(prior, state.stableGeneration());
     assertNotEquals(inFlight, state.stableGeneration());
-    state.detached();
+    state.detached(1, 0);
     assertEquals(-1, state.stableGeneration());
   }
 
@@ -60,6 +60,25 @@ class GalleryRemountTest {
   }
 
   @Test
+  void unrelatedUsbDetachCannotPublishHalfOfTheGallery() {
+    state.begin(both, 0);
+    assertTrue(state.waiting(one, 200));
+    long scan = state.generation();
+    state.detached(0, 1);
+    assertEquals(scan, state.generation());
+    assertFalse(state.valid(scan, one, one, Set.of("b"), 300));
+    state.detached(1, 1);
+    assertNotEquals(scan, state.generation());
+    assertTrue(state.waiting(one, 400));
+    state.detached(-1, 0);
+    assertTrue(state.waiting(one, 500));
+    state.detached(1, -1);
+    assertTrue(state.waiting(one, 11_999));
+    assertFalse(state.waiting(one, 12_000));
+    assertTrue(state.valid(state.generation(), full, full, both, 12_001));
+  }
+
+  @Test
   void realRemovalAndDeadlineReleaseTheWait() {
     state.begin(both, 0);
     state.change("a", RemountState.Change.EJECTING, 100);
@@ -67,7 +86,7 @@ class GalleryRemountTest {
     assertTrue(state.waiting(one, 11_999));
     assertTrue(state.valid(state.generation(), one, one, Set.of("b"), 12_000));
     state.begin(both, 13_000);
-    state.detached();
+    state.detached(1, 0);
     assertTrue(state.valid(state.generation(), internal, internal, Set.of(), 13_010));
   }
 
