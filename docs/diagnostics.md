@@ -343,3 +343,7 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 既定のbackend計測は対象抽出、記録開始、`run`完了を分ける。`-e profile_runner service` ではMainActivityと保存先画面を起動し、実サービスの開始から終了状態までを測る。画面の完了表示も観測するが、実際の確認ボタンからの応答時間ではない。どちらも計測後に全保存バイトと両履歴、元URIの不在を確認し、今回生成したfixtureだけを片付ける。
 
 枚数は最大1900、1枚は1KiB〜16MiB、合計は512MiBまで。元ファイルは直前に作成するため、OSキャッシュが温まっている可能性がある。実SDや既存実写真の初回読み込み、1900枚の大容量写真の性能の証拠にはしない。比較結果と実測条件はIssueに記録する。
+
+## 連写の先行表示
+
+`index.early_bursts` は索引更新前に一覧に追加した写真の集計です。`count` は先行表示の枚数、`ready` は機種・撮影時刻を確認できた枚数、`numbered` はそのうち連写番号のある枚数、`groups` は単写を含む表示単位の数です。キャッシュを読めなかった場合は `failed` に対象枚数を記録します。画面への反映時は `screen.index_applied` の `count` と `groups` を比較します。全体の索引は `index.publish_start` と `index.published` で確認できます。

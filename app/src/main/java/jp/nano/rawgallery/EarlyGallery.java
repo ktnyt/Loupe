@@ -135,7 +135,7 @@ final class EarlyGallery {
     try (GalleryIndex catalog = new GalleryIndex(context)) {
       for (String folder : affected) {
         GalleryIndex.Snapshot snapshot = catalog.load(folder, "すべて");
-        merge(snapshot, additions.getOrDefault(folder, List.of()), changes.suppressions);
+        merge(null, snapshot, additions.getOrDefault(folder, List.of()), changes.suppressions);
         if (!snapshot.photos.isEmpty()) {
           result.add(
               new GalleryIndex.Album(folder, snapshot.photos.size(), snapshot.photos.get(0)));
@@ -158,7 +158,7 @@ final class EarlyGallery {
       String camera,
       SdImportLatency.IndexObservations observations) {
     Changes changes = changes(context, GalleryIndex.normalizedAlbumFolder(folder), camera);
-    if (!changes.empty()) merge(snapshot, changes.entries, changes.suppressions);
+    if (!changes.empty()) merge(context, snapshot, changes.entries, changes.suppressions);
     if (observations != null) for (var photo : snapshot.photos) observations.read(photo);
   }
 
@@ -241,9 +241,12 @@ final class EarlyGallery {
     return names;
   }
 
-  /** Reuse indexed groups and make each extra row a single until metadata grouping publishes. */
+  /** Album covers only need order and count. Only the open gallery needs burst assignments. */
   private static void merge(
-      GalleryIndex.Snapshot snapshot, List<Entry> entries, Suppressions suppressions) {
+      Context context,
+      GalleryIndex.Snapshot snapshot,
+      List<Entry> entries,
+      Suppressions suppressions) {
     Map<String, Entry> byPath = entriesByPath(entries);
     Set<String> names = names(entries);
     Map<Uri, Entry> byUri = new HashMap<>();
@@ -275,22 +278,89 @@ final class EarlyGallery {
     if (extra.isEmpty() && order.size() == snapshot.photos.size()) return;
 
     int indexed = snapshot.photos.size();
-    int[] groups = new int[indexed];
+    int[] groups = new int[indexed + extra.size()];
     for (int i = 0; i < snapshot.bundles.size(); i++)
       for (int member : snapshot.bundles.get(i)) groups[member] = i;
     List<PhotoRepository.Photo> all = new ArrayList<>(snapshot.photos);
     all.addAll(extra);
     for (int i = indexed; i < all.size(); i++) order.add(i);
     order.sort((left, right) -> ORDER.compare(all.get(left), all.get(right)));
+    for (int i = indexed; i < all.size(); i++) groups[i] = snapshot.bundles.size() + i;
+    if (context != null && !extra.isEmpty()) {
+      int gap = snapshot.burstGapMillis;
+      if (indexed == 0) gap = BurstGapSettings.readMillis(SettingsRepository.open(context));
+      if (gap > 0) groupPending(context, all, order, indexed, gap, groups);
+    }
     snapshot.photos.clear();
     Map<Integer, List<Integer>> bundles = new LinkedHashMap<>();
     for (int item : order) {
-      int group = item < indexed ? groups[item] : snapshot.bundles.size() + item;
+      int group = groups[item];
       bundles.computeIfAbsent(group, ignored -> new ArrayList<>()).add(snapshot.photos.size());
       snapshot.photos.add(all.get(item));
     }
     snapshot.bundles.clear();
     snapshot.bundles.addAll(bundles.values());
+  }
+
+  // A moved photo keeps its original archive key. Never open originals on the gallery read path.
+  static void groupPending(
+      Context context,
+      List<PhotoRepository.Photo> photos,
+      List<Integer> order,
+      int indexed,
+      int gap,
+      int[] groups) {
+    int count = photos.size() - indexed;
+    List<String> keys = new ArrayList<>(count);
+    Map<String, ArchiveStore.RawMetadata> metadata;
+    try (ArchiveStore store = new ArchiveStore(context)) {
+      for (int i = indexed; i < photos.size(); i++) keys.add(photos.get(i).archiveKey());
+      metadata = store.cachedMetadata(keys);
+    } catch (IOException | android.database.sqlite.SQLiteException unavailable) {
+      DiagnosticLog.event("index.early_bursts", 0, "count", count, "failed", count);
+      return;
+    }
+
+    // Do not join across an already published bundle or a row with unknown metadata.
+    List<BurstGroups.Entry> run = new ArrayList<>();
+    int ready = 0, numbered = 0, joined = 0;
+    for (int item : order) {
+      if (item >= indexed) {
+        var entry =
+            GalleryIndex.burstEntry(item, photos.get(item), metadata.get(keys.get(item - indexed)));
+        if (entry.time > 0 && !entry.stream.isEmpty()) {
+          ready++;
+          if (entry.frame > 0) numbered++;
+          run.add(entry);
+          continue;
+        }
+      }
+      joined += assignRun(run, gap, groups);
+    }
+    joined += assignRun(run, gap, groups);
+    DiagnosticLog.event(
+        "index.early_bursts",
+        0,
+        "count",
+        count,
+        "ready",
+        ready,
+        "numbered",
+        numbered,
+        "groups",
+        count - joined);
+  }
+
+  private static int assignRun(List<BurstGroups.Entry> run, int gap, int[] groups) {
+    if (run.isEmpty()) return 0;
+    var bundles = BurstGroups.group(run, gap);
+    for (var bundle : bundles) {
+      int group = groups[bundle.get(0)];
+      for (int item : bundle) groups[item] = group;
+    }
+    int joined = run.size() - bundles.size();
+    run.clear();
+    return joined;
   }
 
   private static void validate(

@@ -2953,7 +2953,13 @@ public final class MainActivity extends DiagnosticActivity {
                     sdObservations.applied(
                         snapshot.photos.size(), folder != null, !"すべて".equals(selected));
                   OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.SUCCEEDED);
-                  DiagnosticLog.event("screen.index_applied", 0, "count", snapshot.photos.size());
+                  DiagnosticLog.event(
+                      "screen.index_applied",
+                      0,
+                      "count",
+                      snapshot.photos.size(),
+                      "groups",
+                      snapshot.bundles.size());
 
                   GalleryPosition position = null;
                   if (changed) {
