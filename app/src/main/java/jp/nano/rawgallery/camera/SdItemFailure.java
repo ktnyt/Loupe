@@ -32,10 +32,7 @@ final class SdItemFailure {
 
   static final class ReadLimitReached extends IOException {
     ReadLimitReached() {
-      super(
-          "SDカードから"
-              + READ_LIMIT
-              + "件連続で読み取れませんでした。カードリーダーの接続とUSBのアクセス許可を確認して、もう一度取り込んでください。");
+      super("SDカードから" + READ_LIMIT + "件連続で読み取れませんでした。カードリーダーの接続とUSBのアクセス許可を確認して、もう一度取り込んでください。");
     }
   }
 

@@ -75,6 +75,12 @@ public final class SdUsbReprobeController {
   private Runnable removeMediaObserver;
   private Runnable removeSelectionObserver;
   private Snapshot positive;
+  private boolean permissionRequired;
+
+  public boolean permissionRequired() {
+    return permissionRequired;
+  }
+
   private Consumer<Restoration> onRestored;
   private Request pending;
   private Run running;
@@ -151,6 +157,11 @@ public final class SdUsbReprobeController {
 
   public boolean busy() {
     return pending != null || running != null;
+  }
+
+  public void clearVerifiedStatus() {
+    recentMount = null;
+    if (positive != null) show(null);
   }
 
   public boolean observersReady() {
@@ -312,6 +323,7 @@ public final class SdUsbReprobeController {
       return true;
     }
     if (onRecentMount != null
+        && !CameraDifferentialService.sdReaderRecheckRequired()
         && recentMount != null
         && recentMount.covers(snapshot, MountedCameraCard.mediaGeneration(), now.getAsLong())
         && observersReady()) {
@@ -325,6 +337,10 @@ public final class SdUsbReprobeController {
     recentMount = null;
     State admission = snapshot.admission();
     if (admission == State.UNSUPPORTED) {
+      if (permissionRequired) {
+        permissionRequired = false;
+        show(null);
+      }
       reservation.close();
       diagnostic.unsupported(snapshot.unsupportedReason().name());
       if (explicitRetry) show(State.UNSUPPORTED);
@@ -332,8 +348,11 @@ public final class SdUsbReprobeController {
     }
     if (admission == State.PERMISSION && !requestPermission) {
       reservation.close();
-      diagnostic.finish(State.PERMISSION.name());
-      return false;
+      discardSourceStatus.run();
+      permissionRequired = true;
+      diagnostic.finish("PERMISSION_REQUIRED");
+      show(State.PERMISSION);
+      return true;
     }
     if (admission == State.UNAVAILABLE || !observersReady()) {
       reservation.close();
@@ -343,6 +362,7 @@ public final class SdUsbReprobeController {
       show(outcome);
       return true;
     }
+    permissionRequired = admission == State.PERMISSION;
     Request request = new Request(snapshot, reservation, diagnostic);
     request.onMediaChanged = onMediaChanged;
     pending = request;
@@ -374,6 +394,10 @@ public final class SdUsbReprobeController {
   }
 
   private void connectionChanged() {
+    if (permissionRequired) {
+      permissionRequired = false;
+      show(null);
+    }
     recentMount = null;
     SdMountAttribution.observeMountCycle(false, null);
     cancelPending(State.CHANGED);
@@ -418,6 +442,7 @@ public final class SdUsbReprobeController {
         show(State.BUSY);
         return;
       }
+      permissionRequired = false;
       Run attempt =
           new Run(
               platform,
@@ -475,7 +500,8 @@ public final class SdUsbReprobeController {
               case UNSUPPORTED -> "Androidでカードを安全に取り出してから、リーダーを挿し直してください。";
               case UNAVAILABLE -> "カードの状態を確認できませんでした。「SDカードを再認識」でやり直してください。";
               case OBSERVER_UNAVAILABLE -> REOPEN_IMPORT;
-              case PERMISSION -> "USBの使用許可を確認しています。";
+              case PERMISSION ->
+                  busy() ? "USBの使用許可を確認しています。" : "カードを確認できません。「SDカードを再認識」を押してUSBの使用を許可してください。";
               case REDETECTING -> "SDカードを再認識しています…";
               case WAITING -> "Androidがカードを認識するのを待っています…";
               case SOURCE_REQUIRED -> "取り込み元のフォルダを選んでください。";
@@ -686,10 +712,12 @@ public final class SdUsbReprobeController {
         if (restored.sameAdmission(current)
             && current.permitted()
             && restoredGeneration == MountedCameraCard.detachGeneration()) {
-          if (terminal == State.READY)
+          if (terminal == State.READY) {
+            CameraDifferentialService.clearSdReaderRecheck();
             recentMount =
                 new SdUsbReprobe.VerifiedMount(
                     restored, MountedCameraCard.mediaGeneration(), now.getAsLong());
+          }
           controller.positive = restored;
           controller.show(terminal);
           onRestored.accept(

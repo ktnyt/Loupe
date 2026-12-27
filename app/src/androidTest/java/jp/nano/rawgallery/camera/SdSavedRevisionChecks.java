@@ -423,8 +423,8 @@ public final class SdSavedRevisionChecks {
     }
   }
 
-  private static void repeatedReadFailure(
-      Context context, List<CameraDocumentSource.Entry> entries) throws IOException {
+  private static void repeatedReadFailure(Context context, List<CameraDocumentSource.Entry> entries)
+      throws IOException {
     var metrics = new CameraImportMetrics(context, "synthetic-saf-sd");
     metrics.candidates = entries.size();
     var unreadable = CameraDocumentSource.originalReadFailure(new IOException());

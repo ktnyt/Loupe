@@ -225,8 +225,7 @@ public final class CameraDifferentialService extends Service {
       Context context, Uri tree, String destination, long generation) {
     if (!automaticSdEnabled(context)
         || generation != MountedCameraCard.detachGeneration()
-        || sdReaderRecheckRequired())
-      return false;
+        || sdReaderRecheckRequired()) return false;
     CameraImportGate.Admission admission = CameraImportGate.tryAdmit();
     if (admission == null) return false;
     try {
@@ -677,7 +676,8 @@ public final class CameraDifferentialService extends Service {
         else if (generation != MountedCameraCard.detachGeneration()) end = "DETACHED";
         else {
           end = SdItemFailure.reason(failure);
-          if (failure instanceof SdItemFailure.ReadLimitReached) sdReadFailureGeneration = generation;
+          if (failure instanceof SdItemFailure.ReadLimitReached)
+            sdReadFailureGeneration = generation;
         }
       }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))

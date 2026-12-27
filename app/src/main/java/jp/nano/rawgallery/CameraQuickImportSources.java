@@ -50,6 +50,7 @@ final class CameraQuickImportSources {
     FOLDER_UNAVAILABLE("登録したフォルダを確認できません。接続を確認するか、フォルダを選び直してください。"),
     SAME_CARD("取り込み元と保存先が同じカードです。取り込み元を選び直してください。"),
     AMBIGUOUS("登録済みのSDカードが複数つながっています。"),
+    READ_FAILED("原本を読み取れません。カードを確認し、「SDカードを再認識」を押してください。"),
     READY("取り込み元のフォルダを確認しました。");
 
     final String message;

@@ -186,6 +186,17 @@ public final class SdSourceRegistrationChecks {
             .trees()
             .equals(List.of(A_DCIM)),
         "swap back to the first registered card");
+    try {
+      MountedCameraCard.volumeChanged("ABCD1234", android.os.Environment.MEDIA_EJECTING);
+      MountedCameraCard.volumeChanged(b.uuid(), android.os.Environment.MEDIA_MOUNTED);
+      require(
+          SdSourceRegistrations.mountedSources(registered, List.of(a, b), "external_primary")
+              .trees()
+              .equals(List.of(B)),
+          "an ejected card cannot return from a stale mounted row or another card notification");
+    } finally {
+      MountedCameraCard.volumeChanged(a.uuid(), android.os.Environment.MEDIA_MOUNTED);
+    }
     var excludingDestination =
         SdSourceRegistrations.mountedSources(registered, List.of(a, b), "ABCD1234");
     require(

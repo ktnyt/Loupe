@@ -1397,7 +1397,7 @@ public final class CameraImportActivity extends AppCompatActivity {
             && sdConfirmation == null
             && sdPicker == null
             && submittedSd == null;
-    sdStart.setEnabled(sdAvailable);
+    sdStart.setEnabled(sdAvailable && !sdReprobe.permissionRequired());
     sdSettingsButton.setEnabled(sdAvailable);
     if (active && sdSettingsDialog.isShowing()) sdSettingsDialog.dismiss();
   }
@@ -1783,6 +1783,16 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private void refreshSdSource() {
+    if (sdReprobe.permissionRequired()) {
+      cancelSdStatusLoad();
+      return;
+    }
+    if (CameraDifferentialService.sdReaderRecheckRequired()) {
+      cancelSdStatusLoad();
+      sdReprobe.clearVerifiedStatus();
+      renderSdSource(CameraQuickImportSources.SdState.READ_FAILED);
+      return;
+    }
     if (removeMountObserver == null || !usbObservation.available()) return;
     cancelSdStatusLoad();
     var cancellation = new android.os.CancellationSignal();
@@ -1850,6 +1860,9 @@ public final class CameraImportActivity extends AppCompatActivity {
 
   private void onSdMountChange(MountedCameraCard.MountChange change) {
     if (change.detached()) {
+      cancelSdStatusLoad();
+      if (sdSourceState == CameraQuickImportSources.SdState.READY)
+        renderSdSource(CameraQuickImportSources.SdState.DISCONNECTED);
       boolean checkingInsertion = Environment.MEDIA_CHECKING.equals(change.state());
       if (!checkingInsertion) cancelSdOpenRecheck();
       if (activeSdOpenLookup != null
@@ -1925,7 +1938,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   }
 
   private void startSd(SdStartMode mode) {
-    if (!canStartSourceAction() || !sdObserversReady()) return;
+    if (!canStartSourceAction() || !sdObserversReady() || sdReprobe.permissionRequired()) return;
     sdCtaInput = mode == SdStartMode.MANUAL ? SdImportLatency.input() : null;
     discoverQuickSource(true, null, mode);
   }

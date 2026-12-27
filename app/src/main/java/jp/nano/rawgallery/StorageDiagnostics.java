@@ -606,6 +606,7 @@ public final class StorageDiagnostics {
           "UNAVAILABLE",
           "OBSERVER_UNAVAILABLE",
           "SOURCE_REQUIRED",
+          "PERMISSION_REQUIRED",
           "RECENT_READY",
           "READY",
           "BUSY",
