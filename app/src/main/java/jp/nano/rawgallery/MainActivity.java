@@ -34,6 +34,9 @@ public final class MainActivity extends DiagnosticActivity {
   private final ExecutorService scans = new DiagnosticExecutor("MainActivity.scans", 1),
       actions = new DiagnosticExecutor("MainActivity.actions", 1);
   private final DiagnosticExecutor images = new DiagnosticExecutor("MainActivity.images", 2);
+  // Selected burst frames must not queue behind slow provider reads for the strip.
+  private final DiagnosticExecutor burstFrames =
+      new DiagnosticExecutor("MainActivity.burstFrames", 1);
   private final DiagnosticExecutor importedTiles =
       new DiagnosticExecutor("MainActivity.importedTiles", 1);
   private final Handler main = new Handler(Looper.getMainLooper());
@@ -353,6 +356,7 @@ public final class MainActivity extends DiagnosticActivity {
   private int shareAttempt;
   private Bundle pendingRestore;
   private long burstRequest;
+  private long albumRequest;
   private int burstPosition;
 
   private String generatedViewerUri;
@@ -957,7 +961,7 @@ public final class MainActivity extends DiagnosticActivity {
       PhotoRepository.Photo photo,
       int size,
       java.util.function.Consumer<Boolean> complete) {
-    previewInto(image, photo, size, complete, false);
+    previewInto(image, photo, size, complete, false, false);
   }
 
   private void scrollingThumbnailInto(
@@ -965,7 +969,7 @@ public final class MainActivity extends DiagnosticActivity {
       PhotoRepository.Photo photo,
       int size,
       java.util.function.Consumer<Boolean> complete) {
-    previewInto(image, photo, size, complete, true);
+    previewInto(image, photo, size, complete, true, false);
   }
 
   private void previewInto(
@@ -973,7 +977,9 @@ public final class MainActivity extends DiagnosticActivity {
       PhotoRepository.Photo photo,
       int size,
       java.util.function.Consumer<Boolean> complete,
-      boolean scrollingThumbnail) {
+      boolean scrollingThumbnail,
+      boolean burst) {
+    boolean selectedFrame = burst && size > 600 && !photo.isVideo();
     long request = DiagnosticLog.id();
     if (DiagnosticLog.currentRecorder() != null) {
       DiagnosticLog.event(
@@ -981,6 +987,12 @@ public final class MainActivity extends DiagnosticActivity {
           request,
           "burst",
           burstRequest,
+          "strip_index",
+          burst && image instanceof DiagnosticImageView cell ? cell.stripIndex : -1,
+          "selection",
+          burst && image instanceof DiagnosticImageView target ? target.selectionVersion() : 0,
+          "album_request",
+          scrollingThumbnail && !albumHome && albumFolder != null ? albumRequest : 0,
           "photo",
           DiagnosticLog.photo(photo.uri),
           "size",
@@ -1031,6 +1043,7 @@ public final class MainActivity extends DiagnosticActivity {
     Bitmap provisional = relocation;
     if (provisional == null && size > 600) provisional = thumbs.get(imageKey(photo, 400));
     if (provisional == null && size > 600) provisional = thumbs.get(imageKey(photo, 600));
+    if (provisional == null && selectedFrame) provisional = thumbs.get(imageKey(photo, 200));
     if (provisional != null) {
       if (interim == null) image.setImageBitmap(provisional);
       if (DiagnosticLog.currentRecorder() != null)
@@ -1066,16 +1079,17 @@ public final class MainActivity extends DiagnosticActivity {
                 prepared != null
                     ? prepared.proof()
                     : scrollingThumbnail ? repository.readProof(photo) : null;
-            Bitmap bitmap =
-                prepared != null
-                    ? prepared.bitmap()
-                    : scrollingThumbnail
-                        ? repository.thumbnailForDisplay(
-                            photo, size, cancelled, load.providerCancellation, proof)
-                        : size <= 600 || photo.isVideo()
-                            ? repository.thumbnailForDisplay(photo, size, cancelled)
-                            : PhotoRepository.bitmapBounded(
-                                repository.preview(photo, cancelled), size);
+            Bitmap bitmap;
+            if (prepared != null) bitmap = prepared.bitmap();
+            else if (scrollingThumbnail)
+              bitmap =
+                  repository.thumbnailForDisplay(
+                      photo, size, cancelled, load.providerCancellation, proof);
+            else if (selectedFrame) bitmap = repository.viewerImage(photo, cancelled).bitmap();
+            else if (burst) bitmap = burstThumbnail(photo, size, cancelled);
+            else if (size <= 600 || photo.isVideo())
+              bitmap = repository.thumbnailForDisplay(photo, size, cancelled);
+            else bitmap = PhotoRepository.bitmapBounded(repository.preview(photo, cancelled), size);
             if (cancelled.getAsBoolean()) {
               bitmap.recycle();
               if (DiagnosticLog.currentRecorder() != null) {
@@ -1165,10 +1179,26 @@ public final class MainActivity extends DiagnosticActivity {
           finishScrollingThumbnail(load);
           throw rejected;
         }
-      } else images.execute(work);
+      } else if (selectedFrame) burstFrames.execute(work);
+      else images.execute(work);
     } finally {
       DiagnosticLog.use(previous);
     }
+  }
+
+  private Bitmap burstThumbnail(PhotoRepository.Photo photo, int edge, BooleanSupplier cancelled)
+      throws java.io.IOException {
+    // Never retain a large bitmap for every strip cell. Cancellation owns only the scaled copy.
+    for (int size : new int[] {400, 600, 1600}) {
+      Bitmap source = thumbs.get(imageKey(photo, size));
+      if (source == null) continue;
+      int w = source.getWidth(), h = source.getHeight();
+      if (Math.max(w, h) <= edge) continue;
+      float scale = (float) edge / Math.max(w, h);
+      return Bitmap.createScaledBitmap(
+          source, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+    }
+    return repository.thumbnailForDisplay(photo, edge, cancelled);
   }
 
   private BooleanSupplier queueScrollingThumbnail(
@@ -1386,7 +1416,9 @@ public final class MainActivity extends DiagnosticActivity {
                     loaded -> {
                       complete.accept(loaded);
                       sharedHero.postInvalidateOnAnimation();
-                    }),
+                    },
+                    false,
+                    true),
             () -> screenGeneration == generation && !isDestroyed(),
             position -> {
               burstPosition = position;
@@ -2590,6 +2622,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (viewing != null) viewing.cancel(true);
     rememberAlbums();
     albumHome = true;
+    albumRequest = 0;
     libraryAlbums = true;
     detail = false;
     rankingScreen = false;
@@ -2638,12 +2671,14 @@ public final class MainActivity extends DiagnosticActivity {
     Map<String, VisibleThumbnail> visibleCovers = visibleThumbnails(albumGridView);
     scans.execute(
         () -> {
+          if (token != generation) return;
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             long mountGeneration = GalleryRemount.state.stableGeneration();
             long albumSnapshotTime = System.currentTimeMillis();
             long snapshotUptime = SystemClock.uptimeMillis();
             List<GalleryIndex.Album> albums =
-                EarlyGallery.albums(this, catalog.albums(albumSnapshotTime));
+                EarlyGallery.albums(
+                    this, catalog.getReadableDatabase(), catalog.albums(albumSnapshotTime));
             boolean otherCover =
                 selected != null
                     && albums.stream()
@@ -2801,13 +2836,14 @@ public final class MainActivity extends DiagnosticActivity {
     if (!albumRefreshActive()) return;
     if (pendingAlbum != null && pendingAlbum.matches(album)) return;
     finishAlbumWait(AlbumAction.REPLACED);
+    long request = DiagnosticLog.id();
+    DiagnosticLog.event("screen.album_tap", request);
     if (album.cover != null
         && !GalleryRemount.pending(album.cover.uri)
         && (album.volume == null || stableAlbums(displayedMountGeneration))) {
-      openAlbum(album.folder);
+      openAlbum(album.folder, request);
       return;
     }
-    long request = DiagnosticLog.id();
     if (album.volume == null) {
       StorageDiagnostics.album(this, request, AlbumAction.UNKNOWN_VOLUME, 0);
       feedback(StatusView.Symbol.PAUSED, "SDカードの接続を確認してください", null, "");
@@ -2820,7 +2856,10 @@ public final class MainActivity extends DiagnosticActivity {
       main.postDelayed(albumTimeout, 90_000);
     }
     // Only a real change should request another pass after a scan already in flight.
-    if (!refreshRequests.running()) {
+    if (album.cover != null && !GalleryRemount.state.pending()) {
+      // The list can predate a completed remount even while the next scan is running.
+      loadAlbums();
+    } else if (!refreshRequests.running()) {
       if (stableAlbums(displayedMountGeneration) && album.cover == null)
         return; // The volume callback restarts indexing.
       if (GalleryRemount.state.pending()) refreshIndex(false);
@@ -2832,15 +2871,18 @@ public final class MainActivity extends DiagnosticActivity {
       List<GalleryIndex.Album> albums, boolean selectedMember, long mountGeneration) {
     if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums(mountGeneration))
       return false;
-    if (refreshRequests.running()) return true; // Keep the pending tile until the result is known.
     for (var album : albums) {
       if (!pendingAlbum.folder.equals(album.folder)) continue;
       if (!pendingAlbum.matches(album) && !selectedMember) break;
       if (album.cover == null) return false;
+      long request = pendingAlbum.request;
       finishAlbumWait(AlbumAction.OPEN);
-      openAlbum(album.folder);
+      openAlbum(album.folder, request);
       return true;
     }
+    // A newer inventory can still restore a missing folder. A positive match above is
+    // already backed by a committed inventory for this mount generation.
+    if (refreshRequests.running()) return true;
     finishAlbumWait(AlbumAction.CHANGED);
     feedback(StatusView.Symbol.PAUSED, "アルバムを確認できません。もう一度選んでください", null, "");
     return false;
@@ -2855,7 +2897,8 @@ public final class MainActivity extends DiagnosticActivity {
     if (albumAdapter != null) albumAdapter.notifyDataSetChanged();
   }
 
-  private void openAlbum(String folder) {
+  private void openAlbum(String folder, long request) {
+    albumRequest = request;
     rememberAlbums();
     albumFolder = folder;
     filter = "すべて";
@@ -2919,6 +2962,7 @@ public final class MainActivity extends DiagnosticActivity {
     Bundle restoreAtLoad = pendingRestore;
     scans.execute(
         () -> {
+          if (token != generation) return;
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             var sdObservations = SdImportLatency.indexObservations();
             GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
@@ -4767,6 +4811,7 @@ public final class MainActivity extends DiagnosticActivity {
     historyReads.shutdownNow();
     shareCapacity.close();
     scans.shutdownNow();
+    burstFrames.shutdownNow();
     importedTiles.shutdownNow();
     images.shutdownNow();
     actions.shutdownNow();

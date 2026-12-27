@@ -118,6 +118,8 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 
 `storage.jsonl` の `storage.reprobe.finish` が `RECENT_READY` なら、直近の再認識に成功して接続状態が一致したため、追加のUSB操作と自動取り込みを見送った。
 
+`screen.album_tap` の `request` と、一覧の `image.request` の `album_request` を同じセッション内で照合します。その画像の `request` に対応する最初の可視 `scroll.frame_commit` までが、アルバムを押してから写真が表示されるまでの時間です。連写は同じ `screen.burstDetail` 内で `burst.select` 直後の大画像の `image.request` にある `selection` を基準にします。各コマは `strip_index`（0始まり）で識別し、要求時の `selection` と `image.frame_commit` の `draw_selection`、`commit_selection` がすべて一致し、`visible_draw` と `visible_commit` がともに真のときだけ、その選択後の新規表示として数えます。前の選択から続く読み込みや既に表示済みのコマは除外します。画面離脱や記録の欠落で描画が確認できない場合は未計測です。
+
 `storage.album` は保留したタップから画面遷移の判断までを同じ `request` で記録する。`WAIT_MOUNT` は接続待ちの仮表示、`WAIT_INDEX` は一覧の更新待ちを示す。同じボリュームとフォルダが最新の一覧に戻ると `OPEN`、選び直しは `REPLACED`、画面離脱は `LEFT`、90秒経過は `TIMEOUT`、更新失敗は `FAILED`、照合不一致や一覧からの消失は `CHANGED`。ボリュームを識別できない場合は `UNKNOWN_VOLUME` とし、自動で開かない。`elapsed_ms` は選択からの経過時間で、写真の描画時間を含まない。フォルダ名、UUID、写真のURIは記録しない。
 
 ## バックグラウンドのプレビュー準備

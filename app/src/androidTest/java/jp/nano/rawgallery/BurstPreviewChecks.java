@@ -28,11 +28,14 @@ final class BurstPreviewChecks {
     Thread.sleep(700);
     if (real) return real(test, a);
     List<PhotoRepository.Photo> photos = new ArrayList<>();
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 50; i++)
       photos.add(
           new PhotoRepository.Photo(
               Uri.parse("file:///synthetic-" + i + ".jpg"), "synthetic.jpg", "", 1, i, 0));
     List<Integer> edges = new ArrayList<>();
+    List<Integer> indices = new ArrayList<>();
+    HorizontalScrollView[] scroll = new HorizontalScrollView[1];
+    boolean[] memoryHits = {false};
     List<Consumer<Boolean>> replies = new ArrayList<>();
     BurstPreviews[] controller = new BurstPreviews[1];
     Button[] retry = new Button[1];
@@ -46,9 +49,12 @@ final class BurstPreviewChecks {
           FrameLayout stage = new FrameLayout(a);
           ImageView hero = new DiagnosticImageView(a);
           stage.addView(hero, new FrameLayout.LayoutParams(-1, -1));
-          root.addView(stage, new LinearLayout.LayoutParams(-1, 400));
+          root.addView(stage, new LinearLayout.LayoutParams(-1, 200));
           LinearLayout strip = new LinearLayout(a);
-          root.addView(strip);
+          scroll[0] = new HorizontalScrollView(a);
+          scroll[0].addView(strip);
+          int width = 3 * Math.round(56 * a.getResources().getDisplayMetrics().density);
+          root.addView(scroll[0], new LinearLayout.LayoutParams(width, -2));
           StatusView progress = new StatusView(a);
           root.addView(progress);
           retry[0] = new Button(a);
@@ -64,7 +70,15 @@ final class BurstPreviewChecks {
                   retry[0],
                   photos,
                   (v, p, e, done) -> {
+                    if (e == 200 && ((DiagnosticImageView) v).stripIndex != photos.indexOf(p))
+                      throw new AssertionError("strip diagnostic index");
                     edges.add(e);
+                    indices.add(photos.indexOf(p));
+                    if (memoryHits[0]) {
+                      v.setImageBitmap(bitmap);
+                      done.accept(true);
+                      return;
+                    }
                     replies.add(
                         success -> {
                           if (success) v.setImageBitmap(bitmap);
@@ -78,19 +92,48 @@ final class BurstPreviewChecks {
           replies.get(0).accept(true);
           if (edges.size() != 1) throw new AssertionError("strip before draw");
         });
-    DiagnosticChecks.waitFor(test, () -> edges.size() == 2);
+    DiagnosticChecks.waitFor(test, () -> edges.size() >= 3);
     test.runOnMainSync(
         () -> {
-          if (edges.get(1) != 200) throw new AssertionError("strip edge");
-          controller[0].select(3);
-          if (edges.get(2) != 1600) throw new AssertionError("new selection not prioritized");
-          replies.get(1).accept(false);
+          if (!edges.equals(Arrays.asList(1600, 200, 200))
+              || !indices.equals(Arrays.asList(0, 0, 1)))
+            throw new AssertionError("expected two initial thumbnails " + indices);
+          // Keep photo 2 pending. Its neighbour must be able to finish and free another slot.
+          replies.get(1).accept(true);
         });
-    Thread.sleep(100);
+    DiagnosticChecks.waitFor(test, () -> edges.size() >= 4);
     test.runOnMainSync(
         () -> {
-          if (edges.size() != 3) throw new AssertionError("strip continued while hero waiting");
-          replies.get(2).accept(false);
+          if (edges.size() != 4 || indices.get(3) != 2)
+            throw new AssertionError("slow second thumbnail blocked strip or exceeded limit");
+          scroll[0].scrollTo(scroll[0].getChildAt(0).getWidth(), 0);
+          replies.get(3).accept(true);
+        });
+    DiagnosticChecks.waitFor(test, () -> edges.size() >= 5);
+    test.runOnMainSync(
+        () -> {
+          if (edges.size() != 5 || indices.get(4) < 47)
+            throw new AssertionError("visible cells did not take priority " + indices);
+          DiagnosticImageView pending =
+              (DiagnosticImageView)
+                  ((FrameLayout)
+                          ((LinearLayout) scroll[0].getChildAt(0)).getChildAt(indices.get(4)))
+                      .getChildAt(0);
+          int selection = pending.selectionVersion();
+          controller[0].select(3);
+          if (pending.selectionVersion() == selection
+              || !pending.getGlobalVisibleRect(new android.graphics.Rect()))
+            throw new AssertionError("pending visible cell selection");
+          if (edges.get(5) != 1600) throw new AssertionError("new selection not prioritized");
+          replies.get(4).accept(false);
+        });
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (edges.size() != 6) throw new AssertionError("strip continued while hero waiting");
+          replies.get(5).accept(false);
+          if (edges.size() != 7 || edges.get(6) != 200 || indices.get(6) != 3)
+            throw new AssertionError("selected thumbnail did not take priority");
           if (retry[0].getVisibility() != android.view.View.VISIBLE)
             throw new AssertionError("missing retry");
           try {
@@ -106,12 +149,37 @@ final class BurstPreviewChecks {
           retry[0].performClick();
           if (edges.size() != beforeRetry + 1 || edges.get(edges.size() - 1) != 1600)
             throw new AssertionError("failed hero not retried");
+          memoryHits[0] = true;
+          replies.get(6).accept(true);
+          replies.get(7).accept(true);
+          if (edges.size() != 8) throw new AssertionError("retry strip before draw");
+        });
+    // The slow second thumbnail still owns one slot. All 49 others must finish exactly once
+    // except the one retried failure. Three hero requests are separate.
+    DiagnosticChecks.waitFor(test, () -> edges.size() >= 54);
+    test.runOnMainSync(
+        () -> {
+          Set<Integer> loaded = new HashSet<>();
+          for (int i = 0; i < edges.size(); i++)
+            if (edges.get(i) == 200) loaded.add(indices.get(i));
+          if (edges.size() != 54 || loaded.size() != 50)
+            throw new AssertionError("incorrect strip retries " + indices);
+          if (retry[0].getVisibility() != View.GONE)
+            throw new AssertionError("retry still visible after recovery");
+          memoryHits[0] = false;
+          controller[0].select(4);
           active[0] = false;
-          int before = edges.size();
-          replies.get(replies.size() - 1).accept(true);
-          if (edges.size() != before) throw new AssertionError("left screen still loads");
+          replies.get(2).accept(false);
+          replies.get(8).accept(true);
+        });
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (edges.size() != 55 || retry[0].getVisibility() != View.GONE)
+            throw new AssertionError("left screen still loads or shows stale failure");
         });
     long stripFadeMs = checkStripVisibility(test, controller[0]);
+    checkWarmStrip(test, a, photos, bitmap);
     PhotoRepository repository = new PhotoRepository(a);
     if (repository.prepare(photos.get(0), () -> true))
       throw new AssertionError("cancelled background generated");
@@ -125,7 +193,62 @@ final class BurstPreviewChecks {
         + backgroundResult
         + "PASS strip running-to-ready minimum visibility (fade after "
         + stripFadeMs
-        + " ms), hero-before-strip/draw, selection priority, failure/retry visibility, stale screen, cancelled preparation, local-only\n";
+        + " ms), hero-before-strip/draw, 50 photos with slow second thumbnail, viewport and selection priority, failure/retry visibility, stale screen, cancelled preparation, local-only\n";
+  }
+
+  private static void checkWarmStrip(
+      android.app.Instrumentation test,
+      MainActivity a,
+      List<PhotoRepository.Photo> photos,
+      Bitmap bitmap)
+      throws Exception {
+    int[] loads = {0}, queued = {0}, peak = {0};
+    test.runOnMainSync(
+        () -> {
+          LinearLayout root = new LinearLayout(a);
+          root.setOrientation(1);
+          FrameLayout stage = new FrameLayout(a);
+          ImageView hero =
+              new ImageView(a) {
+                @Override
+                public boolean post(Runnable task) {
+                  peak[0] = Math.max(peak[0], ++queued[0]);
+                  return super.post(
+                      () -> {
+                        queued[0]--;
+                        task.run();
+                      });
+                }
+              };
+          stage.addView(hero);
+          root.addView(stage, new LinearLayout.LayoutParams(-1, 200));
+          LinearLayout strip = new LinearLayout(a);
+          root.addView(strip);
+          a.setContentView(root);
+          new BurstPreviews(
+                  a,
+                  hero,
+                  stage,
+                  strip,
+                  new StatusView(a),
+                  new Button(a),
+                  photos,
+                  (v, p, e, done) -> {
+                    if (e == 200) loads[0]++;
+                    v.setImageBitmap(bitmap);
+                    done.accept(true);
+                  },
+                  () -> true,
+                  i -> {})
+              .select(0);
+        });
+    DiagnosticChecks.waitFor(test, () -> loads[0] == photos.size());
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (peak[0] != 1 || queued[0] != 0 || loads[0] != 50)
+            throw new AssertionError("warm strip queue peak " + peak[0]);
+        });
   }
 
   private static long checkStripVisibility(Instrumentation test, BurstPreviews controller)

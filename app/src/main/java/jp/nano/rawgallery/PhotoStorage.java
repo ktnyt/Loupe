@@ -22,6 +22,11 @@ public final class PhotoStorage {
     return SettingsRepository.open(context).getString(PREFERENCE, PRIMARY);
   }
 
+  public static java.util.function.Supplier<String> selectionReader(Context context) {
+    var settings = SettingsRepository.open(context);
+    return () -> settings.getString(PREFERENCE, PRIMARY);
+  }
+
   public static Runnable observeSelection(Context context, Runnable changed) {
     var settings = SettingsRepository.open(context);
     android.content.SharedPreferences.OnSharedPreferenceChangeListener listener =

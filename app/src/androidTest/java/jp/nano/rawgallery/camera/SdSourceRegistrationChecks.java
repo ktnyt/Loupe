@@ -75,12 +75,15 @@ public final class SdSourceRegistrationChecks {
                   DocumentsContract.buildTreeDocumentUri("other.provider", "ABCD-1234:DCIM"))
               == null,
           "ignore UUID-shaped IDs from other providers");
+      var currentA = SdSourceRegistrations.membership(context, A);
+      require(currentA.getAsBoolean(), "stream recognizes legacy registration");
       Map<String, ?> before = data.getAll();
       failCommit.set(true);
       require(
           !SdSourceRegistrations.save(context, B) && data.getAll().equals(before),
           "failed migration restores old settings");
       require(SdSourceRegistrations.save(context, B), "save second card");
+      require(currentA.getAsBoolean(), "migration preserves active source");
       require(
           B.toString().equals(SdSourceRegistrations.latest(context)),
           "latest picker guard updated");
@@ -99,6 +102,9 @@ public final class SdSourceRegistrationChecks {
               && SdSourceRegistrations.contains(context, A_DCIM)
               && SdSourceRegistrations.contains(context, B),
           "membership follows the exact current tree per UUID");
+      require(!currentA.getAsBoolean(), "stream observes replacement without reopening");
+      var currentFolder = SdSourceRegistrations.membership(context, A_DCIM);
+      require(currentFolder.getAsBoolean(), "stream reads replacement");
       require(
           SdSourceRegistrations.save(context, C) && SdSourceRegistrations.contains(context, C),
           "third distinct card");
@@ -113,6 +119,7 @@ public final class SdSourceRegistrationChecks {
       require(
           data.edit().clear().putString(LATEST, legacy.toString()).commit(),
           "non-UUID legacy fixture");
+      require(!currentFolder.getAsBoolean(), "stream observes registration removal");
       require(
           SdSourceRegistrations.save(context, B) && SdSourceRegistrations.contains(context, legacy),
           "older manually usable tree survives new removable registration");

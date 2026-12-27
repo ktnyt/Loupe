@@ -87,6 +87,24 @@ public final class SdSourceRegistrations {
     return key.equals(volumeUuid(latest)) ? latest : null;
   }
 
+  // The SD stream checks cancellation on every chunk. Cache the expected identity, never
+  // the result: replacing or removing a registration must stop the very next check.
+  static java.util.function.BooleanSupplier membership(Context context, Uri tree) {
+    String uuid = volumeUuid(tree);
+    if (uuid == null) return () -> contains(context, tree);
+    SharedPreferences settings = preferences(context);
+    String key = PREFIX + uuid;
+    String expected = tree.toString();
+    return () -> {
+      synchronized (SdSourceRegistrations.class) {
+        String stored = value(settings, key);
+        if (expected.equals(stored)) return true;
+        // Preserve the legacy fallback only when no valid per-volume row takes precedence.
+        return expected.equals(value(settings, LATEST)) && !uuid.equals(volumeUuid(parse(stored)));
+      }
+    };
+  }
+
   public static synchronized boolean contains(Context context, Uri tree) {
     if (tree == null) return false;
     String uuid = volumeUuid(tree);
