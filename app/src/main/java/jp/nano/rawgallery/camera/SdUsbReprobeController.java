@@ -168,6 +168,27 @@ public final class SdUsbReprobeController {
     return observingUsb && removeSelectionObserver != null && removeMediaObserver != null;
   }
 
+  public void saveState(android.os.Bundle state) {
+    state.putBoolean("sd_reader_permission_required", permissionRequired);
+  }
+
+  public void restoreState(android.os.Bundle state) {
+    permissionRequired = state.getBoolean("sd_reader_permission_required");
+  }
+
+  private void recheckPermission() {
+    if (!permissionRequired || busy() || !foreground) return;
+    State admission;
+    try {
+      admission = platform.snapshot().admission();
+    } catch (RuntimeException unavailable) {
+      admission = State.UNAVAILABLE;
+    }
+    permissionRequired = admission == State.PERMISSION || admission == State.UNAVAILABLE;
+    if (permissionRequired) discardSourceStatus.run();
+    show(permissionRequired ? admission : null);
+  }
+
   public void resume(boolean activityObserverAvailable) {
     if (destroyed) return;
     foreground = true;
@@ -189,6 +210,7 @@ public final class SdUsbReprobeController {
         if (!observersReady()) stopObserving();
       }
     }
+    recheckPermission();
     continuePermission();
   }
 
@@ -394,10 +416,7 @@ public final class SdUsbReprobeController {
   }
 
   private void connectionChanged() {
-    if (permissionRequired) {
-      permissionRequired = false;
-      show(null);
-    }
+    recheckPermission();
     recentMount = null;
     SdMountAttribution.observeMountCycle(false, null);
     cancelPending(State.CHANGED);

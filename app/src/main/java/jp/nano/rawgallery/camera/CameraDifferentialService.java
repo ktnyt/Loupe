@@ -42,14 +42,21 @@ public final class CameraDifferentialService extends Service {
   private CameraImportMetrics runMetrics;
   private SdImportWake sdWake;
   private AutomaticSdImport completedAutomaticSd;
-  private static volatile long sdReadFailureGeneration = -1;
+  private static volatile FailedReader failedReader;
+
+  record FailedReader(Uri tree, long generation) {
+    boolean recovered(Uri source, long currentGeneration, int saved) {
+      return saved > 0 && generation == currentGeneration && tree.equals(source);
+    }
+  }
 
   public static boolean sdReaderRecheckRequired() {
-    return sdReadFailureGeneration == MountedCameraCard.detachGeneration();
+    FailedReader failure = failedReader;
+    return failure != null && failure.generation == MountedCameraCard.detachGeneration();
   }
 
   public static void clearSdReaderRecheck() {
-    sdReadFailureGeneration = -1;
+    failedReader = null;
   }
 
   private record AutomaticSdImport(Uri tree, String destination, long generation) {}
@@ -640,6 +647,9 @@ public final class CameraDifferentialService extends Service {
                 volume,
                 generation,
                 latency);
+        FailedReader priorFailure = failedReader;
+        if (priorFailure != null && priorFailure.recovered(tree, generation, runMetrics.saved))
+          clearSdReaderRecheck();
         if (automaticSd != null && finished) completedAutomaticSd = automaticSd;
         end =
             runMetrics.failedItems > 0
@@ -677,7 +687,7 @@ public final class CameraDifferentialService extends Service {
         else {
           end = SdItemFailure.reason(failure);
           if (failure instanceof SdItemFailure.ReadLimitReached)
-            sdReadFailureGeneration = generation;
+            failedReader = new FailedReader(request.getData(), generation);
         }
       }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))

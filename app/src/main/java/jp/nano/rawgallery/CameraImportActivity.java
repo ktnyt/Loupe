@@ -423,6 +423,7 @@ public final class CameraImportActivity extends AppCompatActivity {
     wifiActions.setOrientation(LinearLayout.VERTICAL);
     wifiTrial.addView(wifiActions, new LinearLayout.LayoutParams(-1, -2));
     addSdImportCard(root);
+    if (state != null) sdReprobe.restoreState(state);
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
     removeMountObserver = MountedCameraCard.observeMounts(this, this::onSdMountChange);
     if (removeMountObserver == null) {
@@ -631,6 +632,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   @Override
   protected void onSaveInstanceState(Bundle state) {
     super.onSaveInstanceState(state);
+    sdReprobe.saveState(state);
     state.putInt("quick_usb_device_id", pendingUsbDeviceId);
     state.putString("quick_usb_device_name", pendingUsbDeviceName);
     state.putString("quick_usb_volume", pendingUsbVolume);

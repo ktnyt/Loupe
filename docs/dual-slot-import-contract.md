@@ -37,4 +37,4 @@ MP4とMOVは保存先の `Movies/CameraSync/SD/` へ直接書き込み、元カ�
 
 ## SD reader availability
 
-A removal event invalidates the matching volume until Android reports that same volume mounted again. Eight consecutive unavailable originals stop the run and suppress automatic retry until a fresh reader check or detach. A successful item resets the count. Failed originals remain eligible for retry.
+A removal event invalidates the matching volume until Android reports that same volume mounted again. Eight consecutive unavailable originals stop the run and suppress automatic retry until a fresh reader check, a successful manual save from the same source, or detach. A successful item resets the count. Failed originals remain eligible for retry.

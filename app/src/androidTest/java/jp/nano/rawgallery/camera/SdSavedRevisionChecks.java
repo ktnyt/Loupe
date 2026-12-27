@@ -428,6 +428,14 @@ public final class SdSavedRevisionChecks {
     var metrics = new CameraImportMetrics(context, "synthetic-saf-sd");
     metrics.candidates = entries.size();
     var unreadable = CameraDocumentSource.originalReadFailure(new IOException());
+    var source = android.net.Uri.parse("content://test/card");
+    var blocked = new CameraDifferentialService.FailedReader(source, 2);
+    require(
+        !blocked.recovered(source, 2, 0)
+            && !blocked.recovered(source, 3, 1)
+            && !blocked.recovered(android.net.Uri.parse("content://test/other"), 2, 1)
+            && blocked.recovered(source, 2, 1),
+        "Only a saved retry on the same card recovers the reader");
     var opens = new java.util.concurrent.atomic.AtomicInteger();
     try {
       CameraDifferentialService.importSdCandidates(
