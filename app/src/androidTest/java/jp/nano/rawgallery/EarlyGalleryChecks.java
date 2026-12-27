@@ -224,6 +224,24 @@ final class EarlyGalleryChecks {
       EarlyGallery.add(frame, header.metadata());
     }
     require(earlyGroups(context, first.folder) == 1, "fresh verified imports before cache writes");
+    var sourceRevision = first.mediaRevision;
+    var indexedOrf =
+        new PhotoRepository.Photo(
+            first.uri,
+            "frame.ORF",
+            "Pictures/CameraSync/Test/",
+            first.size,
+            first.modified,
+            first.taken,
+            first.added,
+            0,
+            null,
+            null,
+            new ShareSourceRevision(
+                sourceRevision.epoch(), sourceRevision.added(), sourceRevision.modified()));
+    require(
+        EarlyGallery.captureFor(indexedOrf, EarlyGallery.recentCaptures()) != null,
+        "primary MediaStore index retains the source generation");
     EarlyGallery.published(List.of(first));
     var partial = new GalleryIndex.Snapshot();
     partial.photos.add(first);

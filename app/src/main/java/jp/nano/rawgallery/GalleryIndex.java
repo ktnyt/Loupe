@@ -183,6 +183,15 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   static boolean containsAlbumOn(
       SQLiteDatabase db, String folder, String volume, GalleryRemount.Access access) {
+    return containsAlbumOn(db, folder, volume, access, null);
+  }
+
+  static boolean containsAlbumOn(
+      SQLiteDatabase db,
+      String folder,
+      String volume,
+      GalleryRemount.Access access,
+      ContentResolver resolver) {
     try (Cursor rows =
         db.rawQuery("SELECT uri,name FROM photos WHERE album_folder=?", new String[] {folder})) {
       while (rows.moveToNext()) {
@@ -193,6 +202,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
           if (access.retain()
               || (VideoFormats.accepts(rows.getString(1)) ? access.videos() : access.images()))
             return true;
+          // Android may expose just the user's selection or the app's own media.
+          if (resolver != null) {
+            try (var item =
+                resolver.query(
+                    uri, new String[] {MediaStore.MediaColumns.RELATIVE_PATH}, null, null, null)) {
+              if (item != null && item.moveToFirst() && folder.equals(item.getString(0)))
+                return true;
+            } catch (SecurityException | IllegalArgumentException unavailable) {
+              // The provider may deny this row independently of the rest of the album.
+            }
+          }
         } else {
           Uri tree =
               android.provider.DocumentsContract.buildTreeDocumentUri(

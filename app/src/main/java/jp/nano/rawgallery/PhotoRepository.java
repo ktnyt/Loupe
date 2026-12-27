@@ -722,6 +722,22 @@ public final class PhotoRepository {
                 null,
                 previous != null && previous.size == c.getLong(3) ? previous.mediaRevision : null);
         if (previous == null || !android.os.Environment.isExternalStorageManager()) {
+          if (p.mediaRevision == null && "primary".equals(volume)) {
+            var revision = EarlyGallery.verifiedDocumentRevision(context, previous, p);
+            if (revision != null)
+              p =
+                  new Photo(
+                      p.uri,
+                      p.name,
+                      p.folder,
+                      p.size,
+                      p.modified,
+                      p.taken,
+                      p.added,
+                      p.created,
+                      null,
+                      revision);
+          }
           result.put(key, p);
         }
       }

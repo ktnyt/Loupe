@@ -102,6 +102,14 @@ final class RemovableAlbumChecks {
                 card.volume(),
                 new GalleryRemount.Access(false, false, false, false, Set.of())),
             "a revoked grant cannot release the tap");
+        require(
+            GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(false, false, true, false, Set.of()),
+                app.getContentResolver()),
+            "individually visible MediaStore rows can release the tap");
       }
       Point cameraPosition = tile(test, activity, camera, 2, false);
       Point dcimPosition = tile(test, activity, dcim, 1, false);

@@ -2714,7 +2714,8 @@ public final class MainActivity extends DiagnosticActivity {
                         catalog.getReadableDatabase(),
                         selected.folder,
                         selected.volume,
-                        GalleryRemount.Access.read(this));
+                        GalleryRemount.Access.read(this),
+                        getContentResolver());
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
             if (!selectedMember && !visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);

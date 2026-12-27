@@ -114,6 +114,24 @@ final class EarlyGallery {
     return revision == null ? null : captures.get(revision);
   }
 
+  static MediaRevision verifiedDocumentRevision(
+      Context context, PhotoRepository.Photo file, PhotoRepository.Photo document) {
+    if (file == null
+        || file.size != document.size
+        || file.modified != document.modified
+        || file.shareSourceRevision == null
+        || !PhotoRepository.isPrimaryStagedDocument(document)) return null;
+    Capture capture;
+    synchronized (EarlyGallery.class) {
+      capture = captureFor(file, recent);
+    }
+    if (capture == null) return null;
+    var revision = capture.source.mediaRevision;
+    return PhotoRepository.matchesStagedDocument(context, revision.canonical(), document)
+        ? revision
+        : null;
+  }
+
   private EarlyGallery() {}
 
   static void add(PhotoRepository.Photo photo) {
