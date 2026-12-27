@@ -134,6 +134,31 @@ public final class RawPreview {
         best.repairedHeader);
   }
 
+  record BurstMetadata(String model, long taken, BurstFrame frame) {}
+
+  // Only directories in the publication prefix are available. Never scan an embedded preview.
+  static BurstMetadata readBurstMetadata(byte[] prefix, int length) throws IOException {
+    RawPreview parser =
+        new RawPreview(
+            new Source() {
+              public long length() {
+                return length;
+              }
+
+              public void read(long offset, byte[] data) {
+                System.arraycopy(prefix, (int) offset, data, 0, data.length);
+              }
+            },
+            true);
+    parser.collectCapture = true;
+    parser.readDirectories();
+    long taken = captureTime(parser.capturedText, parser.capturedOffset);
+    if (parser.burstFrame.number() <= 0 || taken <= 0 || parser.model.equals("不明なカメラ")) return null;
+    return new BurstMetadata(parser.model, taken, parser.burstFrame);
+  }
+
+  private boolean collectCapture;
+
   static BurstFrame readBurstFrame(Source source) throws IOException {
     RawPreview parser = new RawPreview(source, true);
     try {
@@ -296,6 +321,14 @@ public final class RawPreview {
       byte[] e = Arrays.copyOfRange(block, i * 12, i * 12 + 12);
       entries.put(u16(e, 0), new Entry(e, offset + 2 + i * 12, base));
     }
+    if (kind == 0 && (!burstOnly || collectCapture)) {
+      if (entries.containsKey(36867)) capturedText = entries.get(36867).text();
+      if (entries.containsKey(36881)) capturedOffset = entries.get(36881).text();
+      if (entries.containsKey(272)) {
+        String v = entries.get(272).text();
+        if (!v.isEmpty()) model = v;
+      }
+    }
     if (burstOnly && kind == 0) {
       Entry maker = entries.get(37500);
       if (maker != null && maker.type == 7 && maker.count >= 12) {
@@ -336,12 +369,6 @@ public final class RawPreview {
       if (entries.containsKey(271)) {
         String make = entries.get(271).text().toUpperCase(Locale.ROOT);
         if (make.contains("EPSON") || make.contains("MINOLTA")) repairPreviewHeader = true;
-      }
-      if (entries.containsKey(36867)) capturedText = entries.get(36867).text();
-      if (entries.containsKey(36881)) capturedOffset = entries.get(36881).text();
-      if (entries.containsKey(272)) {
-        String v = entries.get(272).text();
-        if (!v.isEmpty()) model = v;
       }
       if (depth == 0 && entries.containsKey(274)) {
         int o = (int) num(entries, 274);

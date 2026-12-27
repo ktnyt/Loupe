@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -78,6 +79,23 @@ final class RemovableAlbumChecks {
       // Detach the MediaStore observer so only StorageVolumeCallback can refresh on eject/remount.
       GalleryScreenChecks.finishInitialIndex(test, activity);
       refresh(test, activity);
+      require(
+          new PhotoRepository(app).scanWithVolumes("すべて", null, 0, () -> true) == null,
+          "an obsolete traversal cannot return a partial inventory");
+      try (GalleryIndex index = new GalleryIndex(app)) {
+        var db = index.getReadableDatabase();
+        require(
+            GalleryIndex.containsAlbumOn(
+                db, camera, card.volume(), GalleryRemount.Access.read(app)),
+            "the selected folder is readable on the current card");
+        require(
+            !GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(false, false, false, false, Set.of())),
+            "a revoked grant cannot release the tap");
+      }
       Point cameraPosition = tile(test, activity, camera, 2, false);
       Point dcimPosition = tile(test, activity, dcim, 1, false);
       Point primaryPosition = tile(test, activity, primary, 1, false);
@@ -121,8 +139,39 @@ final class RemovableAlbumChecks {
       }
 
       started = SystemClock.elapsedRealtime();
-      mount(test, app, card);
-      remount = false;
+      // Keep the remounted index unpublished until the selected tile reflects the new mount.
+      CountDownLatch publish = new CountDownLatch(1);
+      if (!legacy) GalleryIndex.WORKER.submit(() -> publish.await(20, TimeUnit.SECONDS));
+      try {
+        mount(test, app, card);
+        remount = false;
+        if (!legacy) {
+          MainActivity waitingActivity = activity;
+          await(
+              () -> {
+                AtomicBoolean checkingPhotos = new AtomicBoolean();
+                TagDetailChecks.ui(
+                    test,
+                    () -> {
+                      String status =
+                          (String) RankingResultChecks.get(waitingActivity, "pendingAlbumStatus");
+                      checkingPhotos.set(
+                          status != null
+                              && status.startsWith("写真を確認中")
+                              && ExpressiveUiChecks.description(
+                                      waitingActivity.getWindow().getDecorView(),
+                                      "アルバム、" + camera + "、" + status)
+                                  != null
+                              && (boolean) RankingResultChecks.get(waitingActivity, "albumHome"));
+                    });
+                return checkingPhotos.get();
+              },
+              "mounted card shows progress while the index is still blocked");
+          if (capture) capture(test, activity, "indexing");
+        }
+      } finally {
+        publish.countDown();
+      }
       await(
           () -> mediaIds(app, card.volume(), camera).equals(ids(first, second)),
           "same two distinct MediaStore rows return");
@@ -133,6 +182,7 @@ final class RemovableAlbumChecks {
         refresh(test, activity);
       } else {
         awaitAlbum(test, activity, camera, ids(first, second));
+        if (capture) GalleryWaitChecks.run(test, activity);
         test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       }
       List<Point> recoveredPositions =

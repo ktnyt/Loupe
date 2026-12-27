@@ -155,6 +155,7 @@ final class EarlyGalleryChecks {
       values.put(MediaStore.MediaColumns.IS_PENDING, 0);
       require(resolver.update(row, values, null, null) == 1, "publish second frame");
       second = read(context, row, first.folder);
+      checkUnindexedTransfer(context, first, second);
       var metadata = new ArchiveStore.RawMetadata("OM-1", first.taken);
       store.writeIndexMetadata(
           List.of(
@@ -164,7 +165,8 @@ final class EarlyGalleryChecks {
                   second.archiveKey(), metadata, true, new RawPreview.BurstFrame(1, 2))),
           () -> false);
       int[] fresh = {0, 1};
-      EarlyGallery.groupPending(context, List.of(first, second), List.of(0, 1), 0, 1, fresh);
+      EarlyGallery.groupPending(
+          context, List.of(first, second), List.of(0, 1), 0, 1, fresh, java.util.Map.of());
       require(fresh[0] != fresh[1], "new rows cannot inherit an old burst by name and date");
       first = first.withIdentity(new PhotoIdentity(first.archiveKey(), first.tagSource()));
       second = second.withIdentity(new PhotoIdentity(second.archiveKey(), second.tagSource()));
@@ -209,6 +211,48 @@ final class EarlyGalleryChecks {
     }
   }
 
+  private static void checkUnindexedTransfer(
+      Context context, PhotoRepository.Photo first, PhotoRepository.Photo second) throws Exception {
+    List<PhotoRepository.Photo> frames = List.of(first, second);
+    for (int i = 0; i < frames.size(); i++) {
+      byte[] bytes =
+          BurstMakerNoteFixture.tiff(BurstMakerNoteFixture.makerNote(true, 3, 1, i + 1), true);
+      var header = new EarlyPublication.Header("frame.ORF", bytes.length);
+      header.append(java.util.Arrays.copyOf(bytes, 16), 16);
+      header.append(java.util.Arrays.copyOfRange(bytes, 16, bytes.length), bytes.length - 16);
+      var frame = frames.get(i);
+      EarlyGallery.add(frame, header.metadata());
+    }
+    require(earlyGroups(context, first.folder) == 1, "fresh verified imports before cache writes");
+    var moved =
+        second.withIdentity(new PhotoIdentity("missing-" + UUID.randomUUID(), second.tagSource()));
+    EarlyGallery.move(second.uri, second.mediaRevision, moved.movedIdentity, moved);
+    require(
+        earlyGroups(context, first.folder) == 1,
+        "verified publication survives handoff without cache");
+    var changed =
+        new MediaRevision(
+            first.mediaRevision.canonical(),
+            first.mediaRevision.epoch(),
+            first.mediaRevision.added(),
+            first.mediaRevision.modified() + 1);
+    EarlyGallery.move(first.uri, changed, first.movedIdentity, first);
+    require(
+        earlyGroups(context, first.folder) == 2,
+        "reused row cannot inherit another revision's header");
+    EarlyGallery.published(List.of(first, moved));
+  }
+
+  private static int earlyGroups(Context context, String folder) {
+    var snapshot = new GalleryIndex.Snapshot();
+    snapshot.photos.add(sibling(folder, "older.jpg", 1));
+    snapshot.bundles.add(List.of(0));
+    snapshot.burstGapMillis = 1;
+    EarlyGallery.merge(context, snapshot, folder, "すべて", null);
+    require(snapshot.photos.size() == 3, "two pending rows and an indexed row");
+    return snapshot.bundles.size() - 1;
+  }
+
   private static void checkMovedBursts(Context context, String folder) throws Exception {
     long time = 1_700_000_000_000L;
     var photos = new java.util.ArrayList<PhotoRepository.Photo>();
@@ -240,15 +284,18 @@ final class EarlyGalleryChecks {
       store.writeIndexMetadata(batch, () -> false);
       try {
         int[] ids = {0, 1, 2, 3, 4, 5};
-        EarlyGallery.groupPending(context, photos, List.of(5, 4, 3, 2, 1, 0), 0, 1, ids);
+        EarlyGallery.groupPending(
+            context, photos, List.of(5, 4, 3, 2, 1, 0), 0, 1, ids, java.util.Map.of());
         require(ids[0] == ids[1] && ids[1] != ids[2], "moved frame numbers, gap and missing frame");
         require(
             ids[2] != ids[3] && ids[3] == ids[4] && ids[4] != ids[5], "time fallback and unknown");
         int[] off = {0, 1, 2, 3, 4, 5};
-        EarlyGallery.groupPending(context, photos, List.of(0, 1, 2, 3, 4, 5), 0, 0, off);
+        EarlyGallery.groupPending(
+            context, photos, List.of(0, 1, 2, 3, 4, 5), 0, 0, off, java.util.Map.of());
         require(off[0] != off[1] && off[3] != off[4], "grouping disabled");
         int[] interrupted = {0, 1, 2, 3, 4, 5};
-        EarlyGallery.groupPending(context, photos, List.of(0, 5, 1, 2, 3, 4), 0, 1, interrupted);
+        EarlyGallery.groupPending(
+            context, photos, List.of(0, 5, 1, 2, 3, 4), 0, 1, interrupted, java.util.Map.of());
         require(interrupted[0] != interrupted[1], "unknown row cannot bridge bursts");
       } finally {
         for (var item : batch)

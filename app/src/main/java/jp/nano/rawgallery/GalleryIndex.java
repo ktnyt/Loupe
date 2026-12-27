@@ -178,10 +178,25 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   // Folders can span multiple cards. A different cover alone is not a card change.
   static boolean containsAlbumOn(SQLiteDatabase db, String folder, String volume) {
+    return containsAlbumOn(db, folder, volume, null);
+  }
+
+  static boolean containsAlbumOn(
+      SQLiteDatabase db, String folder, String volume, GalleryRemount.Access access) {
     try (Cursor rows =
         db.rawQuery("SELECT uri FROM photos WHERE album_folder=?", new String[] {folder})) {
       while (rows.moveToNext()) {
-        if (volume.equals(GalleryRemount.volume(Uri.parse(rows.getString(0))))) return true;
+        Uri uri = Uri.parse(rows.getString(0));
+        if (!volume.equals(GalleryRemount.volume(uri))) continue;
+        if (access == null) return true;
+        if ("media".equals(uri.getAuthority())) {
+          if (access.retain()) return true;
+        } else {
+          Uri tree =
+              android.provider.DocumentsContract.buildTreeDocumentUri(
+                  uri.getAuthority(), android.provider.DocumentsContract.getTreeDocumentId(uri));
+          if (access.trees().contains(tree.toString())) return true;
+        }
       }
       return false;
     }
@@ -572,7 +587,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
       DiagnosticLog.event("index.scan_start", request);
       if (sdRebuild != null) sdRebuild.scanStarted();
       PhotoRepository.Scan scan =
-          new PhotoRepository(c).scanWithVolumes("すべて", scanRecorder, request);
+          new PhotoRepository(c)
+              .scanWithVolumes(
+                  "すべて",
+                  scanRecorder,
+                  request,
+                  () -> generation != GalleryRemount.state.generation());
+      if (scan == null) throw new StorageChanged();
       List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
@@ -598,6 +619,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         if (e2Metadata == null) return false;
         List<ArchiveStore.IndexMetadata> batch = new ArrayList<>(METADATA_BATCH_SIZE);
         for (int first = 0; first < photos.size(); first += METADATA_BATCH_SIZE) {
+          if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           int end = Math.min(first + METADATA_BATCH_SIZE, photos.size());
           for (PhotoRepository.Photo p : photos.subList(first, end)) {
             if (cancelled.getAsBoolean()) return false;

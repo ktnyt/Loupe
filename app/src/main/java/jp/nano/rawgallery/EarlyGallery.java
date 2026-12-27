@@ -41,9 +41,12 @@ final class EarlyGallery {
   private static final Map<Uri, Entry> pending = new LinkedHashMap<>();
   private static final Map<Uri, Moved> moved = new LinkedHashMap<>();
 
-  private record Entry(PhotoRepository.Photo photo, String path, String folder) {
-    Entry(PhotoRepository.Photo photo) {
-      this(photo, PhotoIdentityIndex.path(photo), album(photo));
+  // Retain the source stream while a numbered burst spans staging and external storage.
+  record Capture(PhotoRepository.Photo source, ArchiveStore.RawMetadata metadata) {}
+
+  private record Entry(PhotoRepository.Photo photo, String path, String folder, Capture capture) {
+    Entry(PhotoRepository.Photo photo, Capture capture) {
+      this(photo, PhotoIdentityIndex.path(photo), album(photo), capture);
     }
 
     Entry withDates(Cursor row) {
@@ -60,7 +63,8 @@ final class EarlyGallery {
               SyncPolicy.secondsToMillis(row.getLong(11)),
               0,
               photo.movedIdentity,
-              photo.mediaRevision));
+              photo.mediaRevision),
+          capture);
     }
 
     boolean sameRevision(PhotoRepository.Photo indexed) {
@@ -76,16 +80,30 @@ final class EarlyGallery {
 
   private EarlyGallery() {}
 
-  static synchronized void add(PhotoRepository.Photo photo) {
-    pending.put(photo.mediaRevision.canonical(), new Entry(photo));
+  static void add(PhotoRepository.Photo photo) {
+    add(photo, null);
+  }
+
+  static synchronized void add(PhotoRepository.Photo photo, ArchiveStore.RawMetadata metadata) {
+    pending.put(
+        photo.mediaRevision.canonical(),
+        new Entry(photo, metadata == null ? null : new Capture(photo, metadata)));
+  }
+
+  static synchronized PhotoIdentity movedSource(PhotoRepository.Photo photo) {
+    var move = moved.get(photo.uri);
+    return move != null && move.revision.equals(photo.mediaRevision) ? move.identity : null;
   }
 
   static synchronized void move(
       Uri source, MediaRevision revision, PhotoIdentity identity, PhotoRepository.Photo target) {
     Entry old = pending.get(revision.canonical());
-    if (old != null && revision.equals(old.photo.mediaRevision))
+    Capture capture = null;
+    if (old != null && revision.equals(old.photo.mediaRevision)) {
       pending.remove(revision.canonical());
-    Entry entry = new Entry(target);
+      capture = old.capture;
+    }
+    Entry entry = new Entry(target, capture);
     pending.put(target.mediaRevision.canonical(), entry);
     moved.put(source, new Moved(source, revision, identity, entry));
   }
@@ -357,7 +375,12 @@ final class EarlyGallery {
         gap = BurstGapSettings.readMillis(SettingsRepository.open(context));
         snapshot.burstGapMillis = gap;
       }
-      if (gap > 0) groupPending(context, all, order, indexed, gap, groups);
+      if (gap > 0) {
+        Map<MediaRevision, Capture> captures = new HashMap<>();
+        for (Entry entry : entries)
+          if (entry.capture != null) captures.put(entry.photo.mediaRevision, entry.capture);
+        groupPending(context, all, order, indexed, gap, groups, captures);
+      }
     }
     snapshot.photos.clear();
     Map<Integer, List<Integer>> bundles = new LinkedHashMap<>();
@@ -377,25 +400,25 @@ final class EarlyGallery {
       List<Integer> order,
       int indexed,
       int gap,
-      int[] groups) {
+      int[] groups,
+      Map<MediaRevision, Capture> captures) {
     int count = photos.size() - indexed;
     List<String> keys = new ArrayList<>(count);
-    Map<String, ArchiveStore.RawMetadata> metadata;
+    Map<String, ArchiveStore.RawMetadata> metadata = Map.of();
     // A legacy key from the path and dates alone could belong to an older file.
     for (int i = indexed; i < photos.size(); i++) {
-      var identity = photos.get(i).movedIdentity;
-      if (identity != null) keys.add(identity.archiveKey());
+      var photo = photos.get(i);
+      if (photo.movedIdentity != null
+          && (photo.mediaRevision == null || !captures.containsKey(photo.mediaRevision)))
+        keys.add(photo.movedIdentity.archiveKey());
     }
-    if (keys.isEmpty()) {
-      DiagnosticLog.event(
-          "index.early_bursts", 0, "count", count, "ready", 0, "numbered", 0, "groups", count);
-      return;
-    }
-    try (ArchiveStore store = new ArchiveStore(context)) {
-      metadata = store.cachedMetadata(keys);
-    } catch (android.database.sqlite.SQLiteException unavailable) {
-      DiagnosticLog.event("index.early_bursts", 0, "count", count, "failed", count);
-      return;
+    if (!keys.isEmpty()) {
+      try (ArchiveStore store = new ArchiveStore(context)) {
+        metadata = store.cachedMetadata(keys);
+      } catch (android.database.sqlite.SQLiteException unavailable) {
+        DiagnosticLog.event("index.early_bursts", 0, "count", count, "failed", keys.size());
+        if (captures.isEmpty()) return;
+      }
     }
 
     // Do not join across an already published bundle or a row with unknown metadata.
@@ -403,9 +426,17 @@ final class EarlyGallery {
     int ready = 0, numbered = 0, joined = 0;
     for (int item : order) {
       var photo = photos.get(item);
-      if (item >= indexed && photo.movedIdentity != null) {
+      if (item >= indexed) {
+        Capture capture = photo.mediaRevision == null ? null : captures.get(photo.mediaRevision);
         var entry =
-            GalleryIndex.burstEntry(item, photo, metadata.get(photo.movedIdentity.archiveKey()));
+            capture != null
+                ? GalleryIndex.burstEntry(item, capture.source, capture.metadata)
+                : GalleryIndex.burstEntry(
+                    item,
+                    photo,
+                    photo.movedIdentity == null
+                        ? null
+                        : metadata.get(photo.movedIdentity.archiveKey()));
         if (entry.time > 0 && !entry.stream.isEmpty()) {
           ready++;
           if (entry.frame > 0) numbered++;

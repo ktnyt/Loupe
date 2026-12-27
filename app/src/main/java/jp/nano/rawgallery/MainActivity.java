@@ -14,6 +14,7 @@ import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
 import androidx.appcompat.app.AlertDialog;
+import com.google.android.material.snackbar.Snackbar;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -524,7 +525,29 @@ public final class MainActivity extends DiagnosticActivity {
     return l;
   }
 
+  private Snackbar galleryWait;
+
+  private void clearGalleryWait() {
+    if (galleryWait != null) galleryWait.dismiss();
+    galleryWait = null;
+  }
+
+  private void explainGalleryWait(int position, boolean mounting) {
+    DiagnosticLog.event(
+        mounting ? "action.grid_mount_wait" : "action.grid_group_wait", 0, "position", position);
+    String text = mounting ? "SDカードを確認中です。少し待ってからもう一度お試しください" : "連写をまとめています。少し待ってからもう一度お試しください";
+    if (galleryWait != null && galleryWait.isShownOrQueued()) {
+      galleryWait.setText(text);
+    } else {
+      galleryWait = Snackbar.make(root, text, Snackbar.LENGTH_LONG);
+      galleryWait.setTextMaxLines(4);
+      galleryWait.show();
+    }
+    if (!refreshRequests.running()) refreshIndex(false);
+  }
+
   private void base() {
+    clearGalleryWait();
     finishAlbumWait(AlbumAction.LEFT);
     endViewerTrace(ViewerTrace.DETACHED);
     presentedSelection = null;
@@ -712,7 +735,7 @@ public final class MainActivity extends DiagnosticActivity {
     restoreGallery();
     grid.onCellClick(
         (p, v, pos, id) -> {
-          if (remounting(pos) || !requireCurrentBurstGrouping()) return;
+          if (remounting(pos) || !requireCurrentBurstGrouping(pos)) return;
           if (selecting) {
             root.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             toggleSelection(pos);
@@ -738,7 +761,7 @@ public final class MainActivity extends DiagnosticActivity {
             feedback(StatusView.Symbol.PAUSED, "動画はタップして再生できます", null, "");
             return true;
           }
-          if (!requireCurrentBurstGrouping()) return true;
+          if (!requireCurrentBurstGrouping(pos)) return true;
           root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
           if (!selecting) {
             selecting = true;
@@ -1262,6 +1285,7 @@ public final class MainActivity extends DiagnosticActivity {
       var identity = load.photo.movedIdentity;
       Bitmap bitmap = drawable.getBitmap();
       var proof = thumbnailProofs.get(bitmap);
+      if (identity == null && proof != null) identity = EarlyGallery.movedSource(load.photo);
       if (identity != null && proof != null)
         thumbnails.put(
             identity.archiveKey(),
@@ -1892,7 +1916,7 @@ public final class MainActivity extends DiagnosticActivity {
   private boolean remounting(int pos) {
     for (int member : displayed.get(pos)) {
       if (GalleryRemount.pending(photos.get(member).uri)) {
-        refreshIndex(false);
+        explainGalleryWait(pos, true);
         return true;
       }
     }
@@ -1962,7 +1986,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void beginSelection() {
-    if (photos.isEmpty() || !requireCurrentBurstGrouping()) return;
+    if (photos.isEmpty() || !requireCurrentBurstGrouping(-1)) return;
     showShareSelectionNotice(false);
     selecting = true;
     bestOnly = true;
@@ -1974,11 +1998,11 @@ public final class MainActivity extends DiagnosticActivity {
     return BurstGapSettings.readMillis(SettingsRepository.open(this));
   }
 
-  private boolean requireCurrentBurstGrouping() {
+  private boolean requireCurrentBurstGrouping(int position) {
     if (indexedBurstGapMillis == savedBurstGapMillis()) return true;
     awaitingPhotoStatus = true;
     listStatus.begin("連写のまとめ方を更新しています");
-    refreshIndex(false);
+    explainGalleryWait(position, false);
     return false;
   }
 
@@ -1986,7 +2010,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (!GalleryRemount.state.pending()) return false;
     for (String selected : selectedPhotos) {
       if (GalleryRemount.pending(Uri.parse(selected))) {
-        refreshIndex(false);
+        explainGalleryWait(-1, true);
         return true;
       }
     }
@@ -2679,24 +2703,24 @@ public final class MainActivity extends DiagnosticActivity {
             List<GalleryIndex.Album> albums =
                 EarlyGallery.albums(
                     this, catalog.getReadableDatabase(), catalog.albums(albumSnapshotTime));
-            boolean otherCover =
+            boolean selectedMember =
                 selected != null
+                    && stableAlbums(mountGeneration)
                     && albums.stream()
                         .anyMatch(
-                            album ->
-                                album.cover != null
-                                    && selected.folder.equals(album.folder)
-                                    && !selected.matches(album));
-            boolean selectedMember =
-                otherCover
+                            album -> album.cover != null && selected.folder.equals(album.folder))
+                    && GalleryRemount.inventory(this).mounted().contains(selected.volume)
                     && GalleryIndex.containsAlbumOn(
-                        catalog.getReadableDatabase(), selected.folder, selected.volume);
+                        catalog.getReadableDatabase(),
+                        selected.folder,
+                        selected.volume,
+                        GalleryRemount.Access.read(this));
             List<PhotoRepository.Photo> covers = new ArrayList<>(albums.size());
-            if (!visibleCovers.isEmpty())
+            if (!selectedMember && !visibleCovers.isEmpty())
               for (var album : albums) if (album.cover != null) covers.add(album.cover);
             long retryDelay = catalog.removableRetryDelayMs(albumSnapshotTime);
             Map<String, Bitmap> relocations =
-                verifiedRelocatedThumbnails(visibleCovers, covers, 600);
+                selectedMember ? Map.of() : verifiedRelocatedThumbnails(visibleCovers, covers, 600);
             main.post(
                 () -> {
                   if (isDestroyed()
@@ -2782,7 +2806,8 @@ public final class MainActivity extends DiagnosticActivity {
                   waiting
                       ? View.ACCESSIBILITY_LIVE_REGION_POLITE
                       : View.ACCESSIBILITY_LIVE_REGION_NONE);
-              String status = waiting ? "接続後に開きます" : available ? album.count + "枚" : "SDカードの接続を確認中";
+              String status =
+                  waiting ? pendingAlbumStatus : available ? album.count + "枚" : "SDカードの接続を確認中";
               ((TextView) cell.getChildAt(2)).setText(status);
               cell.setContentDescription("アルバム、" + album.folder + "、" + status);
               if (available) {
@@ -2821,6 +2846,37 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private long displayedMountGeneration = -1;
+  private String pendingAlbumStatus;
+  private final Runnable checkAlbumMount = this::checkAlbumMount;
+
+  // Volume callbacks can be missed. Probe just the inventory, even while the index worker is busy.
+  private void checkAlbumMount() {
+    PendingAlbum selected = pendingAlbum;
+    if (selected == null || !albumRefreshActive()) return;
+    scans.execute(
+        () -> {
+          boolean mounted = GalleryRemount.inventory(this).mounted().contains(selected.volume);
+          main.post(
+              () -> {
+                if (pendingAlbum != selected || !albumRefreshActive()) return;
+                long elapsed = SystemClock.elapsedRealtime() - selected.started;
+                String status = mounted ? "写真を確認中" : "接続後に開きます";
+                if (mounted && elapsed >= 5_000) status += "（" + elapsed / 1000 + "秒）";
+                if (!status.equals(pendingAlbumStatus)) {
+                  pendingAlbumStatus = status;
+                  albumAdapter.notifyDataSetChanged();
+                }
+                if (mounted) {
+                  if (!GalleryRemount.state.pending() && !stableAlbums(displayedMountGeneration))
+                    loadAlbums();
+                  else if (!refreshRequests.running()) refreshIndex(false);
+                }
+                main.postDelayed(
+                    checkAlbumMount, mounted ? RemovableGalleryAlbums.MOUNTED_RETRY_MILLIS : 1_000);
+              });
+        });
+  }
+
   private final Runnable albumTimeout =
       () -> {
         if (pendingAlbum == null) return;
@@ -2852,19 +2908,12 @@ public final class MainActivity extends DiagnosticActivity {
           new PendingAlbum(album.folder, album.volume, request, SystemClock.elapsedRealtime());
       StorageDiagnostics.album(
           this, request, album.cover == null ? AlbumAction.WAIT_MOUNT : AlbumAction.WAIT_INDEX, 0);
+      pendingAlbumStatus = album.cover == null ? "接続後に開きます" : "写真を確認中";
       albumAdapter.notifyDataSetChanged();
       main.postDelayed(albumTimeout, 90_000);
+      checkAlbumMount();
     }
-    // Only a real change should request another pass after a scan already in flight.
-    if (album.cover != null && !GalleryRemount.state.pending()) {
-      // The list can predate a completed remount even while the next scan is running.
-      loadAlbums();
-    } else if (!refreshRequests.running()) {
-      if (stableAlbums(displayedMountGeneration) && album.cover == null)
-        return; // The volume callback restarts indexing.
-      if (GalleryRemount.state.pending()) refreshIndex(false);
-      else loadAlbums();
-    }
+    if (GalleryRemount.state.pending() && !refreshRequests.running()) refreshIndex(false);
   }
 
   private boolean resumeAlbum(
@@ -2873,8 +2922,8 @@ public final class MainActivity extends DiagnosticActivity {
       return false;
     for (var album : albums) {
       if (!pendingAlbum.folder.equals(album.folder)) continue;
-      if (!pendingAlbum.matches(album) && !selectedMember) break;
-      if (album.cover == null) return false;
+      if (album.cover == null && pendingAlbum.matches(album)) return false;
+      if (!selectedMember) break;
       long request = pendingAlbum.request;
       finishAlbumWait(AlbumAction.OPEN);
       openAlbum(album.folder, request);
@@ -2891,6 +2940,7 @@ public final class MainActivity extends DiagnosticActivity {
   private void finishAlbumWait(AlbumAction action) {
     if (pendingAlbum == null) return;
     main.removeCallbacks(albumTimeout);
+    main.removeCallbacks(checkAlbumMount);
     StorageDiagnostics.album(
         this, pendingAlbum.request, action, SystemClock.elapsedRealtime() - pendingAlbum.started);
     pendingAlbum = null;
@@ -3005,6 +3055,12 @@ public final class MainActivity extends DiagnosticActivity {
                       "groups",
                       snapshot.bundles.size());
 
+                  if (galleryWait != null
+                      && !GalleryRemount.state.pending()
+                      && indexedBurstGapMillis == savedBurstGapMillis()) clearGalleryWait();
+                  var priorPhotos = photos;
+                  var priorDisplay = displayed;
+                  var priorRanks = displayedRanks;
                   GalleryPosition position = null;
                   if (changed) {
                     relocatedThumbnails = relocations;
@@ -3037,9 +3093,17 @@ public final class MainActivity extends DiagnosticActivity {
                   if (changed) {
                     rebuildDisplayed();
                     updateRankEmpty(displayedRanks);
-                    adapter.notifyDataSetChanged();
-                    if (position == null) restoreGallery();
-                    else position.restore(grid, photos, displayed);
+                    // A transfer can replace one URI without changing the rows. Avoid
+                    // recycling the rest of the viewport or interrupting an active tap.
+                    if (selecting
+                        || position == null
+                        || priorRanks != displayedRanks
+                        || !priorDisplay.equals(displayed)
+                        || !refreshPhotoCells(priorPhotos)) {
+                      adapter.notifyDataSetChanged();
+                      if (position == null) restoreGallery();
+                      else position.restore(grid, photos, displayed);
+                    }
                     if (selecting) updateSelection();
                   }
                   if (!selecting && !countText().contentEquals(subtitle.getText())) updateCount();
@@ -3368,6 +3432,38 @@ public final class MainActivity extends DiagnosticActivity {
     StatusFeedback.show(this, state, text, action, label);
   }
 
+  private boolean refreshPhotoCells(List<PhotoRepository.Photo> prior) {
+    if (prior.size() != photos.size() || grid.isLayoutRequested()) return false;
+    int changed = 0;
+    for (int row = 0; row < grid.getChildCount(); row++) {
+      int index = grid.getFirstVisiblePosition() + row - grid.getHeaderViewsCount();
+      if (index < 0) continue;
+      if (!(grid.getChildAt(row) instanceof LinearLayout line)) return false;
+      for (int col = 0; col < line.getChildCount(); col++) {
+        int pos = index * line.getChildCount() + col;
+        if (pos >= displayed.size()) break;
+        if (!(line.getChildAt(col) instanceof ThumbnailCell cell)) return false;
+        for (int member : displayed.get(pos)) {
+          if (samePhoto(prior.get(member), photos.get(member))) continue;
+          var before = prior.get(member);
+          var after = photos.get(member);
+          if (!before.uri.equals(after.uri)) {
+            var identity =
+                before.movedIdentity != null
+                    ? before.movedIdentity
+                    : EarlyGallery.movedSource(before);
+            if (identity == null || !identity.equals(after.movedIdentity)) return false;
+          }
+          adapter.getView(pos, cell, line);
+          changed++;
+          break;
+        }
+      }
+    }
+    DiagnosticLog.event("screen.grid_patch", 0, "count", changed);
+    return true;
+  }
+
   private final class GalleryAdapter extends BaseAdapter {
     public int getCount() {
       return displayed.size();
@@ -3629,7 +3725,7 @@ public final class MainActivity extends DiagnosticActivity {
     PhotoRepository.Photo photo =
         position >= 0 && position < photos.size() ? photos.get(position) : null;
     if (photo != null && GalleryRemount.pending(photo.uri)) {
-      refreshIndex(false);
+      explainGalleryWait(position, true);
       return;
     }
     boolean video = photo != null && photo.isVideo();

@@ -52,6 +52,24 @@ public final class BurstFrameTest {
     check(
         RawPreview.readBurstFrame(bad).equals(RawPreview.BurstFrame.NONE), "invalid IFD reference");
     byte[] raw = BurstMakerNoteFixture.tiff(modern, true);
+    var early = RawPreview.readBurstMetadata(raw, raw.length);
+    check(
+        early != null
+            && early.frame().equals(number)
+            && early.model().equals("Loupe Fixture")
+            && early.taken() == RawPreview.captureTime("2026:11:24 12:34:56", ""),
+        "publication includes model, EXIF capture and numbered ORF frame");
+    check(
+        RawPreview.readBurstMetadata(
+                BurstMakerNoteFixture.tiff(modern, true, "2026:13:24 12:34:56"), raw.length)
+            == null,
+        "no grouping by file timestamps");
+    try {
+      RawPreview.readBurstMetadata(raw, raw.length - 1);
+      throw new AssertionError("truncated timestamp must not produce a burst");
+    } catch (IOException expected) {
+      // The publisher drops incomplete headers and leaves full inspection to the index.
+    }
     check(
         RawPreview.readBurstFrame(
                 new RawPreview.Source() {
