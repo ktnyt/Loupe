@@ -20,7 +20,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -35,11 +34,10 @@ import org.json.JSONObject;
  */
 public final class ImportedPhotoPreviews {
   static final int TILE_EDGE = 512;
-  private static final int MAX_CONTENTS = 512;
+  private static final int MAX_CONTENTS = 2048;
   // One on-disk alias per slot. Exact row proof makes slot collisions ordinary cache misses.
   private static final int ALIAS_SLOTS = 8192;
-  private static final int MAX_RECENT = 1024;
-  private static final int PRUNE_INTERVAL = 8;
+  private static final int MAX_RECENT = MAX_CONTENTS;
   private static final long FREE_SPACE_RESERVE = 1L << 30;
   private static final long MAX_ASSET_BYTES = 128L * 1024 * 1024;
   private static final long MAX_IMAGE_BYTES = 2L * 1024 * 1024;
@@ -49,8 +47,7 @@ public final class ImportedPhotoPreviews {
   // Recent row aliases and available tiles share a monitor so hints never require disk I/O.
   private static final LinkedHashMap<String, String> RECENT = new LinkedHashMap<>(16, .75f, true);
   private static final Set<File> READY = new LinkedHashSet<>();
-  private static final Set<File> INITIALIZED = new HashSet<>();
-  private static int assetsSincePrune;
+  private static AssetBudget budget;
   private static final String[] ROW_FIELDS = {
     MediaStore.MediaColumns._ID,
     MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
@@ -202,42 +199,49 @@ public final class ImportedPhotoPreviews {
     // Only the preparation worker creates/encodes assets. Relocation only writes the row alias.
     synchronized (ASSET_LOCK) {
       ensureDirectory(assets);
-      boolean initialize = INITIALIZED.add(root);
-      if (initialize) {
-        for (File entry : entries(assets)) deleteParts(entry);
-        trimAssets(content);
-      }
+      PreviewGenerationSlots.checkCancellation(cancelled);
+      if (budget == null || !assets.equals(budget.directory)) budget = new AssetBudget(assets);
       if (new StatFs(assets.getPath()).getAvailableBytes() < FREE_SPACE_RESERVE) return;
+      boolean needsTile = !imageExists(tile);
+      if (!budget.reserve(content, needsTile ? MAX_IMAGE_BYTES : 0, true)) return;
       ensureDirectory(content);
-      if (++assetsSincePrune == PRUNE_INTERVAL) {
-        assetsSincePrune = 0;
-        trimAssets(content);
-      }
-      ImageSource image = loadSource(source, name, cancelled);
-      if (!imageExists(tile)) {
-        Bitmap bitmap = image.decode(TILE_EDGE);
+      try {
+        ImageSource image = loadSource(source, name, cancelled);
+        if (needsTile) {
+          Bitmap bitmap = image.decode(TILE_EDGE);
+          try {
+            PreviewGenerationSlots.checkCancellation(cancelled);
+            writeBitmap(tile, bitmap);
+          } finally {
+            bitmap.recycle();
+          }
+          budget.record(content);
+        }
+        tileReady.run();
+        PreviewGenerationSlots.checkCancellation(cancelled);
+        if (!budget.reserve(content, MAX_IMAGE_BYTES + MAX_METADATA_BYTES, false)) return;
+        Bitmap bitmap = image.decode(CompactPreview.EDGE);
         try {
           PreviewGenerationSlots.checkCancellation(cancelled);
-          writeBitmap(tile, bitmap);
+          writeBitmap(viewer, bitmap);
+          writeMetadata(
+              info,
+              object(
+                  "model", image.model(),
+                  "width", bitmap.getWidth(),
+                  "height", bitmap.getHeight()));
+          content.setLastModified(System.currentTimeMillis());
         } finally {
           bitmap.recycle();
         }
-      }
-      tileReady.run();
-      PreviewGenerationSlots.checkCancellation(cancelled);
-      Bitmap bitmap = image.decode(CompactPreview.EDGE);
-      try {
-        PreviewGenerationSlots.checkCancellation(cancelled);
-        writeBitmap(viewer, bitmap);
-        writeMetadata(
-            info,
-            object(
-                "model", image.model(),
-                "width", bitmap.getWidth(),
-                "height", bitmap.getHeight()));
-        content.setLastModified(System.currentTimeMillis());
       } finally {
-        bitmap.recycle();
+        // A cancelled or failed viewer may still leave a usable tile or a partial pair.
+        try {
+          budget.record(content);
+        } catch (IOException unavailable) {
+          budget = null;
+          throw unavailable;
+        }
       }
     }
   }
@@ -431,39 +435,89 @@ public final class ImportedPhotoPreviews {
       throw new IOException("Cannot create imported preview cache directory");
   }
 
-  private static void deleteParts(File directory) {
-    for (File file : entries(directory)) if (file.getName().endsWith(".part")) file.delete();
-  }
+  /** The single asset writer holds ASSET_LOCK. External cache deletions only overstate usage. */
+  static final class AssetBudget {
+    private final File directory;
+    private final LinkedHashMap<File, Long> sizes = new LinkedHashMap<>();
+    private final Set<File> viewers = new LinkedHashSet<>();
+    private long bytes;
 
-  private void trimAssets(File keep) {
-    File[] contents = entries(assets);
-    long bytes = 0;
-    int count = contents.length;
-    for (File content : contents) bytes += totalBytes(content);
-    int contentLimit = MAX_CONTENTS - PRUNE_INTERVAL;
-    long byteLimit = MAX_ASSET_BYTES - PRUNE_INTERVAL * (2 * MAX_IMAGE_BYTES + MAX_METADATA_BYTES);
-    if (count <= contentLimit && bytes <= byteLimit) return;
-    Arrays.sort(contents, Comparator.comparingLong(File::lastModified));
-    for (File content : contents) {
-      if (count <= contentLimit && bytes <= byteLimit) break;
-      if (keep.equals(content)) continue;
-      for (File file : entries(content)) {
-        long size = file.length();
-        if (file.delete()) bytes -= size;
+    AssetBudget(File directory) throws IOException {
+      this.directory = directory;
+      File[] contents = directory.listFiles();
+      if (contents == null) throw new IOException("Cannot inspect imported preview cache");
+      // Read each timestamp once, even if the directory contains a large unordered burst.
+      record Entry(File file, long modified) {}
+      var ordered = Arrays.stream(contents)
+          .map(file -> new Entry(file, file.lastModified()))
+          .sorted(Comparator.comparingLong(Entry::modified))
+          .toArray(Entry[]::new);
+      for (Entry entry : ordered) record(entry.file());
+    }
+
+    void record(File content) throws IOException {
+      long size = 0;
+      boolean hasViewer = false;
+      File[] files = content.listFiles();
+      if (files == null && content.exists()) throw new IOException("Cannot inspect imported preview");
+      if (files != null) {
+        for (File file : files) {
+          if (file.getName().endsWith(".part") && file.delete()) continue;
+          size += file.length();
+          if (file.getName().equals("viewer.jpg") || file.getName().equals("viewer.json"))
+            hasViewer = true;
+        }
       }
-      if (content.delete()) {
-        count--;
+      Long previous = sizes.remove(content);
+      if (previous != null) bytes -= previous;
+      viewers.remove(content);
+      if (content.exists()) {
+        sizes.put(content, size);
+        bytes += size;
+        if (hasViewer) viewers.add(content);
+      }
+    }
+
+    boolean reserve(File keep, long upcoming, boolean allowTileEviction) throws IOException {
+      int limit = MAX_CONTENTS - (sizes.containsKey(keep) ? 0 : 1);
+      while (sizes.size() > limit) {
+        if (!allowTileEviction || !removeOldest(keep)) return false;
+      }
+      long available = MAX_ASSET_BYTES - upcoming;
+      var candidates = viewers.iterator();
+      while (bytes > available && candidates.hasNext()) {
+        File content = candidates.next();
+        if (keep.equals(content)) continue;
+        candidates.remove();
+        long removed = 0;
+        for (String name : new String[] {"viewer.jpg", "viewer.json"}) {
+          File file = new File(content, name);
+          long length = file.length();
+          if (file.delete()) removed += length;
+        }
+        bytes -= removed;
+        sizes.put(content, sizes.get(content) - removed);
+      }
+      while (bytes > available) {
+        if (!allowTileEviction || !removeOldest(keep)) return false;
+      }
+      return true;
+    }
+
+    private boolean removeOldest(File keep) throws IOException {
+      for (File content : sizes.keySet()) {
+        if (keep.equals(content)) continue;
+        for (File file : entries(content)) file.delete();
+        if (!content.delete() && content.exists()) throw new IOException("Cannot evict preview");
+        bytes -= sizes.remove(content);
+        viewers.remove(content);
         synchronized (RECENT) {
           READY.remove(new File(content, "tile.jpg"));
         }
+        return true;
       }
+      return false;
     }
-  }
-
-  private static long totalBytes(File content) {
-    long total = 0;
-    for (File file : entries(content)) total += file.length();
-    return total;
   }
 
   private static File[] entries(File directory) {

@@ -12,6 +12,7 @@ import android.provider.MediaStore;
 import androidx.exifinterface.media.ExifInterface;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.UUID;
@@ -21,6 +22,7 @@ final class ImportedPhotoPreviewChecks {
 
   static void run(Instrumentation instrumentation) throws Exception {
     Context context = instrumentation.getTargetContext();
+    checkRetention(context);
     String name = "prepared-" + UUID.randomUUID() + ".jpg";
     String folder = "Pictures/CameraSync/Loupe preview check/";
     File copy = File.createTempFile("preview-check-", ".jpg", context.getCacheDir());
@@ -155,6 +157,67 @@ final class ImportedPhotoPreviewChecks {
         derived.delete();
       }
       copy.delete();
+    }
+  }
+
+  private static void checkRetention(Context context) throws Exception {
+    File assets = Files.createTempDirectory(context.getCacheDir().toPath(), "preview-budget-").toFile();
+    long mib = 1024L * 1024;
+    try {
+      // Use sparse files to exercise the production byte and entry limits without decoding photos.
+      var budget = new ImportedPhotoPreviews.AssetBudget(assets);
+      for (int i = 0; i < 1109; i++) {
+        File content = new File(assets, Integer.toString(i));
+        require(content.mkdir(), "create burst entry");
+        sparse(new File(content, "tile.jpg"), 48 * 1024);
+        if (i < 39) {
+          sparse(new File(content, "viewer.jpg"), 2 * mib);
+          sparse(new File(content, "viewer.json"), 128);
+        }
+        budget.record(content);
+      }
+      File next = new File(assets, "next");
+      require(budget.reserve(next, 2 * mib, true), "make room for one more tile");
+      require(assets.list().length == 1109, "preserve all burst tiles under byte pressure");
+      require(
+          !new File(assets, "0/viewer.jpg").exists() && !new File(assets, "0/viewer.json").exists(),
+          "prune the old viewer and its metadata together");
+      require(new File(assets, "38/viewer.jpg").exists(), "keep recent viewer");
+      for (int i = 0; i < 1109; i++)
+        require(new File(assets, i + "/tile.jpg").isFile(), "retain burst tile " + i);
+
+      // Reload the index as after process restart, including a previously interrupted write.
+      sparse(new File(assets, "0/tile.jpg"), 2 * mib);
+      sparse(new File(assets, "0/import.part"), mib);
+      budget = new ImportedPhotoPreviews.AssetBudget(assets);
+      require(!new File(assets, "0/import.part").exists(), "remove interrupted write");
+      require(budget.reserve(next, 2 * mib, true), "account for cached files after restart");
+      long bytes = 0;
+      for (File content : assets.listFiles())
+        for (File file : content.listFiles()) bytes += file.length();
+      require(bytes + 2 * mib <= 128 * mib, "bound total bytes including the upcoming write");
+      require(!budget.reserve(new File(assets, "0"), 80 * mib, false), "skip optional viewer");
+      require(assets.list().length == 1109, "optional viewer cannot evict a tile");
+      for (int i = 1109; i < 2048; i++) {
+        File content = new File(assets, Integer.toString(i));
+        require(content.mkdir(), "create additional tile entry");
+        sparse(new File(content, "tile.jpg"), 1);
+        budget.record(content);
+      }
+      require(budget.reserve(next, 1, true), "make room at entry limit");
+      require(assets.list().length == 2047, "evict one entry for the next tile");
+    } finally {
+      for (File content : assets.listFiles()) {
+        for (File file : content.listFiles()) file.delete();
+        content.delete();
+      }
+      assets.delete();
+    }
+  }
+
+  private static void sparse(File file, long length) throws Exception {
+    try (var out = new RandomAccessFile(file, "rw")) {
+      out.setLength(length);
     }
   }
 
