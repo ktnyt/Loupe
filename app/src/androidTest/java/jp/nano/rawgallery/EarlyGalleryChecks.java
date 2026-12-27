@@ -292,6 +292,23 @@ final class EarlyGalleryChecks {
     } finally {
       EarlyGallery.published(List.of(moved));
     }
+    require(
+        moved.movedIdentity.equals(EarlyGallery.movedSource(second)),
+        "source still on screen after destination-only index commit");
+    var old = second.mediaRevision;
+    var replaced =
+        new PhotoRepository.Photo(
+            second.uri,
+            second.name,
+            second.folder,
+            second.size,
+            second.modified,
+            second.taken,
+            second.added,
+            0,
+            null,
+            new MediaRevision(old.canonical(), old.epoch(), old.added(), old.modified() + 1));
+    require(EarlyGallery.movedSource(replaced) == null, "never hand off a replaced source");
   }
 
   private static int earlyGroups(Context context, String folder) {

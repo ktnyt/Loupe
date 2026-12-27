@@ -144,8 +144,16 @@ final class EarlyGallery {
     pending.put(photo.mediaRevision.canonical(), new Entry(photo, capture));
   }
 
+  // The index may retire its suppression before the screen refreshes the old row.
+  // Keep only a bounded identity hint. Bitmap reuse still requires both read proofs.
+  private record Handoff(MediaRevision revision, PhotoIdentity identity) {}
+
+  private static final LinkedHashMap<Uri, Handoff> handoffs = new LinkedHashMap<>();
+
   static synchronized PhotoIdentity movedSource(PhotoRepository.Photo photo) {
-    var move = moved.get(photo.uri);
+    var active = moved.get(photo.uri);
+    if (active != null) return active.revision.equals(photo.mediaRevision) ? active.identity : null;
+    var move = handoffs.get(photo.uri);
     return move != null && move.revision.equals(photo.mediaRevision) ? move.identity : null;
   }
 
@@ -161,6 +169,9 @@ final class EarlyGallery {
     Entry entry = new Entry(target, capture);
     pending.put(target.mediaRevision.canonical(), entry);
     moved.put(source, new Moved(source, revision, identity, entry));
+    handoffs.remove(source);
+    handoffs.put(source, new Handoff(revision, identity));
+    if (handoffs.size() > 2048) handoffs.remove(handoffs.keySet().iterator().next());
   }
 
   /** Only retire entries represented in the committed index, including a SAF alias if selected. */
