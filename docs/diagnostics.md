@@ -347,3 +347,7 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 ## 連写の先行表示
 
 `index.early_bursts` は索引更新前に一覧に追加した写真の集計です。`count` は先行表示の枚数、`ready` は機種・撮影時刻を確認できた枚数、`numbered` はそのうち連写番号のある枚数、`groups` は単写を含む表示単位の数です。キャッシュを読めなかった場合は `failed` に対象枚数を記録します。画面への反映時は `screen.index_applied` の `count` と `groups` を比較します。全体の索引は `index.publish_start` と `index.published` で確認できます。
+
+## SD reader availability
+
+PERMISSION_REQUIRED means automatic entry could not check a supported USB reader without permission. SD_READ_FAILURE_LIMIT means eight consecutive originals were unavailable. Neither event proves physical removal.

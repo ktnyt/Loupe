@@ -408,6 +408,12 @@ run_instrumentation() {
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal
     "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-synthetic.jpg > "$work/viewer-synthetic.jpg"
+  elif [[ "$label" == camera-pilot-sd-usb-reprobe && "${segment:-}" == camera && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    local state
+    for state in prior-source permission-required; do
+      "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/camera-sd-usb-reprobe/400-1.0-$state.png" > "$RUNNER_TEMP/sd-reader-$state.png" || return 1
+      [[ -s "$RUNNER_TEMP/sd-reader-$state.png" ]] || return 1
+    done
   elif [[ "$label" == 'removable-album (captureAlbum=true)' && "${segment:-}" == camera && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     local stage file
     for stage in unmounted waiting; do

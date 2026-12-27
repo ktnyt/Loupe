@@ -83,6 +83,8 @@ jobs:
         with:
           name: removable-album-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/sd-reader-prior-source.png
+            ${{ runner.temp }}/sd-reader-permission-required.png
             ${{ runner.temp }}/album-regression-unmounted.png
             ${{ runner.temp }}/album-regression-waiting.png
           retention-days: 3

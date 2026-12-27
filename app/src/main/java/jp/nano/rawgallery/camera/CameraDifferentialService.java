@@ -42,6 +42,22 @@ public final class CameraDifferentialService extends Service {
   private CameraImportMetrics runMetrics;
   private SdImportWake sdWake;
   private AutomaticSdImport completedAutomaticSd;
+  private static volatile FailedReader failedReader;
+
+  record FailedReader(Uri tree, long generation) {
+    boolean recovered(Uri source, long currentGeneration, int saved) {
+      return saved > 0 && generation == currentGeneration && tree.equals(source);
+    }
+  }
+
+  public static boolean sdReaderRecheckRequired() {
+    FailedReader failure = failedReader;
+    return failure != null && failure.generation == MountedCameraCard.detachGeneration();
+  }
+
+  public static void clearSdReaderRecheck() {
+    failedReader = null;
+  }
 
   private record AutomaticSdImport(Uri tree, String destination, long generation) {}
 
@@ -214,8 +230,9 @@ public final class CameraDifferentialService extends Service {
   /** Runs the same registered-source import as an automatic mount event. */
   public static boolean startAutomaticSdFromScreen(
       Context context, Uri tree, String destination, long generation) {
-    if (!automaticSdEnabled(context) || generation != MountedCameraCard.detachGeneration())
-      return false;
+    if (!automaticSdEnabled(context)
+        || generation != MountedCameraCard.detachGeneration()
+        || sdReaderRecheckRequired()) return false;
     CameraImportGate.Admission admission = CameraImportGate.tryAdmit();
     if (admission == null) return false;
     try {
@@ -498,6 +515,7 @@ public final class CameraDifferentialService extends Service {
     if (automaticSd != null
         && (!automaticSdEnabled(this)
             || generation != MountedCameraCard.detachGeneration()
+            || sdReaderRecheckRequired()
             || automaticSd.equals(completedAutomaticSd))) return;
     boolean automaticScreen = automaticSd != null && request.getBooleanExtra(SD_FROM_SCREEN, false);
     SdImportLatency.Attempt latency =
@@ -663,13 +681,18 @@ public final class CameraDifferentialService extends Service {
         else if (progressStarted && ImportProgress.INSTANCE.getStopRequested())
           end = "STOP_REQUESTED";
         else if (generation != MountedCameraCard.detachGeneration()) end = "DETACHED";
-        else end = SdItemFailure.reason(failure);
+        else {
+          end = SdItemFailure.reason(failure);
+          if (failure instanceof SdItemFailure.ReadLimitReached)
+            failedReader = new FailedReader(request.getData(), generation);
+        }
       }
       if (preparing.getAsBoolean() || (progressStarted && cancelled.getAsBoolean()))
         OperationBreadcrumbs.record(operation, Result.CANCELLED);
       else {
         Result result =
             failure instanceof CameraDocumentSource.OriginalAccessException
+                    || failure instanceof SdItemFailure.ReadLimitReached
                     || failure instanceof MountedCameraCard.Unavailable
                     || failure instanceof PhotoStorage.Unavailable
                 ? Result.UNAVAILABLE
@@ -678,6 +701,7 @@ public final class CameraDifferentialService extends Service {
       }
       String message =
           failure instanceof CameraPairedSession.MissingWifiException
+                  || failure instanceof SdItemFailure.ReadLimitReached
                   || failure instanceof CameraDocumentSource.OriginalAccessException
                   || failure instanceof CameraDocumentSource.ListingException
                   || failure instanceof SavedPhotoConflict
@@ -687,8 +711,13 @@ public final class CameraDifferentialService extends Service {
               : "取り込みを完了できませんでした。接続とファイルへのアクセスを確認してください";
       if (progressStarted) {
         if (sdRequest) runMetrics.traceProgress();
-        runMetrics.terminal(cancelled.getAsBoolean() ? "cancelled" : "failed");
-        ImportProgress.INSTANCE.finish(cancelled.getAsBoolean() ? "取り込みを中断しました" : message);
+        if (failure instanceof SdItemFailure.ReadLimitReached && !cancelled.getAsBoolean()) {
+          runMetrics.terminal("failed", message);
+          showSdResult(stagingPhotos, "");
+        } else {
+          runMetrics.terminal(cancelled.getAsBoolean() ? "cancelled" : "failed");
+          ImportProgress.INSTANCE.finish(cancelled.getAsBoolean() ? "取り込みを中断しました" : message);
+        }
       } else if (confirmation != null) {
         confirmation.complete(message);
       }
@@ -1287,6 +1316,7 @@ public final class CameraDifferentialService extends Service {
       metrics.traceProgress();
       metrics.content();
       ImportProgress.INSTANCE.update(metrics.processed, candidates.size());
+      metrics.sdReads.check();
       notifyProgress.run();
     }
     return pending;
@@ -1307,6 +1337,7 @@ public final class CameraDifferentialService extends Service {
       if (retry) fresh.check();
       try {
         recordSdResult(metrics, importer.importEntry(entry));
+        metrics.sdReads.reset();
       } catch (IOException failure) {
         if (failure instanceof CameraDocumentSource.OriginalAccessException original
             && isUnindexed(original)) {
@@ -1316,6 +1347,7 @@ public final class CameraDifferentialService extends Service {
         if (!SdItemFailure.isolated(failure)) throw failure;
         fresh.check();
         traceItemFailure(entry, ordinal, metrics, failure);
+        metrics.sdReads.failed(failure);
         metrics.failedItems++;
         metrics.processed++;
       }
@@ -1362,6 +1394,7 @@ public final class CameraDifferentialService extends Service {
     metrics.traceProgress();
     metrics.content();
     ImportProgress.INSTANCE.update(metrics.processed, metrics.candidates);
+    metrics.sdReads.check();
     notifyProgress.run();
     return true;
   }
@@ -1594,6 +1627,10 @@ public final class CameraDifferentialService extends Service {
         if (runMetrics.indexPending > 0) message += SD_INDEX_RETRY;
         throw new MountedCameraCard.Unavailable(message);
       }
+      // The screen refreshes the source when finishSd publishes the terminal state.
+      FailedReader priorFailure = failedReader;
+      if (priorFailure != null && priorFailure.recovered(tree, generation, runMetrics.saved))
+        clearSdReaderRecheck();
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
       return runMetrics.indexPending == 0 && runMetrics.failedItems == 0;
     } catch (InterruptedIOException interrupted) {
@@ -1635,17 +1672,21 @@ public final class CameraDifferentialService extends Service {
       runMetrics.terminal("complete", saved + history + matches + offline + "。カメラへカードを戻しましたか");
     }
     logResult(runMetrics.saved, count, runMetrics.sourceBytes, start);
+    showSdResult(staged, offline);
+  }
+
+  private void showSdResult(boolean staged, String offline) {
     var notification =
         new Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentIntent(progressPendingIntent())
             .setAutoCancel(true);
-    if (pending || runMetrics.failedItems > 0) {
+    if (runMetrics.indexPending > 0 || runMetrics.failedItems > 0) {
       var presentation = jp.nano.rawgallery.ImportProgressPresentation.current();
       notification
           .setContentTitle(presentation.primary)
           .setContentText(presentation.secondary)
-          .setStyle(new Notification.BigTextStyle().bigText(presentation.secondary));
+          .setStyle(new Notification.BigTextStyle().bigText(presentation.text()));
     } else {
       notification
           .setContentTitle("SDカードの取り込みが完了しました")

@@ -239,6 +239,7 @@ public final class SdSavedRevisionChecks {
       Context context, CameraPhotoImporter importer, List<CameraDocumentSource.Entry> old)
       throws IOException {
     isolatedReadFailure(context, old);
+    repeatedReadFailure(context, old);
     var pending = CameraDocumentSourceChecks.registrationFailure(false);
     var ambiguous = CameraDocumentSourceChecks.registrationFailure(true);
     require(
@@ -419,6 +420,100 @@ public final class SdSavedRevisionChecks {
       throw new AssertionError("Cancellation ignored after isolated read");
     } catch (java.io.InterruptedIOException expected) {
       require(lost.processed == 0 && lost.failedItems == 0, "Stop wins over source read failure");
+    }
+  }
+
+  private static void repeatedReadFailure(Context context, List<CameraDocumentSource.Entry> entries)
+      throws IOException {
+    var metrics = new CameraImportMetrics(context, "synthetic-saf-sd");
+    metrics.candidates = entries.size();
+    var unreadable = CameraDocumentSource.originalReadFailure(new IOException());
+    var source = android.net.Uri.parse("content://test/card");
+    var blocked = new CameraDifferentialService.FailedReader(source, 2);
+    require(
+        !blocked.recovered(source, 2, 0)
+            && !blocked.recovered(source, 3, 1)
+            && !blocked.recovered(android.net.Uri.parse("content://test/other"), 2, 1)
+            && blocked.recovered(source, 2, 1),
+        "Only a saved retry on the same card recovers the reader");
+    var opens = new java.util.concurrent.atomic.AtomicInteger();
+    try {
+      CameraDifferentialService.importSdCandidates(
+          entries,
+          () -> false,
+          metrics,
+          entry -> {
+            if (opens.incrementAndGet() == 6)
+              return new CameraPhotoImporter.Result(Uri.EMPTY, true, true, 1);
+            throw unreadable;
+          },
+          CHECK,
+          () -> {});
+      throw new AssertionError("Repeated unavailable originals exhausted the card");
+    } catch (SdItemFailure.ReadLimitReached expected) {
+      require(
+          opens.get() == 14
+              && metrics.processed == 14
+              && metrics.saved == 1
+              && metrics.failedItems == 13
+              && metrics.indexPending == 0,
+          "A save after five failures resets the streak and the eighth new failure ends intake");
+    }
+
+    metrics.beginAttempt();
+    opens.set(0);
+    try {
+      CameraDifferentialService.importSdCandidates(
+          entries,
+          () -> false,
+          metrics,
+          entry -> {
+            opens.incrementAndGet();
+            throw unreadable;
+          },
+          () -> {
+            if (opens.get() == 8) throw new java.io.InterruptedIOException();
+          },
+          () -> {});
+      throw new AssertionError("Cancellation on the eighth read was ignored");
+    } catch (java.io.InterruptedIOException expected) {
+      require(
+          metrics.processed == 7 && metrics.failedItems == 7,
+          "A stop at the threshold takes precedence over reporting a reader failure");
+    }
+
+    metrics.beginAttempt();
+    var pending = CameraDocumentSourceChecks.registrationFailure(false);
+    var waiting =
+        CameraDifferentialService.importSdCandidates(
+            entries.subList(0, 9),
+            () -> false,
+            metrics,
+            entry -> {
+              if (entry == entries.get(0) || entry == entries.get(8)) throw pending;
+              throw unreadable;
+            },
+            CHECK,
+            () -> {});
+    require(waiting.size() == 2 && metrics.failedItems == 7, "A fresh import gets a new streak");
+    try {
+      CameraDifferentialService.retryPendingEntry(
+          waiting.get(0),
+          metrics,
+          entry -> {
+            throw new CameraDocumentSource.ZeroRead();
+          },
+          CHECK,
+          () -> {});
+      throw new AssertionError("Index retry continued past the read limit");
+    } catch (SdItemFailure.ReadLimitReached expected) {
+      require(
+          metrics.processed == 8
+              && metrics.failedItems == 8
+              && metrics.indexPending == 1
+              && metrics.pendingOrdinals.size() == 1
+              && metrics.pendingOrdinals.containsKey(waiting.get(1)),
+          "The retry counts the eighth failure once and leaves untouched registrations pending");
     }
   }
 
