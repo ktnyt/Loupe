@@ -38,6 +38,32 @@ class SdItemFailureTest {
   }
 
   @Test
+  void stalledAndUnavailableOriginalsShareOneLimitButOtherOutcomesBreakTheStreak()
+      throws IOException {
+    var streak = new SdItemFailure.ReadStreak();
+    for (int i = 0; i < 7; i++) {
+      streak.failed(CameraDocumentSource.originalReadFailure(new IOException()));
+      streak.check();
+    }
+    streak.failed(new OriginalAccessException(Reason.LENGTH));
+    for (int i = 0; i < 7; i++) {
+      streak.failed(new CameraDocumentSource.ZeroRead());
+      streak.check();
+    }
+    streak.reset();
+    for (int i = 0; i < 7; i++) {
+      streak.failed(CameraDocumentSource.originalReadFailure(new IOException()));
+      streak.check();
+    }
+    streak.failed(new CameraDocumentSource.ZeroRead());
+    var limit = assertThrows(SdItemFailure.ReadLimitReached.class, streak::check);
+    assertEquals("SD_READ_FAILURE_LIMIT", SdItemFailure.reason(limit));
+    assertFalse(SdItemFailure.isolated(limit));
+    streak.reset();
+    streak.check();
+  }
+
+  @Test
   void destinationIoAndGlobalFailuresHaveClosedReasonsAndStayFatal() {
     var privateName = new IOException("/DCIM/private");
     assertFalse(SdItemFailure.isolated(privateName));

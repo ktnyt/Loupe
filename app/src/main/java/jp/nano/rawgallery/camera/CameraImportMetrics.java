@@ -27,6 +27,7 @@ public final class CameraImportMetrics {
       savedOffline;
   public int attempt;
   int failedItems;
+  final SdItemFailure.ReadStreak sdReads = new SdItemFailure.ReadStreak();
   final java.util.Map<CameraDocumentSource.Entry, Integer> pendingOrdinals =
       new java.util.IdentityHashMap<>();
   SdItemFailure.Phase itemPhase = SdItemFailure.Phase.SOURCE_CHECK;
@@ -60,6 +61,7 @@ public final class CameraImportMetrics {
     matches = 0;
     indexPending = 0;
     failedItems = 0;
+    sdReads.reset();
     pendingOrdinals.clear();
     savedOffline = 0;
     listingMs = -1;

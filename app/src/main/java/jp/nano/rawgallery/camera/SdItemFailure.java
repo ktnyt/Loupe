@@ -28,7 +28,44 @@ final class SdItemFailure {
         || (failure instanceof OriginalAccessException original && original.isolatedRead);
   }
 
+  private static final int READ_LIMIT = 8;
+
+  static final class ReadLimitReached extends IOException {
+    ReadLimitReached() {
+      super(
+          "SDカードから"
+              + READ_LIMIT
+              + "件連続で読み取れませんでした。カードリーダーの接続とUSBのアクセス許可を確認して、もう一度取り込んでください。");
+    }
+  }
+
+  // An unindexed entry never opened an input stream and does not affect the streak.
+  static final class ReadStreak {
+    private int unavailable;
+
+    void failed(IOException failure) {
+      if (unavailable(failure)) unavailable++;
+      else reset();
+    }
+
+    void reset() {
+      unavailable = 0;
+    }
+
+    void check() throws ReadLimitReached {
+      if (unavailable >= READ_LIMIT) throw new ReadLimitReached();
+    }
+  }
+
+  private static boolean unavailable(IOException failure) {
+    return isolated(failure)
+        && (failure instanceof CameraDocumentSource.ZeroRead
+            || (failure instanceof OriginalAccessException original
+                && original.reason == OriginalAccessException.Reason.UNAVAILABLE));
+  }
+
   static String reason(Exception failure) {
+    if (failure instanceof ReadLimitReached) return "SD_READ_FAILURE_LIMIT";
     if (failure.getSuppressed().length != 0) return "CLEANUP_FAILED";
     if (failure instanceof CameraDocumentSource.ZeroRead) return "ORIGINAL_UNAVAILABLE";
     if (failure instanceof OriginalAccessException original)

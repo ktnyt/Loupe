@@ -53,6 +53,7 @@ public final class SdImportTrace {
           "COMPLETE",
           "NO_CANDIDATES",
           "PARTIAL",
+          "SD_READ_FAILURE_LIMIT",
           "INDEX_PENDING",
           "REGISTERED",
           "SERVICE_DESTROYED",
