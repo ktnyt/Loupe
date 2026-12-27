@@ -218,6 +218,22 @@ public final class SdSourceRegistrationChecks {
     require(
         B.equals(excludingDestination.unambiguousTree()),
         "the selected destination does not invalidate a distinct source");
+    var onlyA = SdSourceRegistrations.mountedSources(registered, List.of(a), "external_primary");
+    Uri queued = MountedCameraCard.notifiedSource(a.uuid(), onlyA);
+    require(A_DCIM.equals(queued), "queue the first card");
+    try {
+      CameraDifferentialService.requireQueuedSource(queued, onlyA);
+    } catch (MountedCameraCard.Unavailable unexpected) {
+      throw new AssertionError("unchanged source rejected", unexpected);
+    }
+    for (var changed : List.of(ambiguous, excludingDestination)) {
+      try {
+        CameraDifferentialService.requireQueuedSource(queued, changed);
+        throw new AssertionError("queued request survived a second or replacement source");
+      } catch (MountedCameraCard.Unavailable expected) {
+        // Neither the previous nor the newly mounted card may be imported.
+      }
+    }
     require(
         MountedCameraCard.notifiedSource(b.uuid(), ambiguous) == null,
         "a mount notification cannot choose between registered sources");

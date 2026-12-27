@@ -1125,7 +1125,19 @@ public final class CameraDifferentialService extends Service {
 
   private void requireUnambiguousSdSource(Uri tree, String destination)
       throws MountedCameraCard.Unavailable {
-    if (!SdSourceRegistrations.isUnambiguousSource(this, tree, destination))
+    try {
+      requireQueuedSource(
+          tree,
+          SdSourceRegistrations.mountedSources(
+              this, SdSourceRegistrations.registrations(this), destination));
+    } catch (RuntimeException unavailable) {
+      throw new MountedCameraCard.Unavailable("取り込むSDカードを選び直してください。");
+    }
+  }
+
+  static void requireQueuedSource(Uri queued, SdSourceRegistrations.MountedSources current)
+      throws MountedCameraCard.Unavailable {
+    if (queued == null || !queued.equals(current.unambiguousTree()))
       throw new MountedCameraCard.Unavailable("取り込むSDカードを選び直してください。");
   }
 
