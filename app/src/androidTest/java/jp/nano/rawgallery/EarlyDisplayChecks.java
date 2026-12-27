@@ -15,12 +15,19 @@ import org.json.JSONObject;
 final class EarlyDisplayChecks {
   static String run(Instrumentation test, MainActivity activity, Context logging, String secondary)
       throws Exception {
-    if (EarlyDisplay.delayMs(0, -350) != 0
-        || EarlyDisplay.delayMs(1000, 1000) != 350
-        || EarlyDisplay.delayMs(1349, 1000) != 1
-        || EarlyDisplay.delayMs(1350, 1000) != 0
-        || EarlyDisplay.delayMs(2000, 1000) != 0)
-      throw new AssertionError("first receipt or coalescing deadline");
+    var batch = new EarlyDisplay.Batch();
+    var delays = new java.util.ArrayList<Long>();
+    java.util.function.ObjLongConsumer<Runnable> post = (task, delay) -> delays.add(delay);
+    Runnable update = () -> {};
+    batch.schedule(0, post, update);
+    batch.schedule(1, post, update);
+    batch.dispatched(10);
+    batch.schedule(11, post, update);
+    batch.schedule(359, post, update);
+    batch.dispatched(360);
+    batch.schedule(710, post, update);
+    if (!delays.equals(java.util.List.of(0L, 349L, 0L)))
+      throw new AssertionError("first receipt or coalescing deadline " + delays);
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
       showFolder(test, activity, fixture.path);
@@ -99,7 +106,7 @@ final class EarlyDisplayChecks {
               + " verified_to_metadata_end_ms="
               + (end - verified) / 1000000;
       android.util.Log.i("LoupeEarlyCheck", timing);
-      return timing;
+      return "synthetic_jpeg_index_held verified_to_grid_ms=" + (grid - verified) / 1000000;
     }
   }
 
