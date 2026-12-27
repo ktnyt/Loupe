@@ -13,8 +13,14 @@ import org.json.JSONObject;
 
 /** Hold the real inspector, so a frame from a finished index cannot satisfy this test. */
 final class EarlyDisplayChecks {
-  static void run(Instrumentation test, MainActivity activity, Context logging, String secondary)
+  static String run(Instrumentation test, MainActivity activity, Context logging, String secondary)
       throws Exception {
+    if (EarlyDisplay.delayMs(0, -350) != 0
+        || EarlyDisplay.delayMs(1000, 1000) != 350
+        || EarlyDisplay.delayMs(1349, 1000) != 1
+        || EarlyDisplay.delayMs(1350, 1000) != 0
+        || EarlyDisplay.delayMs(2000, 1000) != 0)
+      throw new AssertionError("first receipt or coalescing deadline");
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
       showFolder(test, activity, fixture.path);
@@ -83,14 +89,17 @@ final class EarlyDisplayChecks {
       if (grid >= end || cover >= end || end > rebuild.getLong("commit_ns"))
         throw new AssertionError("frames must precede metadata completion");
       long verified = intake(report).getLong("verified_ns");
-      android.util.Log.i(
-          "LoupeEarlyCheck",
+      if (verified <= 0 || grid < verified)
+        throw new AssertionError("missing verification before grid");
+      String timing =
           "verified_to_grid_ms="
               + (grid - verified) / 1000000
               + " verified_to_cover_ms="
               + (cover - verified) / 1000000
               + " verified_to_metadata_end_ms="
-              + (end - verified) / 1000000);
+              + (end - verified) / 1000000;
+      android.util.Log.i("LoupeEarlyCheck", timing);
+      return timing;
     }
   }
 
