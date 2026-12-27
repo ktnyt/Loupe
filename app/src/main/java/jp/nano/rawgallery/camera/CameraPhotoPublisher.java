@@ -258,6 +258,7 @@ public final class CameraPhotoPublisher {
       p = ledger.pending(p.token);
       Revision allocated = new Revision(requirePublicationRow(p, target, true), epoch(p.volume));
       faults.after(Boundary.URI_RECORDED);
+      var header = sdImport ? new EarlyPublication.Header(source.name, stagedBytes) : null;
       ParcelFileDescriptor fd = openPendingForWrite(p, target, allocated, cancelled);
       try (InputStream input = new FileInputStream(staged);
           ParcelFileDescriptor.AutoCloseOutputStream out =
@@ -271,6 +272,7 @@ public final class CameraPhotoPublisher {
           total += n;
           if (total > p.storedBytes) throw new IOException("Staged photo changed");
           out.write(buf, 0, n);
+          if (header != null) header.append(buf, n);
         }
         if (total != p.storedBytes) throw new IOException("Staged photo is incomplete");
         out.getFD().sync();
@@ -301,7 +303,8 @@ public final class CameraPhotoPublisher {
             published.epoch(),
             published.row().generationAdded(),
             published.row().generationModified(),
-            p.source.captureSeconds);
+            p.source.captureSeconds,
+            header);
       return target;
     } catch (IOException | RuntimeException failure) {
       CameraImportLedger.Pending current = ledger.pending(p.token);

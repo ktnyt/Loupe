@@ -178,10 +178,47 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   // Folders can span multiple cards. A different cover alone is not a card change.
   static boolean containsAlbumOn(SQLiteDatabase db, String folder, String volume) {
+    return containsAlbumOn(db, folder, volume, null);
+  }
+
+  static boolean containsAlbumOn(
+      SQLiteDatabase db, String folder, String volume, GalleryRemount.Access access) {
+    return containsAlbumOn(db, folder, volume, access, null);
+  }
+
+  static boolean containsAlbumOn(
+      SQLiteDatabase db,
+      String folder,
+      String volume,
+      GalleryRemount.Access access,
+      ContentResolver resolver) {
     try (Cursor rows =
-        db.rawQuery("SELECT uri FROM photos WHERE album_folder=?", new String[] {folder})) {
+        db.rawQuery("SELECT uri,name FROM photos WHERE album_folder=?", new String[] {folder})) {
       while (rows.moveToNext()) {
-        if (volume.equals(GalleryRemount.volume(Uri.parse(rows.getString(0))))) return true;
+        Uri uri = Uri.parse(rows.getString(0));
+        if (!volume.equals(GalleryRemount.volume(uri))) continue;
+        if (access == null) return true;
+        if ("media".equals(uri.getAuthority())) {
+          if (access.retain()
+              || (VideoFormats.accepts(rows.getString(1)) ? access.videos() : access.images()))
+            return true;
+          // Android may expose just the user's selection or the app's own media.
+          if (resolver != null) {
+            try (var item =
+                resolver.query(
+                    uri, new String[] {MediaStore.MediaColumns.RELATIVE_PATH}, null, null, null)) {
+              if (item != null && item.moveToFirst() && folder.equals(item.getString(0)))
+                return true;
+            } catch (SecurityException | IllegalArgumentException unavailable) {
+              // The provider may deny this row independently of the rest of the album.
+            }
+          }
+        } else {
+          Uri tree =
+              android.provider.DocumentsContract.buildTreeDocumentUri(
+                  uri.getAuthority(), android.provider.DocumentsContract.getTreeDocumentId(uri));
+          if (access.trees().contains(tree.toString())) return true;
+        }
       }
       return false;
     }
@@ -572,7 +609,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
       DiagnosticLog.event("index.scan_start", request);
       if (sdRebuild != null) sdRebuild.scanStarted();
       PhotoRepository.Scan scan =
-          new PhotoRepository(c).scanWithVolumes("すべて", scanRecorder, request);
+          new PhotoRepository(c)
+              .scanWithVolumes(
+                  "すべて",
+                  scanRecorder,
+                  request,
+                  () -> generation != GalleryRemount.state.generation());
+      if (scan == null) throw new StorageChanged();
       List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
       DiagnosticLog.event("index.scan_end", request, "count", photos.size());
@@ -598,6 +641,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         if (e2Metadata == null) return false;
         List<ArchiveStore.IndexMetadata> batch = new ArrayList<>(METADATA_BATCH_SIZE);
         for (int first = 0; first < photos.size(); first += METADATA_BATCH_SIZE) {
+          if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           int end = Math.min(first + METADATA_BATCH_SIZE, photos.size());
           for (PhotoRepository.Photo p : photos.subList(first, end)) {
             if (cancelled.getAsBoolean()) return false;
@@ -701,12 +745,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
           || !captures.isEmpty() && !captures.equals(OriGalleryCapture.candidates(ledger, photos)))
         return false;
       orderByCapture(photos, metadata);
+      var recentCaptures = EarlyGallery.recentCaptures();
       List<BurstGroups.Entry> entries = new ArrayList<>();
       for (int i = 0; i < photos.size(); i++) {
         if (cancelled.getAsBoolean()) return false;
         PhotoRepository.Photo p = photos.get(i);
         ArchiveStore.RawMetadata meta = metadata.get(p.archiveKey());
-        entries.add(burstEntry(i, p, meta));
+        var recent = EarlyGallery.captureFor(p, recentCaptures);
+        entries.add(
+            recent == null
+                ? burstEntry(i, p, meta)
+                : burstEntry(i, recent.source(), recent.metadata()));
       }
       if (sdRebuild != null)
         sdRebuild.metadataFinished(inspectNs, inspected, probeNs, probes, writeNs, writes);

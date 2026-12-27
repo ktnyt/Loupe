@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -35,7 +36,7 @@ import org.json.JSONObject;
 
 /** Real MediaStore albums on the CI AVD's loop-backed removable volume. */
 final class RemovableAlbumChecks {
-  private static final String CHECKING = "SDカードの接続を確認中";
+  private static final String DISCONNECTED = "SDカードの接続待ち";
   private static final String WAITING = "接続後に開きます";
 
   private record Card(String id, String volume) {}
@@ -78,6 +79,38 @@ final class RemovableAlbumChecks {
       // Detach the MediaStore observer so only StorageVolumeCallback can refresh on eject/remount.
       GalleryScreenChecks.finishInitialIndex(test, activity);
       refresh(test, activity);
+      require(
+          new PhotoRepository(app).scanWithVolumes("すべて", null, 0, () -> true) == null,
+          "an obsolete traversal cannot return a partial inventory");
+      try (GalleryIndex index = new GalleryIndex(app)) {
+        var db = index.getReadableDatabase();
+        require(
+            GalleryIndex.containsAlbumOn(
+                db, camera, card.volume(), GalleryRemount.Access.read(app)),
+            "the selected folder is readable on the current card");
+        require(
+            GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(true, false, false, false, Set.of())),
+            "photo album needs no video access");
+        require(
+            !GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(false, false, false, false, Set.of())),
+            "a revoked grant cannot release the tap");
+        require(
+            GalleryIndex.containsAlbumOn(
+                db,
+                camera,
+                card.volume(),
+                new GalleryRemount.Access(false, false, true, false, Set.of()),
+                app.getContentResolver()),
+            "individually visible MediaStore rows can release the tap");
+      }
       Point cameraPosition = tile(test, activity, camera, 2, false);
       Point dcimPosition = tile(test, activity, dcim, 1, false);
       Point primaryPosition = tile(test, activity, primary, 1, false);
@@ -115,14 +148,45 @@ final class RemovableAlbumChecks {
             cameraPosition.equals(tile(test, activity, camera, 2, WAITING)),
             "only the tapped CameraSync tile waits in place");
         require(
-            dcimPosition.equals(tile(test, activity, dcim, 1, CHECKING)),
+            dcimPosition.equals(tile(test, activity, dcim, 1, DISCONNECTED)),
             "DCIM stays idle while CameraSync waits");
         if (capture) capture(test, activity, "waiting");
       }
 
       started = SystemClock.elapsedRealtime();
-      mount(test, app, card);
-      remount = false;
+      // Keep the remounted index unpublished until the selected tile reflects the new mount.
+      CountDownLatch publish = new CountDownLatch(1);
+      if (!legacy) GalleryIndex.WORKER.submit(() -> publish.await(20, TimeUnit.SECONDS));
+      try {
+        mount(test, app, card);
+        remount = false;
+        if (!legacy) {
+          MainActivity waitingActivity = activity;
+          await(
+              () -> {
+                AtomicBoolean checkingPhotos = new AtomicBoolean();
+                TagDetailChecks.ui(
+                    test,
+                    () -> {
+                      String status =
+                          (String) RankingResultChecks.get(waitingActivity, "pendingAlbumStatus");
+                      checkingPhotos.set(
+                          status != null
+                              && status.startsWith("写真を確認中")
+                              && ExpressiveUiChecks.description(
+                                      waitingActivity.getWindow().getDecorView(),
+                                      "アルバム、" + camera + "、" + status)
+                                  != null
+                              && (boolean) RankingResultChecks.get(waitingActivity, "albumHome"));
+                    });
+                return checkingPhotos.get();
+              },
+              "mounted card shows progress while the index is still blocked");
+          if (capture) capture(test, activity, "indexing");
+        }
+      } finally {
+        publish.countDown();
+      }
       await(
           () -> mediaIds(app, card.volume(), camera).equals(ids(first, second)),
           "same two distinct MediaStore rows return");
@@ -133,6 +197,7 @@ final class RemovableAlbumChecks {
         refresh(test, activity);
       } else {
         awaitAlbum(test, activity, camera, ids(first, second));
+        if (capture) GalleryWaitChecks.run(test, activity);
         test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       }
       List<Point> recoveredPositions =
@@ -391,7 +456,7 @@ final class RemovableAlbumChecks {
         () -> {
           View cell =
               ExpressiveUiChecks.description(
-                  activity.getWindow().getDecorView(), "アルバム、" + folder + "、" + CHECKING);
+                  activity.getWindow().getDecorView(), "アルバム、" + folder + "、" + DISCONNECTED);
           require(cell != null && cell.getGlobalVisibleRect(bounds), "visible album tap target");
         });
     shell(test, "input tap " + bounds.centerX() + " " + bounds.centerY());
@@ -419,7 +484,7 @@ final class RemovableAlbumChecks {
 
   private static Point tile(
       Instrumentation test, MainActivity activity, String folder, int count, boolean unavailable) {
-    return tile(test, activity, folder, count, unavailable ? CHECKING : count + "枚");
+    return tile(test, activity, folder, count, unavailable ? DISCONNECTED : count + "枚");
   }
 
   private static Point tile(
