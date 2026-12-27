@@ -288,7 +288,10 @@ final class EarlyGallery {
     for (int i = indexed; i < all.size(); i++) groups[i] = snapshot.bundles.size() + i;
     if (context != null && !extra.isEmpty()) {
       int gap = snapshot.burstGapMillis;
-      if (indexed == 0) gap = BurstGapSettings.readMillis(SettingsRepository.open(context));
+      if (indexed == 0) {
+        gap = BurstGapSettings.readMillis(SettingsRepository.open(context));
+        snapshot.burstGapMillis = gap;
+      }
       if (gap > 0) groupPending(context, all, order, indexed, gap, groups);
     }
     snapshot.photos.clear();
@@ -313,10 +316,19 @@ final class EarlyGallery {
     int count = photos.size() - indexed;
     List<String> keys = new ArrayList<>(count);
     Map<String, ArchiveStore.RawMetadata> metadata;
+    // A legacy key from the path and dates alone could belong to an older file.
+    for (int i = indexed; i < photos.size(); i++) {
+      var identity = photos.get(i).movedIdentity;
+      if (identity != null) keys.add(identity.archiveKey());
+    }
+    if (keys.isEmpty()) {
+      DiagnosticLog.event(
+          "index.early_bursts", 0, "count", count, "ready", 0, "numbered", 0, "groups", count);
+      return;
+    }
     try (ArchiveStore store = new ArchiveStore(context)) {
-      for (int i = indexed; i < photos.size(); i++) keys.add(photos.get(i).archiveKey());
       metadata = store.cachedMetadata(keys);
-    } catch (IOException | android.database.sqlite.SQLiteException unavailable) {
+    } catch (android.database.sqlite.SQLiteException unavailable) {
       DiagnosticLog.event("index.early_bursts", 0, "count", count, "failed", count);
       return;
     }
@@ -325,9 +337,10 @@ final class EarlyGallery {
     List<BurstGroups.Entry> run = new ArrayList<>();
     int ready = 0, numbered = 0, joined = 0;
     for (int item : order) {
-      if (item >= indexed) {
+      var photo = photos.get(item);
+      if (item >= indexed && photo.movedIdentity != null) {
         var entry =
-            GalleryIndex.burstEntry(item, photos.get(item), metadata.get(keys.get(item - indexed)));
+            GalleryIndex.burstEntry(item, photo, metadata.get(photo.movedIdentity.archiveKey()));
         if (entry.time > 0 && !entry.stream.isEmpty()) {
           ready++;
           if (entry.frame > 0) numbered++;

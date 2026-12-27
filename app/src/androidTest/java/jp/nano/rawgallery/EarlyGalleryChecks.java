@@ -129,8 +129,18 @@ final class EarlyGalleryChecks {
               new ArchiveStore.IndexMetadata(
                   second.archiveKey(), metadata, true, new RawPreview.BurstFrame(1, 2))),
           () -> false);
+      int[] fresh = {0, 1};
+      EarlyGallery.groupPending(context, List.of(first, second), List.of(0, 1), 0, 1, fresh);
+      require(fresh[0] != fresh[1], "new rows cannot inherit an old burst by name and date");
+      first = first.withIdentity(new PhotoIdentity(first.archiveKey(), first.tagSource()));
+      second = second.withIdentity(new PhotoIdentity(second.archiveKey(), second.tagSource()));
       EarlyGallery.add(first);
       EarlyGallery.add(second);
+      var onlyEarly = load(context, first.folder, "すべて");
+      int saved = BurstGapSettings.readMillis(SettingsRepository.open(context));
+      require(
+          onlyEarly.burstGapMillis == saved && onlyEarly.bundles.size() == (saved == 0 ? 2 : 1),
+          "open a burst before first index publication");
       for (int gap : new int[] {1, 0}) {
         var snapshot = new GalleryIndex.Snapshot();
         snapshot.photos.add(sibling(first.folder, "older.jpg", first.taken - 5000));
