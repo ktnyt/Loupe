@@ -7,13 +7,16 @@ import android.widget.*;
 import java.util.*;
 import java.util.function.*;
 
-/** One visible image first, then one strip image at a time. State belongs to this screen. */
+/** One visible image first, then up to two strip images at a time. State belongs to this screen. */
 final class BurstPreviews {
   interface Loader {
     void load(ImageView view, PhotoRepository.Photo photo, int edge, Consumer<Boolean> done);
   }
 
+  private static final int STRIP_LIMIT = 2;
   private final ImageView hero;
+  private final LinearLayout strip;
+  private final android.graphics.Rect viewport = new android.graphics.Rect();
   private final TextView position;
   private final StatusView heroState, progress;
   private final Button retry;
@@ -26,7 +29,9 @@ final class BurstPreviews {
   private final Loader loader;
   private final BooleanSupplier active;
   private int selected = -1, version;
-  private boolean heroReady, stripBusy;
+  private boolean heroReady;
+  private int stripLoads;
+  private boolean tied;
   private boolean heroFailed;
   private int[] ranks;
   private Function<PhotoRepository.Photo, List<ShareHistoryUi.Item>> history =
@@ -50,6 +55,7 @@ final class BurstPreviews {
       BooleanSupplier active,
       IntConsumer choose) {
     this.hero = hero;
+    this.strip = strip;
     this.progress = progress;
     this.retry = retry;
     this.photos = photos;
@@ -79,7 +85,7 @@ final class BurstPreviews {
     for (int i = 0; i < photos.size(); i++) {
       final int n = i;
       FrameLayout cell = new FrameLayout(c);
-      ImageView image = new ImageView(c);
+      ImageView image = new DiagnosticImageView(c);
       image.setScaleType(ImageView.ScaleType.CENTER_CROP);
       image.setBackground(GalleryUi.shape(c, GalleryUi.PANEL, 4));
       image.setClipToOutline(true);
@@ -159,6 +165,9 @@ final class BurstPreviews {
 
   void ranks(int[] values) {
     ranks = values.clone();
+    int winners = 0;
+    for (int rank : ranks) if (rank == 1) winners++;
+    tied = winners > 1;
     render();
   }
 
@@ -224,36 +233,43 @@ final class BurstPreviews {
     view.invalidate();
   }
 
-  private void pump() {
-    if (!active.getAsBoolean() || !heroReady || stripBusy) return;
-    int next = -1;
-    if (selected >= 0 && states[selected] == 0) next = selected;
-    else
-      for (int i = 0; i < states.length; i++)
-        if (states[i] == 0) {
-          next = i;
-          break;
-        }
-    if (next < 0) {
-      render();
-      return;
+  private int nextThumbnail() {
+    if (selected >= 0 && states[selected] == 0) return selected;
+    int firstWaiting = -1;
+    boolean visible = strip.getLocalVisibleRect(viewport);
+    for (int i = 0; i < states.length; i++) {
+      if (states[i] != 0) continue;
+      if (firstWaiting < 0) firstWaiting = i;
+      View cell = strip.getChildAt(i);
+      if (visible && cell.getRight() > viewport.left && cell.getLeft() < viewport.right)
+        return i;
     }
-    final int index = next;
-    states[index] = 1;
-    stripBusy = true;
-    render();
-    loader.load(
-        images.get(index),
-        photos.get(index),
-        200,
-        success -> {
-          if (!active.getAsBoolean()) return;
-          states[index] = success ? 2 : 3;
-          stripBusy = false;
-          render();
-          // Avoid recursive synchronous memory hits and allow a pending user selection to run.
-          hero.post(this::pump);
-        });
+    return firstWaiting;
+  }
+
+  private void pump() {
+    // Memory hits can complete inline. Bound each turn so the next selection can run.
+    int available = STRIP_LIMIT - stripLoads;
+    for (int slot = 0; slot < available; slot++) {
+      if (!active.getAsBoolean() || !heroReady) return;
+      final int index = nextThumbnail();
+      if (index < 0) return;
+      states[index] = 1;
+      stripLoads++;
+      renderCell(index);
+      loader.load(
+          images.get(index),
+          photos.get(index),
+          200,
+          success -> {
+            if (!active.getAsBoolean()) return;
+            states[index] = success ? 2 : 3;
+            stripLoads--;
+            renderCell(index);
+            renderProgress();
+            hero.post(this::pump);
+          });
+    }
   }
 
   private void render() {
@@ -263,49 +279,55 @@ final class BurstPreviews {
               + "、タップで写真を拡大"
               + (heroFailed ? "、読み込めませんでした" : "")
               + ShareHistoryUi.description(history.apply(photos.get(selected))));
+    for (int i = 0; i < states.length; i++) renderCell(i);
+    renderProgress();
+  }
+
+  private void renderCell(int i) {
+    int state = states[i];
+    labels.get(i).setText(state == 0 ? Integer.toString(i + 1) : "");
+    if (rendered[i] != state) {
+      rendered[i] = state;
+      StatusView indicator = spinners.get(i);
+      if (state == 1) indicator.begin("読み込み中");
+      else if (state == 3) indicator.show(StatusView.Symbol.FAILED, "読み込めませんでした");
+      else if (state == 2) indicator.finish();
+      else indicator.clear();
+    }
+    String status =
+        state == 0 ? "待機中" : state == 1 ? "読み込み中" : state == 2 ? "表示済み" : "読み込めませんでした";
+    View cell = (View) images.get(i).getParent();
+    String rank = "";
+    if (ranks != null) {
+      rank = "、" + (ranks[i] == 1 && tied ? "同率" : "") + ranks[i] + "位";
+    }
+    stars.get(i).setVisibility(ranks != null && ranks[i] == 1 ? View.VISIBLE : View.GONE);
+    List<ShareHistoryUi.Item> entries = history.apply(photos.get(i));
+    shared.get(i).items(entries);
+    cell.setContentDescription(
+        (i + 1)
+            + "枚目"
+            + rank
+            + "、"
+            + status
+            + (i == selected ? "、表示中" : "")
+            + ShareHistoryUi.description(entries));
+    android.graphics.drawable.GradientDrawable border =
+        GalleryUi.shape(cell.getContext(), Color.TRANSPARENT, 6);
+    border.setStroke(
+        dp(cell.getContext(), 2),
+        i == selected ? Color.WHITE : state == 3 ? 0xffff8a7a : Color.TRANSPARENT);
+    ((FrameLayout) cell)
+        .setForeground(
+            new android.graphics.drawable.InsetDrawable(
+                border, 0, dp(cell.getContext(), 4), 0, dp(cell.getContext(), 4)));
+  }
+
+  private void renderProgress() {
     int ready = 0, failed = 0;
-    for (int i = 0; i < states.length; i++) {
-      int state = states[i];
+    for (int state : states) {
       if (state == 2) ready++;
       if (state == 3) failed++;
-      labels.get(i).setText(state == 0 ? Integer.toString(i + 1) : "");
-      if (rendered[i] != state) {
-        rendered[i] = state;
-        StatusView indicator = spinners.get(i);
-        if (state == 1) indicator.begin("読み込み中");
-        else if (state == 3) indicator.show(StatusView.Symbol.FAILED, "読み込めませんでした");
-        else if (state == 2) indicator.finish();
-        else indicator.clear();
-      }
-      String status =
-          state == 0 ? "待機中" : state == 1 ? "読み込み中" : state == 2 ? "表示済み" : "読み込めませんでした";
-      View cell = (View) images.get(i).getParent();
-      String rank = "";
-      if (ranks != null) {
-        int winners = 0;
-        for (int value : ranks) if (value == 1) winners++;
-        rank = "、" + (ranks[i] == 1 && winners > 1 ? "同率" : "") + ranks[i] + "位";
-      }
-      stars.get(i).setVisibility(ranks != null && ranks[i] == 1 ? View.VISIBLE : View.GONE);
-      List<ShareHistoryUi.Item> entries = history.apply(photos.get(i));
-      shared.get(i).items(entries);
-      cell.setContentDescription(
-          (i + 1)
-              + "枚目"
-              + rank
-              + "、"
-              + status
-              + (i == selected ? "、表示中" : "")
-              + ShareHistoryUi.description(entries));
-      android.graphics.drawable.GradientDrawable border =
-          GalleryUi.shape(cell.getContext(), Color.TRANSPARENT, 6);
-      border.setStroke(
-          dp(cell.getContext(), 2),
-          i == selected ? Color.WHITE : state == 3 ? 0xffff8a7a : Color.TRANSPARENT);
-      ((FrameLayout) cell)
-          .setForeground(
-              new android.graphics.drawable.InsetDrawable(
-                  border, 0, dp(cell.getContext(), 4), 0, dp(cell.getContext(), 4)));
     }
     if (failed > 0)
       progress.show(
