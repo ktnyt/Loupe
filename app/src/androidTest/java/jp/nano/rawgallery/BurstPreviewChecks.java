@@ -70,6 +70,8 @@ final class BurstPreviewChecks {
                   retry[0],
                   photos,
                   (v, p, e, done) -> {
+                    if (e == 200 && ((DiagnosticImageView) v).stripIndex != photos.indexOf(p))
+                      throw new AssertionError("strip diagnostic index");
                     edges.add(e);
                     indices.add(photos.indexOf(p));
                     if (memoryHits[0]) {
@@ -112,7 +114,16 @@ final class BurstPreviewChecks {
         () -> {
           if (edges.size() != 5 || indices.get(4) < 47)
             throw new AssertionError("visible cells did not take priority " + indices);
+          DiagnosticImageView pending =
+              (DiagnosticImageView)
+                  ((FrameLayout)
+                          ((LinearLayout) scroll[0].getChildAt(0)).getChildAt(indices.get(4)))
+                      .getChildAt(0);
+          int selection = pending.selectionVersion();
           controller[0].select(3);
+          if (pending.selectionVersion() == selection
+              || !pending.getGlobalVisibleRect(new android.graphics.Rect()))
+            throw new AssertionError("pending visible cell selection");
           if (edges.get(5) != 1600) throw new AssertionError("new selection not prioritized");
           replies.get(4).accept(false);
         });
@@ -168,6 +179,7 @@ final class BurstPreviewChecks {
             throw new AssertionError("left screen still loads or shows stale failure");
         });
     long stripFadeMs = checkStripVisibility(test, controller[0]);
+    checkWarmStrip(test, a, photos, bitmap);
     PhotoRepository repository = new PhotoRepository(a);
     if (repository.prepare(photos.get(0), () -> true))
       throw new AssertionError("cancelled background generated");
@@ -182,6 +194,61 @@ final class BurstPreviewChecks {
         + "PASS strip running-to-ready minimum visibility (fade after "
         + stripFadeMs
         + " ms), hero-before-strip/draw, 50 photos with slow second thumbnail, viewport and selection priority, failure/retry visibility, stale screen, cancelled preparation, local-only\n";
+  }
+
+  private static void checkWarmStrip(
+      android.app.Instrumentation test,
+      MainActivity a,
+      List<PhotoRepository.Photo> photos,
+      Bitmap bitmap)
+      throws Exception {
+    int[] loads = {0}, queued = {0}, peak = {0};
+    test.runOnMainSync(
+        () -> {
+          LinearLayout root = new LinearLayout(a);
+          root.setOrientation(1);
+          FrameLayout stage = new FrameLayout(a);
+          ImageView hero =
+              new ImageView(a) {
+                @Override
+                public boolean post(Runnable task) {
+                  peak[0] = Math.max(peak[0], ++queued[0]);
+                  return super.post(
+                      () -> {
+                        queued[0]--;
+                        task.run();
+                      });
+                }
+              };
+          stage.addView(hero);
+          root.addView(stage, new LinearLayout.LayoutParams(-1, 200));
+          LinearLayout strip = new LinearLayout(a);
+          root.addView(strip);
+          a.setContentView(root);
+          new BurstPreviews(
+                  a,
+                  hero,
+                  stage,
+                  strip,
+                  new StatusView(a),
+                  new Button(a),
+                  photos,
+                  (v, p, e, done) -> {
+                    if (e == 200) loads[0]++;
+                    v.setImageBitmap(bitmap);
+                    done.accept(true);
+                  },
+                  () -> true,
+                  i -> {})
+              .select(0);
+        });
+    DiagnosticChecks.waitFor(test, () -> loads[0] == photos.size());
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (peak[0] != 1 || queued[0] != 0 || loads[0] != 50)
+            throw new AssertionError("warm strip queue peak " + peak[0]);
+        });
   }
 
   private static long checkStripVisibility(Instrumentation test, BurstPreviews controller)

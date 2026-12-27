@@ -29,7 +29,7 @@ final class BurstPreviews {
   private final Loader loader;
   private final BooleanSupplier active;
   private int selected = -1, version;
-  private boolean heroReady;
+  private boolean heroReady, pumpPosted;
   private int stripLoads;
   private boolean tied;
   private boolean heroFailed;
@@ -85,7 +85,8 @@ final class BurstPreviews {
     for (int i = 0; i < photos.size(); i++) {
       final int n = i;
       FrameLayout cell = new FrameLayout(c);
-      ImageView image = new DiagnosticImageView(c);
+      DiagnosticImageView image = new DiagnosticImageView(c);
+      image.stripCell(n, () -> version);
       image.setScaleType(ImageView.ScaleType.CENTER_CROP);
       image.setBackground(GalleryUi.shape(c, GalleryUi.PANEL, 4));
       image.setClipToOutline(true);
@@ -182,6 +183,7 @@ final class BurstPreviews {
     heroReady = false;
     heroFailed = false;
     int request = ++version;
+    if (hero instanceof DiagnosticImageView image) image.burstVersion = request;
     position.setText(photos.size() + "枚中" + (index + 1) + "枚目");
     heroState.begin("写真を読み込んでいます");
     render();
@@ -266,7 +268,14 @@ final class BurstPreviews {
             stripLoads--;
             renderCell(index);
             renderProgress();
-            hero.post(this::pump);
+            if (!pumpPosted) {
+              pumpPosted = true;
+              hero.post(
+                  () -> {
+                    pumpPosted = false;
+                    pump();
+                  });
+            }
           });
     }
   }

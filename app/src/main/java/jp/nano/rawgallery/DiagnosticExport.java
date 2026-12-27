@@ -643,6 +643,16 @@ final class DiagnosticExport {
           if ("image.request".equals(event)) {
             scrollNumber(data, output, "scrolling", 1, 1);
             scrollNumber(data, output, "album_request", 1, Long.MAX_VALUE);
+            scrollNumber(data, output, "strip_index", 0, Integer.MAX_VALUE);
+            scrollNumber(data, output, "selection", 1, Integer.MAX_VALUE);
+          }
+          if ("image.frame_commit".equals(event)
+              && scrollNumber(data, output, "strip_index", 0, Integer.MAX_VALUE)) {
+            scrollNumber(data, output, "draw_selection", 1, Integer.MAX_VALUE);
+            scrollNumber(data, output, "commit_selection", 1, Integer.MAX_VALUE);
+            if (data.opt("visible_draw") instanceof Boolean flag) output.put("visible_draw", flag);
+            if (data.opt("visible_commit") instanceof Boolean flag)
+              output.put("visible_commit", flag);
           }
           if ("session".equals(event))
             scrollNumber(data, output, "started_ns", 1, data.getLong("ns"));

@@ -9,6 +9,19 @@ import android.view.ViewTreeObserver;
 /** Correlates a view's hardware draw with the commit callback for that traversal. */
 final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImageView {
   private long request;
+  int burstVersion;
+  int stripIndex = -1;
+  private java.util.function.IntSupplier selection;
+
+  void stripCell(int index, java.util.function.IntSupplier current) {
+    stripIndex = index;
+    selection = current;
+  }
+
+  int selectionVersion() {
+    return selection == null ? burstVersion : selection.getAsInt();
+  }
+
   private boolean pending, scrolling;
   private DiagnosticLog.Recorder recorder;
   private SdImportLatency.ImageObservation sdObservation;
@@ -110,6 +123,10 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
     }
     pending = false;
     frame.drawn = true;
+    if (stripIndex >= 0) {
+      frame.visibleAtDraw = isVisible();
+      frame.selectionAtDraw = selectionVersion();
+    }
     if (sdObservation != null) frame.sdDrawnNs = SystemClock.elapsedRealtimeNanos();
     removePreDraw();
     DiagnosticLog.event(recorder, "image.draw", request, "hardware", true);
@@ -119,7 +136,8 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
     private final long request;
     private final ViewTreeObserver observer;
     private final DiagnosticLog.Recorder recorder;
-    private boolean drawn;
+    private boolean drawn, visibleAtDraw;
+    private int selectionAtDraw;
     private long sdDrawnNs;
 
     FrameAttempt(long request, ViewTreeObserver observer, DiagnosticLog.Recorder recorder) {
@@ -140,7 +158,22 @@ final class DiagnosticImageView extends androidx.appcompat.widget.AppCompatImage
       sdObservation = null;
       if (recorder != DiagnosticLog.currentRecorder()) return;
       long committedNs = SystemClock.elapsedRealtimeNanos();
-      DiagnosticLog.event(recorder, "image.frame_commit", request);
+      if (stripIndex >= 0) {
+        DiagnosticLog.event(
+            recorder,
+            "image.frame_commit",
+            request,
+            "strip_index",
+            stripIndex,
+            "draw_selection",
+            selectionAtDraw,
+            "commit_selection",
+            selectionVersion(),
+            "visible_draw",
+            visibleAtDraw,
+            "visible_commit",
+            isVisible());
+      } else DiagnosticLog.event(recorder, "image.frame_commit", request);
       if (scrolling && isVisible()) {
         DiagnosticLog.event(recorder, "scroll.frame_commit", request, "commit_ns", committedNs);
         if (sdDrawnNs != 0) SdImportLatency.frameObserved(observation, sdDrawnNs, committedNs);
