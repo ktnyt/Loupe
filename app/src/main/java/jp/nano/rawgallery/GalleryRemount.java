@@ -43,8 +43,8 @@ public final class GalleryRemount {
         SystemClock.elapsedRealtime());
   }
 
-  static void usbDetached() {
-    state.detached();
+  static void usbDetached(int eventMassStorage, int remaining) {
+    state.detached(eventMassStorage, remaining);
   }
 
   static String volume(Uri uri) {
