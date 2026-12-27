@@ -297,9 +297,19 @@ public final class MountedCameraCard {
     if (uuid == null
         || destination == null
         || uuid.equals(SdSourceRegistrations.normalizeVolumeUuid(destination))) return null;
-    Uri tree = SdSourceRegistrations.forVolume(context, uuid);
-    String source = mountedListingVolume(context, tree);
-    return source != null && !source.equalsIgnoreCase(destination) ? tree : null;
+    return notifiedSource(
+        uuid,
+        SdSourceRegistrations.mountedSources(
+            context, SdSourceRegistrations.registrations(context), destination));
+  }
+
+  static Uri notifiedSource(String uuid, SdSourceRegistrations.MountedSources sources) {
+    Uri tree = sources.unambiguousTree();
+    return uuid != null
+            && uuid.equals(SdSourceRegistrations.volumeUuid(tree))
+            && CameraDocumentSource.isImportTree(tree, true)
+        ? tree
+        : null;
   }
 
   static String mountedSourceVolume(Context context, Uri tree) {

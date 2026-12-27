@@ -567,7 +567,8 @@ public final class CameraDifferentialService extends Service {
           source = preparePickedSource(request, volume, generation, preparing, latency);
         } else {
           requireSdSource(tree, null, volume, generation, latency);
-          if (confirmation != null || automaticScreen) requireUnambiguousSdSource(tree, volume);
+          // A second registered source can mount while an automatic request is queued.
+          requireUnambiguousSdSource(tree, volume);
           String expectedCard =
               pinnedCard != null
                   ? pinnedCard

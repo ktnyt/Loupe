@@ -218,6 +218,25 @@ public final class SdSourceRegistrationChecks {
     require(
         B.equals(excludingDestination.unambiguousTree()),
         "the selected destination does not invalidate a distinct source");
+    require(
+        MountedCameraCard.notifiedSource(b.uuid(), ambiguous) == null,
+        "a mount notification cannot choose between registered sources");
+    require(
+        B.equals(MountedCameraCard.notifiedSource(b.uuid(), excludingDestination)),
+        "the notified card is the only remaining source");
+    require(
+        MountedCameraCard.notifiedSource(a.uuid(), excludingDestination) == null,
+        "destination notification cannot start the other source");
+    for (var card : List.of(a, b, a)) {
+      var only =
+          SdSourceRegistrations.mountedSources(registered, List.of(card), "external_primary");
+      require(
+          (card == a ? A_DCIM : B).equals(MountedCameraCard.notifiedSource(card.uuid(), only)),
+          "follow the notified source after each swap");
+      require(
+          MountedCameraCard.notifiedSource(card == a ? b.uuid() : a.uuid(), only) == null,
+          "stale notification cannot substitute a replacement");
+    }
     Uri legacy = tree("primary:DCIM");
     var withLegacy = List.of(A_DCIM, B, legacy);
     require(
