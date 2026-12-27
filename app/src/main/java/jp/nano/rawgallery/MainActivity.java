@@ -2703,13 +2703,17 @@ public final class MainActivity extends DiagnosticActivity {
             List<GalleryIndex.Album> albums =
                 EarlyGallery.albums(
                     this, catalog.getReadableDatabase(), catalog.albums(albumSnapshotTime));
+            var mounts =
+                selected != null || albums.stream().anyMatch(album -> album.cover == null)
+                    ? GalleryRemount.inventory(this)
+                    : null;
             boolean selectedMember =
                 selected != null
                     && stableAlbums(mountGeneration)
                     && albums.stream()
                         .anyMatch(
                             album -> album.cover != null && selected.folder.equals(album.folder))
-                    && GalleryRemount.inventory(this).mounted().contains(selected.volume)
+                    && mounts.mounted().contains(selected.volume)
                     && GalleryIndex.containsAlbumOn(
                         catalog.getReadableDatabase(),
                         selected.folder,
@@ -2739,7 +2743,7 @@ public final class MainActivity extends DiagnosticActivity {
                   }
                   if (resumeAlbum(albums, selectedMember, mountGeneration)) return;
                   displayedMountGeneration = mountGeneration;
-                  applyAlbums(albums, relocations);
+                  applyAlbums(albums, relocations, mounts);
                 });
           } catch (Exception e) {
             main.post(
@@ -2758,8 +2762,19 @@ public final class MainActivity extends DiagnosticActivity {
         });
   }
 
-  private void applyAlbums(List<GalleryIndex.Album> albums, Map<String, Bitmap> relocations) {
-    boolean changed = !sameAlbums(shownAlbums, albums);
+  private RemountState.Inventory albumMounts;
+
+  private String unavailableAlbumStatus(String volume) {
+    if (albumMounts == null || volume == null || !albumMounts.known()) return "SDカードの接続を確認中";
+    return albumMounts.mounted().contains(volume) ? "写真を確認中" : "SDカードの接続待ち";
+  }
+
+  private void applyAlbums(
+      List<GalleryIndex.Album> albums,
+      Map<String, Bitmap> relocations,
+      RemountState.Inventory mounts) {
+    boolean changed = !sameAlbums(shownAlbums, albums) || !Objects.equals(albumMounts, mounts);
+    albumMounts = mounts;
     if (albums.isEmpty()) {
       if (!android.text.TextUtils.equals("写真がありません", listStatus.getContentDescription()))
         listStatus.show(StatusView.Symbol.EMPTY, "写真がありません");
@@ -2808,7 +2823,9 @@ public final class MainActivity extends DiagnosticActivity {
                       ? View.ACCESSIBILITY_LIVE_REGION_POLITE
                       : View.ACCESSIBILITY_LIVE_REGION_NONE);
               String status =
-                  waiting ? pendingAlbumStatus : available ? album.count + "枚" : "SDカードの接続を確認中";
+                  waiting
+                      ? pendingAlbumStatus
+                      : available ? album.count + "枚" : unavailableAlbumStatus(album.volume);
               ((TextView) cell.getChildAt(2)).setText(status);
               cell.setContentDescription("アルバム、" + album.folder + "、" + status);
               if (available) {
@@ -2856,14 +2873,16 @@ public final class MainActivity extends DiagnosticActivity {
     if (selected == null || !albumRefreshActive()) return;
     scans.execute(
         () -> {
-          boolean mounted = GalleryRemount.inventory(this).mounted().contains(selected.volume);
+          var mounts = GalleryRemount.inventory(this);
+          boolean mounted = mounts.mounted().contains(selected.volume);
           main.post(
               () -> {
                 if (pendingAlbum != selected || !albumRefreshActive()) return;
                 long elapsed = SystemClock.elapsedRealtime() - selected.started;
                 String status = mounted ? "写真を確認中" : "接続後に開きます";
                 if (mounted && elapsed >= 5_000) status += "（" + elapsed / 1000 + "秒）";
-                if (!status.equals(pendingAlbumStatus)) {
+                if (!status.equals(pendingAlbumStatus) || !mounts.equals(albumMounts)) {
+                  albumMounts = mounts;
                   pendingAlbumStatus = status;
                   albumAdapter.notifyDataSetChanged();
                 }

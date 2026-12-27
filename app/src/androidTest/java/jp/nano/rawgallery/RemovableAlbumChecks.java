@@ -36,7 +36,7 @@ import org.json.JSONObject;
 
 /** Real MediaStore albums on the CI AVD's loop-backed removable volume. */
 final class RemovableAlbumChecks {
-  private static final String CHECKING = "SDカードの接続を確認中";
+  private static final String DISCONNECTED = "SDカードの接続待ち";
   private static final String WAITING = "接続後に開きます";
 
   private record Card(String id, String volume) {}
@@ -148,7 +148,7 @@ final class RemovableAlbumChecks {
             cameraPosition.equals(tile(test, activity, camera, 2, WAITING)),
             "only the tapped CameraSync tile waits in place");
         require(
-            dcimPosition.equals(tile(test, activity, dcim, 1, CHECKING)),
+            dcimPosition.equals(tile(test, activity, dcim, 1, DISCONNECTED)),
             "DCIM stays idle while CameraSync waits");
         if (capture) capture(test, activity, "waiting");
       }
@@ -456,7 +456,7 @@ final class RemovableAlbumChecks {
         () -> {
           View cell =
               ExpressiveUiChecks.description(
-                  activity.getWindow().getDecorView(), "アルバム、" + folder + "、" + CHECKING);
+                  activity.getWindow().getDecorView(), "アルバム、" + folder + "、" + DISCONNECTED);
           require(cell != null && cell.getGlobalVisibleRect(bounds), "visible album tap target");
         });
     shell(test, "input tap " + bounds.centerX() + " " + bounds.centerY());
@@ -484,7 +484,7 @@ final class RemovableAlbumChecks {
 
   private static Point tile(
       Instrumentation test, MainActivity activity, String folder, int count, boolean unavailable) {
-    return tile(test, activity, folder, count, unavailable ? CHECKING : count + "枚");
+    return tile(test, activity, folder, count, unavailable ? DISCONNECTED : count + "枚");
   }
 
   private static Point tile(
