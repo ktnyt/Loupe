@@ -2764,6 +2764,11 @@ public final class MainActivity extends DiagnosticActivity {
 
   private RemountState.Inventory albumMounts;
 
+  private static String pendingStatus(RemountState.Inventory mounts, String volume) {
+    if (mounts == null || !mounts.known()) return "SDカードの接続を確認中";
+    return mounts.mounted().contains(volume) ? "写真を確認中" : "接続後に開きます";
+  }
+
   private String unavailableAlbumStatus(String volume) {
     if (albumMounts == null || volume == null || !albumMounts.known()) return "SDカードの接続を確認中";
     return albumMounts.mounted().contains(volume) ? "写真を確認中" : "SDカードの接続待ち";
@@ -2879,7 +2884,7 @@ public final class MainActivity extends DiagnosticActivity {
               () -> {
                 if (pendingAlbum != selected || !albumRefreshActive()) return;
                 long elapsed = SystemClock.elapsedRealtime() - selected.started;
-                String status = mounted ? "写真を確認中" : "接続後に開きます";
+                String status = pendingStatus(mounts, selected.volume);
                 if (mounted && elapsed >= 5_000) status += "（" + elapsed / 1000 + "秒）";
                 if (!status.equals(pendingAlbumStatus) || !mounts.equals(albumMounts)) {
                   albumMounts = mounts;
@@ -2928,7 +2933,7 @@ public final class MainActivity extends DiagnosticActivity {
           new PendingAlbum(album.folder, album.volume, request, SystemClock.elapsedRealtime());
       StorageDiagnostics.album(
           this, request, album.cover == null ? AlbumAction.WAIT_MOUNT : AlbumAction.WAIT_INDEX, 0);
-      pendingAlbumStatus = album.cover == null ? "接続後に開きます" : "写真を確認中";
+      pendingAlbumStatus = pendingStatus(albumMounts, album.volume);
       albumAdapter.notifyDataSetChanged();
       main.postDelayed(albumTimeout, 90_000);
       checkAlbumMount();
