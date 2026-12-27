@@ -66,7 +66,7 @@ final class SdImportLatencyChecks {
                   new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       GalleryScreenChecks.finishInitialIndex(test, activity);
       EarlyGalleryChecks.run(test);
-      EarlyDisplayChecks.run(test, activity, logging, secondary);
+      String earlyTiming = EarlyDisplayChecks.run(test, activity, logging, secondary);
       normal(test, activity, logging, secondary);
       rotate(logging);
       publicationOverlap(test, activity, logging, secondary);
@@ -82,7 +82,8 @@ final class SdImportLatencyChecks {
       SdLatencyExportFixture.run(test, app, logging);
       return "PASS SD import latency: MediaStore publish, catalog rebuild and cached apply,"
           + " hardware frame, staged verification, >8 MiB rotation, saturation, bounded"
-          + " export and opt-out";
+          + " export and opt-out "
+          + earlyTiming;
     } finally {
       MainActivity closing = activity;
       if (closing != null) TagDetailChecks.ui(test, closing::finish);

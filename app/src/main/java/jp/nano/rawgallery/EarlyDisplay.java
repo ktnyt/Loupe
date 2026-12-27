@@ -2,26 +2,43 @@ package jp.nano.rawgallery;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.ObjLongConsumer;
 
 /** Batch receipts without delaying the first update until an import goes quiet. */
 final class EarlyDisplay {
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
   private static final Set<Runnable> listeners = new HashSet<>();
-  private static final AtomicBoolean queued = new AtomicBoolean();
+  private static final Batch batch = new Batch();
   private static long version;
 
+  static final class Batch {
+    private static final long INTERVAL_MS = 350;
+    private long lastDispatch = -INTERVAL_MS;
+    private boolean queued;
+
+    synchronized void schedule(long now, ObjLongConsumer<Runnable> post, Runnable update) {
+      if (queued) return;
+      queued = true;
+      post.accept(update, Math.max(now, lastDispatch + INTERVAL_MS));
+    }
+
+    synchronized void dispatched(long now) {
+      lastDispatch = now;
+      queued = false;
+    }
+  }
+
   static void changed() {
-    if (queued.compareAndSet(false, true))
-      MAIN.postDelayed(
-          () -> {
-            queued.set(false);
-            version++;
-            for (Runnable callback : Set.copyOf(listeners)) callback.run();
-          },
-          350);
+    batch.schedule(SystemClock.uptimeMillis(), MAIN::postAtTime, EarlyDisplay::dispatch);
+  }
+
+  private static void dispatch() {
+    batch.dispatched(SystemClock.uptimeMillis());
+    version++;
+    for (Runnable callback : Set.copyOf(listeners)) callback.run();
   }
 
   static long version() {

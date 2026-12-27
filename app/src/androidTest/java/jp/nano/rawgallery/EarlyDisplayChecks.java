@@ -13,8 +13,25 @@ import org.json.JSONObject;
 
 /** Hold the real inspector, so a frame from a finished index cannot satisfy this test. */
 final class EarlyDisplayChecks {
-  static void run(Instrumentation test, MainActivity activity, Context logging, String secondary)
+  static String run(Instrumentation test, MainActivity activity, Context logging, String secondary)
       throws Exception {
+    var batch = new EarlyDisplay.Batch();
+    var deadlines = new java.util.ArrayList<Long>();
+    java.util.function.ObjLongConsumer<Runnable> post = (task, at) -> deadlines.add(at);
+    Runnable update = () -> {};
+    batch.schedule(0, post, update);
+    batch.schedule(1, post, update);
+    batch.dispatched(10);
+    batch.schedule(11, post, update);
+    batch.schedule(359, post, update);
+    batch.dispatched(360);
+    batch.schedule(710, post, update);
+    batch.dispatched(720);
+    batch.schedule(100, post, update); // A caller paused before acquiring the batch lock.
+    batch.dispatched(1070);
+    batch.schedule(2000, post, update);
+    if (!deadlines.equals(java.util.List.of(0L, 360L, 710L, 1070L, 2000L)))
+      throw new AssertionError("first receipt or coalescing deadline " + deadlines);
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
       showFolder(test, activity, fixture.path);
@@ -83,14 +100,17 @@ final class EarlyDisplayChecks {
       if (grid >= end || cover >= end || end > rebuild.getLong("commit_ns"))
         throw new AssertionError("frames must precede metadata completion");
       long verified = intake(report).getLong("verified_ns");
-      android.util.Log.i(
-          "LoupeEarlyCheck",
+      if (verified <= 0 || grid < verified)
+        throw new AssertionError("missing verification before grid");
+      String timing =
           "verified_to_grid_ms="
               + (grid - verified) / 1000000
               + " verified_to_cover_ms="
               + (cover - verified) / 1000000
               + " verified_to_metadata_end_ms="
-              + (end - verified) / 1000000);
+              + (end - verified) / 1000000;
+      android.util.Log.i("LoupeEarlyCheck", timing);
+      return "synthetic_jpeg_index_held verified_to_grid_ms=" + (grid - verified) / 1000000;
     }
   }
 
