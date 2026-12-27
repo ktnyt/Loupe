@@ -192,6 +192,7 @@ final class DiagnosticExport {
           "repository.sourcePreview.end",
           "repository.sourcePreview.start",
           "screen.albumHome",
+          "screen.album_tap",
           "screen.burstDetail",
           "screen.editTargets",
           "screen.gallery",
@@ -630,14 +631,19 @@ final class DiagnosticExport {
               || event.equals("task.end")) {
             Object pool = data.opt("pool");
             boolean imagePool =
-                "MainActivity.images".equals(pool) || "MainActivity.importedTiles".equals(pool);
+                "MainActivity.images".equals(pool)
+                    || "MainActivity.importedTiles".equals(pool)
+                    || "MainActivity.burstFrames".equals(pool);
             if ("MainActivity.actions".equals(pool)
                 || imagePool
                 || "PreviewPreparation.worker".equals(pool)) output.put("pool", pool);
             if (event.equals("task.enqueue") && imagePool)
               scrollNumber(data, output, "parent", 1, Long.MAX_VALUE);
           }
-          if ("image.request".equals(event)) scrollNumber(data, output, "scrolling", 1, 1);
+          if ("image.request".equals(event)) {
+            scrollNumber(data, output, "scrolling", 1, 1);
+            scrollNumber(data, output, "album_request", 1, Long.MAX_VALUE);
+          }
           if ("session".equals(event))
             scrollNumber(data, output, "started_ns", 1, data.getLong("ns"));
           if ("operation.exception".equals(event)) {

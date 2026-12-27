@@ -138,7 +138,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
     int burstGapMillis = -1;
   }
 
-  private static PhotoRepository.Photo photo(Cursor c, int o) {
+  static Cursor albumRows(SQLiteDatabase db, String folder) {
+    return db.rawQuery(
+        "SELECT " + COLS + " FROM photos WHERE album_folder=? ORDER BY ordinal",
+        new String[] {folder});
+  }
+
+  static PhotoRepository.Photo photo(Cursor c, int o) {
     return new PhotoRepository.Photo(
         Uri.parse(c.getString(o)),
         c.getString(o + 1),
@@ -798,8 +804,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
       } finally {
         db.endTransaction();
       }
+      boolean restored = GalleryRemount.state.pending();
       GalleryRemount.state.published(generation);
       EarlyGallery.published(photos);
+      // A background publisher may be ahead of the activity's queued rescan.
+      if (restored && GalleryRemount.state.stableGeneration() == generation) EarlyDisplay.changed();
       if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
       return true;

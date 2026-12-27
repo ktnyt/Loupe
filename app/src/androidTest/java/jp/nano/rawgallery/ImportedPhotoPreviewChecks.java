@@ -161,7 +161,8 @@ final class ImportedPhotoPreviewChecks {
   }
 
   private static void checkRetention(Context context) throws Exception {
-    File assets = Files.createTempDirectory(context.getCacheDir().toPath(), "preview-budget-").toFile();
+    File assets =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "preview-budget-").toFile();
     long mib = 1024L * 1024;
     try {
       // Use sparse files to exercise the production byte and entry limits without decoding photos.

@@ -44,9 +44,43 @@ final class EarlyGalleryChecks {
       photo = read(context, uri, folder);
       EarlyGallery.add(photo);
 
-      var albums = EarlyGallery.albums(context, List.of());
-      require(albums.size() == 1 && albums.get(0).count == 1, "new album");
-      require(albums.get(0).folder.equals(folder) && albums.get(0).cover == photo, "album cover");
+      try (var db = android.database.sqlite.SQLiteDatabase.create(null);
+          GalleryIndex index = new GalleryIndex(context)) {
+        index.onCreate(db);
+        var albums = EarlyGallery.albums(context, db, List.of());
+        require(albums.size() == 1 && albums.get(0).count == 1, "new album");
+        require(albums.get(0).folder.equals(folder) && albums.get(0).cover == photo, "album cover");
+        String insert =
+            "INSERT INTO photos (ordinal,album_folder,uri,name,folder,size,modified,taken) ";
+        db.execSQL(
+            "WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM ids WHERE n<11748) "
+                + insert
+                + "SELECT n,?, 'file:///test/'||n, 'old'||n||'.jpg', ?,12,10,?-n FROM ids",
+            new Object[] {folder, folder, photo.taken - 1000});
+        long started = android.os.SystemClock.elapsedRealtimeNanos();
+        var updated = EarlyGallery.albums(context, db, List.of()).get(0);
+        long elapsed = android.os.SystemClock.elapsedRealtimeNanos() - started;
+        require(updated.count == 11750 && updated.cover == photo, "early cover and indexed count");
+        var timing = new android.os.Bundle();
+        timing.putLong("album_11750_summary_ns", elapsed);
+        instrumentation.sendStatus(0, timing);
+        db.execSQL(
+            insert + "VALUES (?,?,?,?,?,?,?,?)",
+            new Object[] {
+              11749,
+              folder,
+              photo.uri.toString(),
+              photo.name,
+              folder,
+              photo.size + 1,
+              photo.modified,
+              photo.taken - 2000
+            });
+        var replaced = EarlyGallery.albums(context, db, List.of()).get(0);
+        require(
+            replaced.count == 11750 && replaced.cover == photo,
+            "replace rather than double count an old revision");
+      }
       require(load(context, folder, "GR").photos.isEmpty(), "camera filter");
       require(load(context, folder + "other/", "すべて").photos.isEmpty(), "folder filter");
       require(load(context, folder, "OM-1").photos.equals(List.of(photo)), "matching filters");

@@ -118,7 +118,10 @@ final class EarlyGallery {
     }
   }
 
-  static List<GalleryIndex.Album> albums(Context context, List<GalleryIndex.Album> albums) {
+  static List<GalleryIndex.Album> albums(
+      Context context,
+      android.database.sqlite.SQLiteDatabase catalog,
+      List<GalleryIndex.Album> albums) {
     Changes changes = changes(context, null, "すべて");
     if (changes.empty()) return albums;
     Map<String, List<Entry>> additions = new HashMap<>();
@@ -132,16 +135,14 @@ final class EarlyGallery {
       if (!affected.contains(album.folder)) result.add(album);
       else if (album.cover == null) unavailable.put(album.folder, album);
     }
-    try (GalleryIndex catalog = new GalleryIndex(context)) {
-      for (String folder : affected) {
-        GalleryIndex.Snapshot snapshot = catalog.load(folder, "すべて");
-        merge(null, snapshot, additions.getOrDefault(folder, List.of()), changes.suppressions);
-        if (!snapshot.photos.isEmpty()) {
-          result.add(
-              new GalleryIndex.Album(folder, snapshot.photos.size(), snapshot.photos.get(0)));
-        } else if (unavailable.containsKey(folder)) {
-          result.add(unavailable.get(folder));
-        }
+    for (String folder : affected) {
+      var album =
+          summarize(
+              catalog, folder, additions.getOrDefault(folder, List.of()), changes.suppressions);
+      if (album != null) {
+        result.add(album);
+      } else if (unavailable.containsKey(folder)) {
+        result.add(unavailable.get(folder));
       }
     }
     result.sort(
@@ -203,9 +204,21 @@ final class EarlyGallery {
     final Map<String, Moved> byTag = new HashMap<>();
     final Map<MediaRevision, Moved> byRevision = new HashMap<>();
 
+    private final Set<String> locations = new HashSet<>();
+
+    boolean mightMatch(String uri, String canonical) {
+      if (byUri.isEmpty()) return false;
+      if (canonical != null) return locations.contains(canonical);
+      // A document alias can carry a staged identity even when its URI differs.
+      return locations.contains(uri)
+          || !byTag.isEmpty() && uri.startsWith("content://com.android.externalstorage.documents/");
+    }
+
     Suppressions(Iterable<Moved> moves) {
       for (Moved move : moves) {
         byUri.put(move.source, move);
+        locations.add(move.source.toString());
+        locations.add(move.revision.canonical().toString());
         byRevision.put(move.revision, move);
         if (move.identity != null) byTag.put(move.identity.tagSource(), move);
       }
@@ -241,40 +254,92 @@ final class EarlyGallery {
     return names;
   }
 
-  /** Album covers only need order and count. Only the open gallery needs burst assignments. */
+  /** One reconciliation rule for both the cover/count query and the full gallery. */
+  private static final class Overlay {
+    final Map<String, Entry> byPath;
+    final Set<String> names;
+    final Map<String, Entry> byUri = new HashMap<>();
+    final List<PhotoRepository.Photo> extra = new ArrayList<>();
+    final Suppressions suppressions;
+
+    Overlay(List<Entry> entries, Suppressions suppressions) {
+      this.suppressions = suppressions;
+      byPath = entriesByPath(entries);
+      names = names(entries);
+      for (Entry entry : entries) byUri.put(entry.photo.uri.toString(), entry);
+    }
+
+    boolean keep(PhotoRepository.Photo photo) {
+      if (suppressions.source(photo) != null) return false;
+      Entry row = byUri.get(photo.uri.toString());
+      if (row == null && !names.contains(photo.name)) return true;
+      String path = PhotoIdentityIndex.path(photo);
+      Entry entry = byPath.remove(path);
+      if (entry != null && !entry.sameRevision(photo)) {
+        extra.add(entry.photo);
+        return false;
+      }
+      if (row != null && !row.path.equals(path)) return false;
+      // A receipt can arrive between committing an index and reading it.
+      if (entry != null) {
+        synchronized (EarlyGallery.class) {
+          pending.remove(entry.photo.mediaRevision.canonical(), entry);
+        }
+      }
+      return true;
+    }
+
+    List<PhotoRepository.Photo> additions() {
+      for (Entry entry : byPath.values()) extra.add(entry.photo);
+      return extra;
+    }
+  }
+
+  // Index order already puts the newest retained row first. Do not construct a second
+  // gallery (including burst lists and a sort) just to show an album's cover and count.
+  private static GalleryIndex.Album summarize(
+      android.database.sqlite.SQLiteDatabase catalog,
+      String folder,
+      List<Entry> entries,
+      Suppressions suppressions) {
+    Overlay overlay = new Overlay(entries, suppressions);
+    int count = 0;
+    PhotoRepository.Photo cover = null;
+    try (Cursor rows = GalleryIndex.albumRows(catalog, folder)) {
+      int name = rows.getColumnIndexOrThrow("name");
+      int uri = rows.getColumnIndexOrThrow("uri");
+      int media = rows.getColumnIndexOrThrow("media_uri");
+      while (rows.moveToNext()) {
+        if (cover != null
+            && !overlay.names.contains(rows.getString(name))
+            && !overlay.byUri.containsKey(rows.getString(uri))
+            && !suppressions.mightMatch(rows.getString(uri), rows.getString(media))) {
+          count++;
+          continue;
+        }
+        var photo = GalleryIndex.photo(rows, 0);
+        if (!overlay.keep(photo)) continue;
+        if (cover == null) cover = photo;
+        count++;
+      }
+    }
+    for (var photo : overlay.additions()) {
+      if (cover == null || ORDER.compare(photo, cover) < 0) cover = photo;
+      count++;
+    }
+    return cover == null ? null : new GalleryIndex.Album(folder, count, cover);
+  }
+
   private static void merge(
       Context context,
       GalleryIndex.Snapshot snapshot,
       List<Entry> entries,
       Suppressions suppressions) {
-    Map<String, Entry> byPath = entriesByPath(entries);
-    Set<String> names = names(entries);
-    Map<Uri, Entry> byUri = new HashMap<>();
-    for (Entry entry : entries) byUri.put(entry.photo.uri, entry);
-    List<PhotoRepository.Photo> extra = new ArrayList<>();
+    Overlay overlay = new Overlay(entries, suppressions);
     List<Integer> order = new ArrayList<>(snapshot.photos.size() + entries.size());
-    for (int i = 0; i < snapshot.photos.size(); i++) {
-      var photo = snapshot.photos.get(i);
-      if (suppressions.source(photo) != null) continue;
-      Entry row = byUri.get(photo.uri);
-      if (row == null && !names.contains(photo.name)) {
-        order.add(i);
-        continue;
-      }
-      String path = PhotoIdentityIndex.path(photo);
-      Entry entry = byPath.remove(path);
-      if (entry != null && !entry.sameRevision(photo)) extra.add(entry.photo);
-      else if (row == null || row.path.equals(path)) {
-        order.add(i);
-        // A receipt can arrive between committing an index and reading it.
-        if (entry != null) {
-          synchronized (EarlyGallery.class) {
-            pending.remove(entry.photo.mediaRevision.canonical(), entry);
-          }
-        }
-      }
-    }
-    for (Entry entry : byPath.values()) extra.add(entry.photo);
+    for (int i = 0; i < snapshot.photos.size(); i++)
+      if (overlay.keep(snapshot.photos.get(i))) order.add(i);
+    List<PhotoRepository.Photo> extra = overlay.additions();
     if (extra.isEmpty() && order.size() == snapshot.photos.size()) return;
 
     int indexed = snapshot.photos.size();
@@ -286,7 +351,7 @@ final class EarlyGallery {
     for (int i = indexed; i < all.size(); i++) order.add(i);
     order.sort((left, right) -> ORDER.compare(all.get(left), all.get(right)));
     for (int i = indexed; i < all.size(); i++) groups[i] = snapshot.bundles.size() + i;
-    if (context != null && !extra.isEmpty()) {
+    if (!extra.isEmpty()) {
       int gap = snapshot.burstGapMillis;
       if (indexed == 0) {
         gap = BurstGapSettings.readMillis(SettingsRepository.open(context));

@@ -448,10 +448,11 @@ public final class ImportedPhotoPreviews {
       if (contents == null) throw new IOException("Cannot inspect imported preview cache");
       // Read each timestamp once, even if the directory contains a large unordered burst.
       record Entry(File file, long modified) {}
-      var ordered = Arrays.stream(contents)
-          .map(file -> new Entry(file, file.lastModified()))
-          .sorted(Comparator.comparingLong(Entry::modified))
-          .toArray(Entry[]::new);
+      var ordered =
+          Arrays.stream(contents)
+              .map(file -> new Entry(file, file.lastModified()))
+              .sorted(Comparator.comparingLong(Entry::modified))
+              .toArray(Entry[]::new);
       for (Entry entry : ordered) record(entry.file());
     }
 
@@ -459,7 +460,8 @@ public final class ImportedPhotoPreviews {
       long size = 0;
       boolean hasViewer = false;
       File[] files = content.listFiles();
-      if (files == null && content.exists()) throw new IOException("Cannot inspect imported preview");
+      if (files == null && content.exists())
+        throw new IOException("Cannot inspect imported preview");
       if (files != null) {
         for (File file : files) {
           if (file.getName().endsWith(".part") && file.delete()) continue;

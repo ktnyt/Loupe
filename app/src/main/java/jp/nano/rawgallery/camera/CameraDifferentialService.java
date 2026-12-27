@@ -1152,14 +1152,16 @@ public final class CameraDifferentialService extends Service {
       long generation,
       BooleanSupplier stopping,
       SdImportLatency.Attempt latency) {
+    var registered = SdSourceRegistrations.membership(this, tree);
+    var currentDestination = PhotoStorage.selectionReader(this);
     return () -> {
       if (stopping.getAsBoolean() || MountedCameraCard.detachGeneration() != generation)
         return true;
-      if (!target.equals(PhotoStorage.selected(this))) {
+      if (!target.equals(currentDestination.get())) {
         SdImportLatency.destinationChanged(latency);
         return true;
       }
-      return !SdSourceRegistrations.contains(this, tree);
+      return !registered.getAsBoolean();
     };
   }
 

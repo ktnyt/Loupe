@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class GalleryLoadingChecks {
   static String run(Instrumentation test, MainActivity activity) throws Exception {
     File fixture = File.createTempFile("list-queue-check-", ".jpg", activity.getCacheDir());
-    Bitmap image = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888);
+    Bitmap image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
     image.eraseColor(Color.RED);
     try (FileOutputStream out = new FileOutputStream(fixture)) {
       image.compress(Bitmap.CompressFormat.JPEG, 90, out);
@@ -44,6 +44,16 @@ final class GalleryLoadingChecks {
         MainActivity.class.getDeclaredMethod(
             "previewInto", ImageView.class, PhotoRepository.Photo.class, int.class);
     preview.setAccessible(true);
+    Method burst =
+        MainActivity.class.getDeclaredMethod(
+            "previewInto",
+            ImageView.class,
+            PhotoRepository.Photo.class,
+            int.class,
+            java.util.function.Consumer.class,
+            boolean.class,
+            boolean.class);
+    burst.setAccessible(true);
     Field generation = MainActivity.class.getDeclaredField("generation");
     generation.setAccessible(true);
     Field images = MainActivity.class.getDeclaredField("images");
@@ -55,13 +65,15 @@ final class GalleryLoadingChecks {
           () -> {
             blocked.countDown();
             try {
-              release.await(5, TimeUnit.SECONDS);
+              release.await(12, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
               Thread.currentThread().interrupt();
             }
           });
     if (!blocked.await(5, TimeUnit.SECONDS)) throw new AssertionError("pool not blocked");
     DiagnosticImageView[] hero = new DiagnosticImageView[1];
+    CountDownLatch heroFrame = new CountDownLatch(1);
+    long[] frameNs = new long[1];
     DiagnosticLog.event("test.list_queue", 0);
     try {
       test.runOnMainSync(
@@ -72,11 +84,26 @@ final class GalleryLoadingChecks {
               generation.setInt(activity, generation.getInt(activity) + 1);
               hero[0] = new DiagnosticImageView(activity);
               activity.setContentView(hero[0]);
-              preview.invoke(activity, hero[0], p, 1600);
+              long start = android.os.SystemClock.elapsedRealtimeNanos();
+              java.util.function.Consumer<Boolean> ready =
+                  loaded -> {
+                    if (!loaded) throw new AssertionError("selected image failed");
+                    hero[0]
+                        .getViewTreeObserver()
+                        .registerFrameCommitCallback(
+                            () -> {
+                              frameNs[0] = android.os.SystemClock.elapsedRealtimeNanos() - start;
+                              heroFrame.countDown();
+                            });
+                    hero[0].invalidate();
+                  };
+              burst.invoke(activity, hero[0], p, 1600, ready, false, true);
             } catch (Exception e) {
               throw new RuntimeException(e);
             }
           });
+      if (!heroFrame.await(8, TimeUnit.SECONDS))
+        throw new AssertionError("selected frame waited for list workers");
     } finally {
       release.countDown();
     }
@@ -126,6 +153,21 @@ final class GalleryLoadingChecks {
     if (checks.get() != 2 || applied.get())
       throw new AssertionError("late placeholder invalidation not enforced");
     fixture.delete();
+    Method strip =
+        MainActivity.class.getDeclaredMethod(
+            "burstThumbnail",
+            PhotoRepository.Photo.class,
+            int.class,
+            java.util.function.BooleanSupplier.class);
+    strip.setAccessible(true);
+    Bitmap cell =
+        (Bitmap) strip.invoke(activity, p, 200, (java.util.function.BooleanSupplier) () -> false);
+    if (cell.getWidth() != 200 || cell.getHeight() != 150)
+      throw new AssertionError("bounded strip copy");
+    cell.recycle();
+    var timing = new android.os.Bundle();
+    timing.putLong("blocked_list_hero_frame_ns", frameNs[0]);
+    test.sendStatus(0, timing);
     return "PASS 36 abandoned list requests discarded before source reads, persisted ThumbHash without original, version invalidation, stale placeholder suppressed\n";
   }
 }
