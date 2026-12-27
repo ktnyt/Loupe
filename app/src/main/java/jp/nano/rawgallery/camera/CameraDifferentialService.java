@@ -647,9 +647,6 @@ public final class CameraDifferentialService extends Service {
                 volume,
                 generation,
                 latency);
-        FailedReader priorFailure = failedReader;
-        if (priorFailure != null && priorFailure.recovered(tree, generation, runMetrics.saved))
-          clearSdReaderRecheck();
         if (automaticSd != null && finished) completedAutomaticSd = automaticSd;
         end =
             runMetrics.failedItems > 0
@@ -1630,6 +1627,10 @@ public final class CameraDifferentialService extends Service {
         if (runMetrics.indexPending > 0) message += SD_INDEX_RETRY;
         throw new MountedCameraCard.Unavailable(message);
       }
+      // The screen refreshes the source when finishSd publishes the terminal state.
+      FailedReader priorFailure = failedReader;
+      if (priorFailure != null && priorFailure.recovered(tree, generation, runMetrics.saved))
+        clearSdReaderRecheck();
       finishSd(selected.size(), start, !PhotoStorage.PRIMARY.equals(target));
       return runMetrics.indexPending == 0 && runMetrics.failedItems == 0;
     } catch (InterruptedIOException interrupted) {
