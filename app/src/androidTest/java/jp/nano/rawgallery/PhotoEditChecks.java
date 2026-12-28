@@ -264,6 +264,11 @@ final class PhotoEditChecks {
   }
 
   static String run(Instrumentation t, int width, float font) throws Exception {
+    TagDetailChecks.require(
+        EditorCopy.probe("private-source.orf").equals(EditorCopy.probe("another.orf"))
+            && !EditorCopy.probe("private-source.orf")
+                .equals(EditorCopy.probe("private-source.jpg")),
+        "editor discovery exposes the format but not the original name");
     MainActivity a =
         (MainActivity)
             t.startActivitySync(

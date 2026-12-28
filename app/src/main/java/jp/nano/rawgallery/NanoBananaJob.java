@@ -106,56 +106,7 @@ final class NanoBananaJob {
     long start = SystemClock.elapsedRealtime(), event = DiagnosticLog.id();
     DiagnosticLog.event("nano.start", event, "resume", job != null);
     try {
-      if (job == null) {
-        if (photo == null || prompt == null) throw new IOException("写真とプロンプトを選び直してください");
-        NanoBananaOutput output = snapshot == null ? store.output() : snapshot;
-        String volume = PhotoStorage.selected(context);
-        PhotoStorage.requireWritable(context, volume);
-        // Validate both credentials before touching the network or creating remote objects.
-        Services network = services();
-        progress.show("送信用の写真を準備しています");
-        byte[] jpeg = input(new PhotoRepository(context), photo);
-        checkInterrupted();
-        String object = "loupe-nano-temp/" + UUID.randomUUID() + ".jpg";
-        job =
-            new JSONObject()
-                .put("object", object)
-                .put("stage", "uploading")
-                .put("owner", UUID.randomUUID().toString())
-                .put("output", output.json())
-                .put("photo_volume", volume);
-        store.job(job);
-        progress.show("IDrive e2へ送信しています");
-        String version;
-        try {
-          checkInterrupted();
-          version = network.upload(object, jpeg, job.getString("owner"));
-        } catch (NanoBananaE2.UploadRejected rejected) {
-          job.put("stage", "rejected");
-          store.job(job);
-          throw new IOException("e2が送信を拒否しました。一時画像を削除して終了し、設定を確認してください。");
-        }
-        if (version != null) {
-          job.put("version", version);
-          store.job(job);
-        }
-        checkInterrupted();
-        if (version == null || version.equals("null")) {
-          job.put("stage", "failed");
-          store.job(job);
-          throw new IOException("e2バケットのバージョニングを有効にしてください。一時画像の削除後に設定を確認してください。");
-        }
-        // Persist this boundary BEFORE POST. Crash/timeout here requires manual cleanup, never a
-        // new POST.
-        job.put("stage", "submitting");
-        store.job(job);
-        progress.show("Nano Bananaへ依頼しています");
-        checkInterrupted();
-        String task = network.generate(prompt.text, object, version, NanoBananaOutput.fromJob(job));
-        job.put("task", task).put("stage", "generating");
-        store.job(job);
-        checkInterrupted();
-      }
+      if (job == null) job = submitNew(photo, prompt, snapshot, progress);
       String stage = job.getString("stage");
       if (stage.equals("discarding")) {
         discard();
@@ -221,6 +172,64 @@ final class NanoBananaJob {
           "nano.failed", event, "elapsed_ms", SystemClock.elapsedRealtime() - start);
       throw error;
     }
+  }
+
+  /** Only a new request can upload an input or submit a generation. */
+  private JSONObject submitNew(
+      PhotoRepository.Photo photo,
+      NanoBananaStore.Prompt prompt,
+      NanoBananaOutput snapshot,
+      Progress progress)
+      throws Exception {
+    if (photo == null || prompt == null) throw new IOException("写真とプロンプトを選び直してください");
+    NanoBananaOutput output = snapshot == null ? store.output() : snapshot;
+    String volume = PhotoStorage.selected(context);
+    PhotoStorage.requireWritable(context, volume);
+    // Validate both credentials before touching the network or creating remote objects.
+    Services network = services();
+    progress.show("送信用の写真を準備しています");
+    byte[] jpeg = input(new PhotoRepository(context), photo);
+    checkInterrupted();
+    String object = "loupe-nano-temp/" + UUID.randomUUID() + ".jpg";
+    JSONObject job =
+        new JSONObject()
+            .put("object", object)
+            .put("stage", "uploading")
+            .put("owner", UUID.randomUUID().toString())
+            .put("output", output.json())
+            .put("photo_volume", volume);
+    store.job(job);
+    progress.show("IDrive e2へ送信しています");
+    String version;
+    try {
+      checkInterrupted();
+      version = network.upload(object, jpeg, job.getString("owner"));
+    } catch (NanoBananaE2.UploadRejected rejected) {
+      job.put("stage", "rejected");
+      store.job(job);
+      throw new IOException("e2が送信を拒否しました。一時画像を削除して終了し、設定を確認してください。");
+    }
+    if (version != null) {
+      job.put("version", version);
+      store.job(job);
+    }
+    checkInterrupted();
+    if (version == null || version.equals("null")) {
+      job.put("stage", "failed");
+      store.job(job);
+      throw new IOException("e2バケットのバージョニングを有効にしてください。一時画像の削除後に設定を確認してください。");
+    }
+    // Persist this boundary BEFORE POST. Crash/timeout here requires manual cleanup, never a
+    // new POST.
+    job.put("stage", "submitting");
+    store.job(job);
+    progress.show("Nano Bananaへ依頼しています");
+    checkInterrupted();
+    String task = network.generate(prompt.text, object, version, NanoBananaOutput.fromJob(job));
+    job.put("task", task).put("stage", "generating");
+    store.job(job);
+    checkInterrupted();
+    return job;
   }
 
   /** Durable cancellation intent must precede any recovery or remote cleanup. */
