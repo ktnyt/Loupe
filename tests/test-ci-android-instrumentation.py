@@ -791,7 +791,8 @@ class InstrumentationDispatchTests(unittest.TestCase):
 
 
 class MediaReadyTests(unittest.TestCase):
-    def run_gate(self, generations, disk="", mounted="public:7,1 mounted ABCD-1234"):
+    def run_gate(self, generations, disk="", mounted="public:7,1 mounted ABCD-1234",
+                 query="Row: 0 COUNT(_id)=0"):
         elapsed = [0]
         def sleep(seconds):
             elapsed[0] += seconds
@@ -804,7 +805,7 @@ class MediaReadyTests(unittest.TestCase):
             elif command[-1] == "wait_for_idle":
                 value = "Result: null"
             elif command[5] == "query":
-                value = "No result found."
+                value = query
             else:
                 volume = command[-1].split(":")[-1]
                 self.assertIn(volume, ["external_primary", "abcd-1234"])
@@ -818,6 +819,9 @@ class MediaReadyTests(unittest.TestCase):
         self.assertNotIn("abcd", log.getvalue().lower())
         self.assertNotIn("private", log.getvalue())
         return ready, elapsed[0]
+
+    def test_null_cursor_is_not_ready(self):
+        self.assertEqual(self.run_gate(lambda t, v: 1, query="No result found."), (False, 90))
 
     def test_primary_changes_reset_window(self):
         self.assertEqual(self.run_gate(lambda t, v: min(t, 2)), (True, 5))

@@ -20,8 +20,9 @@ def snapshot(shell, disk):
         return None
     generations = []
     for volume in volumes:
+        # A null cursor also prints "No result found." Require a real aggregate row.
         if shell("content", "query", "--uri", f"content://media/{volume}/file",
-                 "--projection", "_id", "--where", "0") != "No result found.":
+                 "--projection", "'COUNT(_id)'", "--where", "0") != "Row: 0 COUNT(_id)=0":
             return None
         result = shell(*call, "get_generation", "--extra", "android.intent.extra.TEXT:s:" + volume)
         match = re.fullmatch(r"Result: Bundle\[\{android.intent.extra.INDEX=(\d+)\}\]", result)
