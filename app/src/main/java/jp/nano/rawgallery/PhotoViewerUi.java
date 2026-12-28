@@ -48,8 +48,6 @@ final class PhotoViewerUi extends ViewGroup {
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(dp(4), 0, dp(4), 0);
     header.addView(LibraryUi.icon(context, R.drawable.ic_back, "写真一覧に戻る", this::goBack));
-    date.setSingleLine();
-    date.setEllipsize(android.text.TextUtils.TruncateAt.END);
     if (selectLayout) {
       date.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
       header.setBackgroundColor(0xff13151a);
