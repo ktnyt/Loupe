@@ -76,7 +76,7 @@ final class DiagnosticFailureChecks {
     }
     return "PASS bounded crash and OS exit summaries, simultaneous delegation and storage error,"
         + " log privacy, generated image without a path, Nano Banana preferences and"
-        + " credential messages, SD registration and SD/Wi-Fi source rejection and retry";
+        + " credential messages, SD registration and SD source rejection and retry";
   }
 
   private static void sanitizedExitTraces() throws Exception {
