@@ -121,12 +121,8 @@ final class ViewerScreenChecks {
   }
 
   static void editBeforeShare(PhotoViewerUi v) {
-    int edit = -1, share = -1;
-    for (int i = 0; i < v.dock.getChildCount(); i++) {
-      String label = ((Button) v.dock.getChildAt(i)).getText().toString();
-      if (label.equals("編集")) edit = i;
-      if (label.equals("共有")) share = i;
-    }
+    int edit = v.dock.indexOfChild(v.actionButton("編集"));
+    int share = v.dock.indexOfChild(v.actionButton("共有"));
     TagDetailChecks.require(
         edit >= 0 && share > edit, "edit action precedes share in actual viewer dock");
   }
@@ -946,8 +942,7 @@ final class ViewerScreenChecks {
               toolbar(v, 4, false);
               editBeforeShare(v);
               TagDetailChecks.require(
-                  TagDetailChecks.button(v, "共有") != null
-                      && TagDetailChecks.button(v, "前へ") == null,
+                  v.actionButton("共有") != null && v.actionButton("前の写真") == null,
                   "ranking viewer retains share and no paging");
               Button choose = TagDetailChecks.button(v, "この写真を選ぶ");
               boolean shown = choose != null && choose.isShown();
@@ -969,7 +964,7 @@ final class ViewerScreenChecks {
               }
             });
         shot(t, a, dir, "viewer-" + (complete ? "result" : "comparison") + "-" + width);
-        TagDetailChecks.ui(t, () -> TagDetailChecks.button(viewer(a), "共有").performClick());
+        TagDetailChecks.ui(t, () -> viewer(a).actionButton("共有").performClick());
         t.waitForIdleSync();
         Thread.sleep(150);
         TagDetailChecks.ui(

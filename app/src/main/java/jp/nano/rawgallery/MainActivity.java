@@ -3373,7 +3373,7 @@ public final class MainActivity extends DiagnosticActivity {
   private void unknownStar(Button button, boolean pending) {
     PhotoViewerUi.bestState(button, false, pending, !pending, true);
     ((com.google.android.material.button.MaterialButton) button).setCheckable(false);
-    button.setText("セレクト");
+
     button.setCompoundDrawables(
         null,
         StatusView.glyphDrawable(
