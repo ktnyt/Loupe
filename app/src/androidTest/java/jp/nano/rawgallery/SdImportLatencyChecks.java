@@ -541,7 +541,9 @@ final class SdImportLatencyChecks {
     byte[] bytes = PhotoStorageChecks.jpeg(COLOR);
     try (var fixture = new PhotoStorageChecks.Fixture(activity, secondary);
         var ledger = fixture.ledger()) {
-      showFolder(test, activity, fixture.path);
+      // Live publication can draw before the importer returns. Keep the target offscreen
+      // until applyIndex opens its album, so negative draw checks have a controlled baseline.
+      showFolder(test, activity, fixture.path + "empty/");
       var attempt = begin();
       var source = fixture.source("sd-usb:", "LATENCY.JPG", bytes);
       var result =
@@ -553,9 +555,8 @@ final class SdImportLatencyChecks {
       require(Arrays.equals(bytes, fixture.read(result.uri)), "published fixture bytes");
       var photo = fixture.photo(result.uri);
       long before = intake(report(logging)).getLong("returned_ns");
-      require(
-          before > 0 && intake(report(logging)).getLong("frame_ns") == 0,
-          "publication without draw");
+      require(before > 0, "publication returned");
+      require(intake(report(logging)).getLong("frame_ns") == 0, "publication without draw");
       verifyNonMatching(test, activity, logging, photo, secondary);
       checkSafIdentity(logging, publishedTarget(fixture, result.uri));
       applyIndex(test, activity, ledger, fixture.path);
