@@ -24,7 +24,7 @@ def check_apk(path, gallery=False):
             raise ValueError('unexpected assets tarballs: ' + ', '.join(tarballs))
         if gallery:
             retired = [name for name in entries if name.endswith(
-                ('/libloupe_raw.so', '/libmediapipe_tasks_vision_jni.so', '.tflite'))]
+                ('/libloupe_raw.so', '/libmediapipe_tasks_jni.so', '/libmediapipe_tasks_vision_jni.so', '.tflite'))]
             if retired:
                 raise ValueError('retired gallery assets: ' + ', '.join(retired))
             return
