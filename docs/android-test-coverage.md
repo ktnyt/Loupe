@@ -11,15 +11,15 @@ Android SDKのうち、NDKとCMakeはバージョンごとに、エミュレー�
 | 区間 | 先頭 | 仮想ディスク |
 |---|---|---|
 | `ranking` | 一覧の先頭 | なし |
-| `sharing` | `album-tags` | なし |
+| `sharing` | `album-library` | なし |
 | `camera` | `camera-pilot-usb-launch` | あり |
 | `settings` | `sheets` | あり |
 
-`settings` は一覧の末尾まで実行し、続けてRAW実験版で `raw-edit-full`、合成データを作った本体を上位versionCodeの配布版に更新し、データ保持を確認してから `diagnostic-local-export` と `raw-edit-diagnostics` を検査する。`verify` はホスト検査とビルド、4区間すべてが成功したときだけ通過する。写真オリジナル、カメラ、サービスの認証情報は使わない。
+`settings` は一覧の末尾まで実行し、続けてRAW実験版で `raw-edit-full`、合成データを作った本体を上位versionCodeの配布版に更新し、データ保持を確認してから `diagnostic-local-export` を検査する。`verify` はホスト検査とビルド、4区間すべてが成功したときだけ通過する。写真オリジナル、カメラ、サービスの認証情報は使わない。
 
 CIではAndroid SDKの `system-images;android-35;google_apis;x86_64` とXvfb上のMesaによるソフトウェア描画（`-gpu host`）を使い、SurfaceFlingerのGLES情報を記録する。手元では既定の `-gpu swangle` を使う。 `:app` と `:raw-experiment` それぞれの `assembleDebug` と `assembleDebugAndroidTest` を実行してから `bash tests/ci-android-instrumentation.sh` を実行する。区間を指定する場合は上表の区間名を引数にする。配布版の検査には同じ署名のRelease APKと `LOUPE_VERIFY_RELEASE_RAW=true` が必要。従来の2分割用の引数 `before-camera` と `camera-onward` も利用できる。Apple siliconでは `LOUPE_INSTRUMENTATION_IMAGE='system-images;android-35;google_apis;arm64-v8a'` を指定する。既定ポート5580を使用中なら `LOUPE_INSTRUMENTATION_PORT` に空いている偶数ポートを指定する。
 
-合成モードの一覧は実行順。共有履歴とカメラ資格情報の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。`camera-pilot-ble-diagnostics` では、検査用APKへの権限付与後にBLEの事前検査で保存する診断項目を合成入力で検証する。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`confidence-store`・`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
+合成モードの一覧は実行順。共有履歴の再起動確認ではseedからverifyへ進み、USBの選択状態は最後に既定へ戻す。UIを計測するモードへ幅400dp・文字倍率1.0を渡す。CIは、adbが終了値0を返し、標準出力にPASSを示す結果が1件あり、最後にAndroidの結果コード `-1` が1件あることを確かめる。`camera-history-migration` では結果の行全体を、`camera-ledger`・`camera-ledger-teardown` では行の先頭を、モード固有の文言と照合する。標準エラーは判定に使わず、読み返せるように出力する。[ホスト回帰テスト](../tests/test-ci-android-instrumentation.py)では、adbの応答を差し替え、同じ判定処理をエミュレータなしで実行する。
 
 CIは各モードを空の標準入力で実行し、モード一覧の読み取り口を子プロセスに渡さない。成功した行の順序・件数・引数を設定一覧と照合し、一致しなければ失敗とする。別枠の `raw-edit-full` は必須で、一覧の件数には含めない。
 
@@ -27,21 +27,19 @@ CIは各モードを空の標準入力で実行し、モード一覧の読み取
 
 SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の判定を呼び、既知4,800件と新規2件の識別、削除・競合、修復後のサイズと保存先の一致を確認する。`camera-pilot-import-history` ではAndroidの合成プロバイダから取得した保存先を同じ判定に渡し、公開済み・保留中・ゴミ箱・該当なしの違いを確認する。問い合わせ拒否、フォルダ、再試行もAndroidで検査する。
 
-`storage-contracts` は、履歴移行、信頼度、取り込み台帳、台帳の後片付け、インデックス、外部アルバムの保持、タグ、自動タグの8件をこの順で同一プロセスで検査する。各検査は専用の合成データを使い、個別のモード名でも実行できる。開始時に `storage_check`、成功時に検査結果を出力し、失敗した時点で停止する。CIは最終結果に含まれる8件の名前と順序を照合する。CPU時間の計測単位は8件の合計。再起動や初回起動、画面のライフサイクルを検証するモードは含めない。
+`storage-contracts` は、履歴移行、取り込み台帳、台帳の後片付け、インデックス、外部アルバムの保持の5件をこの順で同一プロセスで検査する。各検査は専用の合成データを使い、個別のモード名でも実行できる。開始時に `storage_check`、成功時に検査結果を出力し、失敗した時点で停止する。CIは最終結果に含まれる5件の名前と順序を照合する。CPU時間の計測単位は5件の合計。再起動や初回起動、画面のライフサイクルを検証するモードは含めない。
 
 `removable-album-persistence` は更新世代の変化、再照会時のカード変更・取得失敗と削除後の保持期限を確認する。`removable-album` は仮想SDを実際にアンマウント・再マウントし、最終削除時に一覧から消えなければ、MediaStoreと索引の件数、保持期限までの時間、再認識状態と走査結果を出力する。
 
-`viewer-screen` と `tag-detail` のスワイプは、テストスレッドの実行間隔に左右されないよう、144ミリ秒分のタッチイベントをAndroidの入力経路に送る。`generation-indicator` は、状態メニューにフォーカスが移ってから戻る操作を行い、写真画面に戻ってから生成を完了させる。通知と操作部の位置は実際の画面で確認する。
+`viewer-screen` のスワイプは、テストスレッドの実行間隔に左右されないよう、144ミリ秒分のタッチイベントをAndroidの入力経路に送る。`generation-indicator` は、状態メニューにフォーカスが移ってから戻る操作を行い、写真画面に戻ってから生成を完了させる。通知と操作部の位置は実際の画面で確認する。
 
-`ep7-wifi` では、SD設定と、表示条件を満たす場合のWi-Fi識別ダイアログについて、対象の文言を含むウィンドウがフォーカスを得るまで最長5秒待つ。操作を繰り返さず、期限内に確認できなければ失敗とする。
 
 `camera-ledger-teardown` は `camera-ledger` の直後に実行する。合成データ用にアプリの非公開領域に作った実際のSQLiteデータベースを使い、最初の削除を失敗させても後続のデータベースが削除されることを確かめる。検査本体が例外やエラーを出したときは、その失敗が主例外のまま残り、後片付けの失敗も記録されることを確かめる。後片付けだけが失敗する場合と、すべて成功する場合も検査する。
 
 `RawEditInstrumentation` の `full` はEGLの色・向き・比較表示に加え、合成DNGのデコード、原寸タイル、JPEG保存と中止を検査する。本体の `photo-storage-import-guard` は、移動が取り込み履歴を更新する間だけ、新しい取り込みを止めることを確かめる。`diagnostic-failures` は合成エラーを使い、クラッシュや保存失敗の記録と、個人データを出力しないことを検査する。
 
-`tag-confidence confidence_rebuild_delay_ms both` では、学習と取消の操作を済ませたあと、通常時と画面再構築を12秒遅らせた場合の両方で、解析中の進捗表示（6/12）と画面遷移を確認する。各回で別のタグを作成し、ワーカーを個別に停止・再開する。単独で調べる場合は `both` に代えて `0` または `12000` を指定する。
 
-`album-tags` と `library-navigation` はそれぞれ、空のAVDに合成JPEG 72枚と24アルバムを作り、実際の索引を使う。後者は `library-tabs` と `gallery-position` で写真と索引を共有し、画面は個別に起動する。いずれも `libraryFixture true` を指定して単独でも検査できる。セル8／上端-37px（アルバム）とセル27／上端-49px（3列の写真一覧）の位置復帰、アルバムと写真のセルから開いたビューアとタグ画面の往復、索引を再読込したあとの位置を検査する。CIは素材不足で検査が省略された場合に失敗する。各モードの終了時に作成した写真を削除し、索引を更新する。
+`album-library` と `library-navigation` はそれぞれ、空のAVDに合成JPEG 72枚と24アルバムを作り、実際の索引を使う。後者は `library-tabs` と `gallery-position` で写真と索引を共有し、画面は個別に起動する。いずれも `libraryFixture true` を指定して単独でも検査できる。セル8／上端-37px（アルバム）とセル27／上端-49px（3列の写真一覧）の位置復帰、アルバムと写真のセルから開いたビューアの往復、索引を再読込したあとの位置を検査する。CIは素材不足で検査が省略された場合に失敗する。各モードの終了時に作成した写真を削除し、索引を更新する。
 
 `media-observer-lifecycle` は開いている一覧の通常更新と、Activityの破棄後に届くMediaStore通知と更新処理が再実行されないことを確かめる。
 
@@ -77,12 +75,9 @@ bash tests/ci-android-instrumentation.sh move
 | `release-upgrade-seed`、`release-upgrade-verify` | 専用AVDで、デバッグ版に合成データを作り、同じ署名かつ上位versionCodeの非デバッグ版をデータ保持で上書きする。上書き後に写真・履歴・順位・タグ・暗号化された合成設定を照合する。[非デバッグ版への移行 #199](https://github.com/ktnyt/Loupe/issues/199) |
 | `diagnostic-local-export` | 新規アプリデータの専用AVDに非デバッグ版と対応する計測APKを導入する。診断ファイルや永続URI権限がない状態から実行する。CIでは公開版と同じ非デバッグ設定で実行し、記録開始・停止、クラッシュとストレージの履歴、個人情報の除外、ZIP出力の失敗、システムのフォルダ選択先を検査する。[診断ZIPのローカル出力 #221](https://github.com/ktnyt/Loupe/pull/221) |
 | `jpeg` | 読み取り許可のあるJPEG 3枚をMediaStoreに用意する。元データと表示用プレビューの照合を行う。 |
-| `tag-lifecycle`、`related` | タグの付いた検査用写真を索引に登録する。`tag-lifecycle` は `DCIM/OMDS/`、`related` は同じフォルダにタグ付与済みの例と未判定の候補が必要。素材がない場合、`related` の合成画像によるモデル推論までは動くが、類似写真の選出やキャッシュ再読込は未検査。 |
 | `camera-pilot-dual-slot-ui`、`camera-pilot-sd-swap`、`camera-pilot-sd-revision` | 合成カードでもテストコードが隔離APKのapplicationIdとエミュレータを要求する。通常の本体APKは起動時に拒否される。UIは400dp/1.0と320dp/1.3の既存手順で確認する。[二つのSDスロットの検証 #184](https://github.com/ktnyt/Loupe/issues/184)、[再挿入と保存済み判定 #166](https://github.com/ktnyt/Loupe/issues/166) |
 | `burst-real`、`burst-gap-millis` の実RAW指定 | 承認済みのRAWコーパスを検査用領域に用意する。合成fixtureによる連写状態と区別する。[連写番号の検証](https://github.com/ktnyt/Loupe/blob/b7b917850eb45aa85dfe4352151071a89c61cc75/docs/design/burst-gap-millis/README.md) |
-| `camera-benchmark`、`camera-pilot-wifi`、`camera-pilot-paired-wifi` | 実際のカメラへのWi-Fi経路、検査用の写真、ペア接続が必要。[ペア接続の契約](camera-paired-connection.md) |
-| `camera-pilot-qr-status`、`camera-pilot-ble-advertisement`、`camera-pilot-ble-saved` | 実カメラの登録状態、BLE通知、無線接続条件を指定。合成QRやペアセッションの検査とは区別する。[BLE起動の契約](camera-ble-wake.md) |
-| `camera-pilot-sd`、`camera-pilot-sd-source-diagnostic`、`camera-pilot-cleanup` | 参照元のSD、必要な読み取り許可、承認済みfixture、対応する既存試行の記録が必要。[カメラ取り込みの契約](camera-import-contract.md) |
+| `camera-pilot-sd-baseline`、`camera-pilot-sd`、`camera-pilot-sd-source-diagnostic`、`camera-pilot-cleanup` | 参照元のSD、必要な読み取り許可、承認済みfixture、対応する既存試行の記録が必要。JPEG 2枚とRAW 2枚（合計256 MiB以内）の同一SD fixtureでbaselineを先に実行し、保存済み証明を保持してからsdを実行する。[カメラ取り込みの契約](camera-import-contract.md) |
 | `gallery-screen-talkback`、`dashboard-talkback`、`ranking-result-talkback`、`talkback-status` | TalkBackを使用する実機手順。通常のラベル・状態の計測とは区別し、フォーカス・音声・ジェスチャーを確認する。[TalkBackの検査手順](development-workflow.md#talkbackを一時的に使う検証) |
 | `amazon-retirement-seed`、`amazon-retirement-verify`、`amazon-retirement-viewer`、`amazon-retirement-controls` | ネットワークを無効にした、使い捨ての専用Debug AVDで `-e disposable-avd true` を指定する。seedは旧APK上で `-e consent absent`、`active`、`contradictory` のいずれかを明示し、各条件で別の空のAVDを使う。同じ署名の候補APKへデータを保持して更新し、保存済み履歴・暗号化された合成設定・容量整理への同意・旧タスクを照合する。viewerとcontrolsは合成素材による表示と操作を確認する。外部サービスへ接続せず、AVDは検査後もオフラインのまま停止する。[旧操作の廃止 #254](https://github.com/ktnyt/Loupe/issues/254) |
 | `amazon-retirement-consent-write`、`amazon-retirement-consent-read` | オフラインの使い捨て専用Debug AVDで、同じ一意の `-e consent-run <ID>` と `-e disposable-avd true` を指定し、別々に起動する。旧Amazon Photosの整理が有効でなかった端末について、既存のe2同意と新規インストール後の同意の両方で、停止の設定保存と再試行が失敗しても、次のプロセスで容量整理が止まっていることを確認する。旧同意の引き継ぎ、有効化、他の保存障害も同じ検査で確認する。 |
@@ -95,7 +90,7 @@ CIの sharing 区間の最後に通信を切り、容量整理の停止を別プ
 
 手動計測では使い捨ての専用Debug AVDで `-e disposable-avd true` を指定し、 `share-selection-timing`（1万枚の一括選択から共有メニュー描画まで）と `e2-preview-growth`（未設定の保存先、合成画像で保存量と容量不足の判定を確認）を使う。
 
-CIは settings 区間の最後に、使い捨てAVDで検証用の鍵で署名したRelease APKへ切り替え、合成データの引き継ぎを検査した後、アプリデータを初期化して `raw-edit-diagnostics` を実行する。既存の本体計測APKを使い、対象が非デバッグで診断設定が未変更であることを確認する。有効・無効で合成DNGの表示と読取エラーを試し、キューで待つ入力の中止、読み込み途中での記録開始とレコーダーの切り替え、ZIPの項目制限を検査する。実機上の待ち時間はこの検査の対象外。
+CIのsettings区間では使い捨てAVDでデータの引き継ぎを確認し、アプリデータを初期化してから配布版で `diagnostic-local-export` を実行する。
 
 本体の専用モードは、対象の入力を準備したあと、該当手順で `adb -s SERIAL shell am instrument -w -e mode MODE jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation` に必要な引数を渡す。端末の選定、実施記録、利用者データの取り扱いは[開発手順](development-workflow.md)に従う。
 

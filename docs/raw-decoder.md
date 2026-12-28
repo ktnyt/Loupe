@@ -37,7 +37,7 @@ The preview-first scheduling, tiled shader coordinates/halo, MediaStore publicat
 Host smoke checker is built from the same decoding core:
 
 ```sh
-cmake -S app/src/main/cpp -B /tmp/loupe-raw-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S raw-experiment/src/main/cpp -B /tmp/loupe-raw-host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/loupe-raw-host
 /tmp/loupe-raw-host/raw_decode_check --self-test
 /tmp/loupe-raw-host/raw_decode_check /path/to/local/sample.raw

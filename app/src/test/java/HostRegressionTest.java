@@ -167,6 +167,24 @@ public class HostRegressionTest {
   }
 
   @Test
+  void rawEditStateAndTone() throws Exception {
+    Path script = Path.of(System.getProperty("loupe.repoRoot", "."), "tests/raw-edit-state.sh");
+    if (Files.notExists(script)) script = Path.of("../tests/raw-edit-state.sh");
+    ProcessBuilder command = new ProcessBuilder("sh", script.toString()).inheritIO();
+    String javaBin = Path.of(System.getProperty("java.home"), "bin").toString();
+    command
+        .environment()
+        .put("PATH", javaBin + File.pathSeparator + command.environment().getOrDefault("PATH", ""));
+    Process check = command.start();
+    try {
+      assertTrue(check.waitFor(120, TimeUnit.SECONDS), "RAW state and tone check timed out");
+      assertEquals(0, check.exitValue(), "RAW state and tone check failed");
+    } finally {
+      if (check.isAlive()) check.destroyForcibly();
+    }
+  }
+
+  @Test
   void rawEditFullSource() throws Exception {
     // The existing launcher supplies graphics stubs to its own JVM only.
     Path script = Path.of(System.getProperty("loupe.repoRoot", "."), "tests/raw-full-source.sh");

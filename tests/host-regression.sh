@@ -30,7 +30,7 @@ for check in tests/*.sh; do
       tests/camera-dual-slot.sh|tests/camera-import-copy.sh|tests/camera-source.sh|\
       tests/diagnostic-writer.sh|tests/index-refresh.sh|\
       tests/nano-banana-e2.sh|tests/preparation-storage.sh|tests/ranking.sh|\
-      tests/raw-full-source.sh|tests/raw-structure.sh|\
+      tests/raw-edit-state.sh|tests/raw-full-source.sh|tests/raw-structure.sh|\
       tests/share-history.sh|tests/sync-policy.sh|\
       tests/video-formats.sh) continue ;;
     esac
