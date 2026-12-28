@@ -2597,8 +2597,8 @@ public final class MainActivity extends DiagnosticActivity {
           if (token != generation) return;
           try (GalleryIndex catalog = new GalleryIndex(this)) {
             var sdObservations = SdImportLatency.indexObservations();
-            GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
-            EarlyGallery.merge(this, snapshot, folder, selected, sdObservations);
+            GalleryIndex.Snapshot snapshot =
+                EarlyGallery.load(this, catalog, folder, selected, sdObservations);
             LiveBurst live =
                 openBurst == null ? null : LiveBurst.match(shownPhotos, openBurst, snapshot);
             boolean unchangedBurst = sameFrames(shownPhotos, openBurst, snapshot, live);
