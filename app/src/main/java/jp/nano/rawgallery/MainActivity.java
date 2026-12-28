@@ -183,23 +183,13 @@ public final class MainActivity extends DiagnosticActivity {
   private BaseAdapter albumAdapter;
   private boolean awaitingPhotoStatus;
   private LinearLayout listHeader;
-  private int albumScroll, albumTop;
-  private boolean albumHeader = true, libraryAlbums = true;
+  private final LibraryPositions positions = new LibraryPositions();
+  private boolean libraryAlbums = true;
   private String allPhotosFilter = "すべて";
   private int allPhotosRankFilter;
-  private String shownGalleryKey;
-  private final Map<String, GalleryPosition> galleryScroll = new HashMap<>();
 
   private void rememberGallery() {
-    if (!albumHome
-        && !detail
-        && grid != null
-        && grid.isAttachedToWindow()
-        && shownGalleryKey != null
-        && !photos.isEmpty()) {
-      GalleryPosition position = GalleryPosition.capture(grid, photos, displayed);
-      if (position != null) galleryScroll.put(shownGalleryKey, position);
-    }
+    if (!albumHome && !detail) positions.remember(grid, photos, displayed);
     if (!albumHome && !detail && albumFolder == null && burstMembers == null) {
       allPhotosFilter = filter;
       allPhotosRankFilter = rankFilter;
@@ -207,20 +197,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void rememberAlbums() {
-    if (albumHome
-        && albumGridView != null
-        && albumGridView.isAttachedToWindow()
-        && albumGridView.getChildCount() > 0) {
-      albumScroll = albumGridView.firstCellPosition();
-      albumTop = albumGridView.getChildAt(0).getTop();
-      albumHeader = albumGridView.getFirstVisiblePosition() < albumGridView.getHeaderViewsCount();
-    }
-  }
-
-  private void restoreGallery() {
-    GalleryPosition position = galleryScroll.get(shownGalleryKey);
-    if (position != null && !displayed.isEmpty()) position.restore(grid, photos, displayed);
-    else grid.selectCell(0);
+    if (albumHome) positions.rememberAlbums(albumGridView);
   }
 
   private void switchLibraryTab(boolean albums) {
@@ -763,8 +740,8 @@ public final class MainActivity extends DiagnosticActivity {
     adapter = new GalleryAdapter();
     if (burstMembers != null && !selecting) grid.onCellDoubleClick(this::toggleStar);
     grid.setCells(adapter);
-    shownGalleryKey = galleryKey();
-    restoreGallery();
+    positions.bind(albumFolder, filter, rankFilter, burstMembers);
+    positions.restore(grid, photos, displayed);
     grid.onCellClick(
         (p, v, pos, id) -> {
           if (remounting(pos) || !requireCurrentBurstGrouping(pos)) return;
@@ -2469,7 +2446,7 @@ public final class MainActivity extends DiagnosticActivity {
     } else {
       albumAdapter.notifyDataSetChanged();
     }
-    albumGridView.restoreCell(albumScroll, albumTop, albumHeader);
+    positions.restoreAlbums(albumGridView);
     if (!albums.isEmpty() && !reportedAlbums) {
       reportedAlbums = true;
       albumGridView.postOnAnimation(this::reportFullyDrawn);
@@ -2635,10 +2612,6 @@ public final class MainActivity extends DiagnosticActivity {
         && Objects.equals(left.shareSourceRevision, right.shareSourceRevision);
   }
 
-  private String galleryKey() {
-    return albumFolder + "|" + filter + "|" + rankFilter + "|" + burstMembers;
-  }
-
   private static boolean sameFrames(
       List<PhotoRepository.Photo> before,
       List<Integer> open,
@@ -2752,7 +2725,7 @@ public final class MainActivity extends DiagnosticActivity {
                     if (live != null) {
                       if (position != null) position = position.relocated(live);
                       burstMembers = live.members();
-                      shownGalleryKey = galleryKey();
+                      positions.bind(albumFolder, filter, rankFilter, burstMembers);
                       DiagnosticLog.event(
                           "burst.updated", burstRequest, "count", burstMembers.size());
                     }
@@ -2795,7 +2768,7 @@ public final class MainActivity extends DiagnosticActivity {
                         || !priorDisplay.equals(displayed)
                         || !refreshPhotoCells(priorPhotos)) {
                       adapter.notifyDataSetChanged();
-                      if (position == null) restoreGallery();
+                      if (position == null) positions.restore(grid, photos, displayed);
                       else position.restore(grid, photos, displayed);
                     }
                     if (selecting) updateSelection();
