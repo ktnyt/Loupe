@@ -10,6 +10,70 @@ final class ScrollingGrid extends ListView {
   private int columns = 1, gap, cellInset, rowGap;
   private AdapterView.OnItemClickListener click;
   private AdapterView.OnItemLongClickListener longClick;
+  private java.util.function.IntConsumer doubleClick;
+
+  void onCellDoubleClick(java.util.function.IntConsumer listener) {
+    doubleClick = listener;
+  }
+
+  // The confirmed single tap calls performClick in the GestureDetector callback.
+  @android.annotation.SuppressLint("ClickableViewAccessibility")
+  private void bindGestures(View cell, int index) {
+    // The ListView sends CANCEL when a drag takes over. Ignore delayed confirmations
+    // for detached/recycled cells, keeping keyboard and accessibility clicks immediate.
+    cell.setTag(R.id.burst_gesture_item, cells.getItem(index));
+    GestureDetector gestures =
+        new GestureDetector(
+            getContext(),
+            new GestureDetector.SimpleOnGestureListener() {
+              final Object bound = cells.getItem(index);
+
+              boolean valid() {
+                return cell.isAttachedToWindow()
+                    && index < cells.getCount()
+                    && bound == cell.getTag(R.id.burst_gesture_item)
+                    && bound == cells.getItem(index);
+              }
+
+              @Override
+              public boolean onDown(MotionEvent event) {
+                return true;
+              }
+
+              @Override
+              public boolean onSingleTapConfirmed(MotionEvent event) {
+                return valid() && cell.performClick();
+              }
+
+              @Override
+              public boolean onDoubleTap(MotionEvent event) {
+                if (valid()) {
+                  cell.performHapticFeedback(
+                      HapticFeedbackConstants.CONTEXT_CLICK,
+                      HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                  doubleClick.accept(index);
+                }
+                return true;
+              }
+
+              @Override
+              public void onLongPress(MotionEvent event) {
+                if (valid()) cell.performLongClick();
+              }
+            });
+    cell.setOnTouchListener(
+        (v, event) -> {
+          gestures.onTouchEvent(event);
+          return true;
+        });
+    androidx.core.view.ViewCompat.replaceAccessibilityAction(
+        cell,
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
+            .ACTION_LONG_CLICK,
+        "複数選択",
+        (v, args) -> v.performLongClick());
+  }
+
   private BaseAdapter cells;
   private DataSetObserver observer;
 
@@ -120,6 +184,7 @@ final class ScrollingGrid extends ListView {
                       longClick != null
                           && longClick.onItemLongClick(
                               ScrollingGrid.this, v, index, source.getItemId(index)));
+              if (doubleClick != null && index < source.getCount()) bindGestures(cell, index);
               cell.setHapticFeedbackEnabled(false);
             }
             return row;

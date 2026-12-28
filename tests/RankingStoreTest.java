@@ -140,6 +140,7 @@ public final class RankingStoreTest {
     } catch (IllegalArgumentException expected) {
       check(file.commits.get() == before, "corrupt journal not overwritten");
     }
+    photoSelections();
     sharedNamespaceAcquisition();
     initialLoadAndRetry();
     committedSnapshotsAndCompare();
@@ -148,6 +149,120 @@ public final class RankingStoreTest {
     System.out.println(
         "Ranking storage: legacy keys and journals, cold retry, snapshot isolation, serialized CAS"
             + " and repair with original failures passed");
+  }
+
+  private static void photoSelections() throws Exception {
+    Preferences file = new Preferences();
+    String singleKey = "single-best-v1-" + PhotoKeyDigest.sha256("single");
+    file.seed(singleKey, "1");
+    String tiedKey = "v1-" + PhotoKeyDigest.sha256("a|b|c");
+    file.seed(tiedKey, "A:21"); // a and b tied first, c second.
+    file.seed("v1-" + PhotoKeyDigest.sha256("d|e|f"), "B:0");
+    file.seed("v1-" + PhotoKeyDigest.sha256("g|h"), "B:0");
+    file.seed("single-best-v1-" + PhotoKeyDigest.sha256("a"), "0");
+    RankingStore store = new RankingStore(file.preferences);
+    List<String> tied = List.of("c", "a", "b");
+    List<List<String>> groups =
+        List.of(tied, List.of("d", "e", "f"), List.of("g", "h"), List.of("single"));
+    Snapshot initial = store.awaitReady();
+    check(initial.selected("single"), "legacy singleton inherited");
+    check(initial.selected(tied).equals(Set.of("a", "b")), "tied winners before import");
+    check(initial.selected(groups.get(1)).isEmpty(), "unfinished burst has no selection");
+    check(initial.selected(groups.get(2)).equals(Set.of("h")), "best-only winner");
+    check(file.commits.get() == 0, "fallback read is side-effect free");
+    WriteResult imported = done(store.submitLegacySelections(groups));
+    check(
+        imported.outcome() == Outcome.SAVED
+            && imported.snapshot().revision() == 1
+            && file.commits.get() == 1,
+        "all legacy winners imported in one revision");
+    check(
+        imported.snapshot().selected("a")
+            && imported.snapshot().selected("b")
+            && imported.snapshot().selected("h")
+            && !imported.snapshot().selected("c")
+            && !imported.snapshot().selected("e"),
+        "only committed winners follow individual photos when groups change");
+    check(
+        done(store.submitLegacySelections(groups)).outcome() == Outcome.UNCHANGED
+            && file.commits.get() == 1,
+        "repeated scans do not write");
+    WriteResult mixed =
+        done(store.submitSelection(imported.snapshot(), List.of("a", "c", "c"), true));
+    check(
+        mixed.snapshot().selected(tied).equals(Set.of("a", "b", "c")) && file.commits.get() == 2,
+        "mixed bulk add preserves prior marks and deduplicates targets");
+    check(
+        done(store.submitSelection(imported.snapshot(), List.of("c", "single"), false)).outcome()
+                == Outcome.CONFLICT
+            && store.snapshot().selected("single"),
+        "a stale target rejects the entire batch");
+    WriteResult cleared =
+        done(store.submitSelection(imported.snapshot(), List.of("a", "b"), false));
+    check(
+        cleared.outcome() == Outcome.SAVED && cleared.snapshot().selected(tied).equals(Set.of("c")),
+        "unrelated changes do not block co-winner removal");
+    WriteResult empty =
+        done(store.submitSelection(cleared.snapshot(), List.of("c", "single"), false));
+    check(empty.snapshot().selected(tied).isEmpty(), "all stars can be removed");
+    check(
+        done(store.submitSelection(empty.snapshot(), List.of("a", "b", "c"), false)).outcome()
+            == Outcome.UNCHANGED,
+        "unchanged batch is not republished");
+    RankingStore restarted = file.reopen();
+    restarted.awaitReady();
+    check(
+        done(restarted.submitLegacySelections(groups)).outcome() == Outcome.UNCHANGED
+            && restarted.snapshot().selected(tied).isEmpty()
+            && !restarted.snapshot().selected("single")
+            && restarted.snapshot().selected("h"),
+        "explicit clears override old singleton and burst winners after restart");
+    check(
+        file.disk.get(tiedKey).equals("A:21") && file.disk.get(singleKey).equals("1"),
+        "legacy values remain intact");
+
+    Map<String, Object> before = new HashMap<>(file.disk);
+    file.steps.add(Step.FAIL_AFTER);
+    file.steps.add(Step.FAIL_AFTER);
+    check(
+        done(store.submitSelection(empty.snapshot(), List.of("a", "fresh"), true)).outcome()
+                == Outcome.REPAIR_REQUIRED
+            && store.snapshot() == empty.snapshot(),
+        "failed multi-photo edit and repair do not publish");
+    check(
+        done(store.submitSelection(empty.snapshot(), List.of(), false)).outcome()
+                == Outcome.UNCHANGED
+            && before.equals(file.disk)
+            && before.equals(file.memory),
+        "repair restores both absent and present keys before any later operation");
+
+    Preferences race = new Preferences();
+    race.seed(tiedKey, "A:21");
+    RankingStore concurrent = new RankingStore(race.preferences);
+    Snapshot prior = concurrent.awaitReady();
+    check(
+        done(concurrent.submitSelection(prior, List.of("a"), false)).outcome() == Outcome.SAVED
+            && done(concurrent.submitLegacySelections(groups)).outcome() == Outcome.SAVED
+            && concurrent.snapshot().selected(tied).equals(Set.of("b")),
+        "an unmark queued before the import wins");
+    check(
+        done(concurrent.submitSelection(prior, List.of("b"), false)).outcome() == Outcome.CONFLICT
+            && concurrent.snapshot().selected("b"),
+        "a pre-import snapshot cannot overwrite a later per-photo mark");
+
+    Preferences malformed = new Preferences();
+    malformed.seed("select-v1-" + PhotoKeyDigest.sha256("bad"), "invalid");
+    malformed.seed(tiedKey, "invalid");
+    RankingStore broken = new RankingStore(malformed.preferences);
+    Snapshot invalid = broken.awaitReady();
+    expectReadFailure(() -> invalid.selected("bad"));
+    expectReadFailure(() -> invalid.selected(tied));
+    check(
+        done(broken.submitSelection(invalid, List.of("bad", "other"), true)).outcome()
+                == Outcome.READ_FAILED
+            && done(broken.submitLegacySelections(groups)).outcome() == Outcome.READ_FAILED
+            && malformed.commits.get() == 0,
+        "malformed selections and journals are preserved");
   }
 
   private static void sharedNamespaceAcquisition() throws Exception {

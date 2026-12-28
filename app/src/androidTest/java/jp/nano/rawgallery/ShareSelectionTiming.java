@@ -38,9 +38,9 @@ final class ShareSelectionTiming {
             RankingResultChecks.set(a, "bundles", groups);
             RankingResultChecks.set(a, "rankingStore", rankings.store);
             RankingResultChecks.set(a, "rankFilter", 0);
+            RankingResultChecks.set(a, "bestOnly", false);
             RankingResultChecks.set(a, "albumHome", false);
             RankingResultChecks.set(a, "albumFolder", "/synthetic/share/");
-            RankingResultChecks.set(a, "bestOnly", false);
             RankingResultChecks.set(a, "selecting", true);
             RankingResultChecks.call(a, "gallery");
           });

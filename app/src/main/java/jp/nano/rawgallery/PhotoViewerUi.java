@@ -15,6 +15,8 @@ final class PhotoViewerUi extends ViewGroup {
   final ZoomImageView image;
   final LinearLayout footer;
   final ViewGroup dock;
+  final LinearLayout paging;
+  final boolean selectLayout;
   final TextView date;
   private final LinearLayout header;
   private final java.util.List<Button> secondary = new ArrayList<>();
@@ -30,7 +32,12 @@ final class PhotoViewerUi extends ViewGroup {
   private boolean failed;
 
   PhotoViewerUi(Context context, PhotoRepository.Photo photo) {
+    this(context, photo, false);
+  }
+
+  PhotoViewerUi(Context context, PhotoRepository.Photo photo, boolean selectLayout) {
     super(context);
+    this.selectLayout = selectLayout;
     this.photo = photo;
     setBackgroundColor(Color.BLACK);
     date = PhotoListUi.text(context, date(photo, false), 15, 22, GalleryUi.TEXT);
@@ -41,6 +48,10 @@ final class PhotoViewerUi extends ViewGroup {
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(dp(4), 0, dp(4), 0);
     header.addView(LibraryUi.icon(context, R.drawable.ic_back, "写真一覧に戻る", this::goBack));
+    if (selectLayout) {
+      date.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+      header.setBackgroundColor(0xff13151a);
+    }
     header.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
     header.addView(LibraryUi.icon(context, R.drawable.ic_more, "写真のその他の操作", this::openActions));
     addView(header);
@@ -98,13 +109,35 @@ final class PhotoViewerUi extends ViewGroup {
     footer.setOrientation(LinearLayout.VERTICAL);
     footer.setPadding(dp(12), dp(6), dp(12), dp(10));
     footer.setBackgroundColor(Color.BLACK);
-    dock = new ViewerDock(context);
+    paging = new LinearLayout(context);
+    if (selectLayout) {
+      LinearLayout controls = new LinearLayout(context);
+      controls.setGravity(Gravity.CENTER_VERTICAL);
+      controls.setBaselineAligned(false);
+      paging.setBaselineAligned(false);
+      controls.addView(paging, new LinearLayout.LayoutParams(-2, -2));
+      controls.addView(new Space(context), new LinearLayout.LayoutParams(0, 1, 1));
+      LinearLayout pillActions = new LinearLayout(context);
+      dock = pillActions;
+      // Icon-only actions must not move with the baseline of their hidden state label.
+      pillActions.setBaselineAligned(false);
+      pillActions.setGravity(Gravity.CENTER_VERTICAL);
+      android.graphics.drawable.GradientDrawable pill = GalleryUi.shape(context, 0xff252932, 30);
+      pill.setStroke(dp(1), 0xff414752);
+      dock.setBackground(pill);
+      controls.addView(dock, new LinearLayout.LayoutParams(-2, -2));
+      footer.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+      zoomGestures();
+    } else {
+      dock = new ViewerDock(context);
+      dock.setBackground(GalleryUi.shape(context, GalleryUi.PANEL, 28));
+      footer.addView(dock, new LinearLayout.LayoutParams(-1, -2));
+    }
     dock.setPadding(dp(6), dp(6), dp(6), dp(6));
-    dock.setBackground(GalleryUi.shape(context, GalleryUi.PANEL, 28));
-    footer.addView(dock, new LinearLayout.LayoutParams(-1, -2));
     addView(footer);
     image.setZoomListener(
         expanded -> {
+          if (selectLayout) zoomGestures();
           if (zoom != null) {
             zoom.setText(expanded ? "全体" : "拡大");
             icon(zoom, expanded ? "全体" : "拡大");
@@ -135,8 +168,9 @@ final class PhotoViewerUi extends ViewGroup {
 
   int actionCount() {
     return dock.getChildCount()
+        + paging.getChildCount()
         + secondary.size()
-        + (findViewWithTag("viewer-action-1位") == null ? 0 : 1);
+        + (actionButton("Nano Banana") == null || !selectLayout ? 0 : 1);
   }
 
   Button actionButton(String icon) {
@@ -218,6 +252,7 @@ final class PhotoViewerUi extends ViewGroup {
       case "共有":
         resource = R.drawable.ic_viewer_share;
         break;
+      case "内蔵編集":
       case "編集":
         resource = R.drawable.ic_viewer_edit;
         break;
@@ -451,9 +486,27 @@ final class PhotoViewerUi extends ViewGroup {
     else if ("タグ".equals(icon) && label.startsWith("タグを"))
       cell.widthLabels = new String[] {"タグを付ける", "タグを外す"};
     b.setTag("viewer-action-" + icon);
-    if ("1位".equals(icon)) {
-      cell.compact = true;
-      header.addView(b, header.getChildCount() - 1, new LinearLayout.LayoutParams(dp(48), dp(48)));
+    if (selectLayout && ("前の写真".equals(icon) || "次の写真".equals(icon))) {
+      compact(cell);
+      cell.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff15181f));
+      if (paging.getChildCount() > 0) {
+        ((LinearLayout.LayoutParams) cell.getLayoutParams()).setMarginStart(dp(4));
+      }
+      paging.addView(cell);
+    } else if (selectLayout && "Nano Banana".equals(icon)) {
+      compact(cell);
+      android.graphics.drawable.Drawable wand =
+          androidx.appcompat.content.res.AppCompatResources.getDrawable(
+                  getContext(), R.drawable.ic_viewer_wand)
+              .mutate();
+      cell.setCompoundDrawables(null, wand, null, null);
+      cell.setTextColor(0xffd6c3ff);
+      header.addView(cell);
+    } else if (selectLayout && ("編集".equals(icon) || "共有".equals(icon) || "1位".equals(icon))) {
+      compact(cell);
+      if ("編集".equals(icon)) dock.addView(cell, 0);
+      else if ("共有".equals(icon)) dock.addView(cell, Math.min(1, dock.getChildCount()));
+      else dock.addView(cell);
     } else if ("編集".equals(icon) || "Nano Banana".equals(icon) || "共有".equals(icon)) {
       cell.inline = true;
       b.setTextSize(14);
@@ -484,6 +537,30 @@ final class PhotoViewerUi extends ViewGroup {
       secondary.add(b);
     }
     return b;
+  }
+
+  private void compact(DockButton button) {
+    button.compact = true;
+    button.setText("");
+    button.setMinHeight(dp(48));
+    button.setMinimumHeight(dp(48));
+    button.setInsetTop(0);
+    button.setInsetBottom(0);
+    button.setCornerRadius(dp(24));
+    button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+    button.setPadding(0, 0, 0, 0);
+  }
+
+  private void zoomGestures() {
+    androidx.core.view.ViewCompat.replaceAccessibilityAction(
+        image,
+        androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
+            .ACTION_CLICK,
+        image.isZoomed() ? "全体を表示" : "拡大",
+        (view, arguments) -> {
+          image.toggleZoom();
+          return true;
+        });
   }
 
   static void tagState(Button button, boolean attached, boolean busy, boolean failed) {
@@ -537,7 +614,7 @@ final class PhotoViewerUi extends ViewGroup {
   static void bestState(
       Button button, boolean chosen, boolean busy, boolean failed, boolean unreadable) {
     DockButton cell = (DockButton) button;
-    cell.widthLabels = new String[] {"1位", "1位を解除"};
+    cell.widthLabels = new String[] {"セレクト", "セレクトを解除"};
     cell.running = busy;
     cell.saveFailed = failed;
     cell.setCheckable(true);
@@ -546,22 +623,26 @@ final class PhotoViewerUi extends ViewGroup {
     // Apply the committed value while enabled, then disable for pending I/O.
     cell.setEnabled(true);
     cell.setChecked(chosen);
-    button.setText(chosen ? "1位を解除" : "1位");
+    if (!cell.compact) button.setText(chosen ? "セレクトを解除" : "セレクト");
     button.setEnabled(!busy);
     button.setSelected(chosen);
-    button.setTextColor(chosen ? 0xfff5b947 : GalleryUi.TEXT);
+    button.setTextColor(chosen ? 0xff142749 : GalleryUi.TEXT);
+    cell.setBackgroundTintList(
+        android.content.res.ColorStateList.valueOf(chosen ? 0xffb2ccff : Color.TRANSPARENT));
     button.setContentDescription(
         unreadable
-            ? "順位を読み込めませんでした。押すと再試行"
-            : (chosen ? "1位を解除する" : "1位にする") + (failed ? "。保存できませんでした。押すと再試行" : ""));
+            ? "セレクトを読み込めませんでした。押すと再試行"
+            : (chosen ? "セレクトを解除" : "セレクトする") + (failed ? "。保存できませんでした。押すと再試行" : ""));
     button.setStateDescription(
         busy
             ? (unreadable ? "読み込み中" : "保存中")
-            : unreadable ? "読み込み失敗" : failed ? "保存失敗" : chosen ? "1位に指定済み" : "未指定");
+            : unreadable ? "読み込み失敗" : failed ? "保存失敗" : chosen ? "セレクト済み" : "未セレクト");
     if (chosen) icon(button, "1位");
     else {
       android.graphics.drawable.Drawable outline =
-          button.getContext().getDrawable(R.drawable.ic_viewer_best_outline).mutate();
+          androidx.appcompat.content.res.AppCompatResources.getDrawable(
+                  button.getContext(), R.drawable.ic_viewer_best_outline)
+              .mutate();
       outline.setBounds(
           0, 0, GalleryUi.dp(button.getContext(), 24), GalleryUi.dp(button.getContext(), 24));
       button.setCompoundDrawables(null, outline, null, null);
@@ -573,11 +654,12 @@ final class PhotoViewerUi extends ViewGroup {
     DockButton cell = (DockButton) button;
     cell.running = running;
     cell.saveFailed = failed;
-    button.setText(running ? "中止" : "手動");
+    if (!cell.compact) button.setText(running ? "中止" : "手動");
     button.setContentDescription(
         running
             ? "編集の準備をしています。押すと中止"
-            : "手動編集。長押しで編集アプリを選ぶ" + (failed ? "。" + reason + "。もう一度押すと再試行" : ""));
+            : (cell.compact ? "外部アプリで編集。長押しで編集アプリを選ぶ" : "手動編集。長押しで編集アプリを選ぶ")
+                + (failed ? "。" + reason + "。もう一度押すと再試行" : ""));
     button.setStateDescription(running ? "準備中" : failed ? "失敗、再試行できます" : null);
     icon(button, "編集");
     button.invalidate();

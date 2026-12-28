@@ -58,6 +58,19 @@ final class ViewerExifChecks {
               || WindowInspector.getGlobalWindowViews().stream()
                   .anyMatch(root -> root.findViewWithTag("photo-exif") != null))
             throw new AssertionError("Holding the second tap must only zoom");
+          PhotoViewerUi viewer = (PhotoViewerUi) image.getParent().getParent();
+          if (viewer.actionButton("拡大") != null
+              || viewer.actionButton("編集") != viewer.dock.getChildAt(0)
+              || viewer.actionButton("共有") != viewer.dock.getChildAt(1)
+              || viewer.actionButton("1位") != viewer.dock.getChildAt(2)
+              || viewer.actionButton("Nano Banana") == null
+              || viewer.paging.getChildCount() != 2)
+            throw new AssertionError("Zoomed photo keeps all select controls");
+        });
+    capture(test, "viewer-exif-controls.png");
+    TagDetailChecks.ui(
+        test,
+        () -> {
           image.toggleZoom();
         });
     SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout() + 50);

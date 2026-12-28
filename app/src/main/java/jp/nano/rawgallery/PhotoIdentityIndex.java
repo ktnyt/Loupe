@@ -347,9 +347,9 @@ final class PhotoIdentityIndex {
       }
       if (differentKeys) {
         try (ShareHistoryStore shares = new ShareHistoryStore(context)) {
-          if (!rankings.singleBest(archive)
+          if (!rankings.selected(archive)
               && shares.history(archive).isEmpty()
-              && (rankings.singleBest(mediaArchive) || !shares.history(mediaArchive).isEmpty()))
+              && (rankings.selected(mediaArchive) || !shares.history(mediaArchive).isEmpty()))
             archive = mediaArchive;
         }
       }

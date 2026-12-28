@@ -549,7 +549,7 @@ final class ViewerPhotoLoadChecks {
           () -> {
             PhotoViewerUi current = viewer(activity);
             float center = current.image.getWidth() / 2f;
-            click(activity, "拡大");
+            ViewerScreenChecks.toggleZoom(current);
             long start = SystemClock.uptimeMillis();
             touch(current.image, start, start, MotionEvent.ACTION_DOWN, center);
             touch(current.image, start, start + 30, MotionEvent.ACTION_MOVE, center + 40);
@@ -580,7 +580,8 @@ final class ViewerPhotoLoadChecks {
                   && Math.abs(after.centerY() - before[0].centerY()) < 2,
               "original callback preserves both zoom and pan");
           require(
-              "拡大中".contentEquals(current.actionButton("拡大").getStateDescription()),
+              current.image.createAccessibilityNodeInfo().getActionList().stream()
+                  .anyMatch(action -> "全体を表示".equals(action.getLabel())),
               "zoom accessibility state survives replacement");
         });
     ConsistencyLayoutChecks.captureHardware(

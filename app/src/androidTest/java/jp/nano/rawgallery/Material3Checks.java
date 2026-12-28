@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.view.ContextThemeWrapper;
-import android.view.View;
 import android.widget.*;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -65,7 +64,7 @@ final class Material3Checks {
                     clicks[0] == 1 && !primary.createAccessibilityNodeInfo().isEnabled(),
                     "button callback and disabled AX state");
                 primary.setEnabled(true);
-                Button choice = GalleryUi.chip(context, "1位の写真", true, () -> {});
+                Button choice = GalleryUi.chip(context, "セレクト", true, () -> {});
                 root.addView(choice, new LinearLayout.LayoutParams(-1, -2));
                 TagDetailChecks.require(
                     ((MaterialButton) choice).isChecked(), "native choice checked state");
@@ -191,15 +190,6 @@ final class Material3Checks {
             TagDetailChecks.require(
                 sheet instanceof com.google.android.material.bottomsheet.BottomSheetDialog,
                 "Material bottom sheet");
-            BurstBestSheet ranking =
-                new BurstBestSheet(activity, true, false, "2枚", (together, done) -> {});
-            ranking.show();
-            ((Button) field(ranking, "add")).performClick();
-            ProgressBar progress = (ProgressBar) field(ranking, "progress");
-            TagDetailChecks.require(
-                progress.isIndeterminate() && progress.getVisibility() == View.VISIBLE,
-                "saving indicator runs");
-            ranking.dismiss();
             Button stop = TagDetailChecks.button(sheet.content, "中止");
             TagDetailChecks.require(stop != null, "cancel reachable");
             stop.performClick();

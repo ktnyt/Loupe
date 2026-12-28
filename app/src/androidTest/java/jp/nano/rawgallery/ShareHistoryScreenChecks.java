@@ -31,7 +31,6 @@ import android.view.WindowManager;
 import android.view.inspector.WindowInspector;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import com.google.android.material.bottomsheet.BottomSheetDialog;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -148,23 +147,26 @@ final class ShareHistoryScreenChecks {
           () -> {
             require(
                 burst.equals(get(activity, "burstMembers")), "Badge-area tap opens original burst");
-            View hero = described(root(activity), "合成写真 3.jpg、タップで写真を拡大");
+            ThumbnailCell first = cell(activity, 3);
+            ThumbnailCell next = cell(activity, 4);
             require(
-                description(hero).contains("共有したアプリ 7件") && !description(hero).contains("代表以外"),
-                "Burst hero reads only active photo history");
-            for (ShareHistoryUi.Overlay overlay :
-                views(root(activity), ShareHistoryUi.Overlay.class)) decoration(overlay);
-            require(
-                views(root(activity), ShareHistoryUi.Overlay.class).size() >= 3,
-                "Hero and two thumbnail badges");
+                first != null
+                    && next != null
+                    && first.badges.shared.size() == 7
+                    && next.badges.shared.size() == 1
+                    && description(first).contains("共有したアプリ 7件")
+                    && !description(first).contains("代表以外"),
+                "Each burst tile reads only that frame's history");
+            decoration(first.badges);
+            decoration(next.badges);
           });
       capture(test, activity, captures, prefix + "-burst", null, width, font);
-      tap(test, () -> described(root(activity), "合成写真 3.jpg、タップで写真を拡大"), 0.90f, 0.86f);
+      tap(test, () -> cell(activity, 3), 0.90f, 0.86f);
       awaitViewer(test, activity);
       ui(
           test,
           () -> {
-            require((int) get(activity, "index") == 3, "Hero badge-area tap opens the same photo");
+            require((int) get(activity, "index") == 3, "Frame badge-area tap opens the same photo");
             PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
             require(
                 description(viewer.image).contains("共有したアプリ 7件")
@@ -173,12 +175,12 @@ final class ShareHistoryScreenChecks {
             decoration(viewer.shared);
           });
       capture(test, activity, captures, prefix + "-viewer-many", null, width, font);
-      clickZoomWithoutSheetAnimation(test, activity);
+      toggleZoom(test, activity);
       ui(
           test,
           () -> require(ViewerScreenChecks.viewer(activity).image.isZoomed(), "Viewer zoomed"));
       capture(test, activity, captures, prefix + "-viewer-zoom", null, width, font);
-      clickZoomWithoutSheetAnimation(test, activity);
+      toggleZoom(test, activity);
       information(test, activity, captures, prefix + "-info-many", width, font, true);
       ui(
           test,
@@ -379,7 +381,7 @@ final class ShareHistoryScreenChecks {
             decoration(cell.badges);
             if (i >= 3)
               require(
-                  cell.badges.selected == selected && cell.badges.rank.equals("1位"),
+                  cell.badges.selected == selected && cell.badges.rank.equals("★"),
                   "Rank preserved alongside share history");
             if (i == 4)
               require(cell.badges.cloud, "Cloud mark preserved alongside rank and share history");
@@ -474,6 +476,8 @@ final class ShareHistoryScreenChecks {
   }
 
   private static void awaitViewer(Instrumentation test, MainActivity activity) throws Exception {
+    DiagnosticChecks.waitFor(
+        test, () -> (boolean) get(activity, "detail") && get(activity, "viewing") != null);
     test.waitForIdleSync();
     Future<?> viewing = (Future<?>) get(activity, "viewing");
     require(viewing != null, "Photo tap launched viewer");
@@ -488,61 +492,10 @@ final class ShareHistoryScreenChecks {
                 "Generated photo loaded"));
   }
 
-  private static void clickZoomWithoutSheetAnimation(Instrumentation test, MainActivity activity)
-      throws Exception {
-    PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
-    var actionSheet = PhotoViewerUi.class.getDeclaredField("actionSheet");
-    actionSheet.setAccessible(true);
-    ui(
-        test,
-        () -> {
-          viewer.openActions();
-          try {
-            BottomSheetDialog sheet = (BottomSheetDialog) actionSheet.get(viewer);
-            require(sheet != null && sheet.isShowing(), "Viewer zoom action sheet opened");
-            sheet.getWindow().setWindowAnimations(0);
-            sheet.setDismissWithAnimation(false);
-          } catch (IllegalAccessException e) {
-            throw new IllegalStateException(e);
-          }
-        });
-    View menu = ShareScreenChecks.modal(test, activity);
-    ConsistencyLayoutChecks.frame(test, menu);
+  private static void toggleZoom(Instrumentation test, MainActivity activity) throws Exception {
+    ui(test, () -> ViewerScreenChecks.toggleZoom(ViewerScreenChecks.viewer(activity)));
     test.waitForIdleSync();
-    ui(
-        test,
-        () -> {
-          var zoom = viewer.actionButton("拡大");
-          Rect visible = new Rect();
-          require(
-              zoom != null
-                  && zoom.isShown()
-                  && zoom.getRootView() == menu
-                  && zoom.getGlobalVisibleRect(visible)
-                  && visible.width() == zoom.getWidth()
-                  && visible.height() == zoom.getHeight(),
-              "Zoom action is visible in the focused sheet");
-          require(zoom.performClick(), "Viewer zoom action clicked");
-        });
-    awaitZoomActionDismissal(test, activity);
-  }
-
-  private static void awaitZoomActionDismissal(Instrumentation test, MainActivity activity)
-      throws InterruptedException {
-    long deadline = SystemClock.uptimeMillis() + 5000;
-    boolean[] dismissed = {false};
-    do {
-      ui(
-          test,
-          () -> {
-            PhotoViewerUi viewer = ViewerScreenChecks.viewer(activity);
-            dismissed[0] =
-                !viewer.actionButton("拡大").isAttachedToWindow() && viewer.hasWindowFocus();
-          });
-      if (dismissed[0]) return;
-      Thread.sleep(16);
-    } while (SystemClock.uptimeMillis() < deadline);
-    throw new AssertionError("Viewer zoom action sheet did not detach and return focus");
+    ConsistencyLayoutChecks.frame(test, root(activity));
   }
 
   private static View root(MainActivity activity) {

@@ -123,13 +123,6 @@ final class ShareCapacityUiChecks {
                 ((View) RankingResultChecks.get(a, "root")).findViewWithTag("share-capacity");
             TagDetailChecks.require(
                 badge.getText().toString().equals("512 / 512 MiB"), "exact limit displayed");
-            ((Set<String>) RankingResultChecks.get(a, "selectedPhotos"))
-                .add(photos.get(2).uri.toString());
-            RankingResultChecks.set(a, "bestOnly", true);
-            RankingResultChecks.call(a, "updateSelection");
-            TagDetailChecks.require(
-                ((Button) RankingResultChecks.get(a, "selectionShare")).isEnabled(),
-                "best-only resolves smaller actual share targets");
             TagDetailChecks.inspect((View) RankingResultChecks.get(a, "root"));
             fullyVisibleActions(a);
           });
@@ -213,21 +206,14 @@ final class ShareCapacityUiChecks {
                     old.uri, old.name, old.folder, ShareCapacity.LIMIT + 1, old.modified, 0));
             ((Set<String>) RankingResultChecks.get(a, "selectedPhotos")).add(old.uri.toString());
             RankingResultChecks.call(a, "gallery");
-            Button sort = (Button) RankingResultChecks.get(a, "selectionSort");
             TagDetailChecks.require(
-                sort.isEnabled()
-                    && !((Button) RankingResultChecks.get(a, "selectionShare")).isEnabled(),
-                "sort remains available despite oversized eligible selection");
-            sort.performClick();
-            Dialog dialog = (Dialog) RankingResultChecks.get(a, "shareDialog");
-            dialogs.add(dialog);
-            TagDetailChecks.require(
-                dialog instanceof ShareUi.Confirmation && dialog.isShowing(),
-                "sort can open unresolved confirmation despite share capacity");
-            dialog.dismiss();
+                !((Button) RankingResultChecks.get(a, "selectionShare")).isEnabled()
+                    && TagDetailChecks.button((View) RankingResultChecks.get(a, "root"), "比較")
+                        == null,
+                "oversized selection stays blocked even for an unranked burst");
           });
       ShareSelectionResultChecks.run(t, a, photos, fixtures, rankings);
-      return "PASS share capacity: selection over/exact/reduced/best-only, AX, disabled taps, per-format saved targets, stale result and unresolved sort; stable selection reuse and exact targets across photo, burst, ranking, capacity, album and selection changes; "
+      return "PASS share capacity: selection over/exact/reduced, AX, disabled taps, per-format saved targets, stale result and unranked burst capacity; stable selection reuse and exact targets across photo, burst, ranking, capacity, album and selection changes; "
           + width
           + "dp font"
           + font;
@@ -248,10 +234,12 @@ final class ShareCapacityUiChecks {
 
   private static void fullyVisibleActions(MainActivity a) {
     View root = (View) RankingResultChecks.get(a, "root");
+    TagDetailChecks.require(
+        !((View) RankingResultChecks.get(a, "selectionSort")).isShown(),
+        "whole-group selection does not offer frame marking");
     for (View action :
         new View[] {
           (View) RankingResultChecks.get(a, "selectionShare"),
-          (View) RankingResultChecks.get(a, "selectionSort"),
           (View) RankingResultChecks.get(a, "selectionAll"),
           TagDetailChecks.button(root, "選択を終了")
         }) {

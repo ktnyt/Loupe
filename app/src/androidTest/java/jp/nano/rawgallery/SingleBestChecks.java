@@ -195,14 +195,17 @@ final class SingleBestChecks {
                   "best filter includes only marked single and burst winner"));
       capture(t, a, dir, prefix + "-filter");
       gallery(t, a, 2);
-      ui(t, () -> require(shown(a).equals(List.of(List.of(1))), "unranked filter"));
-      gallery(t, a, 3);
       ui(
           t,
           () ->
               require(
-                  shown(a).contains(List.of(0)) && shown(a).contains(List.of(2, 3)),
-                  "ranked filter"));
+                  shown(a).size() == 2
+                      && shown(a).contains(List.of(1))
+                      && shown(a).stream()
+                          .anyMatch(
+                              group ->
+                                  group.contains(ranked.best().contains(burst.get(0)) ? 3 : 2)),
+                  "unmarked filter includes the other frame"));
       gallery(t, a, 0);
       ViewerScreenChecks.open(t, a, 0);
       ui(
@@ -260,7 +263,7 @@ final class SingleBestChecks {
       ui(
           t,
           () -> {
-            other.submitSingleBest(key, true, false);
+            other.submitSelection(other.snapshot(), List.of(key), false);
             toggle(a).performClick();
           });
       idle(t, a);
@@ -333,13 +336,33 @@ final class SingleBestChecks {
           "explicit click after read retry writes");
       gallery(t, a, 0);
       ViewerScreenChecks.open(t, a, 2);
-      ui(t, () -> require(toggle(a) == null, "burst member has no singleton toggle"));
+      ui(
+          t,
+          () -> {
+            require(toggle(a) != null, "burst members use the same select control");
+            boolean wasMarked = toggle(a).isSelected();
+            require(
+                (wasMarked ? "セレクトを解除" : "セレクトする").contentEquals(toggle(a).getContentDescription()),
+                "AX current action");
+            toggle(a).performClick();
+          });
+      idle(t, a);
+      ui(
+          t,
+          () ->
+              require(
+                  toggle(a).isSelected() == !ranked.best().contains(burst.get(0)),
+                  "marking one member toggles only that frame"));
+      require(
+          flakyStore.snapshot().selected(burst).contains(burst.get(1))
+              == ranked.best().contains(burst.get(1)),
+          "other burst member unchanged");
       return "PASS single-best "
           + width
           + "dp/font"
           + font
           + ": mark/unmark, reload, AX, stable geometry, filters, queued navigation/filter and"
-          + " stale retry, failed commit/read recovery, burst isolation; screenshots in"
+          + " stale retry, failed commit/read recovery, independent burst frame selection; screenshots in"
           + " consistency-checks\n";
     } finally {
       try {

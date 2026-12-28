@@ -148,6 +148,9 @@ final class LookRemovalChecks {
     actions.add(ExpressiveUiChecks.description(viewer, "写真一覧に戻る"));
     actions.add(ExpressiveUiChecks.description(viewer, "写真のその他の操作"));
     for (int i = 0; i < viewer.dock.getChildCount(); i++) actions.add(viewer.dock.getChildAt(i));
+    for (int i = 0; i < viewer.paging.getChildCount(); i++)
+      actions.add(viewer.paging.getChildAt(i));
+    if (viewer.actionButton("Nano Banana") != null) actions.add(viewer.actionButton("Nano Banana"));
     for (View action : actions) {
       TagDetailChecks.require(action != null && action.isShown(), "viewer action is visible");
       int[] xy = new int[2];

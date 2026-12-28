@@ -5,17 +5,12 @@ import java.util.*;
 
 /** One rank predicate for library rendering and the unapplied filter's result count. */
 final class RankedPhotoGroups {
-  interface Load {
-    PhotoRanking get(List<Integer> members) throws IOException;
-  }
-
   static List<List<Integer>> filter(
       List<PhotoRepository.Photo> photos,
       List<List<Integer>> groups,
       boolean expanded,
       int filter,
-      RankingStore.Snapshot ranks,
-      Load load)
+      RankingStore.Snapshot ranks)
       throws IOException {
     if (filter != 0 && ranks.phase() != RankingStore.Phase.READY)
       throw new IllegalStateException("Rank filter requires a loaded snapshot");
@@ -25,19 +20,12 @@ final class RankedPhotoGroups {
         add(result, members, expanded);
         continue;
       }
-      if (members.size() == 1) {
-        PhotoRepository.Photo photo = photos.get(members.get(0));
-        if (photo.isVideo()) continue;
-        boolean chosen = ranks.singleBest(photo.archiveKey());
-        if (chosen && (filter == 1 || filter == 3) || !chosen && filter == 2) result.add(members);
-      } else {
-        PhotoRanking saved = load.get(members);
-        if (filter == 1 && saved.done()) {
-          Set<String> best = new HashSet<>(saved.best());
-          for (int member : members)
-            if (best.contains(photos.get(member).archiveKey())) result.add(List.of(member));
-        } else if (filter == 2 && !saved.done() || filter == 3 && saved.done())
-          add(result, members, expanded);
+      if (members.size() == 1 && photos.get(members.get(0)).isVideo()) continue;
+      List<String> ids = new ArrayList<>();
+      for (int member : members) ids.add(photos.get(member).archiveKey());
+      Set<String> selected = ranks.selected(ids);
+      for (int i = 0; i < members.size(); i++) {
+        if (selected.contains(ids.get(i)) == (filter != 2)) result.add(List.of(members.get(i)));
       }
     }
     return result;
