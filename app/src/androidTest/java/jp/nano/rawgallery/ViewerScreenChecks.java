@@ -939,7 +939,7 @@ final class ViewerScreenChecks {
             t,
             () -> {
               PhotoViewerUi v = viewer(a);
-              toolbar(v, 4, false);
+              toolbar(v, 3, false);
               editBeforeShare(v);
               TagDetailChecks.require(
                   v.actionButton("共有") != null && v.actionButton("前の写真") == null,
