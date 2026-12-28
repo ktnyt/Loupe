@@ -266,7 +266,8 @@ final class PhotoEditor {
       if (certificates.isEmpty()) continue;
       MaterialButton row = MaterialUi.button(context);
       row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-      row.setText(app.label() + "\n" + app.packageName());
+      row.setText(
+          context.getString(R.string.external_editor_identity, app.label(), app.packageName()));
       if (app.packageName().equals(selected)
           && sameSigningApp(selected, remembered, certificates)) {
         row.setStateDescription("現在の既定");
