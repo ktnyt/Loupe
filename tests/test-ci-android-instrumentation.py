@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Exercise the CI runner's dispatch and result gates without booting an emulator."""
 
+import io
 import os
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+import ci_media_ready
 from pathlib import Path
 import re
 import selectors
@@ -783,6 +788,51 @@ class InstrumentationDispatchTests(unittest.TestCase):
         self.assertEqual(files["completed.txt"].splitlines(), DISPATCH_ROWS[:1])
         self.assertIn("segment=all expected=5 completed=1", result.stdout)
         self.assertIn("Instrumentation adb status: 7", result.stderr)
+
+
+class MediaReadyTests(unittest.TestCase):
+    def run_gate(self, generations, disk="", mounted="public:7,1 mounted ABCD-1234"):
+        elapsed = [0]
+        def sleep(seconds):
+            elapsed[0] += seconds
+
+        def run(command, **kwargs):
+            self.assertEqual(command[:4], ["adb", "-s", "emulator-5998", "shell"])
+            self.assertLessEqual(kwargs["timeout"], 90)
+            if command[4] == "sm":
+                value = mounted
+            elif command[-1] == "wait_for_idle":
+                value = "Result: null"
+            elif command[5] == "query":
+                value = "No result found."
+            else:
+                volume = command[-1].split(":")[-1]
+                self.assertIn(volume, ["external_primary", "abcd-1234"])
+                generation = generations(elapsed[0], volume)
+                value = "Result: Bundle[{android.intent.extra.INDEX=%s}]" % generation
+            return subprocess.CompletedProcess(command, 0, value.encode())
+
+        log = io.StringIO()
+        with patch("ci_media_ready.subprocess.run", run), redirect_stdout(log):
+            ready = ci_media_ready.wait_ready("adb", "emulator-5998", disk, lambda: elapsed[0], sleep)
+        self.assertNotIn("abcd", log.getvalue().lower())
+        self.assertNotIn("private", log.getvalue())
+        return ready, elapsed[0]
+
+    def test_primary_changes_reset_window(self):
+        self.assertEqual(self.run_gate(lambda t, v: min(t, 2)), (True, 5))
+
+    def test_virtual_error_resets_window(self):
+        def sample(t, volume):
+            if t == 2 and volume == "abcd-1234":
+                raise subprocess.CalledProcessError(1, "private")
+            return 1
+        self.assertEqual(self.run_gate(sample, "public:7,1"), (True, 6))
+
+    def test_wrong_disk_or_invalid_response_or_busy_times_out(self):
+        self.assertEqual(self.run_gate(lambda t, v: 1, "public:7,2"), (False, 90))
+        self.assertEqual(self.run_gate(lambda t, v: "private"), (False, 90))
+        self.assertEqual(self.run_gate(lambda t, v: t), (False, 90))
 
 
 if __name__ == "__main__":
