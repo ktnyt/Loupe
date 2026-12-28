@@ -400,6 +400,20 @@ run_instrumentation() {
     echo "$label did not report PASS." >&2
     return 1
   fi
+  if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    local capture_path=
+    case "${segment:-}/$label" in
+      'sharing/album-library (libraryFixture=true)') capture_path=library-settings.png ;;
+      sharing/photo-edit) capture_path=external-editor.png ;;
+      settings/dashboard-layout) capture_path=dashboard-checks/320-1.3-complete.png ;;
+      settings/diagnostic-failures) capture_path=diagnostics-source-busy.png ;;
+    esac
+    if [[ -n "$capture_path" ]]; then
+      local screenshot="$RUNNER_TEMP/gallery-ui-${capture_path##*/}"
+      "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/$capture_path" > "$screenshot" || return 1
+      [[ -s "$screenshot" ]] || return 1
+    fi
+  fi
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal
     "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-synthetic.jpg > "$work/viewer-synthetic.jpg"

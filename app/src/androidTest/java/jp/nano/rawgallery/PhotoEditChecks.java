@@ -343,6 +343,7 @@ final class PhotoEditChecks {
       TagDetailChecks.require(
           activeNode(t, testLabel) != null && launches.get() == 0,
           "the legacy built-in default returns to the external picker");
+      capture(t, a.getCacheDir(), "external-editor");
       select(t, "閉じる");
       await(a::hasWindowFocus);
 

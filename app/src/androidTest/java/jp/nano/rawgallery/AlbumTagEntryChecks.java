@@ -166,6 +166,7 @@ final class AlbumTagEntryChecks {
       View root = (View) field(a, "root");
       capture(t, a, root, root.getHeight(), "real-library");
       openMenu(t, a, false);
+      PhotoEditChecks.capture(t, a.getCacheDir(), "library-settings");
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       waitFor(
           t,

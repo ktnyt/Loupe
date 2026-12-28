@@ -1067,7 +1067,7 @@ final class ViewerScreenChecks {
       shot(t, a, dir, "viewer-cloud-zoom-" + width);
       return "PASS rootPaddingPx="
           + java.util.Arrays.toString(rootInsets)
-          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 7/4-operation direct/secondary hierarchy, text bounds/Back, image zoom AX action/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, external-only editing, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo save or send invoked by test; existing startup index may update browsing DB.\n";
+          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 7/3-operation direct/secondary hierarchy, text bounds/Back, image zoom AX action/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, external-only editing, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo save or send invoked by test; existing startup index may update browsing DB.\n";
     } finally {
       try (rankings) {
         TagDetailChecks.ui(
