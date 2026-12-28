@@ -1537,40 +1537,22 @@ public final class MainActivity extends DiagnosticActivity {
     } else rankEmpty.show(StatusView.Symbol.EMPTY, "", "表示する写真がありません", null, "");
   }
 
-  private final class SelectionResult {
-    final List<PhotoRepository.Photo> galleryPhotos = MainActivity.this.photos;
-    final List<List<Integer>> galleryBundles = bundles;
-    final Set<String> chosen = Set.copyOf(selectedPhotos);
-    final boolean winnersOnly = bestOnly;
-    final RankingStore.Snapshot ranks = rankingStore.snapshot();
-    final List<PhotoRepository.Photo> photos = new ArrayList<>();
-    final List<List<Integer>> unresolved = new ArrayList<>();
-    boolean retryRanking;
-
-    boolean matchesSelection() {
-      return galleryPhotos == MainActivity.this.photos
-          && galleryBundles == bundles
-          && winnersOnly == bestOnly
-          && chosen.equals(selectedPhotos);
-    }
-  }
-
   private SelectionResult selectionResult() {
     if (presentedSelection == null
-        || !presentedSelection.matchesSelection()
+        || !presentedSelection.matchesSelection(photos, bundles, selectedPhotos, bestOnly)
         || presentedSelection.ranks != rankingStore.snapshot())
-      presentedSelection = resolveSelection();
+      presentedSelection =
+          new SelectionResult(
+              photos, bundles, selectedPhotos, bestOnly, rankingStore.snapshot(), this::stars);
     return presentedSelection;
   }
 
   private boolean isCurrentSelection(SelectionResult result) {
-    if (!result.matchesSelection() || result.retryRanking) return false;
+    if (!result.matchesSelection(photos, bundles, selectedPhotos, bestOnly) || result.retryRanking)
+      return false;
     if (result.ranks == rankingStore.snapshot()) return true;
     SelectionResult current = selectionResult();
-    return !current.retryRanking
-        && current.photos.equals(result.photos)
-        && current.unresolved.equals(result.unresolved)
-        && current.ranks == rankingStore.snapshot();
+    return current.sameTargets(result) && current.ranks == rankingStore.snapshot();
   }
 
   private void showChangedShareSource() {
@@ -1603,34 +1585,6 @@ public final class MainActivity extends DiagnosticActivity {
     if (selectionShareNotice != null) {
       selectionShareNotice.setVisibility(changed ? View.VISIBLE : View.GONE);
     }
-  }
-
-  private SelectionResult resolveSelection() {
-    SelectionResult result = new SelectionResult();
-    Set<Integer> requested = new LinkedHashSet<>();
-    for (int i = 0; i < photos.size(); i++)
-      if (!photos.get(i).isVideo() && selectedPhotos.contains(photos.get(i).uri.toString()))
-        requested.add(i);
-    BestShotSelection resolved =
-        BestShotSelection.resolve(
-            requested,
-            bundles,
-            bestOnly,
-            group -> {
-              try {
-                Set<String> best = stars(result.ranks, group);
-                Set<Integer> winners = new HashSet<>();
-                for (int member : group)
-                  if (best.contains(photos.get(member).archiveKey())) winners.add(member);
-                return winners;
-              } catch (IllegalArgumentException | IOException e) {
-                result.retryRanking = true;
-                return null;
-              }
-            });
-    for (int member : resolved.members) result.photos.add(photos.get(member));
-    result.unresolved.addAll(resolved.unresolved);
-    return result;
   }
 
   private boolean tileSelected(List<Integer> members) {
