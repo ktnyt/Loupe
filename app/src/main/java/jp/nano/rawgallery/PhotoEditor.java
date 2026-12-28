@@ -239,8 +239,6 @@ final class PhotoEditor {
     List<Destination> apps = new ArrayList<>(destinations(probe, mime, null).values());
     Collator labelOrder = Collator.getInstance();
     apps.sort((first, second) -> labelOrder.compare(first.label(), second.label()));
-    Map<String, Integer> labelCounts = new LinkedHashMap<>();
-    for (Destination app : apps) labelCounts.merge(app.label(), 1, Integer::sum);
 
     MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity);
     Context context = builder.getContext();
@@ -268,8 +266,7 @@ final class PhotoEditor {
       if (certificates.isEmpty()) continue;
       MaterialButton row = MaterialUi.button(context);
       row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-      boolean ambiguous = labelCounts.get(app.label()) > 1;
-      row.setText(ambiguous ? app.label() + "\n" + app.packageName() : app.label());
+      row.setText(app.label() + "\n" + app.packageName());
       if (app.packageName().equals(selected)
           && sameSigningApp(selected, remembered, certificates)) {
         row.setStateDescription("現在の既定");

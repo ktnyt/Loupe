@@ -274,11 +274,7 @@ final class PhotoEditChecks {
     AtomicInteger launches = new AtomicInteger();
     AtomicBoolean allowExternal = new AtomicBoolean();
     String testPackage = t.getContext().getPackageName();
-    String testLabel =
-        t.getContext()
-            .getApplicationInfo()
-            .loadLabel(t.getContext().getPackageManager())
-            .toString();
+    String testLabel = "Loupeの内蔵編集\n" + testPackage;
     SharedPreferences preferences =
         a.getSharedPreferences(PhotoEditor.PREFERENCES, Context.MODE_PRIVATE);
     String previous = preferences.getString(PhotoEditor.DEFAULT_APP, null);
