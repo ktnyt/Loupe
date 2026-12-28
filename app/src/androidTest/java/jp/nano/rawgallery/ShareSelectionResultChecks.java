@@ -29,6 +29,37 @@ final class ShareSelectionResultChecks {
     PhotoRanking undecided = rankings.startBurst(List.of(ArchiveStore.key(first), secondId), "B:");
     PhotoRanking ranked = undecided.choose(undecided.upper().equals(secondId));
     PhotoRepository.Photo best = second;
+    var selected = new java.util.HashSet<>(Set.of(first.uri.toString()));
+    var groups = List.of(burst, List.of(2));
+    var onlyFirst =
+        new SelectionResult(
+            photos,
+            groups,
+            selected,
+            true,
+            null,
+            (snapshot, group) -> Set.of(first.archiveKey(), secondId));
+    selected.add(second.uri.toString());
+    TagDetailChecks.require(
+        onlyFirst.photos.equals(List.of(first))
+            && !onlyFirst.matchesSelection(photos, groups, selected, true),
+        "stored stars cannot expand the temporary selection");
+    var unreadable =
+        new SelectionResult(
+            photos,
+            groups,
+            selected,
+            true,
+            null,
+            (snapshot, group) -> {
+              throw new IOException("fixture");
+            });
+    TagDetailChecks.require(
+        unreadable.retryRanking
+            && unreadable.photos.isEmpty()
+            && unreadable.unresolved.equals(List.of(burst))
+            && !unreadable.sameTargets(unreadable),
+        "unreadable stars cannot authorize sharing");
     AtomicReference<PhotoRepository.Photo> attempted = new AtomicReference<>();
     File exportDir = new File(fixtures, "selection-export");
     try {
