@@ -237,6 +237,7 @@ if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
 fi
 "$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/debug/app-debug.apk"
 "$adb" -s "$serial" install -g "$apk_root/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+python3 -B tests/ci_media_ready.py "$adb" "$serial" "${virtual_volume:-}"
 if [[ "$segment" != all ]]; then
   observation_boundary SETUP
 fi
