@@ -99,7 +99,7 @@ final class EarlyGallery {
         && photo.shareSourceRevision != null
         && "media".equals(photo.uri.getAuthority())
         && photo.folder.startsWith("Pictures/CameraSync/")
-        && RawFormats.extension(photo.name).equals("orf")
+        && (photo.isJpeg() || RawFormats.extension(photo.name).equals("orf"))
         && PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(photo.uri))) {
       var share = photo.shareSourceRevision;
       revision =
@@ -144,9 +144,33 @@ final class EarlyGallery {
     pending.put(photo.mediaRevision.canonical(), new Entry(photo, capture));
   }
 
+  static boolean current(Context context, PhotoRepository.Photo photo) {
+    var valid = new ArrayList<Entry>();
+    validate(context, List.of(new Entry(photo, null)), valid, new ArrayList<>());
+    return !valid.isEmpty();
+  }
+
+  // A background EXIF read may finish after a verified transfer or an index commit. Keep
+  // the exact generation as the lookup key in both cases, without re-adding a retired row.
+  static synchronized boolean captured(
+      PhotoRepository.Photo source, ArchiveStore.RawMetadata metadata) {
+    var capture = new Capture(source, metadata);
+    var handoff = handoffs.get(source.uri);
+    MediaRevision target =
+        handoff != null && handoff.revision.equals(source.mediaRevision)
+            ? handoff.target
+            : source.mediaRevision;
+    Entry entry = pending.get(target.canonical());
+    if (entry != null && !entry.photo.mediaRevision.equals(target)) return false;
+    remember(source.mediaRevision, capture);
+    if (!target.equals(source.mediaRevision)) remember(target, capture);
+    if (entry != null) pending.put(target.canonical(), new Entry(entry.photo, capture));
+    return true;
+  }
+
   // The index may retire its suppression before the screen refreshes the old row.
   // Keep only a bounded identity hint. Bitmap reuse still requires both read proofs.
-  private record Handoff(MediaRevision revision, PhotoIdentity identity) {}
+  private record Handoff(MediaRevision revision, PhotoIdentity identity, MediaRevision target) {}
 
   private static final LinkedHashMap<Uri, Handoff> handoffs = new LinkedHashMap<>();
 
@@ -170,7 +194,7 @@ final class EarlyGallery {
     pending.put(target.mediaRevision.canonical(), entry);
     moved.put(source, new Moved(source, revision, identity, entry));
     handoffs.remove(source);
-    handoffs.put(source, new Handoff(revision, identity));
+    handoffs.put(source, new Handoff(revision, identity, target.mediaRevision));
     if (handoffs.size() > 2048) handoffs.remove(handoffs.keySet().iterator().next());
   }
 
@@ -264,15 +288,21 @@ final class EarlyGallery {
     synchronized (EarlyGallery.class) {
       for (Entry entry : invalid) pending.remove(entry.photo.mediaRevision.canonical(), entry);
       // Move/publish may have removed a row while validation was in progress.
-      valid.removeIf(
-          entry -> {
-            Uri key = entry.photo.mediaRevision.canonical();
-            Entry current = pending.get(key);
-            if (current == null || !entry.photo.mediaRevision.equals(current.photo.mediaRevision))
-              return true;
-            pending.put(key, entry);
-            return false;
-          });
+      for (var iterator = valid.listIterator(); iterator.hasNext(); ) {
+        Entry entry = iterator.next();
+        Uri key = entry.photo.mediaRevision.canonical();
+        Entry current = pending.get(key);
+        if (current == null || !entry.photo.mediaRevision.equals(current.photo.mediaRevision)) {
+          iterator.remove();
+          continue;
+        }
+        // A capture may have arrived while MediaStore was returning dates.
+        if (current.capture != entry.capture) {
+          entry = new Entry(entry.photo, current.capture);
+          iterator.set(entry);
+        }
+        pending.put(key, entry);
+      }
       return new Changes(valid, new Suppressions(moved.values()));
     }
   }

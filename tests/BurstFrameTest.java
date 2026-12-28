@@ -59,6 +59,36 @@ public final class BurstFrameTest {
             && early.model().equals("Loupe Fixture")
             && early.taken() == RawPreview.captureTime("2026:11:24 12:34:56", ""),
         "publication includes model, EXIF capture and numbered ORF frame");
+    byte[] unnumbered =
+        BurstMakerNoteFixture.tiff(BurstMakerNoteFixture.makerNote(true, 3, 0, 0), true);
+    var timed = RawPreview.readBurstMetadata(unnumbered, unnumbered.length);
+    check(
+        timed != null
+            && timed.frame().equals(RawPreview.BurstFrame.NONE)
+            && timed.taken() == early.taken(),
+        "unnumbered capture uses the existing gap policy");
+    int distant = 250_000;
+    int timePosition = raw.length - 20;
+    var far = ByteBuffer.wrap(Arrays.copyOf(raw, timePosition)).order(ByteOrder.LITTLE_ENDIAN);
+    far.putInt(66, distant);
+    var recovered =
+        RawPreview.readBurstMetadata(
+            new RawPreview.Source() {
+              public long length() {
+                return 128_000_000;
+              }
+
+              public void read(long offset, byte[] data) throws IOException {
+                if (offset + data.length <= timePosition) {
+                  System.arraycopy(far.array(), (int) offset, data, 0, data.length);
+                } else if (offset == distant && data.length == 20) {
+                  System.arraycopy(raw, timePosition, data, 0, data.length);
+                } else {
+                  throw new IOException("unexpected RAW payload read");
+                }
+              }
+            });
+    check(early.equals(recovered), "seek directly to EXIF beyond the publication prefix");
     check(
         RawPreview.readBurstMetadata(
                 BurstMakerNoteFixture.tiff(modern, true, "2026:13:24 12:34:56"), raw.length)

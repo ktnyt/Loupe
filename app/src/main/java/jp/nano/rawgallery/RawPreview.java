@@ -136,24 +136,42 @@ public final class RawPreview {
 
   record BurstMetadata(String model, long taken, BurstFrame frame) {}
 
-  // Only directories in the publication prefix are available. Never scan an embedded preview.
+  // Read only TIFF directories. Never scan an embedded preview.
   static BurstMetadata readBurstMetadata(byte[] prefix, int length) throws IOException {
-    RawPreview parser =
-        new RawPreview(
-            new Source() {
-              public long length() {
-                return length;
-              }
+    return readBurstMetadata(
+        new Source() {
+          public long length() {
+            return length;
+          }
 
-              public void read(long offset, byte[] data) {
-                System.arraycopy(prefix, (int) offset, data, 0, data.length);
-              }
-            },
-            true);
+          public void read(long offset, byte[] data) {
+            System.arraycopy(prefix, (int) offset, data, 0, data.length);
+          }
+        });
+  }
+
+  static BurstMetadata readBurstMetadata(Source source) throws IOException {
+    // Seek past large ORF previews while bounding both provider calls and total directory bytes.
+    Source directories =
+        new Source() {
+          private int remaining = 128 * 1024;
+          private int reads = 128;
+
+          public long length() throws IOException {
+            return source.length();
+          }
+
+          public void read(long offset, byte[] data) throws IOException {
+            if (--reads < 0 || data.length > remaining) throw new IOException("EXIFの読み取り上限に達しました");
+            remaining -= data.length;
+            source.read(offset, data);
+          }
+        };
+    RawPreview parser = new RawPreview(directories, true);
     parser.collectCapture = true;
     parser.readDirectories();
     long taken = captureTime(parser.capturedText, parser.capturedOffset);
-    if (parser.burstFrame.number() <= 0 || taken <= 0 || parser.model.equals("不明なカメラ")) return null;
+    if (taken <= 0 || parser.model.isBlank() || parser.model.equals("不明なカメラ")) return null;
     return new BurstMetadata(parser.model, taken, parser.burstFrame);
   }
 

@@ -174,7 +174,6 @@ public final class CameraPhotoPublisher {
         cancelled,
         beforeCommit,
         replacement,
-        false,
         false);
   }
 
@@ -189,8 +188,7 @@ public final class CameraPhotoPublisher {
       String group,
       BooleanSupplier cancelled,
       CameraCommitCheck beforeCommit,
-      CameraImportLedger.Content replacement,
-      boolean sdImport)
+      CameraImportLedger.Content replacement)
       throws IOException {
     return publish(
         source,
@@ -202,8 +200,7 @@ public final class CameraPhotoPublisher {
         cancelled,
         beforeCommit,
         replacement,
-        true,
-        sdImport);
+        true);
   }
 
   private Uri publish(
@@ -216,8 +213,7 @@ public final class CameraPhotoPublisher {
       BooleanSupplier cancelled,
       CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement,
-      boolean prepareEarlyPreview,
-      boolean sdImport)
+      boolean prepareEarlyPreview)
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
@@ -258,7 +254,8 @@ public final class CameraPhotoPublisher {
       p = ledger.pending(p.token);
       Revision allocated = new Revision(requirePublicationRow(p, target, true), epoch(p.volume));
       faults.after(Boundary.URI_RECORDED);
-      var header = sdImport ? new EarlyPublication.Header(source.name, stagedBytes) : null;
+      var header =
+          prepareEarlyPreview ? new EarlyPublication.Header(source.name, stagedBytes) : null;
       ParcelFileDescriptor fd = openPendingForWrite(p, target, allocated, cancelled);
       try (InputStream input = new FileInputStream(staged);
           ParcelFileDescriptor.AutoCloseOutputStream out =
@@ -294,8 +291,9 @@ public final class CameraPhotoPublisher {
       // An admitted publication must finish or recover with its receipt, even after a stop.
       Revision published = completePublication(p, target, () -> false, latency);
       completePreview(previewReceipt, target, p, published);
-      if (sdImport)
+      if (header != null)
         EarlyPublication.imported(
+            context,
             target,
             published.row().name(),
             published.row().folder(),
