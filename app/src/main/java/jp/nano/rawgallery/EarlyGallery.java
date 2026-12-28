@@ -260,6 +260,18 @@ final class EarlyGallery {
     return result;
   }
 
+  /** Observe only the final list, including any verified arrivals not indexed yet. */
+  static GalleryIndex.Snapshot load(
+      Context context,
+      GalleryIndex catalog,
+      String folder,
+      String camera,
+      SdImportLatency.IndexObservations observations) {
+    GalleryIndex.Snapshot snapshot = catalog.load(folder, camera);
+    merge(context, snapshot, folder, camera, observations);
+    return snapshot;
+  }
+
   static void merge(
       Context context,
       GalleryIndex.Snapshot snapshot,
