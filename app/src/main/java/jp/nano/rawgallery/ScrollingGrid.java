@@ -11,6 +11,51 @@ final class ScrollingGrid extends ListView {
   private AdapterView.OnItemClickListener click;
   private AdapterView.OnItemLongClickListener longClick;
   private java.util.function.IntConsumer doubleClick;
+  private boolean touching, scrolling;
+  private long confirmAfter;
+  private Runnable afterGesture;
+  private final Runnable resumeUpdates =
+      () -> {
+        if (touching || scrolling || afterGesture == null) return;
+        Runnable resume = afterGesture;
+        afterGesture = null;
+        resume.run();
+      };
+
+  boolean deferBurstUpdate(Runnable reload) {
+    if (!touching && !scrolling && android.os.SystemClock.uptimeMillis() >= confirmAfter)
+      return false;
+    afterGesture = reload;
+    scheduleResume();
+    return true;
+  }
+
+  private void scheduleResume() {
+    if (afterGesture == null) return;
+    removeCallbacks(resumeUpdates);
+    if (!touching && !scrolling)
+      postDelayed(resumeUpdates, Math.max(0, confirmAfter - android.os.SystemClock.uptimeMillis()));
+  }
+
+  void scrolling(boolean active) {
+    scrolling = active;
+    scheduleResume();
+  }
+
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent event) {
+    if (doubleClick != null) {
+      int action = event.getActionMasked();
+      if (action == MotionEvent.ACTION_DOWN) touching = true;
+      if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        touching = false;
+        confirmAfter =
+            android.os.SystemClock.uptimeMillis() + ViewConfiguration.getDoubleTapTimeout();
+        scheduleResume();
+      }
+    }
+    return super.dispatchTouchEvent(event);
+  }
 
   void onCellDoubleClick(java.util.function.IntConsumer listener) {
     doubleClick = listener;

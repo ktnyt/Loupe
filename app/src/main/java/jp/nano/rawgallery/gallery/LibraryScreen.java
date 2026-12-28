@@ -27,6 +27,6 @@ public enum LibraryScreen {
   }
 
   public boolean showsPhotoList() {
-    return this == ALL_PHOTOS || this == ALBUM_PHOTOS;
+    return this == ALL_PHOTOS || this == ALBUM_PHOTOS || this == BURST;
   }
 }

@@ -173,6 +173,7 @@ public final class MainActivity extends DiagnosticActivity {
   private List<List<Integer>> bundles = new ArrayList<>();
   private int indexedBurstGapMillis;
   private List<Integer> burstMembers;
+  private TextView burstTitle;
   private List<List<Integer>> displayed = new ArrayList<>();
   private List<PhotoRepository.Photo> photos = new ArrayList<>();
   private LinearLayout root, body;
@@ -665,10 +666,11 @@ public final class MainActivity extends DiagnosticActivity {
     awaitingPhotoStatus = false;
     String title =
         burstMembers != null
-            ? "連写 " + burstMembers.size() + "枚"
+            ? getString(R.string.burst_frame_count, burstMembers.size())
             : albumFolder == null ? "写真" : new File(albumFolder).getName();
     LinearLayout header;
     shareStars = null;
+    burstTitle = null;
     if (selecting) {
       if (burstMembers != null) bestOnly = false;
       selectionAll = LibraryUi.text(this, "表示分を選択", this::toggleVisibleSelection);
@@ -683,7 +685,8 @@ public final class MainActivity extends DiagnosticActivity {
               title,
               LibraryUi.text(this, "複数選択", this::beginSelection),
               LibraryUi.icon(this, R.drawable.ic_more, "その他", this::photoMenu));
-      ((TextView) header.getChildAt(0)).setTextSize(20);
+      burstTitle = (TextView) header.getChildAt(0);
+      burstTitle.setTextSize(20);
       header.addView(LibraryUi.icon(this, R.drawable.ic_back, "戻る", this::onBackPressed), 0);
       selectionTitle = null;
     } else {
@@ -761,8 +764,7 @@ public final class MainActivity extends DiagnosticActivity {
     adapter = new GalleryAdapter();
     if (burstMembers != null && !selecting) grid.onCellDoubleClick(this::toggleStar);
     grid.setCells(adapter);
-    shownGalleryKey =
-        albumFolder + "|" + filter + "|" + rankFilter + "|" + String.valueOf(burstMembers);
+    shownGalleryKey = galleryKey();
     restoreGallery();
     grid.onCellClick(
         (p, v, pos, id) -> {
@@ -864,6 +866,7 @@ public final class MainActivity extends DiagnosticActivity {
 
     @Override
     public void onScrollStateChanged(AbsListView view, int next) {
+      grid.scrolling(next != SCROLL_STATE_IDLE);
       int previous = state;
       state = next;
       var active = DiagnosticLog.currentRecorder();
@@ -2212,6 +2215,8 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void updateCount() {
     if (burstMembers != null && shareStars != null) {
+      if (burstTitle != null)
+        burstTitle.setText(getString(R.string.burst_frame_count, burstMembers.size()));
       shareStars.setEnabled(false);
       try {
         int count = stars(displayedRanks, burstMembers).size();
@@ -2631,6 +2636,21 @@ public final class MainActivity extends DiagnosticActivity {
         && Objects.equals(left.shareSourceRevision, right.shareSourceRevision);
   }
 
+  private String galleryKey() {
+    return albumFolder + "|" + filter + "|" + rankFilter + "|" + burstMembers;
+  }
+
+  private static boolean sameFrames(
+      List<PhotoRepository.Photo> before,
+      List<Integer> open,
+      GalleryIndex.Snapshot next,
+      LiveBurst live) {
+    if (live == null || open.size() != live.members().size()) return false;
+    for (int i = 0; i < open.size(); i++)
+      if (!samePhoto(before.get(open.get(i)), next.photos.get(live.members().get(i)))) return false;
+    return true;
+  }
+
   private void loadIndexedPhotos() {
     if (photos.isEmpty() && subtitle.length() == 0 && !awaitingPhotoStatus) {
       awaitingPhotoStatus = true;
@@ -2642,6 +2662,7 @@ public final class MainActivity extends DiagnosticActivity {
     long updateVersion = indexUpdateVersion;
     Map<String, VisibleThumbnail> visiblePhotos = visibleThumbnails(grid);
     List<PhotoRepository.Photo> shownPhotos = photos;
+    List<Integer> openBurst = burstMembers;
     String folder = albumFolder, selected = filter;
     Set<String> selectionAtLoad = Set.copyOf(selectedPhotos);
     Bundle restoreAtLoad = pendingRestore;
@@ -2652,6 +2673,9 @@ public final class MainActivity extends DiagnosticActivity {
             var sdObservations = SdImportLatency.indexObservations();
             GalleryIndex.Snapshot snapshot = catalog.load(folder, selected);
             EarlyGallery.merge(this, snapshot, folder, selected, sdObservations);
+            LiveBurst live =
+                openBurst == null ? null : LiveBurst.match(shownPhotos, openBurst, snapshot);
+            boolean unchangedBurst = sameFrames(shownPhotos, openBurst, snapshot, live);
             boolean photosChanged = !samePhotos(shownPhotos, snapshot.photos);
             Set<String> restoredSelection =
                 restoreAtLoad == null
@@ -2671,6 +2695,25 @@ public final class MainActivity extends DiagnosticActivity {
                 () -> {
                   if (isDestroyed() || token != generation || !libraryScreen().showsPhotoList())
                     return;
+
+                  if (openBurst != null) {
+                    if (openBurst != burstMembers) {
+                      applyPendingIndexUpdate();
+                      return;
+                    }
+                    // Keep the existing grid and gesture bindings for unrelated arrivals.
+                    // The parent gallery will read the latest state on return.
+                    if (live == null
+                        || unchangedBurst
+                        || snapshot.burstGapMillis != savedBurstGapMillis()) {
+                      pendingIndexUpdate = true;
+                      return;
+                    }
+                    if (grid.deferBurstUpdate(
+                        () -> {
+                          if (token == generation && !isDestroyed()) applyPendingIndexUpdate();
+                        })) return;
+                  }
 
                   // Another read from this view can finish while this one is queued.
                   boolean replacePhotos =
@@ -2700,6 +2743,13 @@ public final class MainActivity extends DiagnosticActivity {
                   if (changed) {
                     relocatedThumbnails = relocations;
                     position = GalleryPosition.capture(grid, photos, displayed);
+                    if (live != null) {
+                      if (position != null) position = position.relocated(live);
+                      burstMembers = live.members();
+                      shownGalleryKey = galleryKey();
+                      DiagnosticLog.event(
+                          "burst.updated", burstRequest, "count", burstMembers.size());
+                    }
                     if (replacePhotos) {
                       Set<String> liveSelection =
                           shownPhotos == photos && selectionAtLoad.equals(selectedPhotos)
@@ -2732,7 +2782,8 @@ public final class MainActivity extends DiagnosticActivity {
                     updateRankEmpty(displayedRanks);
                     // A transfer can replace one URI without changing the rows. Avoid
                     // recycling the rest of the viewport or interrupting an active tap.
-                    if (selecting
+                    if (live != null
+                        || selecting
                         || position == null
                         || priorRanks != displayedRanks
                         || !priorDisplay.equals(displayed)
@@ -2824,7 +2875,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   // Only a recorded move can carry a previous selection across provider rows.
-  private static Map<String, String> relocationKeys(List<String> keys) {
+  static Map<String, String> relocationKeys(List<String> keys) {
     Map<String, String> moved = new HashMap<>();
     for (String key : keys) {
       int separator = key.indexOf(':');
@@ -2834,7 +2885,7 @@ public final class MainActivity extends DiagnosticActivity {
     return moved;
   }
 
-  private static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
+  static String restoredKey(PhotoRepository.Photo photo, Map<String, String> moved) {
     String key = selectionKey(photo);
     int separator = key.indexOf(':');
     if (photo.movedIdentity == null || separator < 0) return key;
@@ -2848,7 +2899,7 @@ public final class MainActivity extends DiagnosticActivity {
     return toSd || toPhone ? previous : key;
   }
 
-  private static String selectionKey(PhotoRepository.Photo photo) {
+  static String selectionKey(PhotoRepository.Photo photo) {
     try {
       String identity = PhotoKeyDigest.sha256(photo.tagSource());
       var revision = photo.shareSourceRevision;
@@ -2960,10 +3011,10 @@ public final class MainActivity extends DiagnosticActivity {
         || earlyVersion == EarlyDisplay.version()) return;
     earlyVersion = EarlyDisplay.version();
     pendingIndexUpdate = true;
+    indexUpdateVersion++;
     LibraryScreen screen = libraryScreen();
     if (screen != LibraryScreen.ALBUMS && !screen.showsPhotoList()) {
       // A read begun before opening the viewer must not clear this deferred update.
-      indexUpdateVersion++;
       return;
     }
     // Reads share a serial executor. Do not invalidate an in-flight album read on
