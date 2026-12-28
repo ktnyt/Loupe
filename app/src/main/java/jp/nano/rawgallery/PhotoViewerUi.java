@@ -492,7 +492,9 @@ final class PhotoViewerUi extends ViewGroup {
     } else if (selectLayout && "Nano Banana".equals(icon)) {
       compact(cell);
       android.graphics.drawable.Drawable wand =
-          getContext().getDrawable(R.drawable.ic_viewer_wand).mutate();
+          androidx.appcompat.content.res.AppCompatResources.getDrawable(
+                  getContext(), R.drawable.ic_viewer_wand)
+              .mutate();
       cell.setCompoundDrawables(null, wand, null, null);
       cell.setTextColor(0xffd6c3ff);
       header.addView(cell);
@@ -633,7 +635,9 @@ final class PhotoViewerUi extends ViewGroup {
     if (chosen) icon(button, "1位");
     else {
       android.graphics.drawable.Drawable outline =
-          button.getContext().getDrawable(R.drawable.ic_viewer_best_outline).mutate();
+          androidx.appcompat.content.res.AppCompatResources.getDrawable(
+                  button.getContext(), R.drawable.ic_viewer_best_outline)
+              .mutate();
       outline.setBounds(
           0, 0, GalleryUi.dp(button.getContext(), 24), GalleryUi.dp(button.getContext(), 24));
       button.setCompoundDrawables(null, outline, null, null);

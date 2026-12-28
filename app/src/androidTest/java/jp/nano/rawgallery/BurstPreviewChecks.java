@@ -1,283 +1,363 @@
 package jp.nano.rawgallery;
 
+import static jp.nano.rawgallery.RankingResultChecks.call;
+import static jp.nano.rawgallery.RankingResultChecks.get;
+import static jp.nano.rawgallery.RankingResultChecks.set;
+import static jp.nano.rawgallery.TagDetailChecks.require;
+import static jp.nano.rawgallery.TagDetailChecks.ui;
+
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 import java.io.*;
-import java.lang.reflect.*;
+import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 
-/** Deterministic ordering/error tests; optional read-only real RAW6 reproduction. */
+/** Exercises the direct grid on generated JPEGs or a read-only six-frame RAW fixture. */
 final class BurstPreviewChecks {
-  static String run(Instrumentation test, boolean real) throws Exception {
-    MainActivity a =
-        (MainActivity)
-            test.startActivitySync(
-                new Intent(test.getTargetContext(), MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-    Thread.sleep(700);
-    if (real) return real(test, a);
-    List<PhotoRepository.Photo> photos = new ArrayList<>();
-    for (int i = 0; i < 50; i++)
-      photos.add(
-          new PhotoRepository.Photo(
-              Uri.parse("file:///synthetic-" + i + ".jpg"), "synthetic.jpg", "", 1, i, 0));
-    List<Integer> edges = new ArrayList<>();
-    List<Integer> indices = new ArrayList<>();
-    HorizontalScrollView[] scroll = new HorizontalScrollView[1];
-    boolean[] memoryHits = {false};
-    List<Consumer<Boolean>> replies = new ArrayList<>();
-    BurstPreviews[] controller = new BurstPreviews[1];
-    Button[] retry = new Button[1];
-    boolean[] active = {true};
-    Bitmap bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
-    bitmap.eraseColor(Color.BLUE);
-    test.runOnMainSync(
+  static String run(Instrumentation t, boolean real) throws Exception {
+    if (!real) return runGrid(t, 0, 1f, "burst");
+    MainActivity a = start(t);
+    try {
+      GalleryScreenChecks.finishInitialIndex(t, a);
+      return real(t, a);
+    } finally {
+      ui(t, a::finish);
+    }
+  }
+
+  private static MainActivity start(Instrumentation t) {
+    return (MainActivity)
+        t.startActivitySync(
+            new Intent(t.getTargetContext(), MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK));
+  }
+
+  private static void showFrames(
+      Instrumentation t, MainActivity a, List<PhotoRepository.Photo> photos, List<Integer> members)
+      throws Exception {
+    ui(
+        t,
         () -> {
-          LinearLayout root = new LinearLayout(a);
-          root.setOrientation(1);
-          FrameLayout stage = new FrameLayout(a);
-          ImageView hero = new DiagnosticImageView(a);
-          stage.addView(hero, new FrameLayout.LayoutParams(-1, -1));
-          root.addView(stage, new LinearLayout.LayoutParams(-1, 200));
-          LinearLayout strip = new LinearLayout(a);
-          scroll[0] = new HorizontalScrollView(a);
-          scroll[0].addView(strip);
-          int width = 3 * Math.round(56 * a.getResources().getDisplayMetrics().density);
-          root.addView(scroll[0], new LinearLayout.LayoutParams(width, -2));
-          StatusView progress = new StatusView(a);
-          root.addView(progress);
-          retry[0] = new Button(a);
-          root.addView(retry[0]);
-          a.setContentView(root);
-          controller[0] =
-              new BurstPreviews(
-                  a,
-                  hero,
-                  stage,
-                  strip,
-                  progress,
-                  retry[0],
-                  photos,
-                  (v, p, e, done) -> {
-                    if (e == 200 && ((DiagnosticImageView) v).stripIndex != photos.indexOf(p))
-                      throw new AssertionError("strip diagnostic index");
-                    edges.add(e);
-                    indices.add(photos.indexOf(p));
-                    if (memoryHits[0]) {
-                      v.setImageBitmap(bitmap);
-                      done.accept(true);
-                      return;
-                    }
-                    replies.add(
-                        success -> {
-                          if (success) v.setImageBitmap(bitmap);
-                          done.accept(success);
-                        });
-                  },
-                  () -> active[0],
-                  i -> controller[0].select(i));
-          controller[0].select(0);
-          if (!edges.equals(Arrays.asList(1600))) throw new AssertionError("strip before hero");
-          replies.get(0).accept(true);
-          if (edges.size() != 1) throw new AssertionError("strip before draw");
+          set(a, "albumHome", false);
+          set(a, "albumFolder", "/synthetic");
+          set(a, "photos", photos);
+          set(a, "bundles", List.of(members));
+          set(a, "rankFilter", 0);
+          set(a, "filter", "すべて");
+          set(a, "burstMembers", null);
+          set(a, "selecting", false);
+          call(a, "gallery");
         });
-    DiagnosticChecks.waitFor(test, () -> edges.size() >= 3);
-    test.runOnMainSync(
+    GalleryScreenChecks.settle(t, a);
+    ui(
+        t,
+        () ->
+            require(
+                GalleryScreenChecks.firstPhoto((View) get(a, "root")).performClick(),
+                "open grouped tile"));
+    GalleryScreenChecks.settle(t, a);
+    ui(t, () -> require(members.equals(get(a, "burstMembers")), "original burst scope"));
+  }
+
+  private static ThumbnailCell frame(MainActivity a, int index) {
+    List<?> photos = (List<?>) get(a, "photos");
+    PhotoRepository.Photo photo = (PhotoRepository.Photo) photos.get(index);
+    ThumbnailCell cell = tile((View) get(a, "root"), photo.name);
+    require(cell != null && cell.isShown(), "visible frame " + index);
+    return cell;
+  }
+
+  private static ThumbnailCell tile(View view, String prefix) {
+    if (view instanceof ThumbnailCell cell
+        && cell.getContentDescription() != null
+        && cell.getContentDescription().toString().startsWith(prefix)) return cell;
+    if (view instanceof ViewGroup group) {
+      for (int i = 0; i < group.getChildCount(); i++) {
+        ThumbnailCell found = tile(group.getChildAt(i), prefix);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  private static void doubleTap(Instrumentation t, MainActivity a, int index) throws Exception {
+    ui(
+        t,
         () -> {
-          if (!edges.equals(Arrays.asList(1600, 200, 200))
-              || !indices.equals(Arrays.asList(0, 0, 1)))
-            throw new AssertionError("expected two initial thumbnails " + indices);
-          // Keep photo 2 pending. Its neighbour must be able to finish and free another slot.
-          replies.get(1).accept(true);
-        });
-    DiagnosticChecks.waitFor(test, () -> edges.size() >= 4);
-    test.runOnMainSync(
-        () -> {
-          if (edges.size() != 4 || indices.get(3) != 2)
-            throw new AssertionError("slow second thumbnail blocked strip or exceeded limit");
-          scroll[0].scrollTo(scroll[0].getChildAt(0).getWidth(), 0);
-          replies.get(3).accept(true);
-        });
-    DiagnosticChecks.waitFor(test, () -> edges.size() >= 5);
-    test.runOnMainSync(
-        () -> {
-          if (edges.size() != 5 || indices.get(4) < 47)
-            throw new AssertionError("visible cells did not take priority " + indices);
-          DiagnosticImageView pending =
-              (DiagnosticImageView)
-                  ((FrameLayout)
-                          ((LinearLayout) scroll[0].getChildAt(0)).getChildAt(indices.get(4)))
-                      .getChildAt(0);
-          int selection = pending.selectionVersion();
-          controller[0].select(3);
-          if (pending.selectionVersion() == selection
-              || !pending.getGlobalVisibleRect(new android.graphics.Rect()))
-            throw new AssertionError("pending visible cell selection");
-          if (edges.get(5) != 1600) throw new AssertionError("new selection not prioritized");
-          replies.get(4).accept(false);
-        });
-    test.waitForIdleSync();
-    test.runOnMainSync(
-        () -> {
-          if (edges.size() != 6) throw new AssertionError("strip continued while hero waiting");
-          replies.get(5).accept(false);
-          if (edges.size() != 7 || edges.get(6) != 200 || indices.get(6) != 3)
-            throw new AssertionError("selected thumbnail did not take priority");
-          if (retry[0].getVisibility() != android.view.View.VISIBLE)
-            throw new AssertionError("missing retry");
-          try {
-            Field f = BurstPreviews.class.getDeclaredField("progress");
-            f.setAccessible(true);
-            StatusView status = (StatusView) f.get(controller[0]);
-            if (status.isClickable())
-              throw new AssertionError("compact failure status must not be a small retry target");
-          } catch (ReflectiveOperationException e) {
-            throw new RuntimeException(e);
+          View tile = frame(a, index);
+          long start = SystemClock.uptimeMillis() - 130;
+          for (int i = 0; i < 2; i++) {
+            long down = start + i * 100;
+            for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+              MotionEvent event =
+                  MotionEvent.obtain(
+                      down,
+                      down + action * 30,
+                      action,
+                      tile.getWidth() / 2f,
+                      tile.getHeight() / 2f,
+                      0);
+              try {
+                require(tile.dispatchTouchEvent(event), "grid accepts tap stream");
+              } finally {
+                event.recycle();
+              }
+            }
           }
-          int beforeRetry = edges.size();
-          retry[0].performClick();
-          if (edges.size() != beforeRetry + 1 || edges.get(edges.size() - 1) != 1600)
-            throw new AssertionError("failed hero not retried");
-          memoryHits[0] = true;
-          replies.get(6).accept(true);
-          replies.get(7).accept(true);
-          if (edges.size() != 8) throw new AssertionError("retry strip before draw");
-        });
-    // The slow second thumbnail still owns one slot. All 49 others must finish exactly once
-    // except the one retried failure. Three hero requests are separate.
-    DiagnosticChecks.waitFor(test, () -> edges.size() >= 54);
-    test.runOnMainSync(
-        () -> {
-          Set<Integer> loaded = new HashSet<>();
-          for (int i = 0; i < edges.size(); i++)
-            if (edges.get(i) == 200) loaded.add(indices.get(i));
-          if (edges.size() != 54 || loaded.size() != 50)
-            throw new AssertionError("incorrect strip retries " + indices);
-          if (retry[0].getVisibility() != View.GONE)
-            throw new AssertionError("retry still visible after recovery");
-          memoryHits[0] = false;
-          controller[0].select(4);
-          active[0] = false;
-          replies.get(2).accept(false);
-          replies.get(8).accept(true);
-        });
-    test.waitForIdleSync();
-    test.runOnMainSync(
-        () -> {
-          if (edges.size() != 55 || retry[0].getVisibility() != View.GONE)
-            throw new AssertionError("left screen still loads or shows stale failure");
-        });
-    long stripFadeMs = checkStripVisibility(test, controller[0]);
-    checkWarmStrip(test, a, photos, bitmap);
-    PhotoRepository repository = new PhotoRepository(a);
-    if (repository.prepare(photos.get(0), () -> true))
-      throw new AssertionError("cancelled background generated");
-    if (PreviewPreparationJob.local(
-        new PhotoRepository.Photo(Uri.parse("archive://id"), "x", "", 1, 1, 0)))
-      throw new AssertionError("archive included");
-    String backgroundResult = BackgroundPreviewChecks.run(a);
-    String listResult = GalleryLoadingChecks.run(test, a);
-    test.runOnMainSync(a::finish);
-    return listResult
-        + backgroundResult
-        + "PASS strip running-to-ready minimum visibility (fade after "
-        + stripFadeMs
-        + " ms), hero-before-strip/draw, 50 photos with slow second thumbnail, viewport and selection priority, failure/retry visibility, stale screen, cancelled preparation, local-only\n";
-  }
-
-  private static void checkWarmStrip(
-      android.app.Instrumentation test,
-      MainActivity a,
-      List<PhotoRepository.Photo> photos,
-      Bitmap bitmap)
-      throws Exception {
-    int[] loads = {0}, queued = {0}, peak = {0};
-    test.runOnMainSync(
-        () -> {
-          LinearLayout root = new LinearLayout(a);
-          root.setOrientation(1);
-          FrameLayout stage = new FrameLayout(a);
-          ImageView hero =
-              new ImageView(a) {
-                @Override
-                public boolean post(Runnable task) {
-                  peak[0] = Math.max(peak[0], ++queued[0]);
-                  return super.post(
-                      () -> {
-                        queued[0]--;
-                        task.run();
-                      });
-                }
-              };
-          stage.addView(hero);
-          root.addView(stage, new LinearLayout.LayoutParams(-1, 200));
-          LinearLayout strip = new LinearLayout(a);
-          root.addView(strip);
-          a.setContentView(root);
-          new BurstPreviews(
-                  a,
-                  hero,
-                  stage,
-                  strip,
-                  new StatusView(a),
-                  new Button(a),
-                  photos,
-                  (v, p, e, done) -> {
-                    if (e == 200) loads[0]++;
-                    v.setImageBitmap(bitmap);
-                    done.accept(true);
-                  },
-                  () -> true,
-                  i -> {})
-              .select(0);
-        });
-    DiagnosticChecks.waitFor(test, () -> loads[0] == photos.size());
-    test.waitForIdleSync();
-    test.runOnMainSync(
-        () -> {
-          if (peak[0] != 1 || queued[0] != 0 || loads[0] != 50)
-            throw new AssertionError("warm strip queue peak " + peak[0]);
         });
   }
 
-  private static long checkStripVisibility(Instrumentation test, BurstPreviews controller)
+  private static void marked(
+      Instrumentation t, MainActivity a, RankingStore store, List<String> ids, Set<String> expected)
       throws Exception {
-    Field states = BurstPreviews.class.getDeclaredField("states");
-    states.setAccessible(true);
-    Field spinners = BurstPreviews.class.getDeclaredField("spinners");
-    spinners.setAccessible(true);
-    Method render = BurstPreviews.class.getDeclaredMethod("render");
-    render.setAccessible(true);
-    int[] timingStates = (int[]) states.get(controller);
-    StatusView timing = (StatusView) ((List<?>) spinners.get(controller)).get(0);
-    AlbumTagEntryChecks.main(
-        test,
+    DiagnosticChecks.waitFor(
+        t,
         () -> {
-          timingStates[0] = 1;
-          render.invoke(controller);
-          return true;
+          try {
+            return store.snapshot().selected(ids).equals(expected);
+          } catch (IOException failure) {
+            throw new AssertionError(failure);
+          }
         });
-    GenerationIndicatorChecks.await(
-        test, "strip loading becomes visible", () -> timing.getVisibility() == View.VISIBLE);
-    return checkMinimumStatusVisibility(
-        test,
-        timing,
+    GalleryScreenChecks.settle(t, a);
+    ui(
+        t,
         () -> {
-          timingStates[0] = 2;
-          render.invoke(controller);
-          return true;
+          require(!(boolean) get(a, "detail"), "marking does not open the viewer");
+          for (int i = 0; i < 3; i++) {
+            ThumbnailCell cell = frame(a, i);
+            boolean active = expected.contains(ids.get(i));
+            require(
+                cell.badges.rank.equals(active ? "★" : "")
+                    && cell.getContentDescription().toString().contains("セレクト済み") == active,
+                "frame mark and accessibility agree at " + i);
+          }
         });
+  }
+
+  static String runGrid(Instrumentation t, int width, float font, String mode) throws Exception {
+    MainActivity a = start(t);
+    List<File> files = new ArrayList<>();
+    RankingFixture fixture = new RankingFixture(a);
+    try {
+      GalleryScreenChecks.finishInitialIndex(t, a);
+      if (width > 0) GalleryScreenChecks.portraitFixture(t, a, width, font);
+      List<PhotoRepository.Photo> photos = fixtures(a, files);
+      List<Integer> members = new ArrayList<>();
+      List<String> ids = new ArrayList<>();
+      for (int i = 0; i < photos.size(); i++) {
+        members.add(i);
+        ids.add(ArchiveStore.key(photos.get(i)));
+      }
+      fixture.store.awaitReady();
+      ui(t, () -> set(a, "rankingStore", fixture.store));
+      showFrames(t, a, photos, members);
+      ConsistencyLayoutChecks.frame(t, (View) get(a, "root"));
+      ui(
+          t,
+          () -> {
+            View root = (View) get(a, "root");
+            require(
+                frame(a, 0).getTop() == frame(a, 2).getTop()
+                    && frame(a, 0).getLeft() < frame(a, 1).getLeft()
+                    && frame(a, 2).getLeft() > frame(a, 1).getLeft(),
+                "three independent frames on the first row");
+            require(
+                ((List<?>) get(a, "displayed")).size() == members.size(),
+                "grid contains every frame");
+            require(
+                TagDetailChecks.button(root, "複数選択") != null
+                    && TagDetailChecks.button(root, "比較") == null
+                    && TagDetailChecks.button(root, "ソート") == null
+                    && TagDetailChecks.button(root, "この写真を1位に") == null,
+                "direct grid with no comparison, sorting or hero action");
+            TagDetailChecks.inspect(root);
+          });
+      if (mode.equals("burst")) {
+        DiagnosticChecks.waitFor(t, () -> frame(a, 2).image.getDrawable() != null);
+        ConsistencyLayoutChecks.captureHardware(
+            t, a, (View) get(a, "root"), a.getCacheDir(), "select-grid");
+        ui(t, () -> TagDetailChecks.button((View) get(a, "root"), "セレクトのみ").performClick());
+        GalleryScreenChecks.settle(t, a);
+        ui(
+            t,
+            () -> {
+              require(((List<?>) get(a, "displayed")).isEmpty(), "empty selected filter");
+              Button clear = TagDetailChecks.button((View) get(a, "root"), "すべて表示");
+              require(clear.isShown() && clear.performClick(), "can leave the empty filter");
+            });
+        GalleryScreenChecks.settle(t, a);
+        doubleTap(t, a, 1);
+        marked(t, a, fixture.store, ids, Set.of(ids.get(1)));
+        doubleTap(t, a, 0);
+        marked(t, a, fixture.store, ids, Set.of(ids.get(0), ids.get(1)));
+        doubleTap(t, a, 1);
+        marked(t, a, fixture.store, ids, Set.of(ids.get(0)));
+        ui(t, () -> TagDetailChecks.button((View) get(a, "root"), "セレクトのみ").performClick());
+        GalleryScreenChecks.settle(t, a);
+        ui(
+            t,
+            () -> {
+              require(
+                  List.of(List.of(0)).equals(get(a, "displayed")),
+                  "filter shows only the selected frame");
+              TagDetailChecks.button((View) get(a, "root"), "セレクトを共有").performClick();
+              ShareUi.Menu menu = (ShareUi.Menu) get(a, "shareDialog");
+              require(
+                  menu.isShowing() && menu.previewPhotos.equals(List.of(photos.get(0))),
+                  "direct share contains only starred photo");
+              menu.dismiss();
+              TagDetailChecks.button((View) get(a, "root"), "すべて表示").performClick();
+            });
+        GalleryScreenChecks.settle(t, a);
+        marked(t, a, fixture.store, ids, Set.of(ids.get(0)));
+      } else if (mode.equals("multi")) {
+        ui(t, () -> TagDetailChecks.button((View) get(a, "root"), "複数選択").performClick());
+        GalleryScreenChecks.settle(t, a);
+        ui(
+            t,
+            () -> {
+              require(
+                  GalleryScreenChecks.findSwitch((View) get(a, "root")) == null,
+                  "explicit frame choice has no parent switch");
+              require(!((Button) get(a, "selectionSort")).isEnabled(), "no marks without a choice");
+              frame(a, 0).performClick();
+              frame(a, 2).performClick();
+              require(
+                  ((Set<?>) get(a, "selectedPhotos"))
+                      .equals(Set.of(photos.get(0).uri.toString(), photos.get(2).uri.toString())),
+                  "choose only tapped photos");
+              require(((Button) get(a, "selectionSort")).performClick(), "mark both frames");
+            });
+        marked(t, a, fixture.store, ids, Set.of(ids.get(0), ids.get(2)));
+        ui(
+            t,
+            () -> {
+              Button action = (Button) get(a, "selectionSort");
+              require(
+                  "セレクトを解除".contentEquals(action.getText()) && action.performClick(),
+                  "unmark the same chosen frames");
+            });
+        marked(t, a, fixture.store, ids, Set.of());
+      } else if (mode.equals("viewer")) {
+        ui(t, () -> require(frame(a, 2).performClick(), "open the third grid tile"));
+        DiagnosticChecks.waitFor(t, () -> (boolean) get(a, "detail"));
+        ui(
+            t,
+            () -> {
+              require((int) get(a, "index") == 2, "viewer identity matches tapped frame");
+              a.onBackPressed();
+            });
+        GalleryScreenChecks.settle(t, a);
+        ui(
+            t,
+            () ->
+                require(
+                    members.equals(get(a, "burstMembers")) && frame(a, 2).isShown(),
+                    "Back returns to the individual frames"));
+      } else {
+        ui(
+            t,
+            () -> {
+              require(frame(a, 0).performLongClick(), "long press marks a temporary choice");
+              require(
+                  (boolean) get(a, "selecting") && ((Set<?>) get(a, "selectedPhotos")).size() == 1,
+                  "long press selects only one frame");
+              a.onBackPressed();
+              require(
+                  !(boolean) get(a, "selecting") && members.equals(get(a, "burstMembers")),
+                  "Back closes multi-selection first");
+              a.onBackPressed();
+              require(get(a, "burstMembers") == null, "second Back restores parent gallery");
+            });
+      }
+      String extra = "";
+      if (mode.equals("burst")) {
+        PhotoRepository repository = new PhotoRepository(a);
+        require(
+            !repository.prepare(photos.get(0), () -> true),
+            "cancelled preparation does not generate a preview");
+        require(
+            !PreviewPreparationJob.local(
+                new PhotoRepository.Photo(Uri.parse("archive://id"), "x", "", 1, 1, 0)),
+            "no cloud archive preparation");
+        extra = BackgroundPreviewChecks.run(a) + GalleryLoadingChecks.run(t, a);
+      }
+      return extra + "PASS direct burst grid mode=" + mode + " frames=" + members.size() + "\n";
+    } finally {
+      ui(t, a::finish);
+      t.waitForIdleSync();
+      fixture.close();
+      for (File file : files) file.delete();
+    }
+  }
+
+  private static String photoLabel(int index) {
+    return "select-grid-" + index + ".jpg";
+  }
+
+  private static void check(boolean ok, String message) {
+    if (!ok) throw new AssertionError(message);
+  }
+
+  private static List<PhotoRepository.Photo> fixtures(MainActivity a, List<File> files)
+      throws Exception {
+    String[][] colors = {
+      {"#8D979E", "#586065"},
+      {"#34443A", "#1C2419"},
+      {"#A9C3D8", "#69736A"},
+      {"#7B5B45", "#2A201B"},
+      {"#C8B08A", "#6E5A44"},
+      {"#3A3F45", "#8AB4F8"},
+      {"#B6463C", "#E9C46A"},
+      {"#5D6B58", "#C9A27E"}
+    };
+    List<PhotoRepository.Photo> photos = new ArrayList<>();
+    for (int i = 0; i < 24; i++) {
+      File file = new File(a.getCacheDir(), photoLabel(i));
+      files.add(file);
+      Bitmap bitmap = Bitmap.createBitmap(360, 480, Bitmap.Config.ARGB_8888);
+      try (FileOutputStream out = new FileOutputStream(file)) {
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        String[] color = colors[i % colors.length];
+        paint.setShader(
+            new LinearGradient(
+                0,
+                0,
+                360,
+                480,
+                Color.parseColor(color[0]),
+                Color.parseColor(color[1]),
+                Shader.TileMode.CLAMP));
+        canvas.drawPaint(paint);
+        paint.setShader(null);
+        paint.setColor(0xd9ede2cd);
+        canvas.drawOval(82 + (i * 9) % 100, 205, 185 + (i * 9) % 100, 375, paint);
+        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out), "Synthetic JPEG");
+      } finally {
+        bitmap.recycle();
+      }
+      photos.add(
+          new PhotoRepository.Photo(Uri.fromFile(file), photoLabel(i), "", file.length(), i, 0));
+    }
+    return photos;
   }
 
   static long checkMinimumStatusVisibility(
@@ -332,12 +412,6 @@ final class BurstPreviewChecks {
     }
   }
 
-  private static void set(Object o, String name, Object value) throws Exception {
-    Field f = o.getClass().getDeclaredField(name);
-    f.setAccessible(true);
-    f.set(o, value);
-  }
-
   private static String real(Instrumentation test, MainActivity a) throws Exception {
     GalleryIndex.Snapshot snapshot;
     try (GalleryIndex index = new GalleryIndex(a)) {
@@ -371,52 +445,8 @@ final class BurstPreviewChecks {
     }
     if (chosen == null)
       throw new AssertionError("No RAW6 with five uncached remaining photos; no cache deleted");
-    repository.preview(
-        chosen.get(0)); // Same investigated condition: hero hit, five remaining misses.
-    List<PhotoRepository.Photo> members = chosen;
-    long openedAt = android.os.SystemClock.elapsedRealtimeNanos();
-    long[] burstId = {0};
-    Method gallery = MainActivity.class.getDeclaredMethod("gallery");
-    gallery.setAccessible(true);
-    test.runOnMainSync(
-        () -> {
-          try {
-            set(a, "photos", members);
-            set(a, "burstMembers", Arrays.asList(0, 1, 2, 3, 4, 5));
-            set(a, "burstPosition", 0);
-            long id = DiagnosticLog.id();
-            burstId[0] = id;
-            set(a, "burstRequest", id);
-            DiagnosticLog.event("test.raw6.open", id);
-            DiagnosticLog.event("burst.open", id, "count", 6);
-            gallery.invoke(a);
-          } catch (Exception e) {
-            throw new RuntimeException(e);
-          }
-        });
-    long deadline = android.os.SystemClock.elapsedRealtime() + 6000;
-    while (android.os.SystemClock.elapsedRealtime() < deadline) {
-      long hero = 0;
-      File log = new File(a.getFilesDir(), "diagnostics/events.jsonl");
-      if (log.isFile())
-        for (String line : java.nio.file.Files.readAllLines(log.toPath())) {
-          org.json.JSONObject event;
-          try {
-            event = new org.json.JSONObject(line);
-          } catch (org.json.JSONException partial) {
-            continue;
-          }
-          if (event.optLong("ns") < openedAt) continue;
-          if ("image.request".equals(event.optString("event"))
-              && event.optInt("size") == 1600
-              && event.optLong("burst") == burstId[0]) hero = event.optLong("request");
-          if (hero != 0
-              && event.optLong("request") == hero
-              && "image.frame_commit".equals(event.optString("event")))
-            return "PASS RAW6 real-image frame committed: hero cached, remaining five compact misses; originals untouched. Instrumentation finish closes the test process; use recording for visual confirmation.\n";
-        }
-      Thread.sleep(100);
-    }
-    throw new AssertionError("RAW6 first real-image frame did not commit within 6s");
+    showFrames(test, a, chosen, List.of(0, 1, 2, 3, 4, 5));
+    DiagnosticChecks.waitFor(test, () -> frame(a, 0).image.getDrawable() != null);
+    return "PASS RAW6 real-image burst grid rendered its first frame, originals untouched.\n";
   }
 }

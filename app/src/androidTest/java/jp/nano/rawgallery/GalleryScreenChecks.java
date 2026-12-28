@@ -136,8 +136,8 @@ final class GalleryScreenChecks {
     TagDetailChecks.require(
         ((ViewGroup) first.getParent()).getChildCount() == 3, "three photo columns");
     TagDetailChecks.require(
-        TagDetailChecks.button(root, "順位が未決定") == null
-            && TagDetailChecks.button(root, "順位決定済み") == null,
+        TagDetailChecks.button(root, "未セレクト") == null
+            && TagDetailChecks.button(root, "セレクト") == null,
         "rank choices live in filter sheet");
   }
 
@@ -226,8 +226,7 @@ final class GalleryScreenChecks {
 
   static void selectionFiltersVisible(View root) {
     TagDetailChecks.require(
-        TagDetailChecks.button(root, "順位が未決定") == null
-            && TagDetailChecks.button(root, "順位決定済み") == null,
+        TagDetailChecks.button(root, "比較") == null && TagDetailChecks.button(root, "ソート") == null,
         "no permanent rank choices during selection");
     TagDetailChecks.require(
         ExpressiveUiChecks.find(root, LibraryTabs.class) == null,
@@ -258,7 +257,7 @@ final class GalleryScreenChecks {
                   && tint.getColorForState(new int[] {android.R.attr.state_enabled}, 0)
                       != tint.getColorForState(new int[] {-android.R.attr.state_enabled}, 0),
               "native share background distinguishes disabled state");
-          TagDetailChecks.require(!sort.isEnabled(), "singleton sort disabled");
+          TagDetailChecks.require(!sort.isShown(), "parent selection has no batch marking action");
         });
   }
 
@@ -303,19 +302,11 @@ final class GalleryScreenChecks {
     TagDetailChecks.ui(
         t,
         () -> {
-          Button sort = (Button) RankingResultChecks.get(a, "selectionSort");
+          Button mark = (Button) RankingResultChecks.get(a, "selectionSort");
+          TagDetailChecks.require(!mark.isShown(), "parent groups cannot be marked as a batch");
           TagDetailChecks.require(
-              sort.isEnabled()
-                  && sort.getCurrentTextColor()
-                      == com.google.android.material.color.MaterialColors.getColor(
-                          sort, androidx.appcompat.R.attr.colorPrimary),
-              "pending sort enabled with Material primary role");
-          TagDetailChecks.require(
-              ((View) RankingResultChecks.get(a, "selectionCount"))
-                  .getContentDescription()
-                  .toString()
-                  .contains("未決定の連写 1組"),
-              "pending count");
+              TagDetailChecks.button((View) RankingResultChecks.get(a, "root"), "比較") == null,
+              "no comparison entry for unmarked groups");
           selectionFiltersVisible((View) RankingResultChecks.get(a, "root"));
           TagDetailChecks.inspect((View) RankingResultChecks.get(a, "root"));
         });
@@ -324,11 +315,11 @@ final class GalleryScreenChecks {
         a,
         (View) RankingResultChecks.get(a, "root"),
         dir,
-        "gallery-selection-pending-" + width + "-" + a.getResources().getConfiguration().fontScale);
+        "gallery-selection-mixed-" + width + "-" + a.getResources().getConfiguration().fontScale);
     TagDetailChecks.ui(
         t,
         () -> {
-          RankingResultChecks.set(a, "rankFilter", 3);
+          RankingResultChecks.set(a, "rankFilter", 1);
           RankingResultChecks.call(a, "gallery");
         });
     settle(t, a);
@@ -341,7 +332,7 @@ final class GalleryScreenChecks {
                   .toString();
           TagDetailChecks.require(
               ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).size() == 7
-                  && summary.contains("見えない選択 4枚"),
+                  && summary.contains("見えない選択 6枚"),
               "hidden selection retained");
         });
     ConsistencyLayoutChecks.captureHardware(
@@ -357,16 +348,15 @@ final class GalleryScreenChecks {
           TagDetailChecks.require(toggle != null && toggle.isChecked(), "best switch initial");
           toggle.performClick();
           TagDetailChecks.require(
-              !(boolean) RankingResultChecks.get(a, "bestOnly")
-                  && !((Button) RankingResultChecks.get(a, "selectionSort")).isEnabled(),
-              "all burst photos no pending sort");
+              !(boolean) RankingResultChecks.get(a, "bestOnly"),
+              "share includes all explicitly chosen members");
           RankingResultChecks.call(a, "gallery");
           TagDetailChecks.require(
               !findSwitch((View) RankingResultChecks.get(a, "root")).isChecked(),
               "reconstructed switch retains OFF");
           ((Button) RankingResultChecks.get(a, "selectionAll")).performClick();
           TagDetailChecks.require(
-              ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).size() == 4,
+              ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).size() == 6,
               "visible deselection retains hidden photos");
           a.onBackPressed();
         });
@@ -679,7 +669,7 @@ final class GalleryScreenChecks {
               ? "PASS Material3 scope (cloud badge reference check excluded; tracked in #80). "
               : "PASS ")
           + (talkBack ? "real TalkBack focus/AX click/switch semantics; " : "physical photo taps; ")
-          + "selection states/backgrounds/single icons, pending sort, hidden retention, best switch, visible deselection; synthetic actual gallery captures: all/album/long title. Existing data read only; generated photos replace the gallery before captures. Text bounds, sheet filters, three-column 96dp photos, filtering, selection and Back checked.\n";
+          + "selection states/backgrounds/single icons, batch marking, hidden retention, best switch, visible deselection; synthetic actual gallery captures: all/album/long title. Existing data read only; generated photos replace the gallery before captures. Text bounds, sheet filters, three-column 96dp photos, filtering, selection and Back checked.\n";
     } finally {
       try (rankings) {
         TagDetailChecks.ui(

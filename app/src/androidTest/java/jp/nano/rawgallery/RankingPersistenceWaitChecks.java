@@ -28,6 +28,7 @@ import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.TextView;
@@ -175,8 +176,7 @@ final class RankingPersistenceWaitChecks {
       String profile = (captureWidth == 0 ? "native" : "320") + "-" + captureFont;
       String captureProfile = capture ? profile : null;
       if (probe == Probe.ZOOM)
-        return proveExpandedComparison(
-                test, activity, prefs, observed, next, photos, captureProfile)
+        return proveBurstViewer(test, activity, prefs, observed, next, photos, captureProfile)
             + activityDimensions(test, activity, expectedWidth, captureFont)
             + "\n";
       if (probe == Probe.CATALOG)
@@ -202,12 +202,11 @@ final class RankingPersistenceWaitChecks {
         captureScreen(test, activity, "ranking-star-ready-on-" + profile);
         captureStarSave(test, activity, prefs, next, photos.get(0), profile);
       }
-      String choose = choose(test, activity, prefs, next, photos);
+      String choose = gridSelection(test, activity, prefs, next, photos);
       String shareTrace = "";
       if (capture) {
-        captureScreen(test, activity, "ranking-compare-success-" + profile);
-        shareTrace =
-            captureComparisonStates(test, activity, prefs, observed, next, photos, profile);
+        captureScreen(test, activity, "selection-grid-success-" + profile);
+        shareTrace = captureChangedShare(test, activity, observed, photos, profile);
       }
       String dimensions = activityDimensions(test, activity, expectedWidth, captureFont);
       return "PASS ranking persistence waits baseline=false"
@@ -222,7 +221,7 @@ final class RankingPersistenceWaitChecks {
           + " xmlBytesAfter="
           + xml.length()
           + " photos=4 burstMembers=3 jpegWidth=320 jpegHeight=240 prefsWarm=true"
-          + " firstPairReady=true "
+          + " burstGridReady=true "
           + dimensions
           + "\n"
           + read
@@ -286,20 +285,17 @@ final class RankingPersistenceWaitChecks {
       RankingStore owner,
       List<PhotoRepository.Photo> photos)
       throws Exception {
-    List<String> ids = new ArrayList<>();
-    for (int member : BURST) ids.add(ArchiveStore.key(photos.get(member)));
-    publishBurst(owner, ids, "B:00");
+    PhotoRepository.Photo oldWinner = photos.get(BURST.get(2));
+    PhotoRepository.Photo newWinner = photos.get(BURST.get(0));
+    publishStar(owner, oldWinner, true);
     ui(test, () -> openWinnerSelection(activity, photos));
     Button share = (Button) get(activity, "selectionShare");
     waitFor(test, share::isEnabled, "initial winner can be reviewed");
     ui(test, () -> require(share.performClick(), "open actual winner preview"));
     ShareUi.Menu reviewed = (ShareUi.Menu) get(activity, "shareDialog");
-    RankingStore.Burst original = owner.snapshot().burst(ids);
-    PhotoRepository.Photo oldWinner = photoForRankKey(photos, original.ids().get(2));
-    PhotoRepository.Photo newWinner = photoForRankKey(photos, original.ids().get(0));
     require(
         reviewed.previewPhotos.equals(List.of(oldWinner)),
-        "initial preview contains only the old winner");
+        "initial preview contains only the initially starred photo");
     String oldKey = ArchiveStore.key(oldWinner);
     require(
         stagedShareSession(activity, oldKey) == null, "no earlier session for the generated photo");
@@ -334,7 +330,8 @@ final class RankingPersistenceWaitChecks {
             copies,
             (photo, raw, target) -> {
               require(
-                  photo == oldWinner, "export preparation received only the generated old winner");
+                  photo == oldWinner,
+                  "export preparation received only the generated initially starred photo");
               Files.copy(new File(oldWinner.uri.getPath()).toPath(), target.toPath());
             });
     var chooser = test.addMonitor(new IntentFilter(Intent.ACTION_CHOOSER), null, true);
@@ -352,15 +349,9 @@ final class RankingPersistenceWaitChecks {
               String staged = stagedShareSession(activity, oldKey);
               require(staged != null, "generated handoff history session was staged");
               session.set(staged);
-              RankingStore.Burst basis = owner.snapshot().burst(ids);
-              RankingStore.WriteResult write =
-                  new RankingStore(owner)
-                      .submitBurst(basis, () -> new PhotoRanking(basis.ids(), "B:11"))
-                      .toCompletableFuture()
-                      .get(2, TimeUnit.SECONDS);
-              require(
-                  write.outcome() == RankingStore.Outcome.SAVED,
-                  "second handle published between validations");
+              RankingStore other = new RankingStore(owner);
+              publishStar(other, oldWinner, false);
+              publishStar(other, newWinner, true);
               // Return the result sampled before publication, as a real pre-dispatch race would.
             } else if (check == 3) {
               require(!wasCurrent, "dispatch-boundary validation saw changed winner");
@@ -390,7 +381,7 @@ final class RankingPersistenceWaitChecks {
               failure.get() != null
                   || chooser.getHits() != 0
                   || ((View) get(activity, "selectionShareNotice")).isShown(),
-          "late winner change reached dispatch boundary");
+          "late star change reached dispatch boundary");
       if (failure.get() != null) throw new AssertionError(failure.get());
       require(chooser.getHits() == 0, "stale share crossed dispatch boundary");
       require(
@@ -490,7 +481,17 @@ final class RankingPersistenceWaitChecks {
     ((ExecutorService) writes.get(null)).submit(() -> {}).get(5, TimeUnit.SECONDS);
   }
 
-  private static String proveExpandedComparison(
+  private static void publishStar(RankingStore store, PhotoRepository.Photo photo, boolean chosen)
+      throws Exception {
+    var write =
+        store
+            .submitSelection(store.snapshot(), List.of(photo.archiveKey()), chosen)
+            .toCompletableFuture()
+            .get(5, TimeUnit.SECONDS);
+    require(write.outcome() == RankingStore.Outcome.SAVED, "other handle published the selection");
+  }
+
+  private static String proveBurstViewer(
       Instrumentation test,
       MainActivity activity,
       SharedPreferences prefs,
@@ -499,158 +500,51 @@ final class RankingPersistenceWaitChecks {
       List<PhotoRepository.Photo> photos,
       String profile)
       throws Exception {
-    List<String> ids = new ArrayList<>();
-    for (int member : BURST) ids.add(ArchiveStore.key(photos.get(member)));
-    ui(
-        test,
-        () -> {
-          set(activity, "burstMembers", BURST);
-          set(activity, "burstPosition", 0);
-          call(activity, "openRanking");
-        });
-    waitFor(test, () -> comparisonVisible(activity, "B:"), "initial pair ready to zoom");
-    RankingStore.Burst original = store.snapshot().burst(ids);
-    PhotoRepository.Photo upper = photoForRankKey(photos, original.ranking().upper());
+    openBurstGrid(test, activity);
+    int index = BURST.get(0);
+    PhotoRepository.Photo photo = photos.get(index);
+    ViewerScreenChecks.open(test, activity, index);
+    View root = (View) get(activity, "root");
+    ZoomImageView image = ViewerScreenChecks.image(root);
+    require(image != null, "burst member opened in photo viewer");
     long revision = store.snapshot().revision();
-
     Commit held = new Commit(true, false, CAPTURE_GATE_MS);
     next.set(held);
     try {
-      ui(test, () -> require(choice(activity).performClick(), "start choice before expanding"));
-      require(held.entered.await(2, TimeUnit.SECONDS), "comparison writer held");
-      expandUpper(test, activity);
+      ui(test, () -> require(star(activity).performClick(), "mark burst member"));
+      require(held.entered.await(2, TimeUnit.SECONDS), "selection writer held");
+      ui(test, image::toggleZoom);
       waitFor(
           test,
-          () ->
-              expandedMatches(activity, upper, true, false)
-                  && comparisonStatus(activity, "順位を保存しています"),
-          "expanded held choice shows old candidate and busy state");
+          () -> image.isZoomed() && starState(activity, false, false, "保存中"),
+          "zoom stays responsive and preserves the last committed star while saving");
       if (profile != null) captureScreen(test, activity, "ranking-zoom-held-" + profile);
-      require(held.delegateStart == 0 && !held.timedOut, "expand completed during held write");
+      require(held.delegateStart == 0 && !held.timedOut, "zoom completed during held write");
     } finally {
       held.release();
     }
-    require(held.done.await(5, TimeUnit.SECONDS) && held.success, "held choice committed");
+    require(held.done.await(5, TimeUnit.SECONDS) && held.success, "held mark committed");
     waitFor(
         test,
-        () -> expandedMatches(activity, upper, true, true) && !comparisonStatusShown(activity),
-        "expanded choice stayed busy after confirmed commit");
+        () -> image.isZoomed() && starState(activity, true, true, "セレクト済み"),
+        "star refresh preserves zoom after commit");
+    require(
+        store.snapshot().revision() == revision + 1 && readSavedSingle(prefs, photo.archiveKey()),
+        "zoom did not duplicate the mark");
     if (profile != null) captureScreen(test, activity, "ranking-zoom-settled-" + profile);
-    ui(test, activity::onBackPressed);
-    waitFor(test, () -> comparisonVisible(activity, "B:0"), "Back uses committed pair");
-    require(
-        store.snapshot().revision() == revision + 1
-            && "B:0".equals(readSavedBurst(prefs, ids).journal),
-        "zoom and Back did not write again");
-
     RankingStore other = new RankingStore(store);
-    publishBurst(other, ids, "B:");
-    waitFor(
-        test, () -> comparisonVisible(activity, "B:"), "restored initial pair from another owner");
-    expandUpper(test, activity);
-    waitFor(
-        test, () -> expandedMatches(activity, upper, true, true), "first candidate still expanded");
-    publishBurst(other, ids, "B:0");
+    publishStar(other, photo, false);
     waitFor(
         test,
-        () ->
-            expandedMatches(activity, upper, true, true)
-                && "B:0".equals(((PhotoRanking) get(activity, "ranking")).journal),
-        "publication refreshed the expanded candidate's role");
-    ui(
-        test,
-        () ->
-            require(
-                expandedChoice(activity).performClick(),
-                "choose the displayed photo in its new role"));
-    waitFor(
-        test,
-        () ->
-            expandedMatches(activity, upper, false, false)
-                && "B:01".equals(((PhotoRanking) get(activity, "ranking")).journal),
-        "expanded choice applied to the displayed lower candidate and then hid");
-    require(
-        "B:01".equals(readSavedBurst(prefs, ids).journal),
-        "correct committed photo chosen after publication");
-    ui(test, activity::onBackPressed);
-    waitFor(test, () -> rankingResultVisible(activity, "B:01"), "Back shows the committed result");
-
-    String winnerTag = "result-hero-" + ArchiveStore.key(upper);
-    ui(
-        test,
-        () ->
-            require(
-                ((View) get(activity, "root")).findViewWithTag(winnerTag).performClick(),
-                "open native result winner"));
-    waitFor(
-        test,
-        () -> expandedMatches(activity, upper, false, false),
-        "result photo has no comparison action");
-    revision = store.snapshot().revision();
-    publishBurst(other, ids, "B:0");
-    waitFor(
-        test,
-        () -> expandedMatches(activity, upper, true, true),
-        "published undo updates expanded result");
+        () -> image.isZoomed() && starState(activity, true, false, "未セレクト"),
+        "the zoomed viewer refreshes another owner's removal");
     if (profile != null) captureScreen(test, activity, "ranking-zoom-result-updated-" + profile);
     ui(test, activity::onBackPressed);
-    waitFor(
-        test, () -> comparisonVisible(activity, "B:0"), "Back uses latest committed comparison");
-    require(store.snapshot().revision() == revision + 1, "expanded result and Back did not write");
-    return "PASS rankingZoom heldCommit=true heldBusyCleared=true expandedCandidateRole=true "
-        + "expandedResultPublication=true backCommitted=true extraWrites=0\n";
-  }
-
-  private static void expandUpper(Instrumentation test, MainActivity activity) throws Exception {
-    ui(
-        test,
-        () -> {
-          Button zoom = TagDetailChecks.button((View) get(activity, "root"), "Aを拡大");
-          require(
-              zoom != null && zoom.isEnabled() && zoom.performClick(),
-              "native comparison zoom enabled");
-        });
-  }
-
-  private static Button expandedChoice(MainActivity activity) {
-    View root = (View) get(activity, "root");
-    if (!(root instanceof android.view.ViewGroup content)
-        || !(content.getChildAt(0) instanceof PhotoViewerUi viewer)) return null;
-    return viewer.footer.getChildAt(0) instanceof Button button ? button : null;
-  }
-
-  private static boolean expandedMatches(
-      MainActivity activity, PhotoRepository.Photo photo, boolean visible, boolean enabled) {
-    View root = (View) get(activity, "root");
-    if (!(root instanceof android.view.ViewGroup content)
-        || !(content.getChildAt(0) instanceof PhotoViewerUi viewer)
-        || viewer.photo != photo) return false;
-    Button action = expandedChoice(activity);
-    return visible
-        ? action != null && action.isShown() && action.isEnabled() == enabled
-        : action == null || !action.isShown();
-  }
-
-  private static boolean rankingResultVisible(MainActivity activity, String journal) {
-    PhotoRanking ranking = (PhotoRanking) get(activity, "ranking");
-    return Boolean.TRUE.equals(get(activity, "rankingScreen"))
-        && ranking.done()
-        && journal.equals(ranking.journal)
-        && ((View) get(activity, "root")).findViewWithTag("result-hero-" + ranking.best().get(0))
-            != null;
-  }
-
-  private static void publishBurst(RankingStore owner, List<String> ids, String journal)
-      throws Exception {
-    RankingStore.Burst previous = owner.snapshot().burst(ids);
+    waitFor(test, () -> gridCell(activity, 0) != null, "Back reached the burst grid");
     require(
-        owner
-                .submitBurst(previous, () -> new PhotoRanking(previous.ids(), journal))
-                .toCompletableFuture()
-                .get(5, TimeUnit.SECONDS)
-                .outcome()
-            == RankingStore.Outcome.SAVED,
-        "other ranking handle committed new journal");
+        store.snapshot().revision() == revision + 2 && !readSavedSingle(prefs, photo.archiveKey()),
+        "Back did not reapply the removed star");
+    return "PASS rankingZoom heldCommit=true zoomPreserved=true externalRemoval=true backCommitted=true extraWrites=0\n";
   }
 
   private static String proveCatalogReadFailure(
@@ -724,8 +618,8 @@ final class RankingPersistenceWaitChecks {
   private static boolean catalogReadFailed(MainActivity activity) {
     TextView message = ((View) get(activity, "root")).findViewWithTag("catalog-ranking-failure");
     Button retry = catalogRetry(activity);
-    return visibleLabel(message, "順位を読み込めませんでした")
-        && visibleLabel(retry, "順位を読み直す")
+    return visibleLabel(message, "セレクトを読み込めませんでした")
+        && visibleLabel(retry, "セレクトを読み直す")
         && hasHitBounds(retry)
         && retry.createAccessibilityNodeInfo().isClickable();
   }
@@ -751,7 +645,7 @@ final class RankingPersistenceWaitChecks {
     Commit fail = new Commit(true, true, CAPTURE_GATE_MS);
     Commit compensation = new Commit(true, false, CAPTURE_GATE_MS);
     next.set(fail);
-    var write = owner.submitSingleBest(key, false, true).toCompletableFuture();
+    var write = owner.submitSelection(owner.snapshot(), List.of(key), true).toCompletableFuture();
     CompletableFuture<Void> barrier;
     try {
       require(
@@ -769,7 +663,7 @@ final class RankingPersistenceWaitChecks {
     require(
         write.get(1, TimeUnit.SECONDS).outcome() == RankingStore.Outcome.WRITE_FAILED
             && compensation.success
-            && !prefs.contains("single-best-v1-" + PhotoKeyDigest.sha256(key)),
+            && !prefs.contains("select-v1-" + PhotoKeyDigest.sha256(key)),
         "drained compensation restored absent durable value before deletion");
     return "PASS rankingCleanup writerDrained=true compensationHeld=true"
         + " restoredBeforeDelete=true\n";
@@ -815,7 +709,7 @@ final class RankingPersistenceWaitChecks {
           require(
               pending != null
                   && !pending.isEnabled()
-                  && "順位を読み込み中".contentEquals(pending.getStateDescription())
+                  && "セレクトを読み込み中".contentEquals(pending.getStateDescription())
                   && !pending.createAccessibilityNodeInfo().isCheckable(),
               "unknown star is not unselected");
         });
@@ -858,14 +752,13 @@ final class RankingPersistenceWaitChecks {
               && "読み込み失敗".contentEquals(button.getStateDescription())
               && !button.createAccessibilityNodeInfo().isCheckable()
               && hasHitBounds(button)
-              && viewerRecovery(activity, "順位を読み込めませんでした", "順位を読み直す");
+              && viewerRecovery(activity, "セレクトを読み込めませんでした", "セレクトを読み直す");
         },
         "ranking-star-read-failure-" + profile);
     ViewerScreenChecks.open(test, activity, BURST.get(0));
     ui(
         test,
-        () ->
-            require(viewerRetry(activity) == null, "read failure belongs to the singleton viewer"));
+        () -> require(viewerRetry(activity) != null, "burst members also expose the read retry"));
     ViewerScreenChecks.open(test, activity, 0);
     Map<String, ?> beforeReadRetry = new HashMap<>(prefs.getAll());
     ui(test, () -> require(viewerRetry(activity).performClick(), "explicit read retry"));
@@ -877,7 +770,7 @@ final class RankingPersistenceWaitChecks {
           Button button = star(activity);
           return button != null
               && !button.isEnabled()
-              && "順位を読み込み中".contentEquals(button.getStateDescription())
+              && "セレクトを読み込み中".contentEquals(button.getStateDescription())
               && !button.createAccessibilityNodeInfo().isCheckable()
               && !viewerRetry(activity).isShown();
         },
@@ -896,7 +789,7 @@ final class RankingPersistenceWaitChecks {
     Button apply = decor.findViewWithTag("photo-filter-apply");
     ui(
         test,
-        () -> require(TagDetailChecks.button(decor, "1位").performClick(), "rank filter draft"));
+        () -> require(TagDetailChecks.button(decor, "セレクト").performClick(), "rank filter draft"));
     waitFor(
         test,
         () -> !apply.isEnabled() && "読み込み中".contentEquals(apply.getText()),
@@ -945,7 +838,7 @@ final class RankingPersistenceWaitChecks {
         test,
         activity,
         activity.getWindow().getDecorView(),
-        () -> starState(activity, true, false, "未指定"),
+        () -> starState(activity, true, false, "未セレクト"),
         "ranking-star-ready-off-" + profile);
   }
 
@@ -1014,7 +907,7 @@ final class RankingPersistenceWaitChecks {
       PhotoRepository.Photo photo,
       String profile)
       throws Exception {
-    String key = "single-best-v1-" + PhotoKeyDigest.sha256(ArchiveStore.key(photo));
+    String key = "select-v1-" + PhotoKeyDigest.sha256(photo.archiveKey());
     Commit fail = new Commit(true, true, CAPTURE_GATE_MS);
     next.set(fail);
     Bitmap busy;
@@ -1041,7 +934,7 @@ final class RankingPersistenceWaitChecks {
         decor,
         () ->
             starState(activity, true, true, "保存失敗")
-                && viewerRecovery(activity, "順位を保存できませんでした", "保存を再試行"),
+                && viewerRecovery(activity, "セレクトを保存できませんでした", "保存を再試行"),
         "ranking-star-failure-" + profile);
     require("1".equals(prefs.getString(key, null)), "failed star kept committed checked value");
     ui(test, () -> require(viewerRetry(activity).performClick(), "explicit save retry"));
@@ -1049,7 +942,7 @@ final class RankingPersistenceWaitChecks {
         test,
         activity,
         decor,
-        () -> starState(activity, true, false, "未指定") && !viewerRetry(activity).isShown(),
+        () -> starState(activity, true, false, "未セレクト") && !viewerRetry(activity).isShown(),
         "ranking-star-save-recovered-" + profile);
     require("0".equals(prefs.getString(key, null)), "fresh tap cleared the saved star");
   }
@@ -1069,126 +962,23 @@ final class RankingPersistenceWaitChecks {
         && retry.createAccessibilityNodeInfo().isClickable();
   }
 
-  private static String captureComparisonStates(
-      Instrumentation test,
-      MainActivity activity,
-      SharedPreferences prefs,
-      RankingStore store,
-      AtomicReference<Commit> next,
-      List<PhotoRepository.Photo> photos,
-      String profile)
-      throws Exception {
-    List<String> ids = new ArrayList<>();
-    for (int member : BURST) ids.add(ArchiveStore.key(photos.get(member)));
-    View decor = activity.getWindow().getDecorView();
-    Commit fail = new Commit(true, true, CAPTURE_GATE_MS);
-    next.set(fail);
-    Bitmap busy;
-    try {
-      ui(test, () -> require(choice(activity).performClick(), "start second comparison"));
-      require(fail.entered.await(2, TimeUnit.SECONDS), "comparison writer entered");
-      busy =
-          settledScreenshot(
-              test,
-              decor,
-              () ->
-                  comparisonStatus(activity, "順位を保存しています")
-                      && hasHitBounds(choice(activity))
-                      && !choice(activity).createAccessibilityNodeInfo().isEnabled()
-                      && ((List<?>) get(activity, "rankingActions"))
-                          .stream().allMatch(view -> !((View) view).isEnabled())
-                      && "B:0".equals(((PhotoRanking) get(activity, "ranking")).journal));
-      ui(test, () -> choice(activity).performClick());
-      require(!fail.timedOut && fail.delegateStart == 0, "capture during held commit");
-    } finally {
-      fail.release();
-    }
-    writeCapture(activity, busy, "ranking-compare-busy-" + profile);
-    waitFor(
-        test,
-        () -> !Boolean.TRUE.equals(get(activity, "rankingBusy")),
-        "comparison failure settled");
-    require("B:0".equals(readSavedBurst(prefs, ids).journal), "rollback kept original comparison");
-    captureScreen(
-        test,
-        activity,
-        decor,
-        () ->
-            comparisonVisible(activity, "B:0")
-                && comparisonStatus(activity, "順位を保存できませんでした。もう一度選んでください"),
-        "ranking-compare-failure-" + profile);
-
-    // Queue a change from another handle in the same UI turn, then activate the still-shown pair.
-    RankingStore.Burst old = store.snapshot().burst(ids);
-    RankingStore other = new RankingStore(store);
-    ui(
-        test,
-        () -> {
-          other.submitBurst(old, () -> new PhotoRanking(old.ids(), "B:"));
-          require(choice(activity).performClick(), "activate now-stale pair");
-        });
-    waitFor(
-        test,
-        () ->
-            !Boolean.TRUE.equals(get(activity, "rankingBusy")) && comparisonVisible(activity, "B:"),
-        "comparison conflict refreshes latest pair");
-    require(
-        "B:".equals(readSavedBurst(prefs, ids).journal),
-        "stale action did not overwrite other handle");
-    captureScreen(
-        test,
-        activity,
-        decor,
-        () ->
-            comparisonVisible(activity, "B:")
-                && comparisonStatus(activity, "順位が変わりました。確認して選び直してください"),
-        "ranking-compare-conflict-" + profile);
-    ui(
-        test,
-        () -> require(choice(activity).performClick(), "select again after seeing latest pair"));
-    captureScreen(
-        test,
-        activity,
-        decor,
-        () -> comparisonVisible(activity, "B:0") && !comparisonStatusShown(activity),
-        "ranking-compare-recovered-" + profile);
-
-    Commit finishing = new Commit(true, false, CAPTURE_GATE_MS);
-    next.set(finishing);
-    try {
-      ui(test, () -> require(choice(activity).performClick(), "start final comparison"));
-      require(finishing.entered.await(2, TimeUnit.SECONDS), "final comparison writer entered");
-      ui(test, activity::onBackPressed);
-      captureScreen(
-          test,
-          activity,
-          decor,
-          () ->
-              !Boolean.TRUE.equals(get(activity, "rankingScreen"))
-                  && !comparisonStatusShown(activity),
-          "ranking-compare-back-while-busy-" + profile);
-      require(
-          finishing.delegateStart == 0 && !finishing.timedOut,
-          "Back rendered while persistence is held");
-    } finally {
-      finishing.release();
-    }
-    require(finishing.done.await(5, TimeUnit.SECONDS) && finishing.success, "write survived Back");
-    waitFor(test, () -> !Boolean.TRUE.equals(get(activity, "rankingBusy")), "Back write published");
-    require(
-        "B:00".equals(readSavedBurst(prefs, ids).journal), "Back did not discard accepted choice");
-    return captureChangedShare(test, activity, other, ids, photos, profile);
-  }
-
   private static String captureChangedShare(
       Instrumentation test,
       MainActivity activity,
       RankingStore store,
-      List<String> ids,
       List<PhotoRepository.Photo> photos,
       String profile)
       throws Exception {
-    ui(test, () -> openWinnerSelection(activity, photos));
+    PhotoRepository.Photo oldWinner = photos.get(BURST.get(2));
+    PhotoRepository.Photo newWinner = photos.get(BURST.get(0));
+    publishStar(store, newWinner, false);
+    publishStar(store, oldWinner, true);
+    ui(
+        test,
+        () -> {
+          set(activity, "burstMembers", null);
+          openWinnerSelection(activity, photos);
+        });
     Button share = (Button) get(activity, "selectionShare");
     waitFor(test, share::isEnabled, "ready winner can be shared");
     ui(
@@ -1200,10 +990,8 @@ final class RankingPersistenceWaitChecks {
     ShareUi.Menu menu = (ShareUi.Menu) get(activity, "shareDialog");
     waitFor(test, menu.continueButton::isEnabled, "old reviewed share action available");
     int initialAttempt = (int) get(activity, "shareAttempt");
-    RankingStore.Burst original = store.snapshot().burst(ids);
     require(
-        menu.previewPhotos.equals(List.of(photoForRankKey(photos, original.ids().get(2)))),
-        "reviewed only the old winner");
+        menu.previewPhotos.equals(List.of(oldWinner)), "reviewed only the initially starred photo");
     captureScreen(
         test,
         activity,
@@ -1211,12 +999,8 @@ final class RankingPersistenceWaitChecks {
         () -> menu.isShowing() && menu.continueButton.isEnabled(),
         "ranking-share-old-review-" + profile);
     long oldPreviewNs = now();
-    RankingStore.WriteResult changed =
-        store
-            .submitBurst(original, () -> new PhotoRanking(original.ids(), "B:11"))
-            .toCompletableFuture()
-            .get(5, TimeUnit.SECONDS);
-    require(changed.outcome() == RankingStore.Outcome.SAVED, "other handle changed the winner");
+    publishStar(store, oldWinner, false);
+    publishStar(store, newWinner, true);
     long rankChangedNs = now();
 
     IntentFilter outbound = new IntentFilter();
@@ -1264,10 +1048,8 @@ final class RankingPersistenceWaitChecks {
       ui(test, () -> require(share.performClick(), "user reopens review explicitly"));
       ShareUi.Menu renewed = (ShareUi.Menu) get(activity, "shareDialog");
       require(
-          renewed != menu
-              && renewed.previewPhotos.equals(
-                  List.of(photoForRankKey(photos, original.ids().get(0)))),
-          "fresh review shows only the new winner");
+          renewed != menu && renewed.previewPhotos.equals(List.of(newWinner)),
+          "fresh review shows only the newly starred photo");
       captureScreen(
           test,
           activity,
@@ -1290,7 +1072,7 @@ final class RankingPersistenceWaitChecks {
               && outboundHits == 0,
           "ordered review completed without automatic export or handoff");
       ui(test, renewed::dismiss);
-      proveShareSnapshot(test, activity, store, ids, renewed.previewPhotos.get(0));
+      proveShareSnapshot(test, activity, store, renewed.previewPhotos.get(0));
       return "shareReview oldPreviewNs="
           + oldPreviewNs
           + " rankChangedNs="
@@ -1322,7 +1104,6 @@ final class RankingPersistenceWaitChecks {
       Instrumentation test,
       MainActivity activity,
       RankingStore owner,
-      List<String> ids,
       PhotoRepository.Photo expectedWinner)
       throws Exception {
     Method resultMethod = MainActivity.class.getDeclaredMethod("selectionResult");
@@ -1345,10 +1126,10 @@ final class RankingPersistenceWaitChecks {
     List<?> resolvedPhotos = List.copyOf((List<?>) photosField.get(selected.get()));
     require(
         resolvedPhotos.equals(List.of(expectedWinner)),
-        "frozen review selected the current winner");
-    publishBurst(owner, ids, "B:00");
+        "frozen review selected the current starred photo");
+    publishStar(owner, expectedWinner, false);
     require(
-        !owner.snapshot().burst(ids).ranking().best().contains(ArchiveStore.key(expectedWinner)),
+        !owner.snapshot().selected(expectedWinner.archiveKey()),
         "a different winner published before frozen review construction");
     Method menuMethod =
         MainActivity.class.getDeclaredMethod(
@@ -1371,26 +1152,6 @@ final class RankingPersistenceWaitChecks {
               "the frozen preview photo and best mark use the same resolution");
           frozen.dismiss();
         });
-  }
-
-  private static PhotoRepository.Photo photoForRankKey(
-      List<PhotoRepository.Photo> photos, String key) throws Exception {
-    for (int member : BURST) {
-      PhotoRepository.Photo photo = photos.get(member);
-      if (key.equals(ArchiveStore.key(photo))) return photo;
-    }
-    throw new AssertionError("expected generated winner is absent");
-  }
-
-  private static boolean comparisonStatusShown(MainActivity activity) {
-    View status = ((View) get(activity, "root")).findViewWithTag("ranking-save-status");
-    return status != null && status.isShown();
-  }
-
-  private static boolean comparisonStatus(MainActivity activity, String message) {
-    TextView status = ((View) get(activity, "root")).findViewWithTag("ranking-save-status");
-    return visibleLabel(status, message)
-        && status.getAccessibilityLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_POLITE;
   }
 
   private static boolean visibleLabel(TextView view, String message) {
@@ -1552,7 +1313,11 @@ final class RankingPersistenceWaitChecks {
   }
 
   static boolean readSavedSingle(SharedPreferences prefs, String archiveKey) throws Exception {
-    return "1".equals(prefs.getString("single-best-v1-" + PhotoKeyDigest.sha256(archiveKey), null));
+    String digest = PhotoKeyDigest.sha256(archiveKey);
+    return "1"
+        .equals(
+            prefs.getString(
+                "select-v1-" + digest, prefs.getString("single-best-v1-" + digest, null)));
   }
 
   private static List<PhotoRepository.Photo> fixturePhotos(Context context, List<File> files)
@@ -1596,15 +1361,13 @@ final class RankingPersistenceWaitChecks {
                   "photos",
                   "bundles",
                   "burstMembers",
-                  "burstPosition",
                   "rankFilter",
                   "selecting",
                   "albumFolder",
-                  "ranking",
-                  "rankingBasis")) {
+                  "burstStarsOnly")) {
             original.put(field, get(activity, field));
           }
-          for (String field : List.of("rankCache", "rankingMembers", "photoBundles")) {
+          for (String field : List.of("rankCache", "photoBundles")) {
             original.put(field, new HashMap<>((Map<?, ?>) get(activity, field)));
           }
           set(activity, "rankingStore", store);
@@ -1659,7 +1422,7 @@ final class RankingPersistenceWaitChecks {
     View startingRoot = (View) get(activity, "root");
     Frame oldFrame = new Frame(decor, () -> matchingStar(activity, startingRoot, false));
     Frame newFrame = new Frame(decor, () -> matchingStar(activity, startingRoot, true));
-    String storeKey = "single-best-v1-" + PhotoKeyDigest.sha256(ArchiveStore.key(photo));
+    String storeKey = "select-v1-" + PhotoKeyDigest.sha256(photo.archiveKey());
     require(!prefs.contains(storeKey), "fixture singleton starts without a saved row");
     next.set(held);
     ui(
@@ -1747,96 +1510,95 @@ final class RankingPersistenceWaitChecks {
     return star != null && star.isShown() && star.isEnabled() && star.isSelected() == chosen;
   }
 
-  private static String choose(
+  private static void openBurstGrid(Instrumentation test, MainActivity activity) throws Exception {
+    ui(
+        test,
+        () -> {
+          set(activity, "burstMembers", BURST);
+          set(activity, "burstStarsOnly", false);
+          call(activity, "gallery");
+        });
+    waitFor(test, () -> gridCell(activity, 0) != null, "first burst thumbnail ready");
+  }
+
+  private static View gridCell(MainActivity activity, int column) {
+    ScrollingGrid grid = (ScrollingGrid) get(activity, "grid");
+    if (grid == null || !grid.isShown() || Boolean.TRUE.equals(get(activity, "detail")))
+      return null;
+    View row = grid.getChildAt(grid.getHeaderViewsCount() - grid.getFirstVisiblePosition());
+    if (!(row instanceof ViewGroup cells)) return null;
+    View cell = cells.getChildAt(column);
+    return cell != null && cell.isShown() && cell.getWidth() > 0 ? cell : null;
+  }
+
+  private static boolean gridSelected(MainActivity activity, int column) {
+    View cell = gridCell(activity, column);
+    return cell != null
+        && cell.getContentDescription() != null
+        && cell.getContentDescription().toString().contains("セレクト済み");
+  }
+
+  private static String gridSelection(
       Instrumentation test,
       MainActivity activity,
       SharedPreferences prefs,
       AtomicReference<Commit> next,
       List<PhotoRepository.Photo> photos)
       throws Exception {
-    List<String> keys = new ArrayList<>();
-    for (int member : BURST) keys.add(ArchiveStore.key(photos.get(member)));
-    keys.sort(String::compareTo);
-    String key = "v1-" + PhotoKeyDigest.sha256(String.join("|", keys));
-    require(!prefs.contains(key), "first comparison starts with an absent persisted row");
-
-    ui(
-        test,
-        () -> {
-          set(activity, "burstMembers", BURST);
-          set(activity, "burstPosition", 0);
-          call(activity, "openRanking");
-        });
+    ui(test, activity::onBackPressed);
+    openBurstGrid(test, activity);
+    String key = "select-v1-" + PhotoKeyDigest.sha256(photos.get(BURST.get(0)).archiveKey());
+    require(!prefs.contains(key), "burst photo starts unmarked");
     View decor = activity.getWindow().getDecorView();
-    Frame first = new Frame(decor, () -> comparisonVisible(activity, "B:"));
-    ui(test, first::arm);
-    require(
-        first.ready.await(FRAME_WAIT_MS, TimeUnit.MILLISECONDS), "first comparison frame ready");
-    require(!prefs.contains(key), "displayed B: is not a persisted row");
-
+    Frame result = new Frame(decor, () -> gridSelected(activity, 0));
     Commit commit = new Commit(false);
-    AtomicLong handled = new AtomicLong();
-    Frame result = new Frame(decor, () -> comparisonVisible(activity, "B:0"));
-    int[] location = new int[2];
-    next.set(commit);
+    int[] point = new int[2];
     ui(
         test,
         () -> {
-          Button button = choice(activity);
-          require(
-              button != null && button.isShown() && button.isEnabled(), "comparison action ready");
-          button.getLocationOnScreen(location);
-          location[0] += button.getWidth() / 2;
-          location[1] += button.getHeight() / 2;
-          button.setOnTouchListener(
-              (view, event) -> {
-                if (event.getActionMasked() == MotionEvent.ACTION_UP) handled.set(now());
-                return false;
-              });
+          View first = gridCell(activity, 0);
+          Rect bounds = new Rect();
+          require(first != null && first.getGlobalVisibleRect(bounds), "visible grid target");
+          point[0] = bounds.centerX();
+          point[1] = bounds.centerY();
+          require(!gridSelected(activity, 0), "no marker before the double tap");
           result.arm();
         });
-    long downTime = SystemClock.uptimeMillis();
-    sendPointer(test, downTime, MotionEvent.ACTION_DOWN, location);
+    next.set(commit);
+    long down = SystemClock.uptimeMillis();
+    sendPointer(test, down, MotionEvent.ACTION_DOWN, point);
+    sendPointer(test, down, MotionEvent.ACTION_UP, point);
+    SystemClock.sleep(60); // Within GestureDetector’s double-tap window.
     long input = now();
-    sendPointer(test, downTime, MotionEvent.ACTION_UP, location);
-
-    require(
-        commit.done.await(5, TimeUnit.SECONDS) && commit.success, "comparison commit succeeded");
-    require(
-        result.ready.await(FRAME_WAIT_MS, TimeUnit.MILLISECONDS), "next comparison frame ready");
+    down = SystemClock.uptimeMillis();
+    sendPointer(test, down, MotionEvent.ACTION_DOWN, point);
+    sendPointer(test, down, MotionEvent.ACTION_UP, point);
+    require(commit.done.await(5, TimeUnit.SECONDS) && commit.success, "grid commit succeeded");
+    require(result.ready.await(FRAME_WAIT_MS, TimeUnit.MILLISECONDS), "starred grid frame shown");
     require(
         !commit.onMain
-            && handled.get() >= input
-            && commit.delegateStart >= handled.get()
+            && commit.delegateStart >= input
             && result.preDraw >= commit.delegateEnd
-            && "B:0".equals(prefs.getString(key, null)),
-        "comparison input, thread, durable history and next frame agree");
-    return "comparison kind=chooseA commitOnMain="
+            && "1".equals(prefs.getString(key, null)),
+        "double tap marked exactly one photo after worker commit");
+    ui(
+        test,
+        () ->
+            require(
+                gridSelected(activity, 0)
+                    && !gridSelected(activity, 1)
+                    && !gridSelected(activity, 2),
+                "other burst photos remain unmarked"));
+    return "selection kind=gridDoubleTap commitOnMain="
         + commit.onMain
-        + " inputToHandledNs="
-        + (handled.get() - input)
-        + " handledToCommitNs="
-        + (commit.delegateStart - handled.get())
+        + " inputToCommitNs="
+        + (commit.delegateStart - input)
         + " delegateCommitNs="
         + (commit.delegateEnd - commit.delegateStart)
         + " postCommitToPreDrawNs="
         + (result.preDraw - commit.delegateEnd)
         + " inputToResultFrameNs="
         + (result.committed - input);
-  }
-
-  private static Button choice(MainActivity activity) {
-    return TagDetailChecks.button((View) get(activity, "root"), "Aを選ぶ");
-  }
-
-  private static boolean comparisonVisible(MainActivity activity, String journal) {
-    PhotoRanking ranking = (PhotoRanking) get(activity, "ranking");
-    Button button = choice(activity);
-    return ranking != null
-        && journal.equals(ranking.journal)
-        && button != null
-        && button.isShown()
-        && button.isEnabled();
   }
 
   private static void sendPointer(Instrumentation test, long down, int action, int[] location) {

@@ -5,7 +5,6 @@ import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.SystemClock;
-import android.text.TextUtils;
 import android.util.Log;
 import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -78,11 +77,30 @@ final class ViewerScreenChecks {
     return null;
   }
 
+  static void toggleZoom(PhotoViewerUi viewer) {
+    boolean expanded = viewer.image.isZoomed();
+    TagDetailChecks.require(
+        viewer.image.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null)
+            && viewer.image.isZoomed() != expanded,
+        "photo accessibility action toggles zoom");
+  }
+
   static void toolbar(PhotoViewerUi v, int expected, boolean legacyNarrow) {
     TagDetailChecks.require(
         v.actionCount() == expected, "all viewer operations remain reachable: " + v.actionCount());
     TagDetailChecks.require(
-        v.dock.getChildCount() <= 3, "only direct edit/AI/share in primary dock");
+        v.dock.getChildCount() <= 3, "only edit, share and select in primary dock");
+    if (v.actionButton("1位") != null) {
+      TagDetailChecks.require(
+          v.dock.getChildCount() == 3
+              && v.dock.getChildAt(0) == v.actionButton("編集")
+              && v.dock.getChildAt(1) == v.actionButton("共有")
+              && v.dock.getChildAt(2) == v.actionButton("1位")
+              && v.paging.getChildCount() == 2
+              && v.paging.getRight() <= v.dock.getLeft()
+              && v.actionButton("Nano Banana").getTop() < v.stage.getTop(),
+          "paging is separate, AI in header and star stays last");
+    }
     int right = 0;
     for (int i = 0; i < v.dock.getChildCount(); i++) {
       Button b = (Button) v.dock.getChildAt(i);
@@ -96,7 +114,9 @@ final class ViewerScreenChecks {
     TagDetailChecks.require(
         v.stage.getBottom() <= v.footer.getTop(), "photo and action group do not overlap");
     TagDetailChecks.require(
-        v.actionButton("拡大") != null && v.actionButton("情報") != null,
+        v.actionButton("拡大") == null
+            && v.actionButton("情報") != null
+            && v.actionButton("内蔵編集") != null,
         "secondary operations retained");
   }
 
@@ -104,7 +124,7 @@ final class ViewerScreenChecks {
     int edit = -1, share = -1;
     for (int i = 0; i < v.dock.getChildCount(); i++) {
       String label = ((Button) v.dock.getChildAt(i)).getText().toString();
-      if (label.equals("手動")) edit = i;
+      if (label.equals("編集")) edit = i;
       if (label.equals("共有")) share = i;
     }
     TagDetailChecks.require(
@@ -120,6 +140,11 @@ final class ViewerScreenChecks {
 
   static void clickSecondary(Instrumentation t, MainActivity a, String icon) throws Exception {
     PhotoViewerUi current = viewer(a);
+    if (current.actionButton(icon).getParent() == current.paging) {
+      TagDetailChecks.ui(t, () -> current.actionButton(icon).performClick());
+      t.waitForIdleSync();
+      return;
+    }
     TagDetailChecks.ui(t, current::openActions);
     t.waitForIdleSync();
     View menu = ShareScreenChecks.modal(t, a);
@@ -293,26 +318,17 @@ final class ViewerScreenChecks {
         viewerId = System.identityHashCode(current);
         imageId = System.identityHashCode(current.image);
         fit = !current.image.isZoomed();
-        Button button = current.actionButton("拡大");
-        lookup = button != null;
-        if (lookup) {
-          CharSequence label = button.getText();
-          display =
-              TextUtils.equals("拡大", label)
-                  ? "zoom"
-                  : TextUtils.equals("全体", label) ? "fit" : "other";
-          AccessibilityNodeInfo node = button.createAccessibilityNodeInfo();
-          nodeAvailable = node != null;
-          if (nodeAvailable) {
-            try {
-              checkable = node.isCheckable();
-              checked = node.isChecked();
-            } finally {
-              node.recycle();
-            }
+        lookup = current.actionButton("拡大") != null;
+        display = fit ? "fit" : "zoom";
+        AccessibilityNodeInfo node = current.image.createAccessibilityNodeInfo();
+        nodeAvailable = node != null;
+        if (nodeAvailable) {
+          try {
+            checkable = node.isCheckable();
+            checked = node.isChecked();
+          } finally {
+            node.recycle();
           }
-        } else {
-          display = "missing";
         }
         generation = (int) RankingResultChecks.get(activity, "generation");
       } catch (Throwable ignored) {
@@ -802,25 +818,7 @@ final class ViewerScreenChecks {
                     !(boolean) RankingResultChecks.get(a, "detail"), "Back restores gallery"));
       }
       open(t, a, 0);
-      clickSecondary(t, a, "拡大");
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            PhotoViewerUi v = viewer(a);
-            android.widget.Button zoom = v.actionButton("拡大");
-            android.view.accessibility.AccessibilityNodeInfo info =
-                zoom.createAccessibilityNodeInfo();
-            try {
-              TagDetailChecks.require(
-                  v.image.isZoomed()
-                      && zoom.getText().toString().equals("全体")
-                      && info.isCheckable()
-                      && info.isChecked(),
-                  "zoom button state");
-            } finally {
-              info.recycle();
-            }
-          });
+      TagDetailChecks.ui(t, () -> toggleZoom(viewer(a)));
       shot(t, a, dir, "viewer-zoom-" + width);
       DoubleTapTrace tapTrace = new DoubleTapTrace();
       try {
@@ -830,8 +828,8 @@ final class ViewerScreenChecks {
             () -> {
               try {
                 TagDetailChecks.require(
-                    !viewer(a).image.isZoomed() && viewer(a).actionButton("拡大") != null,
-                    "double tap restores fit and label");
+                    !viewer(a).image.isZoomed() && viewer(a).actionButton("拡大") == null,
+                    "double tap restores fit without zoom button");
               } finally {
                 tapTrace.sampleAndDetach(a);
               }
@@ -843,21 +841,9 @@ final class ViewerScreenChecks {
       TagDetailChecks.ui(
           t,
           () -> {
-            Button zoom = viewer(a).actionButton("拡大");
-            android.view.accessibility.AccessibilityNodeInfo node =
-                zoom.createAccessibilityNodeInfo();
-            try {
-              TagDetailChecks.require(
-                  viewer(a).image.isZoomed()
-                      && "全体を表示".contentEquals(zoom.getContentDescription())
-                      && node.isCheckable()
-                      && node.isChecked(),
-                  "independent real pinch updates zoom and AX state");
-            } finally {
-              node.recycle();
-            }
+            TagDetailChecks.require(viewer(a).image.isZoomed(), "real pinch zooms the photo");
+            toggleZoom(viewer(a));
           });
-      clickSecondary(t, a, "拡大");
       swipe(t, viewer(a).image, -1);
       ((Future<?>) RankingResultChecks.get(a, "viewing")).get(30, TimeUnit.SECONDS);
       t.waitForIdleSync();
@@ -1086,7 +1072,7 @@ final class ViewerScreenChecks {
       shot(t, a, dir, "viewer-cloud-zoom-" + width);
       return "PASS rootPaddingPx="
           + java.util.Arrays.toString(rootInsets)
-          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 8/9/4-operation direct/secondary hierarchy, text bounds/Back, zoom button/AX state/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, content tag condition, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo/tag save or send invoked by test; existing startup index may update browsing DB.\n";
+          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 8/9/4-operation direct/secondary hierarchy, text bounds/Back, image zoom AX action/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, content tag condition, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo/tag save or send invoked by test; existing startup index may update browsing DB.\n";
     } finally {
       try (rankings) {
         TagDetailChecks.ui(

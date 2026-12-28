@@ -129,14 +129,7 @@ final class ShareScreenChecks {
     TagDetailChecks.require(shown[0], "share state marker becomes visible");
   }
 
-  static ShareUi.Confirmation confirmationDialog(Object dialog) {
-    TagDetailChecks.require(
-        dialog instanceof ShareUi.Confirmation,
-        "expected full-width Confirmation, not legacy dialog");
-    return (ShareUi.Confirmation) dialog;
-  }
-
-  private static void confirmation(
+  private static void burstMenu(
       Instrumentation t,
       MainActivity a,
       List<PhotoRepository.Photo> photos,
@@ -145,19 +138,6 @@ final class ShareScreenChecks {
       String prefix,
       RankingStore rankings)
       throws Exception {
-    boolean bestOnly = (boolean) RankingResultChecks.get(a, "bestOnly");
-    TagDetailChecks.ui(
-        t,
-        () -> {
-          boolean rejected = false;
-          try {
-            confirmationDialog(new AlertDialog.Builder(a).create());
-          } catch (AssertionError expected) {
-            rejected = true;
-          }
-          TagDetailChecks.require(
-              rejected, "legacy AlertDialog rejected by current confirmation test");
-        });
     List<List<Integer>> groups = new ArrayList<>();
     groups.add(List.of(0, 1));
     for (int i = 2; i < photos.size(); i++) groups.add(List.of(i));
@@ -170,104 +150,55 @@ final class ShareScreenChecks {
             RankingResultChecks.set(a, "bundles", groups);
             RankingResultChecks.set(a, "rankingStore", rankings);
             RankingResultChecks.set(a, "rankFilter", 0);
+            RankingResultChecks.set(a, "selecting", true);
             RankingResultChecks.set(a, "bestOnly", true);
+            Set<String> chosen = (Set<String>) RankingResultChecks.get(a, "selectedPhotos");
+            chosen.clear();
+            chosen.add(photos.get(0).uri.toString());
+            chosen.add(photos.get(1).uri.toString());
             RankingResultChecks.call(a, "gallery");
+            TagDetailChecks.require(
+                !((Button) RankingResultChecks.get(a, "selectionShare")).isEnabled(),
+                "no marked frames gives an empty share");
+            chosen.addAll(selection);
+            RankingResultChecks.call(a, "updateSelection");
           });
-      for (boolean partial : new boolean[] {false, true}) {
-        Set<String> expected =
-            new HashSet<>(
-                partial
-                    ? selection
-                    : Set.of(photos.get(0).uri.toString(), photos.get(1).uri.toString()));
+      for (boolean markedOnly : new boolean[] {true, false}) {
         TagDetailChecks.ui(
             t,
             () -> {
-              Set<String> chosen = (Set<String>) RankingResultChecks.get(a, "selectedPhotos");
-              chosen.clear();
-              chosen.addAll(expected);
-              RankingResultChecks.call(a, "shareSelection");
+              RankingResultChecks.set(a, "bestOnly", markedOnly);
+              RankingResultChecks.call(a, "updateSelection");
+              TagDetailChecks.require(
+                  ((Button) RankingResultChecks.get(a, "selectionShare")).performClick(),
+                  "open share menu directly");
             });
         View root = modal(t, a);
         ConsistencyLayoutChecks.frame(t, root);
-        ShareUi.Confirmation active = confirmationDialog(RankingResultChecks.get(a, "shareDialog"));
-        TagDetailChecks.require(active.isShowing(), "confirmation shown");
-        shot(t, active, dir, prefix + "-confirm-" + (partial ? "partial" : "only"));
+        ShareUi.Menu menu = (ShareUi.Menu) RankingResultChecks.get(a, "shareDialog");
         TagDetailChecks.ui(
             t,
             () -> {
               TagDetailChecks.inspect(root);
               TagDetailChecks.require(
-                  root == active.getWindow().getDecorView()
-                      && root.findViewById(com.google.android.material.R.id.design_bottom_sheet)
-                              .getWidth()
-                          == GalleryUi.dp(
-                              a, Math.min(640, a.getResources().getConfiguration().screenWidthDp)),
-                  "confirmation owns focus and native surface follows available width");
+                  menu.isShowing()
+                      && menu.photos.equals(markedOnly ? photos.subList(2, photos.size()) : photos),
+                  "parent switch affects only unmarked burst members");
             });
-        TagDetailChecks.ui(
-            t,
-            () -> {
-              TagDetailChecks.require(
-                  (TagDetailChecks.button(root, "順位が未決定の連写を除いて共有") != null) == partial,
-                  "partial share visibility");
-              TagDetailChecks.button(root, "キャンセル").performClick();
-              TagDetailChecks.require(
-                  ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).equals(expected),
-                  "confirmation cancel retains selection");
-            });
-        t.waitForIdleSync();
-        TagDetailChecks.ui(t, () -> RankingResultChecks.call(a, "shareSelection"));
-        View backRoot = modal(t, a);
+        shot(t, menu, dir, prefix + (markedOnly ? "-selected-only" : "-all"));
         t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        t.waitForIdleSync();
+        DiagnosticChecks.waitFor(t, () -> !menu.isShowing() && a.hasWindowFocus());
         TagDetailChecks.ui(
             t,
             () ->
                 TagDetailChecks.require(
-                    !confirmationDialog(RankingResultChecks.get(a, "shareDialog")).isShowing()
-                        && ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).equals(expected),
-                    "confirmation Back retains selection"));
-        TagDetailChecks.ui(t, () -> RankingResultChecks.call(a, "shareSelection"));
-        modal(t, a);
-        ShareUi.Confirmation outsideConfirm =
-            confirmationDialog(RankingResultChecks.get(a, "shareDialog"));
-        outside(t, outsideConfirm);
-        TagDetailChecks.ui(
-            t,
-            () ->
-                TagDetailChecks.require(
-                    !outsideConfirm.isShowing()
-                        && ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).equals(expected),
-                    "confirmation outside retains selection"));
-        if (partial) {
-          TagDetailChecks.ui(t, () -> RankingResultChecks.call(a, "shareSelection"));
-          View again = modal(t, a);
-          TagDetailChecks.ui(
-              t,
-              () -> {
-                TagDetailChecks.button(again, "順位が未決定の連写を除いて共有").performClick();
-                Object menu = RankingResultChecks.get(a, "shareDialog");
-                TagDetailChecks.require(
-                    menu instanceof ShareUi.Menu
-                        && ((ShareUi.Menu) menu).previews.size() == photos.size() - 2,
-                    "partial share opens only resolved photos");
-                TagDetailChecks.require(
-                    ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).equals(expected),
-                    "partial share retains selection");
-                ((Dialog) menu).dismiss();
-              });
-          t.waitForIdleSync();
-        }
+                    !menu.isShowing()
+                        && ((Set<?>) RankingResultChecks.get(a, "selectedPhotos"))
+                            .equals(selection),
+                    "Back retains full selection"));
       }
     } finally {
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            RankingResultChecks.set(a, "bestOnly", bestOnly);
-            Set<String> chosen = (Set<String>) RankingResultChecks.get(a, "selectedPhotos");
-            chosen.clear();
-            chosen.addAll(selection);
-          });
+      TagDetailChecks.ui(t, () -> RankingResultChecks.set(a, "bestOnly", false));
     }
   }
 
@@ -356,7 +287,7 @@ final class ShareScreenChecks {
       }
       Set<String> selection = new HashSet<>();
       for (PhotoRepository.Photo photo : photos) selection.add(photo.uri.toString());
-      confirmation(t, a, photos, selection, dir, prefix, rankings.store);
+      burstMenu(t, a, photos, selection, dir, prefix, rankings.store);
       AtomicInteger chosen = new AtomicInteger();
       boolean[] raw = {false};
       ShareTargets.Target[] target = {null};
@@ -567,7 +498,7 @@ final class ShareScreenChecks {
                       && ((Set<?>) RankingResultChecks.get(a, "selectedPhotos")).equals(selection),
                   "failure outside retains selection"));
       bitmap.recycle();
-      return "PASS strict Confirmation type (legacy AlertDialog rejected), conditional action visibility, cancel/Back/outside selection retention, own Window PixelCopy and partial-share Menu transition. Synthetic share Menu formats and destination callbacks; Menu/Confirmation/failure outside cancellation and preparation outside guard; actual export cancellation, Back guard, preparation failure and retry with writers that always throw. Selection retained. No send or user preference save invoked. Menu/preparing/failure use PixelCopy of their own windows; available width and text bounds checked. Existing startup index may update browsing DB.\n"
+      return "PASS exact burst share targets, disabled empty share and Back retention. Synthetic share Menu formats and destination callbacks; Menu/failure outside cancellation and preparation outside guard; actual export cancellation, Back guard, preparation failure and retry with writers that always throw. Selection retained. No send or user preference save invoked. Menu/preparing/failure use PixelCopy of their own windows; available width and text bounds checked. Existing startup index may update browsing DB.\n"
           + metrics;
     } finally {
       try (rankings) {

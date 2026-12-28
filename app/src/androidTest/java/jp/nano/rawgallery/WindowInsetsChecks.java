@@ -145,6 +145,9 @@ final class WindowInsetsChecks {
             inside(a, ExpressiveUiChecks.description(viewer, "写真のその他の操作"), "viewer menu");
             for (int n = 0; n < viewer.dock.getChildCount(); n++)
               inside(a, viewer.dock.getChildAt(n), "viewer primary action");
+            for (int n = 0; n < viewer.paging.getChildCount(); n++)
+              inside(a, viewer.paging.getChildAt(n), "viewer paging");
+            inside(a, viewer.actionButton("Nano Banana"), "viewer AI edit");
             Button star = (Button) viewer.findViewWithTag("viewer-action-1位");
             if (star != null) inside(a, star, "singleton best");
             require(
@@ -366,7 +369,7 @@ final class WindowInsetsChecks {
                   star(a) != null
                       && !star(a).isSelected()
                       && star(a).createAccessibilityNodeInfo().isCheckable(),
-                  "singleton 1位 exists, unmarked and AX checkable"));
+                  "singleton star exists, unmarked and AX checkable"));
       tap(t, a, star(a), "mark singleton best");
       awaitStar(t, a, true);
       settle(t, a);
@@ -395,19 +398,23 @@ final class WindowInsetsChecks {
       settle(t, a);
       openFirst(t, a);
       ui(t, () -> require(!star(a).isSelected(), "reenter viewer reads committed unmark"));
-      // The existing native burst viewer must not acquire the singleton control.
       ui(t, () -> a.onBackPressed());
       settle(t, a);
       ViewerScreenChecks.open(t, a, 2);
       settle(t, a);
-      ui(t, () -> require(star(a) == null, "burst member has no singleton 1位 control"));
+      ui(
+          t,
+          () ->
+              require(
+                  star(a) != null && !star(a).isSelected(),
+                  "burst member has an independent select control"));
       safety(t, a, dir, "burst-viewer");
       android.util.Log.i(
           "LoupeInsetsCheck",
           "PASS singleton grid pointer mark/unmark/readback and burst isolation");
       return "PASS system-insets: actual OS bars and any reported cutout, full-display captures,"
           + " album-gallery/all-photos navigation/selection/Back rerenders, physical"
-          + " singleton grid and 1位 mark/unmark/readback/reentry, burst isolation; synthetic"
+          + " singleton grid and select mark/unmark/readback/reentry, burst isolation; synthetic"
           + " cache files and isolated rankings only. Video behavior remains covered by"
           + " video mode.\n";
     } finally {

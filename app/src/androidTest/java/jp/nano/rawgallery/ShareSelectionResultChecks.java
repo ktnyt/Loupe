@@ -63,7 +63,7 @@ final class ShareSelectionResultChecks {
           () -> {
             TagDetailChecks.require(
                 attempted.getAndSet(null) == best,
-                "current menu exports its exact reviewed winner");
+                "current menu exports its exact reviewed member");
             returnToSelection(a);
 
             ShareUi.Menu obsolete = menu(a, List.of(best));
@@ -110,21 +110,16 @@ final class ShareSelectionResultChecks {
       TagDetailChecks.ui(
           t,
           () -> {
+            RankingResultChecks.set(a, "bestOnly", false);
             choose(a, first, second, single);
             RankingResultChecks.call(a, "gallery");
-            share(a).performClick();
-            Dialog confirmation = dialog(a);
-            TagDetailChecks.require(
-                confirmation instanceof ShareUi.Confirmation,
-                "unresolved burst opens confirmation");
-            Button partial =
-                TagDetailChecks.button(confirmation.getWindow().getDecorView(), "順位が未決定の連写を除いて共有");
+            ShareUi.Menu all = menu(a, List.of(first, second, single));
             choose(a, first, second);
             RankingResultChecks.call(a, "updateSelection");
-            partial.performClick();
+            continueSharing(all);
             TagDetailChecks.require(
-                dialog(a) == confirmation && !confirmation.isShowing(),
-                "confirmation cannot share a deselected photo");
+                dialog(a) == all && !all.isShowing(),
+                "stale menu cannot share a deselected photo from an unranked burst");
           });
 
       // Replace the loaded photo snapshot on the UI thread, retaining the URI.
@@ -144,7 +139,6 @@ final class ShareSelectionResultChecks {
             RankingResultChecks.set(a, "burstMembers", new ArrayList<>(burst));
             RankingResultChecks.call(a, "beginSelection");
             choose(a, first, second);
-            RankingResultChecks.set(a, "bestOnly", false);
             RankingResultChecks.call(a, "updateSelection");
             menu(a, List.of(first, second)).dismiss();
           });

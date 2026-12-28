@@ -188,7 +188,7 @@ final class ExpressiveUiChecks {
                 "initial OnShow requests exactly one count; actual=" + counts.size());
             TagDetailChecks.require(apply(root) != null, "pending Apply exists by stable tag");
             TagDetailChecks.require(!apply(root).isEnabled(), "initial count keeps Apply disabled");
-            description(root, "1位").performClick();
+            description(root, "セレクト").performClick();
             TagDetailChecks.require(
                 counts.size() == 2, "draft requests its own count; actual=" + counts.size());
             TagDetailChecks.require(!apply(root).isEnabled(), "new draft waits for own count");
@@ -293,11 +293,15 @@ final class ExpressiveUiChecks {
       View firstPicker = ShareScreenChecks.modal(t, a);
       ConsistencyLayoutChecks.frame(t, firstPicker);
       PhotoEditChecks.capture(t, dir, prefix + "-first");
-      PhotoEditChecks.dialog(t, PhotoEditor.PICKER_TITLE, PhotoEditor.INTERNAL_LABEL);
+      TagDetailChecks.require(
+          TagDetailChecks.button(firstPicker, PhotoEditor.INTERNAL_LABEL) == null,
+          "the pencil only offers external destinations");
+      PhotoEditChecks.dialog(t, PhotoEditor.PICKER_TITLE, "閉じる");
+      awaitUi(t, 10000, a::hasWindowFocus, "external picker returns focus");
+      ViewerScreenChecks.clickSecondary(t, a, "内蔵編集");
       Activity launched = t.waitForMonitorWithTimeout(monitor, 15000);
       TagDetailChecks.require(
-          launched instanceof RawEditActivity,
-          "first manual tap and selection open the internal editor");
+          launched instanceof RawEditActivity, "overflow opens the internal editor");
       editor[0] = (RawEditActivity) launched;
       Uri input = editor[0].getIntent().getData();
       TagDetailChecks.require(
@@ -356,7 +360,7 @@ final class ExpressiveUiChecks {
           PhotoViewerUi v = ViewerScreenChecks.viewer(a);
           Button ai = v.actionButton("Nano Banana");
           TagDetailChecks.require(
-              ai != null && ai.getParent() == v.dock && ai.isShown(),
+              ai != null && ai.getParent() == v.date.getParent() && ai.isShown(),
               "AI entry is directly visible");
           ai.performClick();
         });
@@ -490,7 +494,7 @@ final class ExpressiveUiChecks {
       TagDetailChecks.ui(
           t,
           () -> {
-            description(sheet, "順位決定済み").performClick();
+            description(sheet, "未セレクト").performClick();
             description(sheet, "GR").performClick();
           });
       ready(t, a, sheet);
@@ -575,9 +579,9 @@ final class ExpressiveUiChecks {
             PhotoViewerUi v = ViewerScreenChecks.viewer(a);
             TagDetailChecks.require(
                 v.dock.getChildCount() == 3
-                    && TagDetailChecks.button(v.dock, "手動") != null
-                    && TagDetailChecks.button(v.dock, "AI") != null
-                    && TagDetailChecks.button(v.dock, "共有") != null,
+                    && v.dock.getChildAt(0) == v.actionButton("編集")
+                    && v.dock.getChildAt(1) == v.actionButton("共有")
+                    && v.dock.getChildAt(2) == v.actionButton("1位"),
                 "three direct viewer entries");
             TagDetailChecks.require(description(v, "写真のその他の操作") != null, "secondary action entry");
           });

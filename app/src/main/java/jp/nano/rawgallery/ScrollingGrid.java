@@ -16,6 +16,8 @@ final class ScrollingGrid extends ListView {
     doubleClick = listener;
   }
 
+  // The confirmed single tap calls performClick in the GestureDetector callback.
+  @android.annotation.SuppressLint("ClickableViewAccessibility")
   private void bindGestures(View cell, int index) {
     // The ListView sends CANCEL when a drag takes over. Ignore delayed confirmations
     // for detached/recycled cells, keeping keyboard and accessibility clicks immediate.

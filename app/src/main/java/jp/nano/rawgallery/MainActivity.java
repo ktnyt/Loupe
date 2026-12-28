@@ -385,6 +385,7 @@ public final class MainActivity extends DiagnosticActivity {
       libraryAlbums = state.getBoolean("libraryAlbums", state.getBoolean("home", true));
       allPhotosFilter = state.getString("allPhotosFilter", "すべて");
       allPhotosRankFilter = state.getInt("allPhotosRankFilter", 0);
+      if (allPhotosRankFilter >= PhotoFilterSheet.RANKS.length) allPhotosRankFilter = 1;
     }
     if (state != null && !state.getBoolean("home", true)) {
       pendingRestore = state;
@@ -711,6 +712,7 @@ public final class MainActivity extends DiagnosticActivity {
               }));
       shareStars = LibraryUi.text(this, "セレクトを共有", this::shareBurstStars);
       actions.addView(shareStars);
+      actions.setTag("burst-filter");
       root.addView(actions);
     }
     if (burstMembers == null && (rankFilter != 0 || !filter.equals("すべて"))) {
@@ -1606,7 +1608,11 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void shareSelectionChanged() {
-    if (!selecting || selectionShareNotice == null) return;
+    if (!selecting) {
+      feedback(StatusView.Symbol.PAUSED, "共有する写真が変わりました。セレクトを確認してください", null, "");
+      return;
+    }
+    if (selectionShareNotice == null) return;
     showShareSelectionNotice(true);
     updateSelection();
   }
@@ -1761,8 +1767,19 @@ public final class MainActivity extends DiagnosticActivity {
         }
       }
       List<PhotoRepository.Photo> source = photos;
+      List<Integer> scope = List.copyOf(burstMembers);
       if (!chosen.isEmpty())
-        shareMenu(chosen, snapshot, () -> source == photos && snapshot == rankingStore.snapshot());
+        shareMenu(
+            chosen,
+            snapshot,
+            () -> {
+              if (source != photos || !scope.equals(burstMembers)) return false;
+              try {
+                return selected.equals(stars(rankingStore.snapshot(), scope));
+              } catch (IOException | IllegalArgumentException unavailable) {
+                return false;
+              }
+            });
     } catch (IOException | IllegalArgumentException e) {
       reportUnreadableRanking(snapshot, this::gallery);
     }
@@ -2299,7 +2316,8 @@ public final class MainActivity extends DiagnosticActivity {
     listHeader = vertical();
     for (int i = 0; i < root.getChildCount(); ) {
       View child = root.getChildAt(i);
-      if ("library-toolbar".equals(child.getTag())
+      if ("burst-filter".equals(child.getTag())
+          || "library-toolbar".equals(child.getTag())
           || "photo-filter-condition".equals(child.getTag())) {
         i++;
         continue;
