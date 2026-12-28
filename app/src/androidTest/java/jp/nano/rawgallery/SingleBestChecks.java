@@ -144,7 +144,7 @@ final class SingleBestChecks {
       ui(t, () -> require(!toggle(a).isSelected(), "initial toggle unmarked"));
       ui(t, () -> require(toggle(a).createAccessibilityNodeInfo().isCheckable(), "AX checkable"));
       ui(t, () -> require(!toggle(a).createAccessibilityNodeInfo().isChecked(), "AX unchecked"));
-      ui(t, () -> ViewerScreenChecks.toolbar(ViewerScreenChecks.viewer(a), 8, width <= 320));
+      ui(t, () -> ViewerScreenChecks.toolbar(ViewerScreenChecks.viewer(a), 7, width <= 320));
       capture(t, a, dir, prefix + "-off");
       int[] before = new int[4];
       ui(

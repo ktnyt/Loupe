@@ -34,40 +34,24 @@ record CameraSourceLookup(
   enum Route {
     READY_SD,
     PICK_SD,
-    LOOKUP_FAILED,
-    WIFI,
-    CHOOSE_WIFI,
-    REGISTER
+    LOOKUP_FAILED
   }
 
   record Result(
       CameraSourceLookup lookup,
-      CameraQuickImportSources.Sources sources,
+      CameraQuickImportSources.SdSource source,
       String kinds,
       String destinationFailure) {
     // Called only after a fresh USB check and after handling automatic SD open.
     Route route(CameraQuickImportSources.SdSource validated) {
-      var inspected = sources == null ? null : sources.sdSource;
       if (validated != null && validated.reachableTree() != null) return Route.READY_SD;
-      if (lookup.sdOnly()
-          || inspected != null
-              && (inspected.reachableTree() != null
-                  || inspected.state() == CameraQuickImportSources.SdState.AMBIGUOUS
-                  || validated.state() == CameraQuickImportSources.SdState.AMBIGUOUS))
-        return Route.PICK_SD;
-      if (sources == null) return Route.LOOKUP_FAILED;
-      return switch (sources.profiles.size()) {
-        case 0 -> Route.REGISTER;
-        case 1 -> Route.WIFI;
-        default -> Route.CHOOSE_WIFI;
-      };
+      return source == null && !lookup.sdOnly() ? Route.LOOKUP_FAILED : Route.PICK_SD;
     }
   }
 
   interface SdDiscovery {
-    CameraQuickImportSources.Sources inspect(
-        Context context, boolean sdOnly, android.os.CancellationSignal cancellation)
-        throws IOException;
+    CameraQuickImportSources.SdSource inspect(
+        Context context, android.os.CancellationSignal cancellation) throws IOException;
   }
 
   record UsbObservation(
@@ -130,23 +114,23 @@ record CameraSourceLookup(
         new CameraSourceLookup(
             destination, expectedTarget, MountedCameraCard.detachGeneration(), manualSd);
     if (lookup.preferUsb(usb != null)) return new Result(lookup, null, null, null);
-    CameraQuickImportSources.Sources sources = null;
+    CameraQuickImportSources.SdSource source = null;
     try {
-      sources = sdDiscovery.inspect(context.getApplicationContext(), lookup.sdOnly(), cancellation);
+      source = sdDiscovery.inspect(context.getApplicationContext(), cancellation);
     } catch (IOException | RuntimeException unavailable) {
       DiagnosticLog.exception(
           "camera.source_lookup", cancellation.isCanceled() ? "cancelled" : "failed", unavailable);
     }
     if (automatic) {
       String destinationFailure = null;
-      if (sources != null && SdSourceRegistrations.volumeUuid(sources.sd) != null) {
+      if (source != null && SdSourceRegistrations.volumeUuid(source.reachableTree()) != null) {
         try {
           PhotoStorage.requireWritable(context, destination);
         } catch (PhotoStorage.Unavailable unavailable) {
           destinationFailure = unavailable.getMessage();
         }
       }
-      return new Result(lookup, sources, null, destinationFailure);
+      return new Result(lookup, source, null, destinationFailure);
     }
     String kinds;
     if (lookup.expectedTarget() != null) {
@@ -156,7 +140,7 @@ record CameraSourceLookup(
     } else {
       kinds = lookup.manualSd() ? SdManualFormats.DEFAULT_KINDS : null;
     }
-    return new Result(lookup, sources, kinds, null);
+    return new Result(lookup, source, kinds, null);
   }
 
   static String requestedUsbKinds(Context context, SharedPreferences settings, UsbDevice device) {

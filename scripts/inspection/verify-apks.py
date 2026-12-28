@@ -26,14 +26,8 @@ STARTUP_INITIALIZERS = {
 EXPECTED_PERMISSIONS = {
     f"android.permission.{name}": {}
     for name in (
-        "CAMERA",
         "ACCESS_NETWORK_STATE",
-        "ACCESS_WIFI_STATE",
-        "CHANGE_WIFI_STATE",
         "CHANGE_NETWORK_STATE",
-        "BLUETOOTH_CONNECT",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION",
         "RECEIVE_BOOT_COMPLETED",
         "WAKE_LOCK",
         "FOREGROUND_SERVICE",
@@ -43,32 +37,28 @@ EXPECTED_PERMISSIONS = {
     )
 }
 EXPECTED_PERMISSIONS.update({
-    "android.permission.BLUETOOTH": {ANDROID + "maxSdkVersion": "30"},
-    "android.permission.BLUETOOTH_ADMIN": {ANDROID + "maxSdkVersion": "30"},
-    "android.permission.BLUETOOTH_SCAN": {ANDROID + "usesPermissionFlags": "0x10000"},
-    "android.permission.NEARBY_WIFI_DEVICES": {ANDROID + "usesPermissionFlags": "0x10000"},
     DYNAMIC_RECEIVER_PERMISSION: {},
 })
 ACTIVITIES = {
     f"{DAILY}.{name}"
     for name in (
-        "MainActivity", "VideoActivity", "camera.CameraAttachActivity", "CameraBleActivity",
-        "CameraQrScanActivity", "Ep7WifiActivity", "PhotoStorageActivity",
-        "PhotoStorageInventoryActivity", "CameraImportActivity", "RawEditActivity",
-        "DashboardActivity", "NanoBananaSettingsActivity", "E2SyncActivity", "TagActivity",
+        "MainActivity", "VideoActivity", "camera.CameraAttachActivity",
+        "PhotoStorageActivity",
+        "PhotoStorageInventoryActivity", "CameraImportActivity",
+        "DashboardActivity", "NanoBananaSettingsActivity", "E2SyncActivity",
     )
-} | {"com.journeyapps.barcodescanner.CaptureActivity"}
+}
 PRIVATE_SERVICES = {
     f"{DAILY}.{name}"
     for name in (
         "camera.ImportService", "camera.CameraDifferentialService", "PhotoMoveService",
         "StagedPhotoTransferService", "NanoBananaService",
     )
-} | {"com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"}
+}
 PRIVATE_RECEIVERS = {
     f"{DAILY}.{name}"
     for name in ("StagedPhotoTransfer$DestinationMounted", "E2SyncJob$AfterUpdate", "ShareHistoryReceiver")
-} | {"com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"}
+}
 JOB_PERMISSION = "android.permission.BIND_JOB_SERVICE"
 EXPECTED_COMPONENTS = {
     **{("activity", name): ("false", None) for name in ACTIVITIES},
@@ -78,10 +68,6 @@ EXPECTED_COMPONENTS = {
         ("service", f"{DAILY}.{name}"): ("true", JOB_PERMISSION)
         for name in ("StagedPhotoTransferJob", "E2SyncJob", "PreviewPreparationJob", "GalleryIndexJob")
     },
-    (
-        "service",
-        "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService",
-    ): ("false", JOB_PERMISSION),
     ("receiver", "androidx.profileinstaller.ProfileInstallReceiver"): ("true", "android.permission.DUMP"),
     ("provider", STARTUP): ("false", None),
 }
@@ -212,7 +198,6 @@ def verify_components(components):
         filters = node.findall("intent-filter")
         require(node.tag != "activity" or not filters, "Inspection activity has an intent filter")
         exported = node.get(ANDROID + "exported")
-        # ZXing's CaptureActivity has no filters and is private by default.
         if exported is None and not filters and node.tag in {"activity", "service", "receiver"}:
             exported = "false"
         identity = (node.tag, node.get(ANDROID + "name"))

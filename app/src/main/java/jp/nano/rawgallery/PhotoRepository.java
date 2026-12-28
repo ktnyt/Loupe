@@ -796,7 +796,7 @@ public final class PhotoRepository {
         && DocumentsContract.getDocumentId(photo.uri).regionMatches(true, 0, "primary:", 0, 8);
   }
 
-  /** Resolve the same granted document representation the old gallery used for tags. */
+  /** Prefer the granted document representation when browsing with scoped storage. */
   static Photo preferredDocument(Context context, Photo photo) {
     if (Environment.isExternalStorageManager()) return photo;
     try {

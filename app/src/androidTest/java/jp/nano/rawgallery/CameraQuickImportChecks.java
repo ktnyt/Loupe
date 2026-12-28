@@ -16,9 +16,6 @@ import android.os.Looper;
 import android.os.OperationCanceledException;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
-import android.view.accessibility.AccessibilityNodeInfo;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,17 +23,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import jp.nano.rawgallery.camera.CameraCredentialStore;
 import jp.nano.rawgallery.camera.CameraImportGate;
-import jp.nano.rawgallery.camera.CameraQrCredentials;
 import jp.nano.rawgallery.camera.SdSourceRegistrationChecks;
 
-/**
- * Dedicated-emulator entry-point checks; blocks outgoing BLE Activity before any radio operation.
- */
+/** Dedicated-emulator checks for the wired import entry point. */
 final class CameraQuickImportChecks {
-  private static final String QR = "OIS2,3,TVJ1CRDC,-+*%$ZYX,UKR1CRDC,-+*%$Z";
-
   private static void checkSdPermissions() {
     var expected = new ArrayList<String>();
     if (Build.VERSION.SDK_INT <= 32)
@@ -63,18 +54,13 @@ final class CameraQuickImportChecks {
     var disconnected =
         new CameraQuickImportSources.SdSource(
             CameraQuickImportSources.SdState.DISCONNECTED, null, "dst");
-    var sources =
-        CameraQuickImportSources.Sources.fromSd(
-            ready, List.of(new CameraQuickImportSources.Profile("wifi", "camera")));
     var result =
         new CameraSourceLookup.Result(
-            new CameraSourceLookup("dst", null, 7, false), sources, null, null);
-    require(
-        result.route(ready) == CameraSourceLookup.Route.READY_SD,
-        "reachable SD takes priority over Wi-Fi");
+            new CameraSourceLookup("dst", null, 7, false), ready, null, null);
+    require(result.route(ready) == CameraSourceLookup.Route.READY_SD, "reachable SD is selected");
     require(
         result.route(disconnected) == CameraSourceLookup.Route.PICK_SD,
-        "lost SD must not fall back to Wi-Fi");
+        "lost SD requires folder selection");
   }
 
   static String run(Instrumentation t) throws Exception {
@@ -82,13 +68,10 @@ final class CameraQuickImportChecks {
     var context = t.getTargetContext();
     checkSdPriority();
     checkSdPermissions();
-    var store = new CameraCredentialStore(context);
-    require(store.names().isEmpty(), "requires empty dedicated-emulator registration store");
     var prefs = context.getSharedPreferences("camera_import", 0);
     String priorTree = prefs.getString("sd_tree_uri", null);
     prefs.edit().remove("sd_tree_uri").commit();
-    AtomicInteger launches = new AtomicInteger(), sdPickers = new AtomicInteger();
-    AtomicReference<Intent> captured = new AtomicReference<>();
+    AtomicInteger sdPickers = new AtomicInteger();
     Instrumentation.ActivityMonitor monitor =
         new Instrumentation.ActivityMonitor() {
           @Override
@@ -97,52 +80,22 @@ final class CameraQuickImportChecks {
               sdPickers.incrementAndGet();
               return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
             }
-            if (intent.getComponent() != null
-                && CameraBleActivity.class.getName().equals(intent.getComponent().getClassName())) {
-              captured.set(new Intent(intent));
-              launches.incrementAndGet();
-              return new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
-            }
             return null;
           }
         };
     CameraImportActivity screen = null;
-    boolean first = false, second = false;
     try {
       sourceCheckLifetime(t);
       SdSourceRegistrationChecks.run(context);
       directoryBoundary(context);
       require(
-          CameraQuickImportSources.resolve(context, new CancellationSignal()).profiles.isEmpty(),
-          "empty source list");
+          CameraQuickImportSources.inspectSd(context, new CancellationSignal()).state()
+              == CameraQuickImportSources.SdState.UNREGISTERED,
+          "No SD folder registered");
       t.addMonitor(monitor);
       screen = open(t);
-      awaitText(t, "取り込み元を登録");
-      capture(t, "unregistered");
-      clickText(t, "SDを選ぶ");
       awaitCount(sdPickers, 1);
-      require(launches.get() == 0, "setup SD action opens only picker");
-      finish(t, screen);
-      screen = null;
-      sdStatusRefreshesAfterStagedIo(t);
-      sdPriorityWhileTransferring(t, sdPickers);
-      sdPriorityWhileReaderRemounts(t, sdPickers);
-      first = true;
-      try (var c = CameraQrCredentials.parse(QR)) {
-        store.save(c);
-      }
-      var one = CameraQuickImportSources.resolve(context, new CancellationSignal());
-      require(one.sd == null && one.profiles.size() == 1, "unique complete registration");
-      screen = open(t);
-      awaitCount(launches, 1);
-      Intent outgoing = captured.get();
-      require(
-          outgoing.getExtras() != null && outgoing.getExtras().keySet().size() == 1,
-          "only opaque reference sent");
-      require(
-          CameraCredentialStore.profileId("BLE-TEST")
-              .equals(outgoing.getStringExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID)),
-          "correct profile selected");
+      t.waitForIdleSync();
       var recreated = t.addMonitor(CameraImportActivity.class.getName(), null, false);
       CameraImportActivity old = screen;
       t.runOnMainSync(old::recreate);
@@ -151,31 +104,17 @@ final class CameraQuickImportChecks {
       require(screen != null, "quick screen recreated");
       t.waitForIdleSync();
       SystemClock.sleep(350);
-      require(launches.get() == 1, "recreation does not reconnect");
+      require(sdPickers.get() == 1, "recreation does not reopen the SD picker");
       finish(t, screen);
       screen = null;
-      second = true;
-      try (var c = CameraQrCredentials.parse(QR.replace("UKR1CRDC", "UKR1CRDD"))) {
-        store.save(c);
-      }
-      var multiple = CameraQuickImportSources.resolve(context, new CancellationSignal());
-      require(multiple.profiles.size() == 2, "multiple complete registrations");
-      screen = open(t);
-      awaitText(t, "取り込むカメラを選択");
-      capture(t, "choose-camera");
-      require(launches.get() == 1, "multiple sources require explicit choice");
-      clickText(t, "BLE-TESS");
-      awaitCount(launches, 2);
-      require(
-          CameraCredentialStore.profileId("BLE-TESS")
-              .equals(captured.get().getStringExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID)),
-          "explicit camera selected");
-      return "PASS staged-to-SD UI priority handoff, passive status refresh after staged I/O, source check cancellation/timeout/stale results, SD registration migration/rollback and mounted-source filtering, quick-import local directory presence/missing/file/error/cancel, empty setup direct SD picker/unique/multiple QR routing, opaque-only Intent, recreation no replay; radio Activity blocked (dedicated emulator).";
+      sdStatusRefreshesAfterStagedIo(t);
+      sdPriorityWhileTransferring(t, sdPickers);
+      sdPriorityWhileReaderRemounts(t, sdPickers);
+      return "PASS SD quick import, single picker dispatch across recreation, staged transfer priority,"
+          + " status refresh, remount retry, lookup cancellation, SD registration and directory checks";
     } finally {
       if (screen != null) finish(t, screen);
       t.removeMonitor(monitor);
-      if (second) store.remove("BLE-TESS");
-      if (first) store.remove("BLE-TEST");
       if (priorTree == null) prefs.edit().remove("sd_tree_uri").commit();
       else prefs.edit().putString("sd_tree_uri", priorTree).commit();
     }
@@ -284,14 +223,14 @@ final class CameraQuickImportChecks {
           () -> {
             var inspect = screen.sdDiscovery;
             screen.sdDiscovery =
-                (lookupContext, sdOnly, cancellation) -> {
+                (lookupContext, cancellation) -> {
                   if (lookups.incrementAndGet() == 1) {
                     // The first lookup already captured its mount generation. Deliver the
                     // reader's delayed events now, after its reservation has closed.
                     test.runOnMainSync(
                         () -> publishMountCycle(volumeChanged, List.of("checking", "mounted")));
                   }
-                  return inspect.inspect(lookupContext, sdOnly, cancellation);
+                  return inspect.inspect(lookupContext, cancellation);
                 };
           });
       try (var reader = CameraImportGate.tryReserveBackgroundPreparation()) {
@@ -483,38 +422,6 @@ final class CameraQuickImportChecks {
     long end = SystemClock.uptimeMillis() + 6000;
     while (count.get() < expected && SystemClock.uptimeMillis() < end) SystemClock.sleep(50);
     require(count.get() == expected, "single dispatch");
-  }
-
-  private static void awaitText(Instrumentation t, String text) {
-    long end = SystemClock.uptimeMillis() + 6000;
-    while (SystemClock.uptimeMillis() < end) {
-      var root = t.getUiAutomation().getRootInActiveWindow();
-      if (root != null && !root.findAccessibilityNodeInfosByText(text).isEmpty()) return;
-      SystemClock.sleep(50);
-    }
-    throw new AssertionError("expected local source UI");
-  }
-
-  private static void clickText(Instrumentation t, String text) {
-    var root = t.getUiAutomation().getRootInActiveWindow();
-    for (var node : root.findAccessibilityNodeInfosByText(text)) {
-      AccessibilityNodeInfo target = node;
-      while (target != null && !target.isClickable()) target = target.getParent();
-      if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
-    }
-    throw new AssertionError("choice unavailable");
-  }
-
-  private static void capture(Instrumentation t, String name) throws Exception {
-    var bitmap = t.getUiAutomation().takeScreenshot();
-    require(bitmap != null, "display capture");
-    File dir = new File(t.getTargetContext().getCacheDir(), "quick-import-checks");
-    dir.mkdirs();
-    try (var out = new FileOutputStream(new File(dir, name + ".png"))) {
-      bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
-    } finally {
-      bitmap.recycle();
-    }
   }
 
   private static void require(boolean value, String label) {

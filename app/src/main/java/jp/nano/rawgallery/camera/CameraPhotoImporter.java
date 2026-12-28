@@ -13,9 +13,7 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.PhotoStorage;
 
-/**
- * The photo import contract shared by Wi-Fi, SAF/SD and USB readers. Call under CameraImportGate.
- */
+/** The photo import contract shared by SAF/SD and USB readers. Call under CameraImportGate. */
 public final class CameraPhotoImporter {
   /** One file's initial absent destination, retained across in-operation read retries. */
   static final class Attempt {

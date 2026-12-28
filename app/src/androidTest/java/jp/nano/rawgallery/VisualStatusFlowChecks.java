@@ -55,21 +55,6 @@ final class VisualStatusFlowChecks {
     return null;
   }
 
-  static AccessibilityNodeInfo input(Instrumentation t) {
-    AccessibilityNodeInfo root = t.getUiAutomation().getRootInActiveWindow();
-    return inputNode(root);
-  }
-
-  static AccessibilityNodeInfo inputNode(AccessibilityNodeInfo n) {
-    if (n == null) return null;
-    if ("android.widget.EditText".contentEquals(n.getClassName())) return n;
-    for (int i = 0; i < n.getChildCount(); i++) {
-      AccessibilityNodeInfo found = inputNode(n.getChild(i));
-      if (found != null) return found;
-    }
-    return null;
-  }
-
   static android.view.View photoView(android.view.View view) {
     if (view instanceof ZoomImageView) return view;
     if (view instanceof android.view.ViewGroup)
@@ -421,44 +406,7 @@ final class VisualStatusFlowChecks {
             return true;
           });
       capture(t, a, content, content.getHeight(), "status-detail-recovered");
-      TagActivity tags =
-          (TagActivity)
-              t.startActivitySync(
-                  new Intent(t.getTargetContext(), TagActivity.class)
-                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      try {
-        waitFor(t, "tag entry", () -> button(tags.getWindow().getDecorView(), "新しいタグ") != null);
-        main(
-            t,
-            () -> {
-              button(tags.getWindow().getDecorView(), "新しいタグ").performClick();
-              return true;
-            });
-        click(t, "作成");
-        t.waitForIdleSync();
-        AccessibilityNodeInfo edit = input(t);
-        if (edit == null || !android.text.TextUtils.equals("1〜80文字で入力してください", edit.getError()))
-          throw new AssertionError("tag input error missing");
-        android.os.Bundle value = new android.os.Bundle();
-        value.putCharSequence(
-            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "synthetic-cancel-only");
-        if (!edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value))
-          throw new AssertionError("tag input edit");
-        Thread.sleep(250);
-        edit = input(t);
-        if (edit == null || edit.getError() != null)
-          throw new AssertionError("corrected input error remains");
-        click(t, "キャンセル");
-        t.waitForIdleSync();
-      } finally {
-        main(
-            t,
-            () -> {
-              tags.finish();
-              return true;
-            });
-      }
-      return "PASS injected touch left/right swipes and slow-release control: missing original -> orange JPEG pixel verified, old failure detached and no visible status -> missing original -> retry -> blue JPEG pixel verified.\nPASS tag empty input error -> valid edit clears error -> cancel without persistence.\nPASS detail missing original -> persistent error -> actual AX retry after synthetic JPEG restore -> image recovered.\nPASS actual share cancel interrupts the writer and retains selection; cancel, failure and retry remove partial files without starting a chooser or recipient. No external transfer.\n";
+      return "PASS injected touch left/right swipes and slow-release control: missing original -> orange JPEG pixel verified, old failure detached and no visible status -> missing original -> retry -> blue JPEG pixel verified.\nPASS detail missing original -> persistent error -> actual AX retry after synthetic JPEG restore -> image recovered.\nPASS actual share cancel interrupts the writer and retains selection; cancel, failure and retry remove partial files without starting a chooser or recipient. No external transfer.\n";
     } finally {
       release.countDown();
       t.removeMonitor(chooser);

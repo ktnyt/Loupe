@@ -4,26 +4,25 @@
 
 ## アプリの構成
 
-通常配布する `app` は `jp.nano.rawgallery`。写真・動画の閲覧と選抜、カメラ取り込み、共有、RAWとNano Bananaの編集、クラウド保管、処理状況を提供する。`raw-experiment` は別のapplicationIdでRAW編集を検証する。共用するJavaを絞って取り込み、同じネイティブ実装をビルドする。
+通常配布する `app` は `jp.nano.rawgallery`。写真・動画の閲覧と選抜、カメラ取り込み、共有、外部アプリとNano Bananaでの編集、クラウド保管、処理状況を提供する。`raw-experiment` は別のapplicationIdでRAW編集を検証する。共用するJavaを絞って取り込み、専用のネイティブ実装をビルドする。配布版は旧タグDBやカメラの無線登録情報を削除しない。
 
 ```mermaid
 flowchart LR
-  User[利用者] --> Library[ライブラリ・選抜・タグ]
+  User[利用者] --> Library[ライブラリ・選抜]
   User --> Import[カメラ取り込み]
   User --> Monitor[処理の状況・診断]
   Library --> Index[端末の閲覧索引と保管記録]
   Library --> Video[動画再生]
   Library --> Share[共有用コピー]
-  Library --> Raw[RAW編集]
+  Library --> Editor[外部アプリで編集]
   Library --> Nano[Nano Banana]
   Library --> Backup[保管・復元・容量整理]
-  Camera[USBカメラ・SDカード・対応Wi-Fiカメラ] --> Import
+  Camera[USBカメラ・SDカード] --> Import
   Import --> Target[PhotoStorageで書き込み先を選択]
   Import --> History[HistoryDb・CameraImportLedgerに記録]
   Import --> Media[端末のオリジナルと新規出力]
   Media --> Index
   Index --> Video
-  Raw --> Media
   Nano --> Media
   Backup <--> Media
   Backup <--> E2[IDrive e2 東京]
@@ -35,9 +34,9 @@ flowchart LR
 
 | 利用する機能 | 実装の入口と状態 | 詳細 |
 | --- | --- | --- |
-| ライブラリ・再生・選抜 | `MainActivity` が `PhotoRepository` と `GalleryIndex` で写真・動画の一覧を開く。`VideoActivity` が動画を再生し、セレクトとタグはそれぞれ `RankingStore` と `TagStore` が保存する | [閲覧の契約](#p1-写真を探して確認する)・[タグ](tag-confidence-contract.md) |
-| カメラ取り込み | `CameraImportActivity` と取り込み処理がUSB・SD・対応Wi-Fiの入力を扱う。`PhotoStorage` が書き込み先のMediaStoreボリュームを選ぶ。カメラ設定と従来形式の履歴を `HistoryDb`、内容照合済みの取り込み記録と公開の復旧情報を `CameraImportLedger` が保存する | [取り込みの入口](camera-quick-import.md)・[保存先と履歴](photo-storage-contract.md) |
-| 共有とRAW編集 | `SharePreparation` は共有コピーを用意する。`RawEditActivity` / `RawEditFullSession` はLibRaw・EGLなどで処理し、調整したJPEGを別ファイルとして保存する | [共有](#p4-指定形式で外部アプリへ渡す)・[原寸RAW現像](raw-full-resolution-contract.md) |
+| ライブラリ・再生・選抜 | `MainActivity` が `PhotoRepository` と `GalleryIndex` で写真・動画の一覧を開く。`VideoActivity` が動画を再生し、セレクトは `RankingStore` が保存する | [閲覧の契約](#p1-写真を探して確認する) |
+| カメラ取り込み | `CameraImportActivity` と取り込み処理がUSB・SDの入力を扱う。`PhotoStorage` が書き込み先のMediaStoreボリュームを選ぶ。カメラ設定と従来形式の履歴を `HistoryDb`、内容照合済みの取り込み記録と公開の復旧情報を `CameraImportLedger` が保存する | [取り込みの入口](camera-quick-import.md)・[保存先と履歴](photo-storage-contract.md) |
+| 共有と外部編集 | `SharePreparation` は共有コピーを用意する。`PhotoEditor` は原本のコピーを外部アプリに渡す。以前の設定が内蔵現像ならアプリ選択画面を開く | [共有](#p4-指定形式で外部アプリへ渡す) |
 | IDrive e2保管・復元 | `E2SyncActivity` と `E2SyncJob` が写真・動画のバックアップと復元一覧を扱う。`ArchiveStore` の保管記録を索引とは別に持ち、容量整理は照合済みの条件で実行する | [IDrive e2の運用](e2-production-contract.md) |
 | Nano Banana | `NanoBananaSettingsActivity` で認証情報とプロンプトを設定する。`NanoBananaService` はe2に置いた限定の送信用画像で外部の生成を依頼し、検査した結果を別JPEGへ保存する | [Nano Bananaの設定と後処理](nano-banana.md) |
 | 処理の状況・診断 | `DashboardActivity` が保存済みの処理状態を表示する。診断はアプリ専用領域に記録し、利用者の保存操作で許可範囲の項目を端末内のZIPへ出す | [処理状況](background-dashboard.md)・[診断記録](diagnostics.md) |
@@ -46,7 +45,7 @@ flowchart LR
 
 個人のAndroid端末に写真・動画を取り込み、見返し、連写から好みの写真を選び、編集結果や選んだ写真を使う。オリジナルを保管し、端末容量を整理した後も利用できるようにする。
 
-ライブラリのRAW表示には埋め込みJPEGを使い、RAW編集では現像結果を別ファイルへ保存する。クラウド保管・復元の現行e2経路は[運用契約](e2-production-contract.md)に定める。以下の目的図とP1〜P6は、閲覧・選抜・共有・保管に関する2026年10月25日からの整理を引き継いでいる。
+ライブラリのRAW表示には埋め込みJPEGを使う。クラウド保管・復元の現行e2経路は[運用契約](e2-production-contract.md)に定める。以下の目的図とP1〜P6は、閲覧・選抜・共有・保管に関する2026年10月25日からの整理を引き継いでいる。
 
 ```mermaid
 flowchart TD
@@ -82,7 +81,7 @@ flowchart TD
 - 事前条件: 写真アクセス権がある範囲を走査する。初回は索引作成が必要。
 - 事後条件: 写真・アルバム・連写所属・更新状態を一つのDBトランザクションで置換する。失敗・キャンセルでは途中の索引を公開しない。
 - microSDを一時的に読み取れない場合、アプリに写真・動画の閲覧権限またはそのフォルダの読み取り許可があれば、直前のアルバム名を最大60秒間「SDカードの接続を確認中」と表示する。この間は表紙を隠し、アルバムを開く操作を無効にする。同じカードを再び読み取れたら、開いている一覧に現在の写真を反映する。
-- 一覧の背景反映: 反映直前に先頭可視行の写真と行上端を保持し、更新後は同じ写真を含む束の行へ復元する。対象が消えた場合は元のセル位置を新しい範囲内へ丸める。ヘッダーの途中表示は維持し、初回の空一覧だけ保存済み位置を使う。`GalleryPosition`と`ScrollingGrid`が担当。オリジナル・順位・タグ・選択は変更しない。
+- 一覧の背景反映: 反映直前に先頭可視行の写真と行上端を保持し、更新後は同じ写真を含む束の行へ復元する。対象が消えた場合は元のセル位置を新しい範囲内へ丸める。ヘッダーの途中表示は維持し、初回の空一覧だけ保存済み位置を使う。`GalleryPosition`と`ScrollingGrid`が担当。オリジナル・セレクト・選択は変更しない。
 - サムネイルの取消: ギャラリーのセルとアルバム表紙では、同じセルに別の写真を表示するときや画面が切り替わったときに、古い要求を待ち行列から外す。MediaStoreの取得が進行中なら、その要求の取消をProviderに伝える。取消後に届いた画像は表示やキャッシュに使わず、有効な要求は従来のFIFOで処理する。
 - 更新契約: 画面の変更通知は最初の通知から300ms後に要求する。更新中の追加要求は次回へまとめ、強制要求を優先する。これは表示完了までの300ms保証ではない。定期更新もAndroidの実行制御を受ける。
 - 実装: [GalleryIndex.java](../app/src/main/java/jp/nano/rawgallery/GalleryIndex.java) `load/rebuild/signature`、[IndexRefreshRequests.java](../app/src/main/java/jp/nano/rawgallery/IndexRefreshRequests.java) `start/finish`、[MainActivity.java](../app/src/main/java/jp/nano/rawgallery/MainActivity.java) `mediaObserver/refreshIndex`、[GalleryIndexJob.java](../app/src/main/java/jp/nano/rawgallery/GalleryIndexJob.java)。主な位置はそれぞれ85、117、154行、8行、64・653行。
@@ -245,7 +244,7 @@ SDKを使う検証では`ANDROID_HOME=/opt/homebrew/share/android-commandlinetoo
 ## その他メニューの初期表示
 
 - 目的: 操作先が途中で移動せず、その他メニューを安定して操作できる。
-- 要件・契約: メニューはMaterial 3のBottomSheetDialogを使い、実際のシート本体を利用可能幅（最大640dp）へ収める。項目一覧の可視高さ48%上限とスクロール、既存の項目・ラベル・戻る・外側タップ・読み上げを保つ。入力はMaterialAlertDialogとTextInputLayoutで表示し、IMEで操作を隠さない。オリジナル・順位・タグ・選択を変更しない。
+- 要件・契約: メニューはMaterial 3のBottomSheetDialogを使い、実際のシート本体を利用可能幅（最大640dp）へ収める。項目一覧の可視高さ48%上限とスクロール、既存の項目・ラベル・戻る・外側タップ・読み上げを保つ。入力はMaterialAlertDialogとTextInputLayoutで表示し、IMEで操作を隠さない。オリジナル・セレクト・選択を変更しない。
 - 実装: MaterialUi.sheetでnative surfaceの最大幅と展開状態を指定する。背景・角丸・scrim・入退場アニメーションはMaterial 3に従う。共通SheetDiagnosticsがscrimを除くsurfaceの初回描画/フレーム提出を記録し、呼出元のonShowを置き換えない。
 - 参照: [Material 3 UI契約](material3-ui.md)。Issue #13の旧24dp外余白・20dp角丸・固定背景・無アニメーションとdecorの完全静止検査は、Material 3移行で置き換える。過去の確認結果はissue #13とGit履歴に残す。
 - 検証: 現在の版の実機記録はissue #92を参照。旧0.17.9での固定Dialog検証をMaterial 3版の動作保証として扱わない。
@@ -258,7 +257,7 @@ SDKを使う検証では`ANDROID_HOME=/opt/homebrew/share/android-commandlinetoo
 
 PreviewPreparationJobは既存のready/total/failed/stateと同じeditでpreparationStateCode/preparationStateAt/preparationCountsKnownを保存する。総数の走査完了後だけ件数を既知とする。readyは準備済みpreview数、failedは今回の処理失敗数で、ThumbHashの失敗はreadyと重なり得るため合計で残数を算出しない。ThumbHash単独件数は未計測。
 
-JobState.snapshot相当の読取では旧データ・不明コード・時刻欠落はUNKNOWN。保存されたRUNNINGでも実行主体がない場合はUNKNOWNとし、過去の計測件数と更新時刻は保持する。状態保存は既存同様applyによるためプロセス停止時のdisk永続化を保証しない。UI、認証、送信、削除、タグ推論、jobの実行条件は変更しない。
+JobState.snapshot相当の読取では旧データ・不明コード・時刻欠落はUNKNOWN。保存されたRUNNINGでも実行主体がない場合はUNKNOWNとし、過去の計測件数と更新時刻は保持する。状態保存は既存同様applyによるためプロセス停止時のdisk永続化を保証しない。UI、認証、送信、削除、jobの実行条件は変更しない。
 
 ## 状態表示（Issue #17）
 

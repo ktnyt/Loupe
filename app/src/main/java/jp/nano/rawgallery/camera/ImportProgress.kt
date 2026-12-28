@@ -170,19 +170,6 @@ object ImportProgress {
         changed()
     }
 
-    /** Start a queued explicit connection without clearing a concurrent stop request. */
-    fun handoffConnection(message: String) {
-        photo = null
-        model = ""
-        done = 0
-        total = 0
-        lastMessage = null
-        status = message
-        waiting = true
-        active = true
-        changed()
-    }
-
     fun begin(model: String) {
         photo = null
         this.model = model

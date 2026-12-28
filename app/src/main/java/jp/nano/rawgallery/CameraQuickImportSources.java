@@ -4,43 +4,12 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
-import jp.nano.rawgallery.camera.CameraCredentialStore;
 import jp.nano.rawgallery.camera.CameraDocumentSource;
 import jp.nano.rawgallery.camera.SdSourceRegistrations;
 
-/** Local discovery only. No radio/network connection and no photo reads. Call off main. */
+/** Inspect registered SD folders off the main thread without reading photos. */
 final class CameraQuickImportSources {
-  static final class Profile {
-    final String id, name;
-
-    Profile(String id, String name) {
-      this.id = id;
-      this.name = name;
-    }
-  }
-
-  static final class Sources {
-    final Uri sd;
-    final List<Profile> profiles;
-    final SdSource sdSource;
-
-    Sources(Uri sd, List<Profile> profiles) {
-      this(sd, profiles, null);
-    }
-
-    private Sources(Uri sd, List<Profile> profiles, SdSource sdSource) {
-      this.sd = sd;
-      this.profiles = List.copyOf(profiles);
-      this.sdSource = sdSource;
-    }
-
-    static Sources fromSd(SdSource source, List<Profile> profiles) {
-      return new Sources(source.reachableTree(), profiles, source);
-    }
-  }
-
   enum SdState {
     CHECKING("SDカードを確認しています…"),
     BUSY("確認処理が混み合っています。少し待ってからやり直してください。"),
@@ -151,28 +120,5 @@ final class CameraQuickImportSources {
       cancelled.throwIfCanceled();
       return false;
     }
-  }
-
-  static Sources resolve(Context context, CancellationSignal cancelled) throws IOException {
-    SdSource sd = inspectSd(context, cancelled);
-    if (sd.state() == SdState.READY || sd.state() == SdState.AMBIGUOUS)
-      return Sources.fromSd(sd, List.of());
-    return Sources.fromSd(sd, wifiProfiles(context, cancelled));
-  }
-
-  /** Registered Wi-Fi metadata only: never enumerates USB or probes an SD provider. */
-  static List<Profile> wifiProfiles(Context context, CancellationSignal cancelled)
-      throws IOException {
-    cancelled.throwIfCanceled();
-    List<Profile> profiles = new ArrayList<>();
-    CameraCredentialStore store = new CameraCredentialStore(context);
-    for (String name : store.names()) {
-      cancelled.throwIfCanceled();
-      String id = CameraCredentialStore.profileId(name);
-      try (var registration = store.registration(id)) {
-        if (registration != null && registration.hasWifi()) profiles.add(new Profile(id, name));
-      }
-    }
-    return List.copyOf(profiles);
   }
 }

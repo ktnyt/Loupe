@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -69,11 +70,18 @@ final class ReleaseUpgradeChecks {
     comparison = comparison.choose(comparison.upper().equals(originalKey));
     require(comparison.best().equals(List.of(originalKey)));
     require(rankings.save(comparison));
-    String tagId, photoId;
-    try (TagStore tags = new TagStore(context)) {
-      tagId = tags.create(TAG).id;
-      photoId = tags.photoId(originalPhoto, true);
-      tags.record("release-upgrade", tagId, photoId, 0, TagJudgments.Value.ASSIGNED);
+    // Only the legacy rows being witnessed are needed. The product no longer opens tags.db.
+    String tagId = "upgrade-tag", photoId = "upgrade-photo";
+    try (SQLiteDatabase db = context.openOrCreateDatabase("tags.db", Context.MODE_PRIVATE, null)) {
+      db.execSQL("CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE)");
+      db.execSQL("CREATE TABLE photos (id TEXT PRIMARY KEY, source TEXT NOT NULL UNIQUE)");
+      db.execSQL(
+          "CREATE TABLE judgments (tag TEXT NOT NULL, photo TEXT NOT NULL, revision INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(tag,photo))");
+      db.execSQL("INSERT INTO tags VALUES(?,?)", new Object[] {tagId, TAG});
+      db.execSQL(
+          "INSERT INTO photos VALUES(?,?)", new Object[] {photoId, originalPhoto.tagSource()});
+      db.execSQL("INSERT INTO judgments VALUES(?,?,0,'ASSIGNED')", new Object[] {tagId, photoId});
+      db.setVersion(4);
     }
     settings.setOutput("16:9", "2K");
     settings.setKey(CREDENTIAL);
@@ -123,12 +131,19 @@ final class ReleaseUpgradeChecks {
         comparison.best().equals(List.of(originalKey))
             && comparison.selectionCount(originalKey) == 1);
     require(comparison.selectionCount(editKey) == 0);
-    try (TagStore tags = new TagStore(context)) {
-      String tagId = witness.getString("tag", "");
-      require(tags.tags().stream().anyMatch(tag -> TAG.equals(tag.name) && tagId.equals(tag.id)));
-      String photoId = tags.photoId(originalPhoto, false);
-      require(Objects.equals(photoId, witness.getString("tag-photo", null)));
-      require(tags.load().value(tagId, photoId) == TagJudgments.Value.ASSIGNED);
+    require(rankings.awaitReady().selected(originalKey));
+    try (SQLiteDatabase db =
+            SQLiteDatabase.openDatabase(
+                context.getDatabasePath("tags.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
+        var rows =
+            db.rawQuery(
+                "SELECT t.name,p.source,j.value FROM judgments j JOIN tags t ON t.id=j.tag JOIN photos p ON p.id=j.photo WHERE j.tag=? AND j.photo=?",
+                new String[] {witness.getString("tag", ""), witness.getString("tag-photo", "")})) {
+      require(db.getVersion() == 4 && rows.moveToFirst());
+      require(
+          TAG.equals(rows.getString(0))
+              && originalPhoto.tagSource().equals(rows.getString(1))
+              && "ASSIGNED".equals(rows.getString(2)));
     }
     NanoBananaStore settings = new NanoBananaStore(context);
     require(CREDENTIAL.equals(settings.apiKey()));

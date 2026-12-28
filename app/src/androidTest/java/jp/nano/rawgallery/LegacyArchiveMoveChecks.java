@@ -46,7 +46,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -2547,7 +2546,6 @@ final class LegacyArchiveMoveChecks {
         HistoryDb history = f.history();
         ArchiveStore archive = E2Settings.openRecords(f.isolatedContext());
         PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext());
-        TagStore tags = new TagStore(f.isolatedContext());
         ShareHistoryStore shares = new ShareHistoryStore(f.isolatedContext())) {
       Seed seed =
           seed(f, history, archive, "ROLLBACK-OLDER-BINDINGS.JPG", 0xff674f99, false, false);
@@ -2591,8 +2589,8 @@ final class LegacyArchiveMoveChecks {
       var priorVersion =
           priorGalleryPhoto(
               current, current.modified, current.added - 40_000, f.id + "-prior-revision");
-      LogicalLabels locationLabels = seedLogicalLabels(priorLocation, tags, ranking, shares);
-      LogicalLabels versionLabels = seedLogicalLabels(priorVersion, tags, ranking, shares);
+      LogicalLabels locationLabels = seedLogicalLabels(priorLocation, ranking, shares);
+      LogicalLabels versionLabels = seedLogicalLabels(priorVersion, ranking, shares);
       PhotoIdentityIndex.save(
           journal.getWritableDatabase(), priorLocation, priorLocation.movedIdentity, moveUri);
       PhotoIdentityIndex.save(
@@ -2629,8 +2627,8 @@ final class LegacyArchiveMoveChecks {
             "Abandon retains both prior bindings, drops only this move's remap when present, and"
                 + " preserves both files and the expected history");
       }
-      requireLogicalLabels(priorLocation, locationLabels, tags, ranking, shares);
-      requireLogicalLabels(priorVersion, versionLabels, tags, ranking, shares);
+      requireLogicalLabels(priorLocation, locationLabels, ranking, shares);
+      requireLogicalLabels(priorVersion, versionLabels, ranking, shares);
     }
   }
 
@@ -2641,7 +2639,6 @@ final class LegacyArchiveMoveChecks {
         HistoryDb history = f.history();
         ArchiveStore archive = E2Settings.openRecords(f.isolatedContext());
         PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext());
-        TagStore tags = new TagStore(f.isolatedContext());
         ShareHistoryStore shares = new ShareHistoryStore(f.isolatedContext())) {
       Seed seed =
           seed(f, history, archive, "EXACT-GALLERY-PREDECESSOR.JPG", 0xffa0786b, false, false);
@@ -2670,7 +2667,7 @@ final class LegacyArchiveMoveChecks {
       var predecessor =
           priorGalleryPhoto(current, current.modified, current.added, f.id + "-exact-predecessor");
       var ranking = new RankingStore(f.isolatedContext());
-      LogicalLabels labels = seedLogicalLabels(predecessor, tags, ranking, shares);
+      LogicalLabels labels = seedLogicalLabels(predecessor, ranking, shares);
       PhotoIdentityIndex.save(
           journal.getWritableDatabase(), predecessor, predecessor.movedIdentity, moveUri);
       Set<GalleryBinding> earlier = Set.of(binding(predecessor, moveUri));
@@ -2715,7 +2712,7 @@ final class LegacyArchiveMoveChecks {
             "Ending the blocked move restores source history and retains the exact previous"
                 + " association and both files");
       }
-      requireLogicalLabels(f, target, labels, tags, ranking, shares);
+      requireLogicalLabels(f, target, labels, ranking, shares);
     }
   }
 
@@ -2793,13 +2790,12 @@ final class LegacyArchiveMoveChecks {
         CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
         ArchiveStore archive = E2Settings.openRecords(f.isolatedContext());
-        TagStore tags = new TagStore(f.isolatedContext());
         ShareHistoryStore shares = new ShareHistoryStore(f.isolatedContext());
         PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext())) {
       Seed seed = seed(f, history, archive, "RESET-AFTER-DELETE.JPG", 0xff663785, false, false);
       String archiveBefore = archive.get(seed.archiveKey()).toString();
       var ranking = new RankingStore(f.isolatedContext());
-      LogicalLabels labels = seedLogicalLabels(f, seed, tags, ranking, shares);
+      LogicalLabels labels = seedLogicalLabels(f, seed, ranking, shares);
       PhotoMoveStore.CompletedProof predecessor = null;
       String sourceVolume = PRIMARY;
       String destination = secondary;
@@ -2857,7 +2853,7 @@ final class LegacyArchiveMoveChecks {
             "End keeps the sole exact copy, removes any predecessor proof and leaves the erased"
                 + " import history empty");
       }
-      requireLogicalLabels(f, target, labels, tags, ranking, shares);
+      requireLogicalLabels(f, target, labels, ranking, shares);
     }
   }
 
@@ -2867,12 +2863,11 @@ final class LegacyArchiveMoveChecks {
         CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
         ArchiveStore archive = E2Settings.openRecords(f.isolatedContext());
-        TagStore tags = new TagStore(f.isolatedContext());
         ShareHistoryStore shares = new ShareHistoryStore(f.isolatedContext());
         PhotoMoveStore journal = new PhotoMoveStore(f.isolatedContext())) {
       Seed seed = seed(f, history, archive, "STALE-SOURCE.JPG", 0xff814866, false, false);
       var ranking = new RankingStore(f.isolatedContext());
-      LogicalLabels labels = seedLogicalLabels(f, seed, tags, ranking, shares);
+      LogicalLabels labels = seedLogicalLabels(f, seed, ranking, shares);
       require(
           PhotoStorage.select(f.isolatedContext(), secondary),
           "Choose the synthetic move destination");
@@ -2917,51 +2912,40 @@ final class LegacyArchiveMoveChecks {
                 && Arrays.equals(seed.bytes(), f.read(target)),
             "Fail closed with both copies, the exact journal and the erased history unchanged");
       }
-      requireLogicalLabels(f, target, labels, tags, ranking, shares);
+      requireLogicalLabels(f, target, labels, ranking, shares);
     }
   }
 
-  private record LogicalLabels(
-      String key, String tagSource, String tagId, String tagPhotoId, long sharedAt) {}
+  private record LogicalLabels(String key, String tagSource, long sharedAt) {}
 
   private static LogicalLabels seedLogicalLabels(
-      Fixture f, Seed seed, TagStore tags, RankingStore ranking, ShareHistoryStore shares)
-      throws IOException {
-    return seedLogicalLabels(f.photo(seed.uri()), tags, ranking, shares);
+      Fixture f, Seed seed, RankingStore ranking, ShareHistoryStore shares) throws IOException {
+    return seedLogicalLabels(f.photo(seed.uri()), ranking, shares);
   }
 
   private static LogicalLabels seedLogicalLabels(
-      PhotoRepository.Photo original, TagStore tags, RankingStore ranking, ShareHistoryStore shares)
+      PhotoRepository.Photo original, RankingStore ranking, ShareHistoryStore shares)
       throws IOException {
     String key = ArchiveStore.key(original);
-    String tagSource = TagStore.source(original);
-    var tag = tags.create("Synthetic move tag");
-    String tagPhotoId = tags.photoId(original, true);
-    tags.record(UUID.randomUUID().toString(), tag.id, tagPhotoId, 0, TagJudgments.Value.ASSIGNED);
+    String tagSource = original.tagSource();
     require(ranking.saveSingleBest(key, false, true), "Seed the original's best mark");
     long sharedAt = System.currentTimeMillis();
     require(
         shares.complete(
             shares.begin(List.of(key), sharedAt), "test.fixture", "Synthetic share", sharedAt),
         "Seed the original's share handoff");
-    return new LogicalLabels(key, tagSource, tag.id, tagPhotoId, sharedAt);
+    return new LogicalLabels(key, tagSource, sharedAt);
   }
 
   private static void requireLogicalLabels(
-      Fixture f,
-      Uri uri,
-      LogicalLabels labels,
-      TagStore tags,
-      RankingStore ranking,
-      ShareHistoryStore shares)
+      Fixture f, Uri uri, LogicalLabels labels, RankingStore ranking, ShareHistoryStore shares)
       throws IOException {
-    requireLogicalLabels(f.photo(uri), labels, tags, ranking, shares);
+    requireLogicalLabels(f.photo(uri), labels, ranking, shares);
   }
 
   private static void requireLogicalLabels(
       PhotoRepository.Photo photo,
       LogicalLabels labels,
-      TagStore tags,
       RankingStore ranking,
       ShareHistoryStore shares)
       throws IOException {
@@ -2969,13 +2953,11 @@ final class LegacyArchiveMoveChecks {
     var handoff = shares.history(key);
     require(
         labels.key().equals(key)
-            && labels.tagSource().equals(TagStore.source(photo))
-            && labels.tagPhotoId().equals(tags.photoId(photo, false))
-            && tags.load().value(labels.tagId(), labels.tagPhotoId()) == TagJudgments.Value.ASSIGNED
+            && labels.tagSource().equals(photo.tagSource())
             && ranking.singleBest(key)
             && handoff.size() == 1
             && handoff.get(0).handedOffAt == labels.sharedAt(),
-        "The target retains the original logical identity, tag, ranking and share handoff");
+        "The target retains the original logical identity, ranking and share handoff");
   }
 
   private static void checkLockedAbandon(Context base, String secondary) throws Exception {

@@ -13,12 +13,12 @@ android {
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' } }
     }
     ndkVersion '27.0.12077973'
-    externalNativeBuild { cmake { path file('../app/src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
+    externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     sourceSets.androidTest.java.srcDir rootProject.file('tests/fixtures/paired-raw-java')
     sourceSets.androidTest.assets.srcDir rootProject.file('tests/fixtures/paired-raw')
     sourceSets {
         main {
-            java.srcDirs = [layout.buildDirectory.dir('generated/raw-editor/java')]
+            java.srcDir layout.buildDirectory.dir('generated/raw-editor/java')
             res.srcDir '../app/src/main/res'
         }
     }
@@ -28,10 +28,7 @@ android {
 // Give javac and lint the same bounded source tree; includes alone is ignored by lint.
 def syncRawEditorSources = tasks.register('syncRawEditorSources', Sync) {
     from('../app/src/main/java') {
-        include 'jp/nano/rawgallery/RawEdit*.java',
-                'jp/nano/rawgallery/NativeRaw.java',
-                'jp/nano/rawgallery/NativeJpeg.java',
-                'jp/nano/rawgallery/MaterialUi.java',
+        include 'jp/nano/rawgallery/MaterialUi.java',
                 'jp/nano/rawgallery/PhotoStorage.java',
                 'jp/nano/rawgallery/SettingsRepository.java'
     }

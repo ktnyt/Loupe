@@ -15,18 +15,16 @@ def distributionVersion = new groovy.json.JsonSlurper().parseText(providers.exec
 // Only known standalone checks join the Android unit-test source set.
 def hostChecksDirectory = rootProject.file('tests')
 def hostJavaChecks = [
-    'AutomaticTagsTest.java', 'BestShotSelectionTest.java', 'BurstFrameTest.java',
-    'BurstGapSettingsTest.java', 'BurstGroupsTest.java', 'CameraBleProtocolTest.java',
-    'CameraBleRecoveryTest.java', 'CameraCardRoutingTest.java', 'CameraConnectionWaitTest.java',
+    'BestShotSelectionTest.java', 'BurstFrameTest.java',
+    'BurstGapSettingsTest.java', 'BurstGroupsTest.java', 'CameraCardRoutingTest.java',
     'CameraExFatCheck.java', 'CameraImportCopyTest.java', 'CameraImportOperationGateTest.java',
-    'CameraQrCredentialsTest.java', 'CameraRegisteredQueueTest.java', 'CameraSourceKeyTest.java',
+    'CameraSourceKeyTest.java',
     'ComparisonLayoutTest.java', 'DiagnosticWriterTest.java',
-    'DigestCompatibilityTest.java', 'Ep7WifiClientTest.java', 'GalleryCaptureDatesTest.java',
+    'DigestCompatibilityTest.java', 'GalleryCaptureDatesTest.java',
     'IndexRefreshRequestsTest.java', 'NanoBananaE2Test.java', 'PhotoRankingTest.java',
-    'RankingStoreTest.java', 'RawEditStateTest.java', 'RawEditToneTest.java',
-    'RawPreviewStructureTest.java', 'RelatedPhotosTest.java', 'ShareCapacityTest.java',
+    'RankingStoreTest.java', 'RawPreviewStructureTest.java', 'ShareCapacityTest.java',
     'SdPendingRetryTest.java', 'SdUsbReprobeTest.java', 'ShareHistoryValidationTest.java', 'SharePreparationTest.java', 'SyncPolicyTest.java',
-    'TagConfidenceTest.java', 'TagJudgmentsTest.java', 'VideoFormatsTest.java',
+    'VideoFormatsTest.java',
 ]
 
 abstract class StageHostChecks extends DefaultTask {
@@ -131,7 +129,6 @@ android {
     // The RAW experiment also consumes src/main/res. Gallery-only resources belong to the app.
     sourceSets.main.res.srcDir 'src/gallery/res'
     sourceSets.androidTest.java.srcDir 'src/sharedTest/java'
-    sourceSets.androidTest.java.srcDir rootProject.file('tests/fixtures/paired-raw-java')
     sourceSets.androidTest.assets.srcDir rootProject.file('tests/fixtures/paired-raw')
     sourceSets.test.java.srcDir 'src/sharedTest/java'
     testOptions.unitTests.all {
@@ -139,14 +136,10 @@ android {
         systemProperty 'loupe.repoRoot', rootProject.projectDir.absolutePath
     }
     buildFeatures { buildConfig true }
-    ndkVersion '27.0.12077973'
-    externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     defaultConfig {
         applicationId 'jp.nano.rawgallery'
         // Keep the test APK identity stable across test modes and build variants.
         testApplicationId 'jp.nano.rawgallery.test'
-        ndk { abiFilters 'arm64-v8a' }
-        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON' } }
         minSdk 30
         targetSdk 35
         versionCode distributionVersion.version_code
@@ -159,18 +152,15 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation project(':photo-core')
-    implementation libs.mediapipe.tasks.vision
     implementation libs.protobuf.javalite
     implementation libs.material
     implementation libs.exifinterface
-    implementation libs.zxing.embedded
     implementation libs.kotlinx.coroutines.android
     testImplementation platform(libs.junit.bom)
     testImplementation libs.junit.jupiter
     testRuntimeOnly libs.junit.platform.launcher
 }
 
-apply from: rootProject.file('gradle/native-licenses.gradle')
 
 // JVM checks use ImageIO and HttpServer. Append the host system image after
 // AGP's javac arguments; javac uses the last --system option.

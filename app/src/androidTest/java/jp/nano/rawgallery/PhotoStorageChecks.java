@@ -225,10 +225,10 @@ final class PhotoStorageChecks {
     return "PASS photo storage "
         + secondary
         + ": selected import, bulk move and original bytes including ORI, ledger and legacy history,"
-        + " tags, rank, sharing, same-name files, retries after "
+        + " rank, sharing, same-name files, retries after "
         + BASE_MOVE_BOUNDARIES
         + ", verified-copy space estimate, cancellation, unavailable target, stale and reset history, "
-        + "changed or missing source, lost replacement, pre-update SD tag/rank/share compatibility, "
+        + "changed or missing source, lost replacement, pre-update SD rank/share compatibility, "
         + "USB mass-storage mtime/EXIF fast path, abandon with one or two verified copies, sequential SD identity snapshots, "
         + "v1 journal migration and rollback; unindexed ORI target corruption before deletion, "
         + "target corruption, fresh history-stage verification on resume, "
@@ -1067,7 +1067,6 @@ final class PhotoStorageChecks {
         PRIMARY.equals(PhotoStorage.selected(f.context)), "A fresh profile defaults to primary");
     try (CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
-        TagStore tags = new TagStore(f.context);
         ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
       CameraPhotoImporter importer = new CameraPhotoImporter(f.context, ledger);
       CameraPhotoImporter.Result first = f.importPhoto(importer, source, original);
@@ -1118,11 +1117,6 @@ final class PhotoStorageChecks {
       require(
           indexedPhotos(f).stream().anyMatch(photo -> photo.uri.equals(oldPhoto.uri)),
           "index starts with the original location");
-      TagStore.Tag tag = tags.create("Synthetic assignment");
-      String tagId = tags.photoId(oldPhoto, true);
-      String otherTagId = tags.photoId(otherPhoto, true);
-      require(!tagId.equals(otherTagId), "Same-name photos have different tag identities");
-      tags.record(UUID.randomUUID().toString(), tag.id, tagId, 0, TagJudgments.Value.ASSIGNED);
       RankingStore ranking = new RankingStore(f.context);
       require(ranking.saveSingleBest(photoKey, false, true), "Record original's best mark");
       long shareTime = System.currentTimeMillis();
@@ -1175,11 +1169,10 @@ final class PhotoStorageChecks {
                             entry.key.equals(imported.asString())
                                 && entry.uri.equals(legacyAlias)
                                 && entry.deleted)
-                && tags.load().value(tag.id, tagId) == TagJudgments.Value.ASSIGNED
                 && ranking.singleBest(photoKey)
                 && shares.history(photoKey).size() == 1
                 && move.batch() == null,
-            "Listing preserves original bytes, legacy deletion evidence, ledger, tag, rank, share and move state");
+            "Listing preserves original bytes, legacy deletion evidence, ledger, rank, share and move state");
         PhotoMove.Plan plan = move.plan(f.secondary);
         require(
             plan.items().size() == 2 && plan.skipped() == 1,
@@ -1290,12 +1283,6 @@ final class PhotoStorageChecks {
               && photoKey.equals(ArchiveStore.key(oldPhoto))
               && otherKey.equals(ArchiveStore.key(f.photo(sameName))),
           "Both logical keys remain separate and stable");
-      require(
-          tagId.equals(tags.photoId(movedPhoto, false))
-              && otherTagId.equals(tags.photoId(f.photo(sameName), false))
-              && tags.load().value(tag.id, tagId) == TagJudgments.Value.ASSIGNED
-              && tags.load().value(tag.id, otherTagId) == TagJudgments.Value.UNDECIDED,
-          "Tag identity and judgment follow only the moved photo");
       require(
           ranking.singleBest(ArchiveStore.key(movedPhoto)) && !ranking.singleBest(otherKey),
           "Best mark follows only the moved photo");
@@ -2852,7 +2839,6 @@ final class PhotoStorageChecks {
     CameraImportFile source = f.source("wifi:", "RETAIN-BOTH.JPG", bytes);
     try (CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
-        TagStore tags = new TagStore(f.context);
         ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
       Uri original = f.importPhoto(new CameraPhotoImporter(f.context, ledger), source, bytes).uri;
       history.recordImport(
@@ -2862,15 +2848,12 @@ final class PhotoStorageChecks {
           original.toString());
       PhotoRepository.Photo originalPhoto = f.photo(original);
       RankingStore ranking = new RankingStore(f.context);
-      TagStore.Tag tag = tags.create("Intact copies");
       String key = ArchiveStore.key(originalPhoto);
-      String tagged = tags.photoId(originalPhoto, true);
-      tags.record(UUID.randomUUID().toString(), tag.id, tagged, 0, TagJudgments.Value.ASSIGNED);
       long time = System.currentTimeMillis();
       require(
           ranking.saveSingleBest(key, false, true)
               && shares.complete(shares.begin(List.of(key), time), "test.target", "Target", time),
-          "Record the original tag, rank and share before abandoning");
+          "Record the original rank and share before abandoning");
       require(PhotoStorage.select(f.context, f.secondary), "Choose SD for the retained-copy check");
       try (PhotoMove move =
           f.move(
@@ -2909,25 +2892,17 @@ final class PhotoStorageChecks {
       String retainedKey = ArchiveStore.key(retained);
       require(
           key.equals(ArchiveStore.key(replacement))
-              && tagged.equals(tags.photoId(replacement, false))
               && ranking.singleBest(key)
               && shares.history(key).size() == 1
               && !key.equals(retainedKey)
-              && !TagStore.source(replacement).equals(TagStore.source(retained))
-              && tags.photoId(retained, false) == null
+              && !replacement.tagSource().equals(retained.tagSource())
               && !ranking.singleBest(retainedKey)
               && shares.history(retainedKey).isEmpty(),
           "The replacement keeps the original identity and the retained source begins with an independent identity");
-      String retainedTag = tags.photoId(retained, true);
-      tags.record(
-          UUID.randomUUID().toString(), tag.id, retainedTag, 0, TagJudgments.Value.EXCLUDED);
       require(
-          retainedTag.equals(tags.photoId(f.photo(original), false))
-              && retainedKey.equals(ArchiveStore.key(f.photo(original)))
-              && tagged.equals(tags.photoId(f.photo(target), false))
-              && tags.load().value(tag.id, retainedTag) == TagJudgments.Value.EXCLUDED
-              && tags.load().value(tag.id, tagged) == TagJudgments.Value.ASSIGNED,
-          "Repeated scans and edits keep retained source and target separate");
+          retainedKey.equals(ArchiveStore.key(f.photo(original)))
+              && key.equals(ArchiveStore.key(f.photo(target))),
+          "Repeated scans keep retained source and target separate");
     }
   }
 
@@ -2956,8 +2931,7 @@ final class PhotoStorageChecks {
     String legacy = PhotoKeyDigest.sha256(f.path + one.name + ":" + one.size + ":" + one.modified);
     RankingStore ranking = new RankingStore(f.context);
     long time = System.currentTimeMillis();
-    try (TagStore tags = new TagStore(f.context);
-        ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
+    try (ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
       require(
           ranking.saveSingleBest(legacy, false, true)
               && shares.complete(
@@ -2966,28 +2940,17 @@ final class PhotoStorageChecks {
       PhotoRepository.Photo first = snapshotPhoto(f, one);
       require(
           legacy.equals(ArchiveStore.key(first)), "The first observed card retains the legacy key");
-      TagStore.Tag tag = tags.create("Separate cards");
-      String firstTagSource = TagStore.source(first);
-      String firstTagPhoto = tags.photoId(first, true);
-      tags.record(
-          UUID.randomUUID().toString(), tag.id, firstTagPhoto, 0, TagJudgments.Value.ASSIGNED);
+      String firstTagSource = first.tagSource();
 
       PhotoRepository.Photo second = snapshotPhoto(f, two);
       String later = ArchiveStore.key(second);
-      String secondTagSource = TagStore.source(second);
+      String secondTagSource = second.tagSource();
       require(
           !legacy.equals(later)
               && !firstTagSource.equals(secondTagSource)
               && !ranking.singleBest(later)
-              && shares.history(later).isEmpty()
-              && tags.photoId(second, false) == null,
-          "A later card alone cannot acquire the first card's tag, rank or share history");
-      String secondTagPhoto = tags.photoId(second, true);
-      require(
-          !firstTagPhoto.equals(secondTagPhoto),
-          "The same aggregate row ID cannot identify two physical cards");
-      tags.record(
-          UUID.randomUUID().toString(), tag.id, secondTagPhoto, 0, TagJudgments.Value.EXCLUDED);
+              && shares.history(later).isEmpty(),
+          "A later card alone cannot acquire the first card's rank or share history");
       require(
           shares.complete(
               shares.begin(List.of(later), time + 1), "test.card.second", "Second card", time + 1),
@@ -3000,12 +2963,8 @@ final class PhotoStorageChecks {
               && later.equals(ArchiveStore.key(secondAgain))
               && ranking.singleBest(legacy)
               && !ranking.singleBest(later)
-              && firstTagSource.equals(TagStore.source(firstAgain))
-              && secondTagSource.equals(TagStore.source(secondAgain))
-              && firstTagPhoto.equals(tags.photoId(firstAgain, false))
-              && secondTagPhoto.equals(tags.photoId(secondAgain, false))
-              && tags.load().value(tag.id, firstTagPhoto) == TagJudgments.Value.ASSIGNED
-              && tags.load().value(tag.id, secondTagPhoto) == TagJudgments.Value.EXCLUDED
+              && firstTagSource.equals(firstAgain.tagSource())
+              && secondTagSource.equals(secondAgain.tagSource())
               && shares.history(legacy).stream()
                   .map(entry -> entry.packageName)
                   .collect(java.util.stream.Collectors.toList())
@@ -3031,16 +2990,15 @@ final class PhotoStorageChecks {
     CameraImportFile source = f.source("wifi:", "OLDSECONDARY.JPG", bytes);
     try (CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
-        TagStore tags = new TagStore(f.context);
         ShareHistoryStore shares = new ShareHistoryStore(f.context);
         PhotoMove move = f.move(ledger, history, boundary -> {})) {
       Uri oldUri =
           f.importPhoto(new CameraPhotoImporter(f.context, ledger, f.secondary), source, bytes).uri;
       PhotoRepository.Photo old = readLegacyGalleryPhoto(f, oldUri);
       RankingStore ranking = new RankingStore(f.context);
-      LegacyLabels labels = seedOldLabels(old, tags, ranking, shares);
+      LegacyLabels labels = seedOldLabels(old, ranking, shares);
 
-      assertOldLabels(f.photo(oldUri), tags, ranking, shares, labels);
+      assertOldLabels(f.photo(oldUri), ranking, shares, labels);
       require(PhotoStorage.select(f.context, PRIMARY), "Move old secondary photo to primary");
       move.begin(move.plan(PRIMARY));
       require(
@@ -3051,7 +3009,7 @@ final class PhotoStorageChecks {
               && f.rows(f.secondary).isEmpty()
               && Arrays.equals(bytes, f.read(relocated)),
           "Old secondary photo retains full bytes after moving");
-      assertOldLabels(f.photo(relocated), tags, ranking, shares, labels);
+      assertOldLabels(f.photo(relocated), ranking, shares, labels);
     }
   }
 
@@ -3079,41 +3037,23 @@ final class PhotoStorageChecks {
     }
   }
 
-  private record LegacyLabels(String key, String tagId, String photoId, long sharedAt) {}
+  private record LegacyLabels(String key, long sharedAt) {}
 
   private static LegacyLabels seedOldLabels(
-      PhotoRepository.Photo photo, TagStore tags, RankingStore ranking, ShareHistoryStore shares)
+      PhotoRepository.Photo photo, RankingStore ranking, ShareHistoryStore shares)
       throws IOException {
     String key =
         PhotoKeyDigest.sha256(photo.folder + photo.name + ":" + photo.size + ":" + photo.modified);
-    String source =
-        photo.uri
-            + "\n"
-            + photo.size
-            + ":"
-            + photo.modified
-            + ":"
-            + photo.added
-            + ":"
-            + photo.created;
-    String photoId = UUID.randomUUID().toString();
-    ContentValues oldTagRow = new ContentValues();
-    oldTagRow.put("id", photoId);
-    oldTagRow.put("source", source);
-    tags.getWritableDatabase().insertOrThrow("photos", null, oldTagRow);
-    TagStore.Tag tag = tags.create("Old SD assignment");
-    tags.record(UUID.randomUUID().toString(), tag.id, photoId, 0, TagJudgments.Value.ASSIGNED);
     require(ranking.saveSingleBest(key, false, true), "Seed a pre-update SD best mark");
     long time = System.currentTimeMillis();
     require(
         shares.complete(shares.begin(List.of(key), time), "test.fixture", "Synthetic share", time),
         "Seed a pre-update SD share handoff");
-    return new LegacyLabels(key, tag.id, photoId, time);
+    return new LegacyLabels(key, time);
   }
 
   private static void assertOldLabels(
       PhotoRepository.Photo photo,
-      TagStore tags,
       RankingStore ranking,
       ShareHistoryStore shares,
       LegacyLabels labels)
@@ -3122,12 +3062,10 @@ final class PhotoStorageChecks {
     List<ShareHistoryStore.Entry> handoffs = shares.history(readKey);
     require(
         labels.key.equals(readKey)
-            && labels.photoId.equals(tags.photoId(photo, false))
-            && tags.load().value(labels.tagId, labels.photoId) == TagJudgments.Value.ASSIGNED
             && ranking.singleBest(readKey)
             && handoffs.size() == 1
             && handoffs.get(0).handedOffAt == labels.sharedAt,
-        "Legacy SD tag, rank and share records resolve for " + photo.uri);
+        "Legacy SD rank and share records resolve for " + photo.uri);
   }
 
   private static void expectMoveFailure(PhotoMove move, String label) {
@@ -4108,7 +4046,6 @@ final class PhotoStorageChecks {
       Fixture f = new Fixture(base, secondary);
       boolean seeded = false;
       try (CameraImportLedger ledger = f.ledger();
-          TagStore tags = new TagStore(f.context);
           ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
         CameraPhotoImporter importer = new CameraPhotoImporter(f.context, ledger, secondary);
         CameraImportFile mediaSource = f.source("sd:", "SAF-GRANTED.JPG", existingMediaBytes);
@@ -4118,9 +4055,6 @@ final class PhotoStorageChecks {
             "media".equals(beforeGrant.uri.getAuthority()),
             "Seed the photo's state through MediaStore before a SAF grant");
         RankingStore ranking = new RankingStore(f.context);
-        TagStore.Tag tag = tags.create("Assigned before folder permission");
-        String photoId = tags.photoId(beforeGrant, true);
-        tags.record(UUID.randomUUID().toString(), tag.id, photoId, 0, TagJudgments.Value.ASSIGNED);
         String archiveKey = ArchiveStore.key(beforeGrant);
         long time = System.currentTimeMillis();
         require(
@@ -4147,8 +4081,6 @@ final class PhotoStorageChecks {
                 .putString("uri", documentMedia.toString())
                 .putString("mediaUri", media.toString())
                 .putString("mediaKey", archiveKey)
-                .putString("mediaTag", tag.id)
-                .putString("mediaPhoto", photoId)
                 .putLong("mediaSharedAt", time)
                 .commit(),
             "Record isolated SAF fixtures and pre-grant identities");
@@ -4174,7 +4106,6 @@ final class PhotoStorageChecks {
     try (f;
         CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
-        TagStore tags = new TagStore(f.context);
         ShareHistoryStore shares = new ShareHistoryStore(f.context);
         PhotoMove move = f.move(ledger, history, boundary -> {})) {
       CameraImportFile documentSource = f.source("sd:", "SAF-ORIGINAL.JPG", legacyDocumentBytes);
@@ -4190,20 +4121,14 @@ final class PhotoStorageChecks {
               && f.path.equals(documentLocation.folder()),
           "Viewer location follows the explicitly granted SD document");
       RankingStore ranking = new RankingStore(f.context);
-      LegacyLabels documentLabels = seedOldLabels(oldDocument, tags, ranking, shares);
+      LegacyLabels documentLabels = seedOldLabels(oldDocument, ranking, shares);
       LegacyLabels mediaLabels =
-          new LegacyLabels(
-              marker.getString("mediaKey", null),
-              marker.getString("mediaTag", null),
-              marker.getString("mediaPhoto", null),
-              marker.getLong("mediaSharedAt", -1));
-      assertOldLabels(galleryFixture(f, mediaSource.name), tags, ranking, shares, mediaLabels);
-      assertOldLabels(
-          galleryFixture(f, documentSource.name), tags, ranking, shares, documentLabels);
+          new LegacyLabels(marker.getString("mediaKey", null), marker.getLong("mediaSharedAt", -1));
+      assertOldLabels(galleryFixture(f, mediaSource.name), ranking, shares, mediaLabels);
+      assertOldLabels(galleryFixture(f, documentSource.name), ranking, shares, documentLabels);
       require(
-          !mediaLabels.key.equals(documentLabels.key)
-              && !mediaLabels.photoId.equals(documentLabels.photoId),
-          "The two granted fixtures have independent rank, share and tag identities");
+          !mediaLabels.key.equals(documentLabels.key),
+          "The two granted fixtures have independent rank and share identities");
 
       require(PhotoStorage.select(f.context, PRIMARY), "Select primary for the SAF move");
       PhotoMove.Plan plan = move.plan(PRIMARY);
@@ -4220,14 +4145,13 @@ final class PhotoStorageChecks {
           "Complete both moves with the SAF grant still active");
       assertMovedSafPhoto(f, ledger, mediaSource, existingMediaBytes);
       assertMovedSafPhoto(f, ledger, documentSource, legacyDocumentBytes);
-      assertOldLabels(galleryFixture(f, mediaSource.name), tags, ranking, shares, mediaLabels);
-      assertOldLabels(
-          galleryFixture(f, documentSource.name), tags, ranking, shares, documentLabels);
+      assertOldLabels(galleryFixture(f, mediaSource.name), ranking, shares, mediaLabels);
+      assertOldLabels(galleryFixture(f, documentSource.name), ranking, shares, documentLabels);
     } finally {
       f.resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
       require(base.deleteSharedPreferences(SAF_PREFS), "Clean exact SAF marker");
     }
-    return "PASS SAF persisted SD grant: independent pre-grant MediaStore and older document tag/rank/share survive grant and move";
+    return "PASS SAF persisted SD grant: independent pre-grant MediaStore and older document rank/share survive grant and move";
   }
 
   private static void assertDocumentReadable(
@@ -4320,7 +4244,6 @@ final class PhotoStorageChecks {
       boolean seeded = false;
       try (CameraImportLedger ledger = f.ledger();
           HistoryDb history = f.history();
-          TagStore tags = new TagStore(f.context);
           ShareHistoryStore shares = new ShareHistoryStore(f.context);
           PhotoMove move =
               f.move(
@@ -4342,9 +4265,6 @@ final class PhotoStorageChecks {
             original.toString());
         PhotoRepository.Photo photo = f.photo(original);
         String archiveKey = ArchiveStore.key(photo);
-        TagStore.Tag tag = tags.create("Assigned before removing SD");
-        String photoId = tags.photoId(photo, true);
-        tags.record(UUID.randomUUID().toString(), tag.id, photoId, 0, TagJudgments.Value.ASSIGNED);
         long time = System.currentTimeMillis();
         require(
             new RankingStore(f.context).saveSingleBest(archiveKey, false, true)
@@ -4377,8 +4297,6 @@ final class PhotoStorageChecks {
                 .putString("volume", secondary)
                 .putString("target", target.toString())
                 .putString("key", archiveKey)
-                .putString("tag", tag.id)
-                .putString("photo", photoId)
                 .putLong("sharedAt", time)
                 .commit(),
             "Persist detached abandon seed");
@@ -4462,7 +4380,6 @@ final class PhotoStorageChecks {
     try (f;
         CameraImportLedger ledger = f.ledger();
         HistoryDb history = f.history();
-        TagStore tags = new TagStore(f.context);
         ShareHistoryStore shares = new ShareHistoryStore(f.context)) {
       require(
           Arrays.equals(bytes, f.read(original))
@@ -4474,34 +4391,18 @@ final class PhotoStorageChecks {
           "Both byte-exact copies survive, with import histories retained on internal storage");
       RankingStore ranking = new RankingStore(f.context);
       LegacyLabels labels =
-          new LegacyLabels(
-              marker.getString("key", null),
-              marker.getString("tag", null),
-              marker.getString("photo", null),
-              marker.getLong("sharedAt", -1));
+          new LegacyLabels(marker.getString("key", null), marker.getLong("sharedAt", -1));
       PhotoRepository.Photo replacement = f.photo(target);
       PhotoRepository.Photo retained = f.photo(original);
-      assertOldLabels(replacement, tags, ranking, shares, labels);
+      assertOldLabels(replacement, ranking, shares, labels);
       String retainedKey = ArchiveStore.key(retained);
       require(
           !retainedKey.equals(labels.key)
-              && !TagStore.source(retained).equals(TagStore.source(replacement))
-              && tags.photoId(retained, false) == null
+              && !retained.tagSource().equals(replacement.tagSource())
               && !ranking.singleBest(retainedKey)
               && shares.history(retainedKey).isEmpty(),
           "The reattached original gains a separate, neutral identity");
-      String retainedPhoto = tags.photoId(retained, true);
-      tags.record(
-          UUID.randomUUID().toString(),
-          labels.tagId,
-          retainedPhoto,
-          0,
-          TagJudgments.Value.EXCLUDED);
-      require(
-          retainedPhoto.equals(tags.photoId(f.photo(original), false))
-              && tags.load().value(labels.tagId, retainedPhoto) == TagJudgments.Value.EXCLUDED,
-          "An edit to the reattached original stays bound to it across scans");
-      assertOldLabels(f.photo(target), tags, ranking, shares, labels);
+      assertOldLabels(f.photo(target), ranking, shares, labels);
     } finally {
       require(
           base.deleteSharedPreferences(ABANDON_DETACH_PREFS),
@@ -4509,7 +4410,7 @@ final class PhotoStorageChecks {
     }
     return "PASS abandon detach restored "
         + secondary
-        + ": both copies retained, independent identities and tag editing";
+        + ": both copies retained, independent identities";
   }
 
   private static String detach(Context base, String mode, String secondary) throws Exception {

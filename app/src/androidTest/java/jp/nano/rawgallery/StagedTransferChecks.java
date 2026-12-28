@@ -467,7 +467,7 @@ final class StagedTransferChecks {
         require(
             retained.folder.equals(replacement.folder)
                 && ArchiveStore.key(retained).equals(ArchiveStore.key(replacement))
-                && TagStore.source(retained).equals(TagStore.source(replacement)),
+                && retained.tagSource().equals(replacement.tagSource()),
             "Album, archive and tag identity must survive relocation");
         ledger.acknowledgeStaged(item);
         ledger.acknowledgeStaged(item);

@@ -46,7 +46,7 @@ public final class CameraOperationTask implements Runnable {
         task = queued;
         queued = null;
       }
-      // Service cleanup may acquire its own monitor to advance a paired continuation.
+      // Service cleanup may acquire its own monitor during admission cleanup.
       if (task != null) task.discardBeforeStart();
     }
   }

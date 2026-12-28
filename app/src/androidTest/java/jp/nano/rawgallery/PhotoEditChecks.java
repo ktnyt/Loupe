@@ -2,21 +2,15 @@ package jp.nano.rawgallery;
 
 import android.app.*;
 import android.content.*;
-import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inspector.WindowInspector;
 import android.widget.*;
 import java.io.*;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -24,17 +18,7 @@ import java.util.function.BooleanSupplier;
 import java.util.zip.ZipInputStream;
 import org.json.JSONObject;
 
-/**
- * Synthetic originals only. Synthetic build of the external recipient plus real internal editor end
- * to end.
- */
 final class PhotoEditChecks {
-  static final class MonoTintFailure extends AssertionError {
-    MonoTintFailure(String message) {
-      super(message);
-    }
-  }
-
   static final class MissingAppFailure extends AssertionError {
     MissingAppFailure(String message, AssertionError cause) {
       super(message);
@@ -98,22 +82,6 @@ final class PhotoEditChecks {
     return null;
   }
 
-  private static Button button(Activity a, String text) {
-    return findButton(a.getWindow().getDecorView(), text);
-  }
-
-  private static void awaitUi(
-      Instrumentation t, long timeout, BooleanSupplier condition, String message) throws Exception {
-    long until = android.os.SystemClock.uptimeMillis() + timeout;
-    boolean[] done = {false};
-    while (android.os.SystemClock.uptimeMillis() < until) {
-      TagDetailChecks.ui(t, () -> done[0] = condition.getAsBoolean());
-      if (done[0]) return;
-      Thread.sleep(25);
-    }
-    throw new AssertionError(message);
-  }
-
   private static AccessibilityNodeInfo node(
       AccessibilityNodeInfo root, String text, boolean clickable) {
     if (root == null) return null;
@@ -157,671 +125,6 @@ final class PhotoEditChecks {
         if (found != null && found.isEnabled()) return found;
       }
     return null;
-  }
-
-  private static Set<Long> outputs(ContentResolver resolver, String owner) {
-    Set<Long> result = new HashSet<>();
-    String where =
-        MediaStore.Images.Media.OWNER_PACKAGE_NAME
-            + "=? AND "
-            + MediaStore.Images.Media.RELATIVE_PATH
-            + " IN (?,?) AND "
-            + MediaStore.Images.Media.MIME_TYPE
-            + "=? AND "
-            + MediaStore.Images.Media.DISPLAY_NAME
-            + " LIKE ?";
-    try (Cursor rows =
-        resolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            new String[] {MediaStore.Images.Media._ID},
-            where,
-            new String[] {
-              owner, "Pictures/LoupeDevelop", "Pictures/LoupeDevelop/", "image/jpeg", "Loupe-%.jpg"
-            },
-            null)) {
-      TagDetailChecks.require(rows != null, "owned output query available");
-      while (rows.moveToNext()) result.add(rows.getLong(0));
-    }
-    return result;
-  }
-
-  private static void cancelInternalSave(
-      Instrumentation t, MainActivity main, ExecutorService worker, List<File> copies)
-      throws Exception {
-    ContentResolver resolver = main.getContentResolver();
-    String owner = main.getPackageName();
-    Set<Long> baseline = outputs(resolver, owner);
-    Instrumentation.ActivityMonitor live =
-        t.addMonitor(RawEditActivity.class.getName(), null, false);
-    RawEditActivity current = null;
-    Uri ownPending = null;
-    boolean ambiguous = false;
-    Throwable primary = null;
-    File source = null;
-    try {
-      // Separate fixture: enough real rendering/encoding work to observe saving,
-      // without delaying production code or changing the small export/tint test.
-      source = File.createTempFile("edit-cancel-large-", ".jpg", main.getCacheDir());
-      Bitmap large = Bitmap.createBitmap(2048, 1536, Bitmap.Config.ARGB_8888);
-      int[] row = new int[2048];
-      try {
-        for (int y = 0; y < 1536; y++) {
-          for (int x = 0; x < 2048; x++)
-            row[x] =
-                Color.rgb((x * 13 + y * 7) & 255, (x * 3 + y * 11) & 255, (x * 5 + y * 17) & 255);
-          large.setPixels(row, 0, 2048, 0, y, 2048, 1);
-        }
-        try (OutputStream stream = new FileOutputStream(source)) {
-          TagDetailChecks.require(
-              large.compress(Bitmap.CompressFormat.JPEG, 95, stream),
-              "large synthetic cancel JPEG encoded");
-        }
-      } finally {
-        large.recycle();
-      }
-      byte[] before = Files.readAllBytes(source.toPath());
-      PhotoRepository.Photo photo =
-          new PhotoRepository.Photo(
-              Uri.fromFile(source),
-              "edit-integration-cancel.jpg",
-              "/synthetic",
-              source.length(),
-              0,
-              0);
-      Fixture viewer =
-          fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
-      TagDetailChecks.ui(t, () -> viewer.editor.button.performClick());
-      Activity opened = live.waitForActivityWithTimeout(10000);
-      TagDetailChecks.require(
-          opened instanceof RawEditActivity, "second real internal Activity starts");
-      current = (RawEditActivity) opened;
-      RawEditActivity editor = current;
-      Uri input = editor.getIntent().getData();
-      TagDetailChecks.require(
-          input != null && "jp.nano.rawgallery.share".equals(input.getAuthority()),
-          "cancel test has its own prepared copy");
-      File copy = new File(main.getCacheDir(), "shares/" + input.getLastPathSegment());
-      copies.add(copy);
-      long openedAt = android.os.SystemClock.elapsedRealtime();
-      awaitUi(
-          t,
-          15000,
-          () -> button(editor, "保存") != null && button(editor, "保存").isEnabled(),
-          "cancel test preview ready");
-      RawEditLog.event(
-          "fixture.cancel.preview.ready",
-          android.os.SystemClock.elapsedRealtime() - openedAt,
-          2048,
-          1536);
-      long clickedAt = android.os.SystemClock.elapsedRealtime();
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            boolean clicked = button(editor, "保存").performClick();
-            RawEditLog.event(
-                clicked ? "fixture.cancel.save.clicked" : "fixture.cancel.save.no_listener",
-                0,
-                2048,
-                1536);
-          });
-      try {
-        awaitUi(
-            t,
-            30000,
-            () -> dialogButton("JPEGで保存", "保存") != null,
-            "cancel test full-resolution confirmation visible");
-        RawEditLog.event(
-            "fixture.cancel.dialog.visible",
-            android.os.SystemClock.elapsedRealtime() - clickedAt,
-            2048,
-            1536);
-      } catch (AssertionError missingDialog) {
-        RawEditLog.event(
-            "fixture.cancel.dialog.missing",
-            android.os.SystemClock.elapsedRealtime() - clickedAt,
-            2048,
-            1536);
-        throw missingDialog;
-      }
-      TagDetailChecks.ui(t, () -> dialogButton("JPEGで保存", "保存").performClick());
-      // AlertDialog posts its listener through a Handler. A later UI callback
-      // must observe saving before Back; a completed/unstarted save is a failure.
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            Button savingButton = button(editor, "保存");
-            TagDetailChecks.require(
-                savingButton != null
-                    && !savingButton.isEnabled()
-                    && "保存中"
-                        .contentEquals(
-                            savingButton.getStateDescription() == null
-                                ? ""
-                                : savingButton.getStateDescription()),
-                "must observe disabled save button with saving state before cancellation");
-            editor.onBackPressed();
-            TagDetailChecks.require(
-                !editor.isFinishing(), "Back during observed saving cancels into the same editor");
-          });
-      awaitUi(
-          t,
-          10000,
-          () ->
-              button(editor, "保存") != null
-                  && button(editor, "保存").isEnabled()
-                  && button(editor, "保存").getStateDescription() == null,
-          "cancelled saving returns to editing after cleanup");
-      // Saving was observed through UI, but no hook forces the worker beyond
-      // insert(). This does not claim cancellation after pending-row creation.
-      long until = android.os.SystemClock.uptimeMillis() + 3000;
-      Set<Long> remaining = Collections.emptySet();
-      while (android.os.SystemClock.uptimeMillis() < until) {
-        remaining = outputs(resolver, owner);
-        remaining.removeAll(baseline);
-        if (remaining.size() > 1) {
-          ambiguous = true;
-          throw new AssertionError("ambiguous media after immediate save cancellation");
-        }
-        if (remaining.size() == 1)
-          ownPending =
-              ContentUris.withAppendedId(
-                  MediaStore.Images.Media.EXTERNAL_CONTENT_URI, remaining.iterator().next());
-        Thread.sleep(50);
-      }
-      remaining = outputs(resolver, owner);
-      remaining.removeAll(baseline);
-      if (remaining.size() > 1) ambiguous = true;
-      TagDetailChecks.require(
-          remaining.isEmpty(),
-          "immediate save cancellation leaves no new owned pending or published output in observation window");
-      TagDetailChecks.require(
-          Arrays.equals(before, Files.readAllBytes(source.toPath()))
-              && Arrays.equals(before, Files.readAllBytes(copy.toPath())),
-          "save cancellation preserves original and input copy bytes");
-    } catch (Exception | Error failure) {
-      primary = failure;
-      throw failure;
-    } finally {
-      Throwable cleanup = null;
-      try {
-        if (current == null && live.getLastActivity() instanceof RawEditActivity)
-          current = (RawEditActivity) live.getLastActivity();
-        if (current != null) {
-          RawEditActivity closing = current;
-          TagDetailChecks.ui(t, closing::finish);
-        }
-      } catch (Exception | Error failure) {
-        cleanup = failure;
-      } finally {
-        t.removeMonitor(live);
-      }
-      try {
-        // Also clean a single output if saving finished too fast for the required
-        // observation. That case fails above rather than passing cancellation.
-        if (ownPending == null && !ambiguous) {
-          Set<Long> made = outputs(resolver, owner);
-          made.removeAll(baseline);
-          if (made.size() == 1)
-            ownPending =
-                ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, made.iterator().next());
-          else if (made.size() > 1) ambiguous = true;
-        }
-        if (ownPending != null && !ambiguous) resolver.delete(ownPending, null, null);
-      } catch (Exception | Error failure) {
-        if (cleanup == null) cleanup = failure;
-        else cleanup.addSuppressed(failure);
-      } finally {
-        if (source != null && source.exists() && !source.delete()) {
-          IOException failure = new IOException("large synthetic cancel fixture cleanup failed");
-          if (cleanup == null) cleanup = failure;
-          else cleanup.addSuppressed(failure);
-        }
-      }
-      if (cleanup != null) {
-        if (primary != null) primary.addSuppressed(cleanup);
-        else if (cleanup instanceof Error) throw (Error) cleanup;
-        else throw (Exception) cleanup;
-      }
-    }
-  }
-
-  private static File pairedShareFile(File directory, String uri, String name, Set<String> baseline)
-      throws IOException {
-    TagDetailChecks.require(
-        name != null
-            && name.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]dng")
-            && ("content://jp.nano.rawgallery.share/" + name).equals(uri)
-            && !baseline.contains(name),
-        "paired RAW main handoff identity differs");
-    File expectedDirectory = new File(directory.getParentFile().getCanonicalFile(), "shares");
-    File candidate = new File(expectedDirectory, name);
-    TagDetailChecks.require(
-        directory.getCanonicalFile().equals(expectedDirectory)
-            && Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS)
-            && candidate.getCanonicalFile().equals(candidate),
-        "paired RAW main share file is not a new regular file");
-    return candidate;
-  }
-
-  private static String pairedRawEditor(
-      Instrumentation t, MainActivity main, ExecutorService worker) throws Exception {
-    byte[] input = PairedRawEditorChecks.source(t);
-    File source = File.createTempFile("paired-raw-main-", ".dng", main.getCacheDir());
-    Instrumentation.ActivityMonitor monitor =
-        t.addMonitor(RawEditActivity.class.getName(), null, false);
-    PhotoRepository.Photo photo =
-        new PhotoRepository.Photo(
-            Uri.fromFile(source), source.getName(), "/synthetic", input.length, 0, 0);
-    File cached = new File(main.getCacheDir(), "originals/" + ArchiveStore.key(photo) + ".dng");
-    File shares = new File(main.getCacheDir(), "shares");
-    File[] copy = {null};
-    boolean cachePathWasAbsent = !cached.exists();
-    try (AutoCloseable sourceCleanup = () -> Files.delete(source.toPath());
-        AutoCloseable cacheCleanup =
-            () -> {
-              if (cachePathWasAbsent) Files.deleteIfExists(cached.toPath());
-            };
-        AutoCloseable monitorCleanup = () -> t.removeMonitor(monitor);
-        AutoCloseable shareCleanup =
-            () -> {
-              File admitted = copy[0];
-              if (admitted == null || Files.notExists(admitted.toPath(), LinkOption.NOFOLLOW_LINKS))
-                return;
-              TagDetailChecks.require(
-                  Files.isRegularFile(admitted.toPath(), LinkOption.NOFOLLOW_LINKS)
-                      && admitted.getCanonicalFile().equals(admitted),
-                  "paired RAW share changed before cleanup");
-              PairedRawEditorChecks.verifySource(
-                  PairedRawEditorChecks.read(Files.newInputStream(admitted.toPath())));
-              Files.delete(admitted.toPath());
-            };
-        PairedRawEditorChecks verification = new PairedRawEditorChecks(t)) {
-      TagDetailChecks.require(cachePathWasAbsent, "paired RAW main cache already present");
-      Files.write(source.toPath(), input);
-      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
-      Fixture viewer =
-          fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
-      String[] previousShares = shares.list();
-      TagDetailChecks.require(
-          previousShares != null || Files.notExists(shares.toPath(), LinkOption.NOFOLLOW_LINKS),
-          "paired RAW main share baseline unavailable");
-      Set<String> shareBaseline = previousShares == null ? Set.of() : Set.of(previousShares);
-      PairedRawEditorChecks.onMain(
-          t::runOnMainSync,
-          () ->
-              TagDetailChecks.require(
-                  viewer.editor.button.performClick(), "paired RAW main Edit unavailable"));
-      Activity opened = monitor.waitForActivityWithTimeout(10000);
-      TagDetailChecks.require(
-          opened instanceof RawEditActivity, "paired RAW main Editor did not open");
-      RawEditActivity editor = (RawEditActivity) opened;
-      verification.attach(editor);
-      Uri handoff = editor.getIntent().getData();
-      TagDetailChecks.require(handoff != null, "paired RAW main handoff missing");
-      File candidate =
-          pairedShareFile(shares, handoff.toString(), handoff.getLastPathSegment(), shareBaseline);
-      PairedRawEditorChecks.verifySource(
-          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
-      PairedRawEditorChecks.verifySource(
-          PairedRawEditorChecks.read(Files.newInputStream(candidate.toPath())));
-      copy[0] = candidate;
-      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
-      String proof = verification.verifyEditor();
-      PairedRawEditorChecks.verifySource(
-          PairedRawEditorChecks.read(main.getContentResolver().openInputStream(handoff)));
-      PairedRawEditorChecks.verifySource(Files.readAllBytes(source.toPath()));
-      PairedRawEditorChecks.verifySource(Files.readAllBytes(cached.toPath()));
-      return "paired_raw_editor app=main " + proof + " source_unchanged=true owned_cleanup=true";
-    }
-  }
-
-  private static void internalEditor(
-      Instrumentation t, MainActivity main, ExecutorService worker, List<File> copies)
-      throws Exception {
-    File source = File.createTempFile("edit-integration-", ".jpg", main.getCacheDir());
-    ContentResolver resolver = main.getContentResolver();
-    String owner = main.getPackageName();
-    Instrumentation.ActivityMonitor live =
-        t.addMonitor(RawEditActivity.class.getName(), null, false);
-    AtomicReference<RawEditActivity> active = new AtomicReference<>();
-    Set<Long> baseline = null;
-    Uri output = null;
-    boolean saveStarted = false, ambiguous = false;
-    Throwable primary = null;
-    try {
-      Bitmap fixture = Bitmap.createBitmap(192, 128, Bitmap.Config.ARGB_8888);
-      Canvas canvas = new Canvas(fixture);
-      Paint paint = new Paint();
-      int[] colors = {Color.rgb(210, 75, 45), Color.rgb(85, 180, 110), Color.rgb(128, 128, 128)};
-      for (int i = 0; i < 3; i++) {
-        paint.setColor(colors[i]);
-        canvas.drawRect(i * 64, 0, (i + 1) * 64, 128, paint);
-      }
-      try (OutputStream stream = new FileOutputStream(source)) {
-        TagDetailChecks.require(
-            fixture.compress(Bitmap.CompressFormat.JPEG, 95, stream),
-            "synthetic integration JPEG encoded");
-      } finally {
-        fixture.recycle();
-      }
-      byte[] before = Files.readAllBytes(source.toPath());
-      PhotoRepository.Photo photo =
-          new PhotoRepository.Photo(
-              Uri.fromFile(source), "edit-integration.jpg", "/synthetic", source.length(), 0, 0);
-      Fixture viewer =
-          fixture(t, main, photo, worker, new SharePreparation(main, new PhotoRepository(main)));
-      TagDetailChecks.ui(t, () -> viewer.editor.button.performClick());
-      Activity launched = live.waitForActivityWithTimeout(10000);
-      TagDetailChecks.require(
-          launched instanceof RawEditActivity, "normal tap starts real internal Activity");
-      RawEditActivity editor = (RawEditActivity) launched;
-      active.set(editor);
-      Uri input = editor.getIntent().getData();
-      TagDetailChecks.require(
-          input != null && "jp.nano.rawgallery.share".equals(input.getAuthority()),
-          "real editor receives prepared content copy");
-      File copy = new File(main.getCacheDir(), "shares/" + input.getLastPathSegment());
-      copies.add(copy);
-      TagDetailChecks.require(
-          Arrays.equals(before, Files.readAllBytes(copy.toPath())),
-          "real editor's copy preserves input bytes");
-      awaitUi(
-          t,
-          15000,
-          () -> button(editor, "保存") != null && button(editor, "保存").isEnabled(),
-          "internal JPEG preview ready");
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            button(editor, "カラー").performClick();
-            button(editor, "モノクロ").performClick();
-            TagDetailChecks.require(
-                button(editor, "モノクロ").isSelected(), "Mono selected through UI");
-          });
-      t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-      dialog(t, "変更を破棄しますか？", "編集を続ける");
-      TagDetailChecks.ui(
-          t,
-          () ->
-              TagDetailChecks.require(
-                  !editor.isFinishing() && button(editor, "モノクロ").isSelected(),
-                  "Back cancel retains unsaved Mono"));
-      Instrumentation.ActivityMonitor recreated =
-          t.addMonitor(RawEditActivity.class.getName(), null, false);
-      try {
-        TagDetailChecks.ui(t, editor::recreate);
-        Activity restored = recreated.waitForActivityWithTimeout(10000);
-        TagDetailChecks.require(
-            restored instanceof RawEditActivity && restored != editor,
-            "internal Activity recreated");
-        active.set((RawEditActivity) restored);
-      } finally {
-        t.removeMonitor(recreated);
-      }
-      RawEditActivity current = active.get();
-      awaitUi(
-          t,
-          15000,
-          () -> button(current, "保存") != null && button(current, "保存").isEnabled(),
-          "restored internal JPEG preview ready");
-      TagDetailChecks.ui(
-          t,
-          () ->
-              TagDetailChecks.require(
-                  button(current, "カラー").isSelected()
-                      && button(current, "モノクロ") != null
-                      && button(current, "モノクロ").isSelected(),
-                  "recreation restores color tab and Mono"));
-      baseline = outputs(resolver, owner);
-      TagDetailChecks.ui(t, () -> button(current, "保存").performClick());
-      saveStarted = true;
-      dialog(t, "JPEGで保存", "保存");
-      long until = android.os.SystemClock.uptimeMillis() + 15000;
-      boolean published = false;
-      while (android.os.SystemClock.uptimeMillis() < until) {
-        Set<Long> made = outputs(resolver, owner);
-        made.removeAll(baseline);
-        if (made.size() > 1) {
-          ambiguous = true;
-          throw new AssertionError("multiple new outputs; preserve ambiguous media");
-        }
-        if (made.size() == 1) {
-          output =
-              ContentUris.withAppendedId(
-                  MediaStore.Images.Media.EXTERNAL_CONTENT_URI, made.iterator().next());
-          try (Cursor row =
-              resolver.query(
-                  output,
-                  new String[] {
-                    MediaStore.Images.Media.IS_PENDING, MediaStore.Images.Media.MIME_TYPE
-                  },
-                  null,
-                  null,
-                  null)) {
-            if (row != null && row.moveToFirst() && row.getInt(0) == 0) {
-              TagDetailChecks.require(
-                  "image/jpeg".equals(row.getString(1)), "published output is JPEG");
-              published = true;
-              break;
-            }
-          }
-        }
-        Thread.sleep(25);
-      }
-      TagDetailChecks.require(
-          published && output != null, "single JPEG output published within deadline");
-      awaitUi(
-          t,
-          5000,
-          () ->
-              button(current, "✓") != null
-                  || button(current, "保存") != null && button(current, "保存").isEnabled(),
-          "save completes in UI");
-      Bitmap written;
-      try (InputStream stream = resolver.openInputStream(output)) {
-        written = BitmapFactory.decodeStream(stream);
-      }
-      Bitmap original = BitmapFactory.decodeByteArray(before, 0, before.length);
-      try {
-        TagDetailChecks.require(
-            written != null && written.getWidth() == 192 && written.getHeight() == 128,
-            "MediaStore JPEG preserves fixture dimensions");
-        checkSavedMonoTint(main, input, original, written);
-      } finally {
-        if (written != null) written.recycle();
-        if (original != null) original.recycle();
-      }
-      TagDetailChecks.require(
-          Arrays.equals(before, Files.readAllBytes(source.toPath()))
-              && Arrays.equals(before, Files.readAllBytes(copy.toPath())),
-          "full editor/save leaves synthetic original and input copy unchanged");
-      t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-      awaitUi(t, 5000, current::isFinishing, "Back after saved state exits without discard dialog");
-      cancelInternalSave(t, main, worker, copies);
-    } catch (Exception | Error failure) {
-      primary = failure;
-      throw failure;
-    } finally {
-      Throwable cleanup = null;
-      try {
-        RawEditActivity current = active.get();
-        Activity last = live.getLastActivity();
-        if (last instanceof RawEditActivity && !last.isDestroyed())
-          current = (RawEditActivity) last;
-        if (current != null) {
-          RawEditActivity closing = current;
-          TagDetailChecks.ui(t, closing::finish);
-        }
-      } catch (Exception | Error failure) {
-        cleanup = failure;
-      } finally {
-        t.removeMonitor(live);
-      }
-      try {
-        // Only a single unambiguous row created after this test's save can be removed.
-        if (output == null && saveStarted && baseline != null && !ambiguous) {
-          Set<Long> made = outputs(resolver, owner);
-          made.removeAll(baseline);
-          if (made.size() == 1)
-            output =
-                ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, made.iterator().next());
-        }
-        if (output != null && !ambiguous) resolver.delete(output, null, null);
-      } catch (Exception | Error failure) {
-        if (cleanup == null) cleanup = failure;
-        else cleanup.addSuppressed(failure);
-      } finally {
-        if (source.exists() && !source.delete()) {
-          IOException failure = new IOException("synthetic integration fixture cleanup failed");
-          if (cleanup == null) cleanup = failure;
-          else cleanup.addSuppressed(failure);
-        }
-      }
-      if (cleanup != null) {
-        if (primary != null) primary.addSuppressed(cleanup);
-        else if (cleanup instanceof Error) throw (Error) cleanup;
-        else throw (Exception) cleanup;
-      }
-    }
-  }
-
-  private static void checkSavedMonoTint(
-      Context context, Uri inputUri, Bitmap original, Bitmap written) {
-    StringBuilder samples = new StringBuilder();
-    boolean withinTolerance = true;
-    boolean tintOrder = true;
-    for (int x : new int[] {32, 96, 160}) {
-      int start = original.getPixel(x, 64);
-      int pixel = written.getPixel(x, 64);
-      int[] input = {Color.red(start), Color.green(start), Color.blue(start)};
-      int[] actual = {Color.red(pixel), Color.green(pixel), Color.blue(pixel)};
-      float luminance = (.2126f * input[0] + .7152f * input[1] + .0722f * input[2]) / 255f;
-      float light = Math.min(1, luminance + .02f);
-      float chroma = (1 - Math.abs(2 * light - 1)) * .11f;
-      int[] expected = {
-        Math.round((light - chroma / 6) * 255),
-        Math.round((light - chroma / 2) * 255),
-        Math.round((light + chroma / 2) * 255)
-      };
-      for (int channel = 0; channel < 3; channel++) {
-        withinTolerance &= Math.abs(actual[channel] - expected[channel]) <= 6;
-      }
-      tintOrder &= actual[2] > actual[0] && actual[0] > actual[1];
-      samples
-          .append(" x=")
-          .append(x)
-          .append(" input=")
-          .append(Arrays.toString(input))
-          .append(" expected=")
-          .append(Arrays.toString(expected))
-          .append(" saved=")
-          .append(Arrays.toString(actual));
-    }
-    if (!withinTolerance || !tintOrder) {
-      // Input and output are generated from the test's three synthetic color bands.
-      throw new MonoTintFailure(
-          "Mono JPEG tolerance="
-              + withinTolerance
-              + " tintOrder="
-              + tintOrder
-              + samples
-              + describeMonoExport(context, inputUri));
-    }
-  }
-
-  /** Repeats each export boundary on the verified synthetic copy after a color assertion fails. */
-  private static String describeMonoExport(Context context, Uri inputUri) {
-    StringBuilder report = new StringBuilder();
-    File directory = null;
-    File fullCache = null;
-    File jpeg = null;
-    String stage = "source";
-    try (RawEditSource source = RawEditSource.load(context, inputUri)) {
-      directory = Files.createTempDirectory(context.getCacheDir().toPath(), "mono-probe-").toFile();
-      fullCache = new File(directory, "rgb16.ppm");
-      jpeg = new File(directory, "mono.jpg");
-      source.prepareFull(fullCache, new NativeRaw.Cancellation());
-      stage = "linear cache";
-      int[] columns = {32, 96, 160};
-      try (RawEditFullSource full = RawEditFullSource.open(fullCache)) {
-        for (int x : columns) {
-          ByteBuffer decoded = full.region(new Rect(x, 64, x + 1, 65));
-          int[] rgb = new int[3];
-          for (int c = 0; c < rgb.length; c++)
-            rgb[c] = (int) Math.round(RawEditTone.encode(decoded.getFloat()) * 255);
-          report.append(" cache[").append(x).append("]=").append(Arrays.toString(rgb));
-        }
-        stage = "EGL readback";
-        try (RawEditRenderer renderer = new RawEditRenderer()) {
-          RectF bounds = new RectF(0, 0, full.width, full.height);
-          RawEditState mono = new RawEditState().with(RawEditState.MONO, 1);
-          ByteBuffer before =
-              renderer.renderRegionBytes(full, mono, true, false, bounds, full.width, full.height);
-          appendRenderedSamples(report, "eglBefore", before, full.width, columns);
-          ByteBuffer rendered =
-              renderer.renderRegionBytes(full, mono, false, false, bounds, full.width, full.height);
-          appendRenderedSamples(report, "eglMono", rendered, full.width, columns);
-          stage = "JPEG encoder";
-          ByteBuffer strip = ByteBuffer.allocateDirect(full.width * full.height * 3);
-          while (rendered.hasRemaining()) {
-            strip.put(rendered.get()).put(rendered.get()).put(rendered.get());
-            rendered.get();
-          }
-          strip.flip();
-          try (ParcelFileDescriptor fd =
-                  ParcelFileDescriptor.open(
-                      jpeg,
-                      ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY);
-              NativeJpeg encoder = NativeJpeg.open(fd.getFd(), full.width, full.height, 95)) {
-            encoder.write(strip, full.height);
-            encoder.finish();
-          }
-          stage = "JPEG decoder";
-          Bitmap decoded = BitmapFactory.decodeFile(jpeg.getPath());
-          if (decoded == null) return report.append(" jpeg=unreadable").toString();
-          try {
-            for (int x : columns) {
-              int pixel = decoded.getPixel(x, 64);
-              int[] rgb = {Color.red(pixel), Color.green(pixel), Color.blue(pixel)};
-              report.append(" jpeg[").append(x).append("]=").append(Arrays.toString(rgb));
-            }
-          } finally {
-            decoded.recycle();
-          }
-        }
-      }
-    } catch (Exception | LinkageError failure) {
-      report
-          .append(" probe stopped at ")
-          .append(stage)
-          .append(" (")
-          .append(failure.getClass().getSimpleName())
-          .append(')');
-    } finally {
-      if (jpeg != null) jpeg.delete();
-      if (fullCache != null) fullCache.delete();
-      if (directory != null) directory.delete();
-    }
-    return report.toString();
-  }
-
-  private static void appendRenderedSamples(
-      StringBuilder report, String label, ByteBuffer pixels, int width, int[] columns) {
-    for (int x : columns) {
-      int offset = (64 * width + x) * 4;
-      int[] rgb = {
-        pixels.get(offset) & 255, pixels.get(offset + 1) & 255, pixels.get(offset + 2) & 255
-      };
-      report
-          .append(' ')
-          .append(label)
-          .append('[')
-          .append(x)
-          .append("]=")
-          .append(Arrays.toString(rgb));
-    }
   }
 
   private static AccessibilityNodeInfo activeNode(Instrumentation t, String text) {
@@ -967,12 +270,15 @@ final class PhotoEditChecks {
                 new Intent(t.getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     ExecutorService worker = Executors.newSingleThreadExecutor();
-    AtomicReference<Intent> chosen = new AtomicReference<>(),
-        nativeChosen = new AtomicReference<>();
-    AtomicInteger launches = new AtomicInteger(), nativeLaunches = new AtomicInteger();
-    AtomicBoolean allowNative = new AtomicBoolean(), allowExternal = new AtomicBoolean();
+    AtomicReference<Intent> chosen = new AtomicReference<>();
+    AtomicInteger launches = new AtomicInteger();
+    AtomicBoolean allowExternal = new AtomicBoolean();
     String testPackage = t.getContext().getPackageName();
-    String testLabel = PhotoEditor.INTERNAL_LABEL + "\n" + testPackage;
+    String testLabel =
+        t.getContext()
+            .getApplicationInfo()
+            .loadLabel(t.getContext().getPackageManager())
+            .toString();
     SharedPreferences preferences =
         a.getSharedPreferences(PhotoEditor.PREFERENCES, Context.MODE_PRIVATE);
     String previous = preferences.getString(PhotoEditor.DEFAULT_APP, null);
@@ -981,14 +287,6 @@ final class PhotoEditChecks {
     Instrumentation.ActivityMonitor monitor =
         new Instrumentation.ActivityMonitor() {
           public Instrumentation.ActivityResult onStartActivity(Intent intent) {
-            if (intent.getComponent() != null
-                && RawEditActivity.class.getName().equals(intent.getComponent().getClassName())) {
-              nativeChosen.set(intent);
-              nativeLaunches.incrementAndGet();
-              return allowNative.get()
-                  ? null
-                  : new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null);
-            }
             if (intent.getComponent() == null
                 || !testPackage.equals(intent.getComponent().getPackageName())) return null;
             chosen.set(intent);
@@ -1037,32 +335,20 @@ final class PhotoEditChecks {
       TagDetailChecks.require(
           activeNode(t, PhotoEditor.REMEMBER_LABEL) == null, "short tap explains the gesture");
       TagDetailChecks.require(
-          activeNode(t, PhotoEditor.INTERNAL_LABEL) != null && activeNode(t, testLabel) != null,
-          "same app labels are distinguished by package in accessibility");
+          activeNode(t, "Loupeの内蔵編集") == null && activeNode(t, testLabel) != null,
+          "chooser offers the external recipient only");
       select(t, "閉じる");
       await(a::hasWindowFocus);
       TagDetailChecks.require(
           !preferences.contains(PhotoEditor.DEFAULT_APP), "first choice cancel leaves no default");
+      preferences.edit().putString(PhotoEditor.DEFAULT_APP, "internal").commit();
       TagDetailChecks.ui(t, () -> real.editor.button.performClick());
-      select(t, PhotoEditor.INTERNAL_LABEL);
-      await(
-          () ->
-              nativeLaunches.get() == 1
-                  && PhotoEditor.INTERNAL.equals(
-                      preferences.getString(PhotoEditor.DEFAULT_APP, null)));
-      copies.add(
-          new File(a.getCacheDir(), "shares/" + nativeChosen.get().getData().getLastPathSegment()));
-      TagDetailChecks.ui(t, () -> real.editor.button.performClick());
-      await(() -> nativeLaunches.get() == 2);
-      Uri nativeUri = nativeChosen.get().getData();
+      await(() -> activeNode(t, PhotoEditor.FIRST_USE_HINT) != null);
       TagDetailChecks.require(
-          "jp.nano.rawgallery.share".equals(nativeUri.getAuthority()),
-          "normal tap opens remembered internal editor with prepared copy");
-      File nativeCopy = new File(a.getCacheDir(), "shares/" + nativeUri.getLastPathSegment());
-      copies.add(nativeCopy);
-      TagDetailChecks.require(
-          Arrays.equals(before, Files.readAllBytes(nativeCopy.toPath())),
-          "internal editor receives a byte-identical copy");
+          activeNode(t, testLabel) != null && launches.get() == 0,
+          "the legacy built-in default returns to the external picker");
+      select(t, "閉じる");
+      await(a::hasWindowFocus);
 
       TagDetailChecks.ui(
           t,
@@ -1086,7 +372,7 @@ final class PhotoEditChecks {
       select(t, testLabel);
       await(() -> activeNode(t, "Loupe editor receipt OK") != null);
       TagDetailChecks.require(
-          PhotoEditor.INTERNAL.equals(preferences.getString(PhotoEditor.DEFAULT_APP, null)),
+          "internal".equals(preferences.getString(PhotoEditor.DEFAULT_APP, null)),
           "open once retains prior default");
       t.getUiAutomation()
           .performGlobalAction(
@@ -1292,13 +578,7 @@ final class PhotoEditChecks {
       TagDetailChecks.require(
           attempts.get() == 2 && Arrays.equals(before, Files.readAllBytes(original.toPath())),
           "retry succeeds without original mutation");
-      preferences.edit().putString(PhotoEditor.DEFAULT_APP, PhotoEditor.INTERNAL).commit();
-      allowNative.set(true);
-      internalEditor(t, a, worker, copies);
-      String pairedRaw = pairedRawEditor(t, a, worker);
-      return "PASS real normal-tap internal Activity load, Mono dirty-Back cancel/recreation, confirmed MediaStore JPEG dimensions/tint/original unchanged, UI-observed saving Back cancellation/no remaining owned output (pending-stage cancellation not forced), scoped cleanup; first choice/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, duplicate names, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n"
-          + pairedRaw
-          + "\n";
+      return "PASS first choice, legacy default fallback/remembered tap, long-press once/change, missing app/MIME/certificate mismatch, EDIT priority/VIEW fallback, real test APK read-only receipt, unchanged original, original-format MIME, duplicate prevention, inline cancel, detach/focus loss-return/late completion cleanup, prepare failure/retry. Third-party edit/save compatibility is separate.\n";
     }
   }
 }

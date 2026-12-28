@@ -519,7 +519,7 @@ final class LibraryTabsChecks {
             capture(t, display, bar[0], width + "-" + scale + "-" + selected);
           }
       log.append(
-          "PASS 8 size/font/selected-state combinations, accessibility navigation role/index/selected and no clipping. Captures contain navigation bars only. Photo/rank/tag stores unchanged.\n");
+          "PASS 8 size/font/selected-state combinations, accessibility navigation role/index/selected and no clipping. Captures contain navigation bars only. Photo/rank stores unchanged.\n");
       return log.toString();
     } finally {
       MainActivity a = current[0];

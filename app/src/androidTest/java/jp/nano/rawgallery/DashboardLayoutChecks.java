@@ -98,7 +98,7 @@ final class DashboardLayoutChecks {
             capture(t, output, width + "-" + scale + "-" + kind + ".png");
             captures++;
           }
-          for (int detail = 0; detail < 4; detail++) {
+          for (int detail = 0; detail < 2; detail++) {
             final int index = detail;
             DashboardObservation value = sample(p, "lost");
             onMain(
@@ -119,7 +119,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 12 list states + 4 details at 320/400dp and font 1/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 12 list states + 2 details at 320/400dp and font 1/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {

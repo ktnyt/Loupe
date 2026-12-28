@@ -252,7 +252,6 @@ final class PhotoViewerUi extends ViewGroup {
       case "共有":
         resource = R.drawable.ic_viewer_share;
         break;
-      case "内蔵編集":
       case "編集":
         resource = R.drawable.ic_viewer_edit;
         break;
@@ -261,9 +260,6 @@ final class PhotoViewerUi extends ViewGroup {
         break;
       case "Nano Banana":
         resource = R.drawable.ic_nano_banana;
-        break;
-      case "タグ":
-        resource = R.drawable.ic_viewer_tag;
         break;
       case "1位":
         resource = R.drawable.ic_viewer_best;
@@ -483,8 +479,6 @@ final class PhotoViewerUi extends ViewGroup {
     DockButton cell = (DockButton) b;
     if ("拡大".equals(icon)) cell.widthLabels = new String[] {"拡大", "全体"};
     else if ("編集".equals(icon)) cell.widthLabels = new String[] {"手動", "中止"};
-    else if ("タグ".equals(icon) && label.startsWith("タグを"))
-      cell.widthLabels = new String[] {"タグを付ける", "タグを外す"};
     b.setTag("viewer-action-" + icon);
     if (selectLayout && ("前の写真".equals(icon) || "次の写真".equals(icon))) {
       compact(cell);
@@ -528,7 +522,7 @@ final class PhotoViewerUi extends ViewGroup {
     } else {
       b.setOnClickListener(
           v -> {
-            if (actionSheet != null && !"タグ".equals(icon)) actionSheet.dismiss();
+            if (actionSheet != null) actionSheet.dismiss();
             GalleryUi.feedback(b);
             try (DiagnosticLog.Scope ignored = DiagnosticLog.span("action.button")) {
               action.run();
@@ -561,54 +555,6 @@ final class PhotoViewerUi extends ViewGroup {
           image.toggleZoom();
           return true;
         });
-  }
-
-  static void tagState(Button button, boolean attached, boolean busy, boolean failed) {
-    Context c = button.getContext();
-    android.graphics.drawable.Drawable tag =
-        c.getDrawable(attached ? R.drawable.ic_viewer_untag : R.drawable.ic_viewer_tag).mutate();
-    android.graphics.drawable.Drawable state =
-        new android.graphics.drawable.Drawable() {
-          private final Paint p = new Paint(3);
-
-          public void draw(Canvas canvas) {
-            int save = canvas.save();
-            canvas.translate(getBounds().left, getBounds().top);
-            canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
-            if (busy) {
-              StatusView.glyph(
-                  canvas,
-                  p,
-                  StatusView.Symbol.RUNNING,
-                  0,
-                  0,
-                  24,
-                  button.getCurrentTextColor(),
-                  android.animation.ValueAnimator.areAnimatorsEnabled()
-                      ? (android.os.SystemClock.uptimeMillis() % 1000) * .36f
-                      : 0);
-              if (button.isShown() && android.animation.ValueAnimator.areAnimatorsEnabled())
-                button.postInvalidateDelayed(50);
-            } else {
-              tag.setTint(button.getCurrentTextColor());
-              tag.setBounds(0, 0, 24, 24);
-              tag.draw(canvas);
-            }
-            canvas.restoreToCount(save);
-          }
-
-          public void setAlpha(int value) {}
-
-          public void setColorFilter(ColorFilter value) {}
-
-          public int getOpacity() {
-            return PixelFormat.TRANSLUCENT;
-          }
-        };
-    ((DockButton) button).saveFailed = failed;
-    state.setBounds(0, 0, GalleryUi.dp(c, 24), GalleryUi.dp(c, 24));
-    button.setCompoundDrawables(null, state, null, null);
-    button.invalidate();
   }
 
   static void bestState(
@@ -658,8 +604,7 @@ final class PhotoViewerUi extends ViewGroup {
     button.setContentDescription(
         running
             ? "編集の準備をしています。押すと中止"
-            : (cell.compact ? "外部アプリで編集。長押しで編集アプリを選ぶ" : "手動編集。長押しで編集アプリを選ぶ")
-                + (failed ? "。" + reason + "。もう一度押すと再試行" : ""));
+            : "外部アプリで編集。長押しで編集アプリを選ぶ" + (failed ? "。" + reason + "。もう一度押すと再試行" : ""));
     button.setStateDescription(running ? "準備中" : failed ? "失敗、再試行できます" : null);
     icon(button, "編集");
     button.invalidate();

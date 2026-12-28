@@ -18,7 +18,7 @@
         errorLine1="    super.onCreate(bundle);RawEditLog.enabled=(getApplicationInfo().flags&amp;ApplicationInfo.FLAG_DEBUGGABLE)!=0;setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);"
         errorLine2="                                                                                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="78"
             column="111"/>
     </issue>
@@ -106,7 +106,7 @@
         errorLine1="      super.onDraw(canvas);float cx=getWidth()/2f,cy=getHeight()/2f;RectF bg=new RectF(cx-dp(23),cy-dp(14),cx+dp(23),cy+dp(14));"
         errorLine2="                                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="522"
             column="78"/>
     </issue>
@@ -117,7 +117,7 @@
         errorLine1="      canvas.save();canvas.translate(cx-dp(17),cy-dp(8));canvas.scale(dp(16)/24f,dp(16)/24f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setColor(INK);for(float gx:new float[]{4,13})for(float gy:new float[]{4,13})canvas.drawRoundRect(gx,gy,gx+7,gy+7,1,1,paint);canvas.restore();"
         errorLine2="                                                                                                                                                                                            ~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="525"
             column="189"/>
     </issue>
@@ -128,7 +128,7 @@
         errorLine1="      canvas.save();canvas.translate(cx-dp(17),cy-dp(8));canvas.scale(dp(16)/24f,dp(16)/24f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setColor(INK);for(float gx:new float[]{4,13})for(float gy:new float[]{4,13})canvas.drawRoundRect(gx,gy,gx+7,gy+7,1,1,paint);canvas.restore();"
         errorLine2="                                                                                                                                                                                                                           ~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="525"
             column="220"/>
     </issue>
@@ -139,7 +139,7 @@
         errorLine1="      if(preparationFailed){canvas.save();canvas.translate(cx+dp(1),cy-dp(8));new Icon(&quot;warning&quot;,16,0xffff8a7a).draw(canvas);canvas.restore();}"
         errorLine2="                                                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="526"
             column="79"/>
     </issue>
@@ -150,7 +150,7 @@
         errorLine1="          for(float f:new float[]{.25f,.5f,.75f}){c.drawLine(w*f,0,w*f,h,paint);c.drawLine(0,h*f,w,h*f,paint);}"
         errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditPad.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
             line="156"
             column="23"/>
     </issue>
@@ -703,28 +703,6 @@
 
     <issue
         id="UnusedResources"
-        message="The resource `R.drawable.ic_viewer_tag` appears to be unused"
-        errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
-        errorLine2="^">
-        <location
-            file="../app/src/main/res/drawable/ic_viewer_tag.xml"
-            line="1"
-            column="1"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.drawable.ic_viewer_untag` appears to be unused"
-        errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
-        errorLine2="^">
-        <location
-            file="../app/src/main/res/drawable/ic_viewer_untag.xml"
-            line="1"
-            column="1"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
         message="The resource `R.drawable.ic_viewer_zoom_in` appears to be unused"
         errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot; android:width=&quot;24dp&quot; android:height=&quot;24dp&quot; android:viewportWidth=&quot;24&quot; android:viewportHeight=&quot;24&quot;>"
         errorLine2="^">
@@ -784,7 +762,7 @@
         errorLine1="final class RawEditCurvePanel extends FrameLayout {"
         errorLine2="            ~~~~~~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditCurvePanel.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
             line="18"
             column="13"/>
     </issue>
@@ -795,7 +773,7 @@
         errorLine1="final class RawEditPad extends FrameLayout {"
         errorLine2="            ~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditPad.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
             line="21"
             column="13"/>
     </issue>
@@ -806,7 +784,7 @@
         errorLine1="    public boolean onTouchEvent(MotionEvent event){"
         errorLine2="                   ~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="189"
             column="20"/>
     </issue>
@@ -817,7 +795,7 @@
         errorLine1="    public boolean onTouchEvent(MotionEvent e){return pinch||super.onTouchEvent(e);}"
         errorLine2="                   ~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="287"
             column="20"/>
     </issue>
@@ -828,7 +806,7 @@
         errorLine1="    public boolean onTouchEvent(MotionEvent e){if(!isEnabled())return false;if(taps.completed(e)){listener.changed(RawEditCurvePanel.this.state.with(RawEditState.ROLLOFF,.5f));MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);super.onTouchEvent(cancel);cancel.recycle();return true;}return super.onTouchEvent(e);}"
         errorLine2="                   ~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditCurvePanel.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
             line="99"
             column="20"/>
     </issue>
@@ -839,7 +817,7 @@
         errorLine1="    public boolean onTouchEvent(MotionEvent e){return touch(e,false);}"
         errorLine2="                   ~~~~~~~~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditPad.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
             line="182"
             column="20"/>
     </issue>
@@ -850,7 +828,7 @@
         errorLine1="    badge=text(&quot;&quot;,12,INK);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(10),0,dp(10),0);badge.setBackground(rounded(0x9e000000,12));badge.setVisibility(View.GONE);badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-2,dp(24),Gravity.TOP|Gravity.LEFT);bp.leftMargin=bp.topMargin=dp(12);picture.addView(badge,bp);"
         errorLine2="                                                                                                                                                                                                                                                                                                                                         ~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="119"
             column="330"/>
     </issue>
@@ -861,7 +839,7 @@
         errorLine1="    busyIcon=new ProgressBar(this);busyIcon.setIndeterminateTintList(ColorStateList.valueOf(INK));busyIcon.setBackground(rounded(0x9e000000,14));busyIcon.setPadding(dp(5),dp(5),dp(5),dp(5));busyIcon.setVisibility(View.GONE);busyIcon.setContentDescription(&quot;反映しています&quot;);FrameLayout.LayoutParams ip=new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.RIGHT);ip.rightMargin=ip.topMargin=dp(12);picture.addView(busyIcon,ip);"
         errorLine2="                                                                                                                                                                                                                                                                                                                                                                     ~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="120"
             column="358"/>
     </issue>
@@ -872,7 +850,7 @@
         errorLine1="    fullBadge=new FullBadge();fullBadge.setVisibility(View.GONE);fullBadge.setOnClickListener(v->retryPreparation());FrameLayout.LayoutParams fp=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT);fp.rightMargin=dp(4);fp.topMargin=dp(2);picture.addView(fullBadge,fp);"
         errorLine2="                                                                                                                                                                                                                ~~~~~">
         <location
-            file="build/generated/raw-editor/java/jp/nano/rawgallery/RawEditActivity.java"
+            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
             line="121"
             column="209"/>
     </issue>

@@ -65,45 +65,12 @@
     <issue
         id="LockedOrientationActivity"
         message="Expecting `android:screenOrientation=&quot;unspecified&quot;` or `&quot;fullSensor&quot;` for this activity so the user can use the application in any orientation and provide a great experience on Chrome OS devices"
-        errorLine1="        &lt;activity android:name=&quot;.Ep7WifiActivity&quot; android:exported=&quot;false&quot; android:screenOrientation=&quot;portrait&quot; />"
-        errorLine2="                                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/AndroidManifest.xml"
-            line="57"
-            column="76"/>
-    </issue>
-
-    <issue
-        id="LockedOrientationActivity"
-        message="Expecting `android:screenOrientation=&quot;unspecified&quot;` or `&quot;fullSensor&quot;` for this activity so the user can use the application in any orientation and provide a great experience on Chrome OS devices"
-        errorLine1="        &lt;activity android:name=&quot;.RawEditActivity&quot; android:exported=&quot;false&quot; android:screenOrientation=&quot;portrait&quot; />"
-        errorLine2="                                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/AndroidManifest.xml"
-            line="62"
-            column="76"/>
-    </issue>
-
-    <issue
-        id="LockedOrientationActivity"
-        message="Expecting `android:screenOrientation=&quot;unspecified&quot;` or `&quot;fullSensor&quot;` for this activity so the user can use the application in any orientation and provide a great experience on Chrome OS devices"
         errorLine1="        &lt;activity android:name=&quot;.NanoBananaSettingsActivity&quot; android:exported=&quot;false&quot; android:screenOrientation=&quot;portrait&quot; />"
         errorLine2="                                                                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
             file="src/main/AndroidManifest.xml"
             line="67"
             column="87"/>
-    </issue>
-
-    <issue
-        id="SourceLockedOrientationActivity"
-        message="You should not lock orientation of your activities, so that you can support a good user experience for any device or orientation"
-        errorLine1="    super.onCreate(bundle);RawEditLog.enabled=(getApplicationInfo().flags&amp;ApplicationInfo.FLAG_DEBUGGABLE)!=0;setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);"
-        errorLine2="                                                                                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="78"
-            column="111"/>
     </issue>
 
     <issue
@@ -115,28 +82,6 @@
             file="src/main/AndroidManifest.xml"
             line="41"
             column="74"/>
-    </issue>
-
-    <issue
-        id="DiscouragedApi"
-        message="Should not restrict activity to fixed orientation. This may not be suitable for different form factors, causing the app to be letterboxed."
-        errorLine1="        &lt;activity android:name=&quot;.Ep7WifiActivity&quot; android:exported=&quot;false&quot; android:screenOrientation=&quot;portrait&quot; />"
-        errorLine2="                                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/AndroidManifest.xml"
-            line="57"
-            column="76"/>
-    </issue>
-
-    <issue
-        id="DiscouragedApi"
-        message="Should not restrict activity to fixed orientation. This may not be suitable for different form factors, causing the app to be letterboxed."
-        errorLine1="        &lt;activity android:name=&quot;.RawEditActivity&quot; android:exported=&quot;false&quot; android:screenOrientation=&quot;portrait&quot; />"
-        errorLine2="                                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/AndroidManifest.xml"
-            line="62"
-            column="76"/>
     </issue>
 
     <issue
@@ -170,17 +115,6 @@
             file="src/main/java/jp/nano/rawgallery/PhotoViewerUi.java"
             line="146"
             column="49"/>
-    </issue>
-
-    <issue
-        id="UseCompatLoadingForDrawables"
-        message="Use `AppCompatResources.getDrawable()`"
-        errorLine1="    android.graphics.drawable.Drawable tag=c.getDrawable(attached?R.drawable.ic_viewer_untag:R.drawable.ic_viewer_tag).mutate();"
-        errorLine2="                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/PhotoViewerUi.java"
-            line="265"
-            column="44"/>
     </issue>
 
     <issue
@@ -362,61 +296,6 @@
     <issue
         id="DrawAllocation"
         message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="      super.onDraw(canvas);float cx=getWidth()/2f,cy=getHeight()/2f;RectF bg=new RectF(cx-dp(23),cy-dp(14),cx+dp(23),cy+dp(14));"
-        errorLine2="                                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="522"
-            column="78"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="      canvas.save();canvas.translate(cx-dp(17),cy-dp(8));canvas.scale(dp(16)/24f,dp(16)/24f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setColor(INK);for(float gx:new float[]{4,13})for(float gy:new float[]{4,13})canvas.drawRoundRect(gx,gy,gx+7,gy+7,1,1,paint);canvas.restore();"
-        errorLine2="                                                                                                                                                                                            ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="525"
-            column="189"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="      canvas.save();canvas.translate(cx-dp(17),cy-dp(8));canvas.scale(dp(16)/24f,dp(16)/24f);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setColor(INK);for(float gx:new float[]{4,13})for(float gy:new float[]{4,13})canvas.drawRoundRect(gx,gy,gx+7,gy+7,1,1,paint);canvas.restore();"
-        errorLine2="                                                                                                                                                                                                                           ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="525"
-            column="220"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="      if(preparationFailed){canvas.save();canvas.translate(cx+dp(1),cy-dp(8));new Icon(&quot;warning&quot;,16,0xffff8a7a).draw(canvas);canvas.restore();}"
-        errorLine2="                                                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="526"
-            column="79"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
-        errorLine1="          for(float f:new float[]{.25f,.5f,.75f}){c.drawLine(w*f,0,w*f,h,paint);c.drawLine(0,h*f,w,h*f,paint);}"
-        errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
-            line="156"
-            column="23"/>
-    </issue>
-
-    <issue
-        id="DrawAllocation"
-        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
         errorLine1="        positions.add(new Rect(x+lp.leftMargin,y,x+lp.leftMargin+child.getMeasuredWidth(),y+child.getMeasuredHeight()));"
         errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
@@ -593,28 +472,6 @@
 
     <issue
         id="ViewConstructor"
-        message="Custom view `RawEditCurvePanel` is missing constructor used by tools: `(Context)` or `(Context,AttributeSet)` or `(Context,AttributeSet,int)`"
-        errorLine1="final class RawEditCurvePanel extends FrameLayout {"
-        errorLine2="            ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="18"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="ViewConstructor"
-        message="Custom view `RawEditPad` is missing constructor used by tools: `(Context)` or `(Context,AttributeSet)` or `(Context,AttributeSet,int)`"
-        errorLine1="final class RawEditPad extends FrameLayout {"
-        errorLine2="            ~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
-            line="21"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="ViewConstructor"
         message="Custom view `Overlay` is missing constructor used by tools: `(Context)` or `(Context,AttributeSet)` or `(Context,AttributeSet,int)`"
         errorLine1="  static final class Overlay extends View {"
         errorLine2="                     ~~~~~~~">
@@ -680,50 +537,6 @@
     </issue>
 
     <issue
-        id="ClickableViewAccessibility"
-        message="Custom view `ResetSeekBar` overrides `onTouchEvent` but not `performClick`"
-        errorLine1="    public boolean onTouchEvent(MotionEvent event){"
-        errorLine2="                   ~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="189"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="ClickableViewAccessibility"
-        message="Custom view `PhotoSurface` overrides `onTouchEvent` but not `performClick`"
-        errorLine1="    public boolean onTouchEvent(MotionEvent e){return pinch||super.onTouchEvent(e);}"
-        errorLine2="                   ~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="287"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="ClickableViewAccessibility"
-        message="Custom view `RollSlider` overrides `onTouchEvent` but not `performClick`"
-        errorLine1="    public boolean onTouchEvent(MotionEvent e){if(!isEnabled())return false;if(taps.completed(e)){listener.changed(RawEditCurvePanel.this.state.with(RawEditState.ROLLOFF,.5f));MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);super.onTouchEvent(cancel);cancel.recycle();return true;}return super.onTouchEvent(e);}"
-        errorLine2="                   ~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditCurvePanel.java"
-            line="99"
-            column="20"/>
-    </issue>
-
-    <issue
-        id="ClickableViewAccessibility"
-        message="`Surface#onTouchEvent` should call `Surface#performClick` when a click is detected"
-        errorLine1="    public boolean onTouchEvent(MotionEvent e){return touch(e,false);}"
-        errorLine2="                   ~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditPad.java"
-            line="182"
-            column="20"/>
-    </issue>
-
-    <issue
         id="AccessibilityFocus"
         message="Do not force accessibility focus, as this interferes with screen readers and gives an inconsistent user experience, especially across apps"
         errorLine1="  @Override public void onBackPressed(){if(detail>=0){int selected=detail;detail=-1;screen();scroll.post(()->{if(returnKeyboardFocus){cards[selected].setFocusableInTouchMode(true);cards[selected].requestFocus();}scroll.scrollTo(0,listY);if(returnAccessibilityFocus)cards[selected].performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,null);});}else super.onBackPressed();}"
@@ -781,94 +594,6 @@
     <issue
         id="SetTextI18n"
         message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="        for (int result : results) if (result != PackageManager.PERMISSION_GRANTED) { status.setText(&quot;Bluetoothの権限が必要です。&quot;); return; }"
-        errorLine2="                                                                                                     ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="132"
-            column="102"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
-        errorLine1="                button(devices, name, () -> { cancelPending(); selected = device; selectedName = name; wake.setEnabled(true); status.setText(name + &quot;を選択しました。登録済みなら保存したパスコードを使います。&quot;); });"
-        errorLine2="                                                                                                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="140"
-            column="142"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="            public void onError(CameraBleWake.Outcome error) { if (foreground &amp;&amp; error != CameraBleWake.Outcome.CANCELLED) status.setText(&quot;カメラを探せませんでした。Bluetoothと権限を確認してください。&quot;); }"
-        errorLine2="                                                                                                                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="143"
-            column="139"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                    if (error) { status.setText(&quot;登録情報を読み取れません。QRを再登録してください。&quot;); wake.setEnabled(true); return; }"
-        errorLine2="                                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="165"
-            column="49"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                    if (code.length == 0) { status.setText(&quot;QRを登録するか、パスコードを入力してください。&quot;); wake.setEnabled(true); return; }"
-        errorLine2="                                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="167"
-            column="60"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                            case PROTOCOL_ACCEPTED: status.setText(&quot;カメラが操作を受け付けました。カメラの状態を確認し、Wi-Fi設定で接続してください。&quot;); break;"
-        errorLine2="                                                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="174"
-            column="68"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                            case AUTH_REJECTED: status.setText(&quot;認証できませんでした。QRを再登録するか、パスコードを確認してください。&quot;); break;"
-        errorLine2="                                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="175"
-            column="64"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="                            default: status.setText(&quot;操作できませんでした。カメラとBluetoothの状態を確認して再試行してください。&quot;);"
-        errorLine2="                                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/CameraBleActivity.java"
-            line="179"
-            column="53"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
         errorLine1="        usbAutoOpen.setText(&quot;USB接続時にLoupeを開く&quot;);"
         errorLine2="                            ~~~~~~~~~~~~~~~~~">
         <location
@@ -919,50 +644,6 @@
             file="src/main/java/jp/nano/rawgallery/CameraImportActivity.java"
             line="1433"
             column="21"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="        auto.setText(&quot;カメラのWi-Fi接続時に自動で取り込む&quot;); auto.setMinHeight(dp(48));"
-        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/Ep7WifiActivity.java"
-            line="75"
-            column="22"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="            status.setText(&quot;Wi-Fiパネルを開けませんでした。Wi-Fi設定から接続してください。&quot;);"
-        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/Ep7WifiActivity.java"
-            line="121"
-            column="28"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="        status.setText(&quot;Wi-Fi接続を待っています…&quot;);"
-        errorLine2="                       ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/Ep7WifiActivity.java"
-            line="129"
-            column="24"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="String literal in `setText` can not be translated. Use Android resources instead."
-        errorLine1="            status.setText(&quot;Wi-Fiに接続できませんでした。カメラを確認して再試行してください。&quot;);"
-        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/Ep7WifiActivity.java"
-            line="146"
-            column="28"/>
     </issue>
 
     <issue
@@ -1109,50 +790,6 @@
     </issue>
 
     <issue
-        id="SetTextI18n"
-        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
-        errorLine1="          scopeLabel.setText(scope()+&quot; · &quot;+tags.size()+&quot;個&quot;);"
-        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/TagActivity.java"
-            line="175"
-            column="30"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
-        errorLine1="            Button row=TagListUi.row(this,item.name,()->openTag(item));if(haveCounts)TagListUi.summary(row,item.name,summary.attached,summary.excluded);else {row.setText(item.name+&quot;\nタグ付き — · 該当しない —&quot;);row.setContentDescription(item.name+&quot;。写真と枚数を読み込めませんでした。タグを開く&quot;);TagListUi.photoFailure(row);}"
-        errorLine2="                                                                                                                                                                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/TagActivity.java"
-            line="179"
-            column="171"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
-        errorLine1="    if(confidenceSummary!=null)confidenceSummary.setText(&quot;タグ付き &quot;+attached+&quot;枚&quot;+(inferred>0?&quot;（推定 &quot;+inferred+&quot;枚）&quot;:&quot;&quot;)+&quot; · 該当しない &quot;+excluded+&quot;枚 · 未確認 &quot;+(photos.size()-attached-excluded)+&quot;枚&quot;);"
-        errorLine2="                                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/TagActivity.java"
-            line="468"
-            column="58"/>
-    </issue>
-
-    <issue
-        id="SetTextI18n"
-        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
-        errorLine1="    if(attachedState!=null){attachedState.setText(&quot;タグ付き &quot;+attached);attachedState.setContentDescription(&quot;タグ付き &quot;+attached);}"
-        errorLine2="                                                  ~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/TagActivity.java"
-            line="469"
-            column="51"/>
-    </issue>
-
-    <issue
         id="RtlHardcoded"
         message="Use &quot;`Gravity.END`&quot; instead of &quot;`Gravity.RIGHT`&quot; to ensure correct behavior in right-to-left locales"
         errorLine1="    try{popup.showAtLocation(target,Gravity.TOP|Gravity.RIGHT,popupX,popupY);"
@@ -1210,56 +847,12 @@
     <issue
         id="RtlHardcoded"
         message="Use &quot;`Gravity.START`&quot; instead of &quot;`Gravity.LEFT`&quot; to ensure correct behavior in right-to-left locales"
-        errorLine1="    badge=text(&quot;&quot;,12,INK);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(10),0,dp(10),0);badge.setBackground(rounded(0x9e000000,12));badge.setVisibility(View.GONE);badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-2,dp(24),Gravity.TOP|Gravity.LEFT);bp.leftMargin=bp.topMargin=dp(12);picture.addView(badge,bp);"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                         ~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="119"
-            column="330"/>
-    </issue>
-
-    <issue
-        id="RtlHardcoded"
-        message="Use &quot;`Gravity.END`&quot; instead of &quot;`Gravity.RIGHT`&quot; to ensure correct behavior in right-to-left locales"
-        errorLine1="    busyIcon=new ProgressBar(this);busyIcon.setIndeterminateTintList(ColorStateList.valueOf(INK));busyIcon.setBackground(rounded(0x9e000000,14));busyIcon.setPadding(dp(5),dp(5),dp(5),dp(5));busyIcon.setVisibility(View.GONE);busyIcon.setContentDescription(&quot;反映しています&quot;);FrameLayout.LayoutParams ip=new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.RIGHT);ip.rightMargin=ip.topMargin=dp(12);picture.addView(busyIcon,ip);"
-        errorLine2="                                                                                                                                                                                                                                                                                                                                                                     ~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="120"
-            column="358"/>
-    </issue>
-
-    <issue
-        id="RtlHardcoded"
-        message="Use &quot;`Gravity.END`&quot; instead of &quot;`Gravity.RIGHT`&quot; to ensure correct behavior in right-to-left locales"
-        errorLine1="    fullBadge=new FullBadge();fullBadge.setVisibility(View.GONE);fullBadge.setOnClickListener(v->retryPreparation());FrameLayout.LayoutParams fp=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT);fp.rightMargin=dp(4);fp.topMargin=dp(2);picture.addView(fullBadge,fp);"
-        errorLine2="                                                                                                                                                                                                                ~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/RawEditActivity.java"
-            line="121"
-            column="209"/>
-    </issue>
-
-    <issue
-        id="RtlHardcoded"
-        message="Use &quot;`Gravity.START`&quot; instead of &quot;`Gravity.LEFT`&quot; to ensure correct behavior in right-to-left locales"
         errorLine1="      for(int i=0;i&lt;shown;i++){PhotoRepository.Photo photo=photos.get(i);FrameLayout tile=new FrameLayout(c);tile.setBackground(GalleryUi.shape(c,0xff26262a,6));tile.setClipToOutline(true);ImageView image=new ImageView(c);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);tile.addView(image,new FrameLayout.LayoutParams(-1,-1));previews.add(image);previewPhotos.add(photo);if(best.contains(photo.uri.toString())){View star=new View(c){final Paint p=new Paint(3);protected void onDraw(Canvas canvas){float d=getResources().getDisplayMetrics().density;canvas.save();canvas.scale(d,d);p.setStyle(Paint.Style.FILL);p.setColor(0xfff5b947);canvas.drawRoundRect(0,0,16,16,4,4,p);p.setColor(0xff241800);Path path=new Path();for(int j=0;j&lt;10;j++){double a=-Math.PI/2+j*Math.PI/5;float radius=j%2==0?5.5f:2.4f;float x=8+(float)Math.cos(a)*radius,y=8+(float)Math.sin(a)*radius;if(j==0)path.moveTo(x,y);else path.lineTo(x,y);}path.close();canvas.drawPath(path,p);canvas.restore();}};FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(dp(c,16),dp(c,16),Gravity.BOTTOM|Gravity.LEFT);sp.setMargins(dp(c,3),0,0,dp(c,3));tile.addView(star,sp);}thumbs.addView(tile,new ViewGroup.LayoutParams(dp(c,52),dp(c,52)));}"
         errorLine2="                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       ~~~~">
         <location
             file="src/main/java/jp/nano/rawgallery/ShareUi.java"
             line="135"
             column="1144"/>
-    </issue>
-
-    <issue
-        id="RtlHardcoded"
-        message="Use &quot;`Gravity.END`&quot; instead of &quot;`Gravity.RIGHT`&quot; to ensure correct behavior in right-to-left locales"
-        errorLine1="    LinearLayout ends=new LinearLayout(this);TextView broad=text(&quot;広く拾う&quot;,12),strict=text(&quot;絞り込む&quot;,12);broad.setPadding(0,0,0,0);strict.setPadding(0,0,0,0);strict.setGravity(Gravity.RIGHT);ends.addView(broad,new LinearLayout.LayoutParams(0,-2,1));ends.addView(strict,new LinearLayout.LayoutParams(0,-2,1));box.addView(ends);"
-        errorLine2="                                                                                                                                                                                  ~~~~~">
-        <location
-            file="src/main/java/jp/nano/rawgallery/TagActivity.java"
-            line="435"
-            column="179"/>
     </issue>
 
 </issues>

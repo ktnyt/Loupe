@@ -346,27 +346,24 @@ run_instrumentation() {
     printf 'Instrumentation adb status: %s\n' "$status" >&2
   fi
   case "$timing_mode" in
-    tag-confidence) expected='INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[0, 12000] ' ;;
     library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
     photo-storage) expected='INSTRUMENTATION_RESULT: stream=PASS photo storage ' ;;
     photo-storage-legacy-folder) expected='INSTRUMENTATION_RESULT: stream=PASS legacy-folder ' ;;
     photo-storage-archive) expected='INSTRUMENTATION_RESULT: stream=PASS legacy archive move:' ;;
-    storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic'; exact=1 ;;
+    storage-contracts) expected='INSTRUMENTATION_RESULT: stream=PASS camera-history-migration camera-ledger camera-ledger-teardown index-signature removable-album-persistence'; exact=1 ;;
     camera-history-migration) expected='INSTRUMENTATION_RESULT: stream=PASS CameraSync history migration'; exact=1 ;;
     amazon-retirement-consent-write) expected='INSTRUMENTATION_RESULT: stream=PASS consent writer ' ;;
     amazon-retirement-consent-read) expected='INSTRUMENTATION_RESULT: stream=PASS consent reader ' ;;
     release-upgrade-seed) expected='INSTRUMENTATION_RESULT: stream=PASS seeded synthetic MediaStore photos, history, ranking, tags and encrypted API settings'; exact=1 ;;
     release-upgrade-verify) expected='INSTRUMENTATION_RESULT: stream=PASS non-debuggable upgrade kept photos, history, ranking, tags and encrypted API settings'; exact=1 ;;
-    raw-edit-diagnostics) expected='INSTRUMENTATION_RESULT: stream=PASS RAW editor diagnostics:' ;;
-    confidence-store) expected='INSTRUMENTATION_RESULT: stream=PASS confidence SQLite:' ;;
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
     foreground-preview-lanes) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
   if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" -v mode="$timing_mode" '
-    (mode == "tag-confidence" || mode == "library-navigation") &&
+    mode == "library-navigation" &&
       /(^|[^[:alnum:]_])(SKIP|UNVERIFIED)([^[:alnum:]_]|$)/ { bad = 1 }
     { if (finished && $0 !~ /^[[:space:]]*$/) bad = 1 }
     /^INSTRUMENTATION_CODE:/ {
@@ -398,8 +395,6 @@ run_instrumentation() {
     elif [[ "$label" == camera-pilot-staged-transfer-ui || "$label" == camera-pilot-staged-transfer-ui\ \(*\) ]] &&
         grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result"; then
       staged_exit_reason "$started" "$result"
-    elif [[ "$timing_mode" == tag-confidence ]]; then
-      "$adb" -s "$serial" logcat -d -s LoupeConfidenceGate:I '*:S' || true
     fi
     if (( status != 0 )); then return "$status"; fi
     echo "$label did not report PASS." >&2
@@ -479,9 +474,6 @@ if [[ "$segment" =~ ^(all|camera-onward|settings)$ ]]; then
     fi
     [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
     run_instrumentation 'diagnostic-local-export' -e mode diagnostic-local-export \
-      jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
-    [[ $("$adb" -s "$serial" shell pm clear jp.nano.rawgallery) == Success ]]
-    run_instrumentation 'raw-edit-diagnostics' -e mode raw-edit-diagnostics -e disposable-avd true \
       jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation </dev/null
     if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
       echo "release-sha=$tested_sha" >> "$GITHUB_OUTPUT"

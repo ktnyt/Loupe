@@ -14,7 +14,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** Actual photo viewer with generated images and isolated rankings; no send or tag save. */
+/** Actual photo viewer with generated images and isolated rankings; no send or save. */
 final class ViewerScreenChecks {
   static ZoomImageView image(View root) {
     if (root instanceof ZoomImageView) return (ZoomImageView) root;
@@ -116,7 +116,7 @@ final class ViewerScreenChecks {
     TagDetailChecks.require(
         v.actionButton("拡大") == null
             && v.actionButton("情報") != null
-            && v.actionButton("内蔵編集") != null,
+            && v.actionButton("内蔵編集") == null,
         "secondary operations retained");
   }
 
@@ -785,7 +785,7 @@ final class ViewerScreenChecks {
               TagDetailChecks.require(
                   viewer.getHeight() - viewer.stage.getBottom() >= GalleryUi.dp(a, 48),
                   "photo leaves room for direct actions");
-              toolbar(viewer, 8, false);
+              toolbar(viewer, 7, false);
               editBeforeShare(viewer);
               TagDetailChecks.require(
                   ((android.graphics.drawable.ColorDrawable) viewer.getBackground()).getColor()
@@ -1030,12 +1030,12 @@ final class ViewerScreenChecks {
           t,
           () -> {
             PhotoViewerUi v = viewer(a);
-            toolbar(v, 9, width <= 320);
+            toolbar(v, 7, width <= 320);
             editBeforeShare(v);
             TagDetailChecks.require(
-                v.actionButton("タグ") != null
+                v.actionButton("タグ") == null
                     && v.date.getContentDescription().toString().startsWith("更新日時"),
-                "content tag and modified fallback");
+                "content has no tag action and uses modified fallback");
           });
       shot(t, a, dir, "viewer-content-" + width);
       TagDetailChecks.ui(t, () -> a.onBackPressed());
@@ -1067,7 +1067,7 @@ final class ViewerScreenChecks {
       shot(t, a, dir, "viewer-cloud-zoom-" + width);
       return "PASS rootPaddingPx="
           + java.util.Arrays.toString(rootInsets)
-          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 8/9/4-operation direct/secondary hierarchy, text bounds/Back, image zoom AX action/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, content tag condition, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo/tag save or send invoked by test; existing startup index may update browsing DB.\n";
+          + "; generated actual viewer landscape/portrait loaded; edit/share ordering and 7/4-operation direct/secondary hierarchy, text bounds/Back, image zoom AX action/real double tap/pinch/swipe and paging endpoints, preview marker placement (presentation fixture), missing-file failure, comparison choice visibility and comparison/result share/info Back, external-only editing, modified/unknown date, cloud presentation checked. Ranking journals written only to isolated fixture preferences. No edit chooser, user ranking changes, photo save or send invoked by test; existing startup index may update browsing DB.\n";
     } finally {
       try (rankings) {
         TagDetailChecks.ui(

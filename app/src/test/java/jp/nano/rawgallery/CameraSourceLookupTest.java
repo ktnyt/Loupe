@@ -10,19 +10,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import jp.nano.rawgallery.CameraQuickImportSources.Profile;
 import jp.nano.rawgallery.CameraQuickImportSources.SdSource;
 import jp.nano.rawgallery.CameraQuickImportSources.SdState;
-import jp.nano.rawgallery.CameraQuickImportSources.Sources;
 import jp.nano.rawgallery.CameraSourceLookup.Route;
 import org.junit.jupiter.api.Test;
 
 class CameraSourceLookupTest {
   private final CameraSourceLookup normal = new CameraSourceLookup("dst", null, 7, false);
-  private final Profile wifi = new Profile("first", "camera");
 
   @Test
-  void sdRequestsDoNotFallBackToUsbOrWifi() {
+  void sdRequestsDoNotFallBackToUsb() {
     assertTrue(normal.preferUsb(true));
     assertFalse(normal.preferUsb(false));
     for (var lookup :
@@ -31,9 +28,7 @@ class CameraSourceLookupTest {
             new CameraSourceLookup("dst", null, 7, true))) {
       assertFalse(lookup.preferUsb(true));
       assertEquals(
-          Route.PICK_SD,
-          new CameraSourceLookup.Result(lookup, new Sources(null, List.of(wifi)), null, null)
-              .route(null));
+          Route.PICK_SD, new CameraSourceLookup.Result(lookup, null, null, null).route(null));
     }
   }
 
@@ -55,23 +50,20 @@ class CameraSourceLookupTest {
   void ambiguityAtEitherCheckRequiresSelection() {
     var ambiguous = new SdSource(SdState.AMBIGUOUS, null, "dst");
     var absent = new SdSource(SdState.DISCONNECTED, null, "dst");
-    assertEquals(Route.PICK_SD, result(Sources.fromSd(ambiguous, List.of(wifi))).route(absent));
-    assertEquals(Route.PICK_SD, result(Sources.fromSd(absent, List.of(wifi))).route(ambiguous));
-    assertEquals(Route.WIFI, result(Sources.fromSd(absent, List.of(wifi))).route(absent));
+    assertEquals(Route.PICK_SD, result(ambiguous).route(absent));
+    assertEquals(Route.PICK_SD, result(absent).route(ambiguous));
+    assertEquals(Route.PICK_SD, result(absent).route(absent));
   }
 
-  private CameraSourceLookup.Result result(Sources sources) {
-    return new CameraSourceLookup.Result(normal, sources, null, null);
+  private CameraSourceLookup.Result result(SdSource source) {
+    return new CameraSourceLookup.Result(normal, source, null, null);
   }
 
   @Test
-  void missingRegistryDiffersFromNoProfiles() {
+  void failedLookupDiffersFromUnregisteredCard() {
     assertEquals(Route.LOOKUP_FAILED, result(null).route(null));
-    assertEquals(Route.REGISTER, result(new Sources(null, List.of())).route(null));
-    assertEquals(Route.WIFI, result(new Sources(null, List.of(wifi))).route(null));
-    assertEquals(
-        Route.CHOOSE_WIFI,
-        result(new Sources(null, List.of(wifi, new Profile("2", "second")))).route(null));
+    var unregistered = new SdSource(SdState.UNREGISTERED, null, "dst");
+    assertEquals(Route.PICK_SD, result(unregistered).route(unregistered));
   }
 
   @Test

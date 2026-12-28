@@ -26,12 +26,12 @@ for check in tests/*.sh; do
   if [ "${1:-}" = --junit-in-gradle ]; then
     # HostRegressionTest invokes these same checks, including the RAW full-source shell fixture.
     case "$check" in
-      tests/automatic-tags.sh|tests/camera-ble.sh|tests/camera-connection.sh|\
+      tests/camera-operation-gate.sh|\
       tests/camera-dual-slot.sh|tests/camera-import-copy.sh|tests/camera-source.sh|\
-      tests/diagnostic-writer.sh|tests/ep7-wifi.sh|tests/index-refresh.sh|\
+      tests/diagnostic-writer.sh|tests/index-refresh.sh|\
       tests/nano-banana-e2.sh|tests/preparation-storage.sh|tests/ranking.sh|\
-      tests/raw-edit-state.sh|tests/raw-full-source.sh|tests/raw-structure.sh|tests/related-photos.sh|\
-      tests/share-history.sh|tests/sync-policy.sh|tests/tag-confidence.sh|tests/tag-judgments.sh|\
+      tests/raw-full-source.sh|tests/raw-structure.sh|\
+      tests/share-history.sh|tests/sync-policy.sh|\
       tests/video-formats.sh) continue ;;
     esac
   fi

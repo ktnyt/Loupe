@@ -5,69 +5,7 @@ import android.graphics.Typeface;
 import android.widget.*;
 import com.google.android.material.button.MaterialButton;
 
-/** Tag detail heading; counts already resolve human and automatic judgments. */
-final class TagDetailUi {
-  static LinearLayout heading(
-      Context c,
-      String scope,
-      String name,
-      int attached,
-      int automatic,
-      int excluded,
-      int unknown) {
-    LinearLayout box = new LinearLayout(c);
-    box.setOrientation(LinearLayout.VERTICAL);
-    box.setPadding(
-        GalleryUi.dp(c, 20), GalleryUi.dp(c, 40), GalleryUi.dp(c, 20), GalleryUi.dp(c, 20));
-    box.addView(text(c, scope, 13, 18, 0xffa9a9a4));
-    TextView title = text(c, name, 28, 36, GalleryUi.TEXT);
-    title.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
-    title.setAccessibilityHeading(true);
-    add(c, box, title);
-    add(
-        c,
-        box,
-        text(
-            c,
-            "タグ付き "
-                + attached
-                + "枚"
-                + (automatic > 0 ? "（自動 " + automatic + "枚）" : "")
-                + " · 該当しない "
-                + excluded
-                + "枚 · 未確認 "
-                + unknown
-                + "枚",
-            14,
-            20,
-            0xffa9a9a4));
-    return box;
-  }
-
-  private static void add(Context c, LinearLayout box, TextView text) {
-    LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-    p.topMargin = GalleryUi.dp(c, 4);
-    box.addView(text, p);
-  }
-
-  private static TextView text(Context c, String value, int size, int line, int color) {
-    TextView t = new TextView(c);
-    t.setText(value);
-    t.setTextSize(size);
-    t.setTextColor(color);
-    t.setIncludeFontPadding(false);
-    t.setLineHeight(Math.round(t.getTextSize() * line / size));
-    return t;
-  }
-
-  static Button state(Context c, String title, boolean selected, Runnable action) {
-    Button button = GalleryUi.chip(c, title, selected, action);
-    button.setIncludeFontPadding(false);
-    button.setPadding(
-        GalleryUi.dp(c, 8), GalleryUi.dp(c, 4), GalleryUi.dp(c, 8), GalleryUi.dp(c, 4));
-    return button;
-  }
-
+final class RankingControls {
   static Button action(Context c, String title, boolean primary, Runnable action) {
     Button b = new ActionButton(c);
     if (primary) MaterialUi.filled(b);
@@ -172,16 +110,12 @@ final class TagDetailUi {
     b.setIncludeFontPadding(false);
     b.setMinHeight(GalleryUi.dp(c, 64));
     b.setMinimumHeight(GalleryUi.dp(c, 64));
-    icon(c, b, title, true, 24);
-    return b;
-  }
-
-  private static void icon(Context c, Button b, String title, boolean top, int size) {
     ActionIcon icon = new ActionIcon(title, c.getResources().getDisplayMetrics().density);
-    int n = GalleryUi.dp(c, size);
-    icon.setBounds(0, 0, n, n);
-    b.setCompoundDrawables(top ? null : icon, top ? icon : null, null, null);
-    b.setCompoundDrawablePadding(GalleryUi.dp(c, top ? 4 : 8));
+    int size = GalleryUi.dp(c, 24);
+    icon.setBounds(0, 0, size, size);
+    b.setCompoundDrawables(null, icon, null, null);
+    b.setCompoundDrawablePadding(GalleryUi.dp(c, 4));
+    return b;
   }
 
   static LinearLayout dock(Context c, Button... buttons) {
@@ -213,10 +147,5 @@ final class TagDetailUi {
       p.topMargin = GalleryUi.dp(box.getContext(), 8);
       box.getChildAt(i).setLayoutParams(p);
     }
-  }
-
-  static void configureTile(ThumbnailCell cell) {
-    cell.fixedHeight = GalleryUi.dp(cell.getContext(), 96);
-    cell.badges.tagAtRight = true;
   }
 }

@@ -324,8 +324,7 @@ final class CameraSdUsbReprobeChecks {
                 "Set synthetic automatic entry destination");
             require(settings.edit().putBoolean("sd_auto", true).commit(), "Enable auto preference");
             activity.sdDiscovery =
-                (context, sdOnly, cancellation) -> {
-                  require(sdOnly, "Automatic entry does not look up Wi-Fi profiles or USB cameras");
+                (context, cancellation) -> {
                   var state =
                       switch (lookups.incrementAndGet()) {
                         case 3 -> CameraQuickImportSources.SdState.DISCONNECTED;
@@ -333,10 +332,8 @@ final class CameraSdUsbReprobeChecks {
                         case 5 -> CameraQuickImportSources.SdState.FOLDER_UNAVAILABLE;
                         default -> CameraQuickImportSources.SdState.UNREGISTERED;
                       };
-                  return CameraQuickImportSources.Sources.fromSd(
-                      new CameraQuickImportSources.SdSource(
-                          state, null, PhotoStorage.selected(context)),
-                      List.of());
+                  return new CameraQuickImportSources.SdSource(
+                      state, null, PhotoStorage.selected(context));
                 };
             harness.start();
             harness.setPermitted();

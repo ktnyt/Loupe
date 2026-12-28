@@ -209,7 +209,7 @@ final class ExifParityChecks {
         verifyShare(
             context, repository, store, provider, root, pixels, offsetMillis, zoneMillis / 1000);
         verifySourceReadScope(context, provider, root, pixels);
-        return "PASS EXIF same-input orientation 1-8, fallback, editor, dates, FF fill and owned"
+        return "PASS EXIF same-input orientation 1-8, fallback, dates, FF fill and owned"
             + " JPEG sharing; source read survives compaction/trim, repair and reclaim after release, handle failure/cancel\n"
             + "api="
             + Build.VERSION.SDK_INT
@@ -297,7 +297,6 @@ final class ExifParityChecks {
         legacy.getModel().equals(legacyModel) && legacy.getCaptureSeconds() == legacySeconds,
         name + " legacy local-zone seconds and model");
     provider.checkClosed(3);
-    verifyEditor(root, bytes, orientation);
     require(Arrays.equals(bytes, Files.readAllBytes(file.toPath())), name + " original unchanged");
   }
 
@@ -329,23 +328,6 @@ final class ExifParityChecks {
 
   private static int effective(int orientation) {
     return orientation >= 1 && orientation <= 8 ? orientation : 1;
-  }
-
-  private static void verifyEditor(File root, byte[] jpeg, int orientation) throws Exception {
-    for (boolean full : new boolean[] {false, true}) {
-      File copy = File.createTempFile("editor-", ".jpg", root);
-      Files.write(copy.toPath(), jpeg);
-      try (var source =
-          full ? RawEditSource.forFullResolution(copy) : RawEditSource.fromPrivateCopy(copy)) {
-        require(
-            source.originalWidth() == (orientation >= 5 ? HEIGHT : WIDTH)
-                && source.originalHeight() == (orientation >= 5 ? WIDTH : HEIGHT)
-                && (source.pixels == null) == full
-                && Arrays.equals(jpeg, Files.readAllBytes(copy.toPath())),
-            "main editor orientation metadata and owned bytes");
-      }
-      require(!copy.exists(), "main editor removes its own copy");
-    }
   }
 
   private static void verifyShare(

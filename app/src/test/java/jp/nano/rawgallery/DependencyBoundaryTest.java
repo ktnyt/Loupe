@@ -56,7 +56,7 @@ class DependencyBoundaryTest {
             Map.entry(StorageDiagnostics.class, Set.of(GalleryRemount.class)),
             Map.entry(
                 StorageChangeMonitor.class, Set.of(GalleryRemount.class, StorageDiagnostics.class)),
-            Map.entry(PhotoRepository.class, Set.of(TagStore.class, CameraPhotoPublisher.class)),
+            Map.entry(PhotoRepository.class, Set.of(CameraPhotoPublisher.class)),
             Map.entry(
                 OperationTimeline.class,
                 Set.of(

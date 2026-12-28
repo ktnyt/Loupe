@@ -60,7 +60,6 @@ final class GalleryUi {
       case "写真一覧":
       case "連写一覧":
       case "その他":
-      case "タグ":
       case "共有":
       case "すべての写真":
       case "すべて選択":

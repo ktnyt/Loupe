@@ -10,7 +10,7 @@ import android.widget.ScrollView;
 import java.lang.reflect.Field;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Uses isolated preferences and injected observations; never modifies real progress or tags. */
+/** Uses isolated preferences and injected observations; never modifies real progress. */
 final class DashboardChecks {
   static String run(Instrumentation t) throws Exception {
     String file = "dashboard-test-" + java.util.UUID.randomUUID();
@@ -119,7 +119,10 @@ final class DashboardChecks {
       onMain(t, () -> ((ScrollView) get(screen, "scroll")).scrollTo(0, 120));
       t.waitForIdleSync();
       final int[] expectedY = {120};
-      for (int i = 0; i < 4; i++) {
+      onMain(
+          t,
+          () -> require(((View[]) get(screen, "cards")).length == 2, "only preview cards remain"));
+      for (int i = 0; i < 2; i++) {
         final int index = i;
         onMain(
             t,
@@ -127,7 +130,7 @@ final class DashboardChecks {
               View card =
                   find(
                       screen.getWindow().getDecorView(),
-                      new String[] {"読み込み中の仮画像", "表示用プレビュー", "タグのための写真の解析", "自動のタグ付け"}[index]);
+                      new String[] {"読み込み中の仮画像", "表示用プレビュー"}[index]);
               require(card != null, "card " + index);
               card.setFocusableInTouchMode(true);
               card.requestFocus();
@@ -192,7 +195,7 @@ final class DashboardChecks {
               require(
                   ((ScrollView) get(recreated, "scroll")).getScrollY() == expectedY[0],
                   "recreated back position"));
-      return "PASS dashboard: unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 4 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
+      return "PASS dashboard: unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 2 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
     } finally {
       if (a != null) {
         DashboardActivity screen = a;

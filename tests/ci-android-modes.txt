@@ -17,11 +17,6 @@ burst-bulk-winners
 sort-naming
 single-best
 
-# Tagging and selection
-tag-detail
-tag-confidence confidence_rebuild_delay_ms both
-selected-tags
-
 # Viewer and layout checks with generated fixtures
 viewer-screen
 viewer-load
@@ -32,7 +27,7 @@ system-insets
 material3
 
 # Albums
-album-tags libraryFixture true
+album-library libraryFixture true
 
 # Sharing and process restart
 share-screen
@@ -70,10 +65,7 @@ camera-pilot-usb-launch-choice choice default
 camera-pilot-import-progress
 camera-pilot-import-preview-queue
 camera-pilot-import-history
-camera-pilot-wifi-quick
 camera-pilot-quick-import
-camera-pilot-qr-ui
-camera-pilot-qr-image
 camera-pilot-sd-source-synthetic
 camera-pilot-sd-usb-reprobe
 camera-pilot-staged-transfer
@@ -85,13 +77,6 @@ camera-pilot-staged-transfer-ui font 1.3
 camera-pilot-sd-original
 camera-pilot-sd-video
 camera-pilot-sd-guards
-camera-pilot-paired-guards
-camera-pilot-paired-session
-camera-pilot-ble-diagnostics
-camera-pilot-qr-credentials
-camera-pilot-qr-seed
-camera-pilot-qr-verify
-ep7-wifi
 
 # Gallery and navigation
 camera-tabs

@@ -28,9 +28,6 @@ final class StatusView extends View {
     ALREADY,
     EMPTY,
     PREVIEW,
-    TAG,
-    AUTO_TAG,
-    NO_TAG,
     VIEWING
   }
 
@@ -621,19 +618,6 @@ final class StatusView extends View {
         cloud.close();
         c.drawPath(cloud, p);
         line(c, p, 4, 4, 20, 20);
-        break;
-      case TAG:
-      case AUTO_TAG:
-      case NO_TAG:
-        if (s == Symbol.NO_TAG) p.setPathEffect(new DashPathEffect(new float[] {2.5f, 2.5f}, 0));
-        if (s == Symbol.TAG) p.setStyle(Paint.Style.FILL);
-        line(c, p, 4, 12, 4, 5, 5, 4, 12, 4, 21, 13, 13, 21, 4, 12);
-        p.setPathEffect(null);
-        p.setStyle(Paint.Style.STROKE);
-        if (s == Symbol.AUTO_TAG) {
-          line(c, p, 8, 6.5f, 8, 9.5f);
-          line(c, p, 6.5f, 8, 9.5f, 8);
-        }
         break;
       case VIEWING:
         Path eye = new Path();

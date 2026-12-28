@@ -318,7 +318,7 @@ public final class CameraDocumentSource {
           && !DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)
           && row.getType(size) == Cursor.FIELD_TYPE_INTEGER
           && row.getLong(size) > 0
-          && row.getLong(size) <= Ep7WifiClient.MAX_FILE_BYTES
+          && row.getLong(size) <= CameraImportFile.MAX_BYTES
           && complete(row);
     } catch (SecurityException denied) {
       throw new ListingException(ListingException.Reason.NO_GRANT);
@@ -588,7 +588,7 @@ public final class CameraDocumentSource {
           try {
             long size = cursor.getLong(fileSize), modified = cursor.getLong(lastModified);
             if (files.size() + videos.size() >= 20000
-                || (!video && size > Ep7WifiClient.MAX_FILE_BYTES)) throw unavailable();
+                || (!video && size > CameraImportFile.MAX_BYTES)) throw unavailable();
             (video ? videos : files)
                 .add(
                     new Entry(
@@ -1137,7 +1137,7 @@ public final class CameraDocumentSource {
         // A non-empty read must advance or signal EOF. Reopen through the bounded photo retry.
         if (count == 0) throw new ZeroRead();
         bytes += count;
-        if (bytes > entry.file.bytes || bytes > Ep7WifiClient.MAX_FILE_BYTES)
+        if (bytes > entry.file.bytes || bytes > CameraImportFile.MAX_BYTES)
           throw new OriginalAccessException(OriginalAccessException.Reason.LENGTH);
         out.write(buffer, 0, count);
       }

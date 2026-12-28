@@ -237,6 +237,8 @@ final class ShareCapacityUiChecks {
     TagDetailChecks.require(
         !((View) RankingResultChecks.get(a, "selectionSort")).isShown(),
         "whole-group selection does not offer frame marking");
+    TagDetailChecks.require(
+        TagDetailChecks.button(root, "タグ") == null, "selection omits the retired tag action");
     for (View action :
         new View[] {
           (View) RankingResultChecks.get(a, "selectionShare"),
