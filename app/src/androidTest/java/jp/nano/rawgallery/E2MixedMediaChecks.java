@@ -114,11 +114,13 @@ final class E2MixedMediaChecks {
 
   private static void checkScheduledCatalog(E2Photos photos, Context context) throws Exception {
     long revision = photos.settings.records.indexRevision();
-    if (E2AutoSync.needsCatalog(photos, BUCKET, false, null))
+    if (E2CatalogSync.needsCatalog(photos, BUCKET, false, null))
       throw new AssertionError("Unchanged backup would read the catalog");
-    if (!E2AutoSync.needsCatalog(photos, BUCKET, true, null)
-        || !E2AutoSync.needsCatalog(photos, BUCKET, true, revision - 1)
-        || E2AutoSync.needsCatalog(photos, BUCKET, true, revision))
+    if (E2CatalogSync.needsCatalog(photos, BUCKET, false, revision - 1)
+        || !E2CatalogSync.needsCatalog(photos, BUCKET, true, revision + 1)
+        || !E2CatalogSync.needsCatalog(photos, BUCKET, true, null)
+        || !E2CatalogSync.needsCatalog(photos, BUCKET, true, revision - 1)
+        || E2CatalogSync.needsCatalog(photos, BUCKET, true, revision))
       throw new AssertionError(
           "Cleanup must obtain a catalog unless this run has a current snapshot");
 
@@ -137,14 +139,14 @@ final class E2MixedMediaChecks {
       try {
         for (String state : List.of(E2Cleanup.RELEASING, E2Cleanup.RELEASED, "verified")) {
           reopened.settings.records.put(saved, state);
-          if (E2AutoSync.needsCatalog(reopened, BUCKET, false, null))
+          if (E2CatalogSync.needsCatalog(reopened, BUCKET, false, null))
             throw new AssertionError("A cleanup-state change would read the catalog: " + state);
         }
         reopened.settings.records.put(foreign, "verified");
-        if (E2AutoSync.needsCatalog(reopened, BUCKET, false, null))
+        if (E2CatalogSync.needsCatalog(reopened, BUCKET, false, null))
           throw new AssertionError("A write for another bucket would read the catalog");
         reopened.settings.records.put(foreign.put("bucket", BUCKET), "verified");
-        if (!E2AutoSync.needsCatalog(reopened, BUCKET, false, null))
+        if (!E2CatalogSync.needsCatalog(reopened, BUCKET, false, null))
           throw new AssertionError("A new verified receipt was treated as published");
         reopened
             .settings
@@ -154,7 +156,7 @@ final class E2MixedMediaChecks {
 
         JSONObject changed = new JSONObject(saved.toString()).put("version", "different-version");
         reopened.settings.records.put(changed, "verified");
-        if (!E2AutoSync.needsCatalog(reopened, BUCKET, false, null))
+        if (!E2CatalogSync.needsCatalog(reopened, BUCKET, false, null))
           throw new AssertionError("A different version was treated as published");
       } finally {
         reopened
@@ -164,7 +166,7 @@ final class E2MixedMediaChecks {
             .delete("photos", "key=?", new String[] {syntheticKey});
         reopened.settings.records.put(saved, "verified");
       }
-      if (E2AutoSync.needsCatalog(reopened, BUCKET, false, null))
+      if (E2CatalogSync.needsCatalog(reopened, BUCKET, false, null))
         throw new AssertionError("The acknowledged catalog would be read again");
     }
   }

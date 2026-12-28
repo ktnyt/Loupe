@@ -29,8 +29,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
@@ -45,12 +43,8 @@ final class E2AutoSync {
   private static final String SETTLED_MEDIA = "settledMedia";
   private static final String SETTLED_INVENTORY = "settledInventory";
   private static final String BATCH_LOW_SPACE = "batchLowSpace";
-  private static final Pattern ARCHIVE_HTTP_FAILURE =
-      Pattern.compile("IDrive e2の転送失敗 \\(HTTP ([0-9]{3})\\)");
 
   record Candidate(PhotoRepository.Photo photo, String volume, String version, long generation) {}
-
-  private record Publication(E2RecoveryCatalog.Snapshot snapshot, long revision) {}
 
   record Transfer(boolean ready, String fallbackHash, boolean lowSpace) {
     Transfer(boolean ready, String fallbackHash) {
@@ -322,8 +316,7 @@ final class E2AutoSync {
       batch.validateFallback(preferences, photos, originals, stopped);
       int readyBefore = batch.ready;
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
-      Publication published =
-          e2.catalogPending(bucket) ? tryPublishCatalog(context, e2, bucket, stopped) : null;
+      var published = E2CatalogSync.beforeTransfer(context, e2, bucket, stopped);
       RecentTransfers recent =
           new RecentTransfers(
               bucket,
@@ -345,16 +338,8 @@ final class E2AutoSync {
           unfinished || batch.lowSpace
               ? null
               : E2Cleanup.plan(context, e2, photos, bucket, stopped);
-      Long snapshotRevision =
-          published != null && published.snapshot() != null ? published.revision() : null;
-      boolean catalogFailed = false;
-      if (needsCatalog(e2, bucket, cleanup != null, snapshotRevision)) {
-        published = tryPublishCatalog(context, e2, bucket, stopped);
-        catalogFailed = published == null;
-      }
-      requireDestination(context, bucket, stopped);
-      if (cleanup != null && published != null && published.snapshot() != null)
-        E2Cleanup.sweep(context, e2, cleanup, bucket, stopped, published.snapshot());
+      boolean catalogFailed =
+          E2CatalogSync.finish(context, e2, bucket, stopped, cleanup, published);
 
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
@@ -409,7 +394,7 @@ final class E2AutoSync {
     }
   }
 
-  private static void reportLowSpace(SharedPreferences preferences) {
+  static void reportLowSpace(SharedPreferences preferences) {
     preferences.edit().putString("failureReason", E2Archive.LOW_SPACE_MESSAGE).apply();
   }
 
@@ -520,14 +505,6 @@ final class E2AutoSync {
 
   private static void identityField(MessageDigest digest, long value) {
     for (int shift = 56; shift >= 0; shift -= 8) digest.update((byte) (value >>> shift));
-  }
-
-  static boolean needsCatalog(
-      E2Photos photos, String bucket, boolean hasCleanup, Long snapshotRevision) throws Exception {
-    return photos.catalogPending(bucket)
-        || (hasCleanup
-            && (snapshotRevision == null
-                || snapshotRevision != photos.settings.records.indexRevision()));
   }
 
   private static String mediaStamp(Context context, String bucket) {
@@ -698,41 +675,7 @@ final class E2AutoSync {
     requireRunning(stopped);
   }
 
-  private static Publication tryPublishCatalog(
-      Context context, E2Photos photos, String bucket, BooleanSupplier stopped) throws Exception {
-    requireDestination(context, bucket, stopped);
-    long revision = photos.settings.records.indexRevision();
-    long start = SystemClock.elapsedRealtime();
-    try {
-      state(context).edit().putBoolean("publishingCatalog", true).apply();
-      E2RecoveryCatalog.Snapshot snapshot = photos.publishCatalogIfAny(bucket);
-      requireDestination(context, bucket, stopped);
-      state(context).edit().remove("failureReason").apply();
-      return new Publication(snapshot, revision);
-    } catch (Exception failure) {
-      requireDestination(context, bucket, stopped);
-      String message = failure.getMessage();
-      Matcher http = ARCHIVE_HTTP_FAILURE.matcher(message == null ? "" : message);
-      Log.w(
-          "LoupeE2Sync",
-          "Catalog publication failed: "
-              + failure.getClass().getSimpleName()
-              + " elapsedMs="
-              + (SystemClock.elapsedRealtime() - start)
-              + (http.matches() ? " http=" + http.group(1) : ""));
-      if (E2Archive.isLowSpace(failure)) reportLowSpace(state(context));
-      else
-        state(context)
-            .edit()
-            .putString("failureReason", "復元一覧をクラウドに保存できませんでした。端末オリジナルは整理せず、次回の同期で再試行します")
-            .apply();
-      return null;
-    } finally {
-      state(context).edit().putBoolean("publishingCatalog", false).apply();
-    }
-  }
-
-  private static void requireDestination(Context context, String bucket, BooleanSupplier stopped)
+  static void requireDestination(Context context, String bucket, BooleanSupplier stopped)
       throws IOException {
     if (stopped.getAsBoolean()
         || Thread.currentThread().isInterrupted()

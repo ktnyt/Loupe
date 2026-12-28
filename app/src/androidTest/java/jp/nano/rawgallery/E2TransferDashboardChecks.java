@@ -15,6 +15,56 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exercises the normal e2 screen against synthetic state in an empty test profile. */
 final class E2TransferDashboardChecks {
+  private static void checkCatalogGate(Context context, String bucket) throws Exception {
+    var fixture = context.getSharedPreferences("test_e2_dashboard_catalog", Context.MODE_PRIVATE);
+    Context isolated =
+        new android.content.ContextWrapper(context) {
+          @Override
+          public Context getApplicationContext() {
+            return this;
+          }
+
+          @Override
+          public SharedPreferences getSharedPreferences(String name, int mode) {
+            return name.equals("e2_catalog_publication")
+                ? fixture
+                : super.getSharedPreferences(name, mode);
+          }
+        };
+    try (var photos = new E2Photos(isolated)) {
+      long revision = photos.settings.records.indexRevision();
+      if (E2CatalogSync.needsCatalog(photos, bucket, false, null)
+          || E2CatalogSync.needsCatalog(photos, bucket, true, revision)
+          || !E2CatalogSync.needsCatalog(photos, bucket, true, revision - 1)
+          || !E2CatalogSync.needsCatalog(photos, bucket, true, null))
+        throw new AssertionError("cleanup requires a current recovery snapshot");
+
+      // No configured credentials or live bucket. Both checks must stop before publication.
+      var plan = new E2Cleanup.Plan(30, java.util.List.of());
+      for (boolean cancelled : new boolean[] {true, false}) {
+        Context guarded =
+            cancelled
+                ? new android.content.ContextWrapper(context) {
+                  @Override
+                  public SharedPreferences getSharedPreferences(String name, int mode) {
+                    throw new AssertionError(
+                        "cancellation must stop before the sync settings check");
+                  }
+                }
+                : context;
+        try {
+          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, null);
+          throw new AssertionError("cancelled or disabled sync must not reach cleanup");
+        } catch (java.io.IOException expected) {
+          if (!"同期を中断したか、保存先が変わりました".equals(expected.getMessage())) throw expected;
+        }
+      }
+      if (!fixture.contains(bucket)) throw new AssertionError("catalog fixture was bypassed");
+    } finally {
+      if (!fixture.edit().clear().commit()) throw new AssertionError("clear test catalog");
+    }
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     SharedPreferences connection = context.getSharedPreferences("e2_connection", 0);
@@ -30,6 +80,7 @@ final class E2TransferDashboardChecks {
     AtomicBoolean worker = (AtomicBoolean) field.get(null);
     E2SyncActivity activity = null;
     try {
+      checkCatalogGate(context, bucket);
       activity =
           (E2SyncActivity)
               test.startActivitySync(
