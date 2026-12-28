@@ -14,6 +14,17 @@ import jp.nano.rawgallery.camera.SdSourceRegistrations;
 final class StagedTransferQueue {
   private StagedTransferQueue() {}
 
+  // A mount notification can wake the worker but does not authorize a write.
+  static boolean matchesMount(
+      List<StagedTransfer> pending, String mounted, Predicate<String> writable) {
+    return pending.stream()
+        .anyMatch(
+            item ->
+                mounted == null
+                    ? writable.test(item.volume())
+                    : mounted.equalsIgnoreCase(item.volume()));
+  }
+
   // A finished journal may outlive its acknowledgement. A live one must still have a receipt.
   static Optional<StagedTransfer> receipt(List<StagedTransfer> pending, String current) {
     return pending.stream().filter(item -> current.equals(item.id())).findFirst();
