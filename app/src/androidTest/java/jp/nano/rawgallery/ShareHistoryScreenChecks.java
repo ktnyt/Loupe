@@ -476,6 +476,8 @@ final class ShareHistoryScreenChecks {
   }
 
   private static void awaitViewer(Instrumentation test, MainActivity activity) throws Exception {
+    DiagnosticChecks.waitFor(
+        test, () -> (boolean) get(activity, "detail") && get(activity, "viewing") != null);
     test.waitForIdleSync();
     Future<?> viewing = (Future<?>) get(activity, "viewing");
     require(viewing != null, "Photo tap launched viewer");

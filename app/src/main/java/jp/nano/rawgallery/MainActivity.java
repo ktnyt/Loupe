@@ -1407,6 +1407,10 @@ public final class MainActivity extends DiagnosticActivity {
       throws IOException {
     if (snapshot.phase() != RankingStore.Phase.READY)
       throw new IOException("Selection unavailable");
+    if (group.size() == 1) {
+      String id = photos.get(group.get(0)).archiveKey();
+      return snapshot.selected(id) ? Set.of(id) : Set.of();
+    }
     if (snapshot != cachedRanks) {
       rankCache.clear();
       cachedRanks = snapshot;

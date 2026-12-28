@@ -116,8 +116,15 @@ final class RankingStore {
     }
 
     boolean selected(String archiveKey) throws IOException {
-      String value = raw(selectionKey(archiveKey));
-      return value == null ? singleBest(archiveKey) : decodeSingleBest(value);
+      return selected(archiveKey, false);
+    }
+
+    private boolean selected(String archiveKey, boolean legacyWinner) throws IOException {
+      String digest = photoDigest(archiveKey);
+      String value = raw("select-v1-" + digest);
+      return value == null
+          ? decodeSingleBest(raw("single-best-v1-" + digest)) || legacyWinner
+          : decodeSingleBest(value);
     }
 
     // A burst journal is keyed by the digest of its complete, sorted membership. Until the
@@ -127,9 +134,7 @@ final class RankingStore {
       Set<String> winners = new HashSet<>(legacyWinners(memberIds));
       Set<String> result = new HashSet<>();
       for (String id : memberIds) {
-        String value = raw(selectionKey(id));
-        if (value == null ? singleBest(id) || winners.contains(id) : decodeSingleBest(value))
-          result.add(id);
+        if (selected(id, winners.contains(id))) result.add(id);
       }
       return Set.copyOf(result);
     }
@@ -178,6 +183,10 @@ final class RankingStore {
     PhotoRanking ranking() {
       return new PhotoRanking(ids, storedJournal == null ? "" : storedJournal);
     }
+  }
+
+  private static String photoDigest(String archiveKey) throws IOException {
+    return PhotoKeyDigest.sha256(archiveKey);
   }
 
   private static String selectionKey(String archiveKey) throws IOException {
