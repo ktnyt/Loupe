@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def snapshot(shell, disk, prepare):
+def snapshot(shell, disk, previous):
     volumes = ["external_primary"]
     if disk:
         rows = [line.split() for line in shell("sm", "list-volumes", "public").splitlines()]
@@ -15,6 +15,7 @@ def snapshot(shell, disk, prepare):
             return None
         volumes.append(ids[0].lower())
 
+    prepare = previous is None or previous[0] != volumes
     call = ("content", "call", "--uri", "content://media", "--method")
     # wait_for_idle also initiates picker sync. Keep it outside passive sampling.
     if prepare and shell(*call, "wait_for_idle") != "Result: null":
@@ -49,7 +50,7 @@ def wait_ready(adb, serial, disk, clock=time.monotonic, sleep=time.sleep):
     ready = False
     while clock() < deadline:
         try:
-            sample = snapshot(shell, disk, previous is None)
+            sample = snapshot(shell, disk, previous)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             sample = None
         now = clock()

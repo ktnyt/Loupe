@@ -802,7 +802,7 @@ class MediaReadyTests(unittest.TestCase):
             self.assertEqual(command[:4], ["adb", "-s", "emulator-5998", "shell"])
             self.assertLessEqual(kwargs["timeout"], 90)
             if command[4] == "sm":
-                value = mounted
+                value = mounted(elapsed[0]) if callable(mounted) else mounted
             elif command[-1] == "wait_for_idle":
                 syncs.append(elapsed[0])
                 value = "Result: null"
@@ -810,7 +810,7 @@ class MediaReadyTests(unittest.TestCase):
                 value = query
             else:
                 volume = command[-1].split(":")[-1]
-                self.assertIn(volume, ["external_primary", "abcd-1234"])
+                self.assertIn(volume, ["external_primary", "abcd-1234", "abcd-5678"])
                 generation = generations(elapsed[0], volume)
                 value = "Result: Bundle[{android.intent.extra.INDEX=%s}]" % generation
             return subprocess.CompletedProcess(command, 0, value.encode())
@@ -818,11 +818,18 @@ class MediaReadyTests(unittest.TestCase):
         log = io.StringIO()
         with patch("ci_media_ready.subprocess.run", run), redirect_stdout(log):
             ready = ci_media_ready.wait_ready("adb", "emulator-5998", disk, lambda: elapsed[0], sleep)
+        if ready and callable(mounted):
+            self.assertEqual(syncs, [0, 1])
         if ready and not disk:
             self.assertEqual(syncs, [0])
         self.assertNotIn("abcd", log.getvalue().lower())
         self.assertNotIn("private", log.getvalue())
         return ready, elapsed[0]
+
+    def test_replacement_volume_requires_new_probe(self):
+        def mounted(t):
+            return "public:7,1 mounted ABCD-" + ("5678" if t else "1234")
+        self.assertEqual(self.run_gate(lambda t, v: 1, "public:7,1", mounted), (True, 4))
 
     def test_null_cursor_is_not_ready(self):
         self.assertEqual(self.run_gate(lambda t, v: 1, query="No result found."), (False, 90))
