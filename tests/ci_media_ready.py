@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def snapshot(shell, disk):
+def snapshot(shell, disk, prepare):
     volumes = ["external_primary"]
     if disk:
         rows = [line.split() for line in shell("sm", "list-volumes", "public").splitlines()]
@@ -16,12 +16,13 @@ def snapshot(shell, disk):
         volumes.append(ids[0].lower())
 
     call = ("content", "call", "--uri", "content://media", "--method")
-    if shell(*call, "wait_for_idle") != "Result: null":
+    # wait_for_idle also initiates picker sync. Keep it outside passive sampling.
+    if prepare and shell(*call, "wait_for_idle") != "Result: null":
         return None
     generations = []
     for volume in volumes:
         # A null cursor also prints "No result found." Require a real aggregate row.
-        if shell("content", "query", "--uri", f"content://media/{volume}/file",
+        if prepare and shell("content", "query", "--uri", f"content://media/{volume}/file",
                  "--projection", "'COUNT(_id)'", "--where", "0") != "Row: 0 COUNT(_id)=0":
             return None
         result = shell(*call, "get_generation", "--extra", "android.intent.extra.TEXT:s:" + volume)
@@ -42,12 +43,13 @@ def wait_ready(adb, serial, disk, clock=time.monotonic, sleep=time.sleep):
         return subprocess.run(command, check=True, capture_output=True,
                               timeout=max(0.01, deadline - clock())).stdout.decode(errors="replace").strip()
 
+    stable_since = start
     previous = None
     changes = unavailable = 0
     ready = False
     while clock() < deadline:
         try:
-            sample = snapshot(shell, disk)
+            sample = snapshot(shell, disk, previous is None)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             sample = None
         now = clock()

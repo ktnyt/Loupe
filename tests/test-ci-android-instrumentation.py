@@ -794,6 +794,7 @@ class MediaReadyTests(unittest.TestCase):
     def run_gate(self, generations, disk="", mounted="public:7,1 mounted ABCD-1234",
                  query="Row: 0 COUNT(_id)=0"):
         elapsed = [0]
+        syncs = []
         def sleep(seconds):
             elapsed[0] += seconds
 
@@ -803,6 +804,7 @@ class MediaReadyTests(unittest.TestCase):
             if command[4] == "sm":
                 value = mounted
             elif command[-1] == "wait_for_idle":
+                syncs.append(elapsed[0])
                 value = "Result: null"
             elif command[5] == "query":
                 value = query
@@ -816,6 +818,8 @@ class MediaReadyTests(unittest.TestCase):
         log = io.StringIO()
         with patch("ci_media_ready.subprocess.run", run), redirect_stdout(log):
             ready = ci_media_ready.wait_ready("adb", "emulator-5998", disk, lambda: elapsed[0], sleep)
+        if ready and not disk:
+            self.assertEqual(syncs, [0])
         self.assertNotIn("abcd", log.getvalue().lower())
         self.assertNotIn("private", log.getvalue())
         return ready, elapsed[0]
