@@ -60,6 +60,29 @@ final class DashboardObservation {
     return known ? NumberFormat.getIntegerInstance(Locale.JAPAN).format(n) : "—";
   }
 
+  static String[] fields(int index) {
+    return index == 1 ? new String[] {"準備済み", "対象"} : new String[] {"準備済み", "対象", "失敗"};
+  }
+
+  String value(int index, int field) {
+    return index == 1 ? count(field == 0 ? ready : total) : "—";
+  }
+
+  String cardDescription(int index, String name) {
+    String s = name + "。この工程だけの状態は記録されていません。";
+    String[] labels = fields(index);
+    for (int n = 0; n < labels.length; n++) s += labels[n] + "、" + spokenValue(index, n) + "。";
+    return s
+        + (index == 1
+            ? (at > 0 ? (old() ? "前回の観測時刻、" : "観測時刻、") + time() : "時刻の記録はありません")
+            : "時刻の記録はありません");
+  }
+
+  String spokenValue(int index, int field) {
+    String count = value(index, field);
+    return count.equals("—") ? "未計測" : count + (old() ? "、前回の観測値" : "");
+  }
+
   String time() {
     return at > 0 ? new SimpleDateFormat("HH:mm", Locale.JAPAN).format(new Date(at)) : "—";
   }

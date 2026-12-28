@@ -183,7 +183,7 @@ public final class DashboardActivity extends DiagnosticActivity {
           new Mark(StatusView.Symbol.UNKNOWN), new LinearLayout.LayoutParams(dp(24), dp(24)));
       panel.setContentDescription(NAMES[detail] + "。この工程だけの状態は記録されていません。");
       margin(panel, 16, 0, 16, 12);
-      String[] labels = fields(detail);
+      String[] labels = DashboardObservation.fields(detail);
       for (int n = 0; n < labels.length; n++) detailField(labels[n], detail, n);
       detailTime();
       View gap = new View(this);
@@ -249,7 +249,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     title.addView(chevron, new LinearLayout.LayoutParams(dp(26), -2));
     card.addView(title);
     Flow fields = new Flow();
-    String[] labels = fields(index);
+    String[] labels = DashboardObservation.fields(index);
     for (int n = 0; n < labels.length; n++) {
       final int field = n;
       LinearLayout value = row();
@@ -261,7 +261,7 @@ public final class DashboardActivity extends DiagnosticActivity {
           () ->
               setValue(
                   number,
-                  value(index, field),
+                  observation.value(index, field),
                   index == 1 && observation.known && observation.old()));
     }
     TextView time = text("—", 12, GalleryUi.MUTED);
@@ -292,7 +292,10 @@ public final class DashboardActivity extends DiagnosticActivity {
     card.setClickable(true);
     title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     fields.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-    bindings.add(() -> card.setContentDescription(cardDescription(index) + "。詳細を開く"));
+    bindings.add(
+        () ->
+            card.setContentDescription(
+                observation.cardDescription(index, NAMES[index]) + "。詳細を開く"));
     card.setOnClickListener(
         v -> {
           returnAccessibilityFocus = card.isAccessibilityFocused();
@@ -309,33 +312,6 @@ public final class DashboardActivity extends DiagnosticActivity {
                         null));
         });
     margin(card, 16, 0, 16, 8);
-  }
-
-  private String[] fields(int index) {
-    return index == 1 ? new String[] {"準備済み", "対象"} : new String[] {"準備済み", "対象", "失敗"};
-  }
-
-  private String value(int index, int field) {
-    return index == 1 ? observation.count(field == 0 ? observation.ready : observation.total) : "—";
-  }
-
-  private String cardDescription(int index) {
-    String s = NAMES[index] + "。この工程だけの状態は記録されていません。";
-    String[] labels = fields(index);
-    for (int n = 0; n < labels.length; n++)
-      s +=
-          labels[n]
-              + "、"
-              + (value(index, n).equals("—")
-                  ? "未計測"
-                  : value(index, n) + (observation.old() ? "、前回の観測値" : ""))
-              + "。";
-    return s
-        + (index == 1
-            ? (observation.at > 0
-                ? (observation.old() ? "前回の観測時刻、" : "観測時刻、") + observation.time()
-                : "時刻の記録はありません")
-            : "時刻の記録はありません");
   }
 
   private void job() {
@@ -428,14 +404,9 @@ public final class DashboardActivity extends DiagnosticActivity {
         () -> {
           setValue(
               value,
-              value(index, field) + (index == 1 && observation.known ? "枚" : ""),
+              observation.value(index, field) + (index == 1 && observation.known ? "枚" : ""),
               index == 1 && observation.known && observation.old());
-          row.setContentDescription(
-              name
-                  + "、"
-                  + (value(index, field).equals("—")
-                      ? "未計測"
-                      : value(index, field) + (observation.old() ? "、前回の観測値" : "")));
+          row.setContentDescription(name + "、" + observation.spokenValue(index, field));
         });
     content.addView(row);
     View line = new View(this);
