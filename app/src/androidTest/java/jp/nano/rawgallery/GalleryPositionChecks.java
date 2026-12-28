@@ -147,6 +147,28 @@ final class GalleryPositionChecks {
                 + grid[0].getCount(),
             e);
       }
+      LibraryPositions saved = new LibraryPositions();
+      test.runOnMainSync(
+          () -> {
+            var burst = new ArrayList<>(List.of(28, 29));
+            saved.bind("album", "camera", 0, burst);
+            saved.remember(grid[0], photos, shown);
+            burst.add(30);
+            saved.bind("album", "camera", 0, burst);
+            saved.restore(grid[0], photos, shown);
+          });
+      waitFor(
+          test, "different burst starts at the first cell", () -> grid[0].firstCellPosition() == 0);
+      test.runOnMainSync(
+          () -> {
+            saved.remember(grid[0], photos, shown);
+            saved.bind("album", "camera", 0, List.of(28, 29));
+            saved.restore(grid[0], photos, shown);
+          });
+      waitFor(
+          test,
+          "return to the original burst position",
+          () -> grid[0].firstCellPosition() == 28 && grid[0].getChildAt(0).getTop() == -37);
       test.runOnMainSync(
           () -> {
             anchor[0] = GalleryPosition.capture(grid[0], photos, shown);
