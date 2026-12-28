@@ -134,8 +134,8 @@ final class ThumbnailCell extends FrameLayout {
       }
       float rankWidth = rankFailed ? 20 : 0;
       if (!rank.isEmpty()) {
-        rankWidth = selectionStyle && rank.equals("1位") ? 20 : paint.measureText(rank) + 12;
-        if (selectionStyle && rank.equals("1位")) {
+        rankWidth = selectionStyle && rank.equals("★") ? 20 : paint.measureText(rank) + 12;
+        if (selectionStyle && rank.equals("★")) {
           paint.setStyle(Paint.Style.FILL);
           paint.setColor(0xfff5b947);
           float top = h - edge - 20;

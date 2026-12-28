@@ -43,7 +43,7 @@ final class PhotoFilterSheet extends BottomSheetDialog {
   }
 
   static final String[] CAMERAS = {"すべて", "GR", "OM-1", "E-P7", "Leitz", "その他"};
-  static final String[] RANKS = {"すべて", "1位", "順位が未決定", "順位決定済み"};
+  static final String[] RANKS = {"すべて", "セレクト", "未セレクト"};
   private final List<MaterialButton> ranks = new ArrayList<>(), cameras = new ArrayList<>();
   private final MaterialButton apply;
   private final TextView countFailure;
@@ -92,7 +92,7 @@ final class PhotoFilterSheet extends BottomSheetDialog {
         LibraryUi.toolbar(c, "絞り込み", LibraryUi.icon(c, R.drawable.ic_close, "閉じる", this::dismiss));
     title.setPadding(0, 0, 0, 0);
     body.addView(title);
-    body.addView(label(c, "順位"));
+    body.addView(label(c, "セレクト"));
     GridLayout rankGrid = new GridLayout(c);
     rankGrid.setColumnCount(2);
     rankGrid.setBackground(GalleryUi.shape(c, GalleryUi.PANEL, 24));
@@ -101,7 +101,7 @@ final class PhotoFilterSheet extends BottomSheetDialog {
       MaterialButton b =
           choice(
               c,
-              new String[] {"すべて", "1位", "未決定", "決定済み"}[i],
+              RANKS[i],
               RANKS[i],
               () -> {
                 this.rank = value;

@@ -2,6 +2,7 @@ package jp.nano.rawgallery;
 
 import android.content.SharedPreferences;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.*;
@@ -151,7 +152,7 @@ final class RankingBackend {
 
   record Attempt(WriteResult result, Throwable failure) {}
 
-  private record Repair(String key, String previous) {}
+  private record Repair(Map<String, String> previous) {}
 
   Attempt result(Outcome outcome, PhotoRanking ranking) {
     return new Attempt(new WriteResult(outcome, state, ranking), null);
@@ -216,14 +217,22 @@ final class RankingBackend {
   }
 
   Attempt commit(String key, String value, PhotoRanking ranking) throws IOException {
-    String previous = state.raw(key);
-    if (value.equals(previous)) return result(Outcome.UNCHANGED, ranking);
-    Snapshot next = state.changed(key, value);
-    Repair undo = new Repair(key, previous);
+    return commit(Map.of(key, value), ranking);
+  }
+
+  Attempt commit(Map<String, String> changes, PhotoRanking ranking) throws IOException {
+    Map<String, String> previous = new HashMap<>();
+    for (var entry : changes.entrySet()) {
+      String stored = state.raw(entry.getKey());
+      if (!entry.getValue().equals(stored)) previous.put(entry.getKey(), stored);
+    }
+    if (previous.isEmpty()) return result(Outcome.UNCHANGED, ranking);
+    Snapshot next = state.changed(changes);
+    Repair undo = new Repair(previous);
     boolean committed;
     Throwable failure = null;
     try {
-      committed = edit(key, value);
+      committed = edit(changes);
     } catch (RuntimeException | Error error) {
       committed = false;
       failure = error;
@@ -245,7 +254,7 @@ final class RankingBackend {
   private Attempt restore(Throwable originalFailure) {
     Throwable failure = null;
     try {
-      if (edit(repair.key(), repair.previous())) {
+      if (edit(repair.previous())) {
         repair = null;
         return null;
       }
@@ -271,10 +280,13 @@ final class RankingBackend {
     }
   }
 
-  private boolean edit(String key, String value) {
+  private boolean edit(Map<String, String> changes) {
     SharedPreferences.Editor editor = preferences.edit();
-    if (value == null) editor.remove(key);
-    else editor.putString(key, value);
+    changes.forEach(
+        (key, value) -> {
+          if (value == null) editor.remove(key);
+          else editor.putString(key, value);
+        });
     return editor.commit();
   }
 }

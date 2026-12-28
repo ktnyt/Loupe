@@ -158,7 +158,7 @@ public final class MainActivity extends DiagnosticActivity {
   private RankingStore.Subscription rankingSubscription;
   private RankingStore.Snapshot observedRanks, cachedRanks, displayedRanks;
   private boolean rankingForeground;
-  private Runnable refreshBurstRanks = () -> {};
+
   private StatusView rankEmpty;
   private LinearLayout rankFilterFailure;
   private boolean rankFilterReadFailed;
@@ -251,7 +251,7 @@ public final class MainActivity extends DiagnosticActivity {
   private SelectionResult presentedSelection;
   private int rankFilter;
   private final Map<Integer, List<Integer>> photoBundles = new HashMap<>();
-  private final Map<List<Integer>, PhotoRanking> rankCache = new HashMap<>();
+  private final Map<List<Integer>, Set<String>> rankCache = new HashMap<>();
   private List<Integer> selectionBurst;
   private SelectionUi.Summary selectionCount;
   private StatusView selectionRankStatus;
@@ -260,8 +260,7 @@ public final class MainActivity extends DiagnosticActivity {
   private TextView selectionTitle;
   private Button selectionShare, selectionAll, selectionSort, selectionTag;
   private SelectedPhotoTags selectionTags;
-  private BulkBestSheet.Entry selectionBulk;
-  private TextView bulkSavedNotice;
+
   private GalleryAdapter adapter;
   private String filter = "すべて";
   private String albumFolder;
@@ -358,7 +357,9 @@ public final class MainActivity extends DiagnosticActivity {
   private Bundle pendingRestore;
   private long burstRequest;
   private long albumRequest;
-  private int burstPosition;
+  private boolean burstStarsOnly;
+  private Button shareStars;
+  private boolean savingStars;
 
   private String generatedViewerUri;
   static final String GENERATED_IMAGE = "jp.nano.rawgallery.GENERATED_IMAGE";
@@ -390,6 +391,8 @@ public final class MainActivity extends DiagnosticActivity {
       albumFolder = GalleryIndex.normalizedAlbumFolder(state.getString("album"));
       filter = state.getString("camera", "すべて");
       rankFilter = state.getInt("rankFilter", 0);
+      if (rankFilter >= PhotoFilterSheet.RANKS.length) rankFilter = 1;
+      burstStarsOnly = state.getBoolean("burstStarsOnly");
       gallery();
       loadIndexedPhotos();
     } else albumHome();
@@ -481,6 +484,7 @@ public final class MainActivity extends DiagnosticActivity {
     state.putString("album", albumFolder);
     state.putString("camera", filter);
     state.putInt("rankFilter", rankFilter);
+    state.putBoolean("burstStarsOnly", burstStarsOnly);
     state.putBoolean("selecting", selecting);
     state.putBoolean("bestOnly", bestOnly);
     state.putStringArrayList("selectionKeys", selectionKeys(selectedPhotos, photos));
@@ -554,7 +558,7 @@ public final class MainActivity extends DiagnosticActivity {
     refreshSingleBest = () -> {};
     refreshExpandedChoice = () -> {};
     expandedRankUnavailable = false;
-    refreshBurstRanks = () -> {};
+
     rankEmpty = null;
     rankFilterFailure = null;
     rankingActions.clear();
@@ -655,23 +659,33 @@ public final class MainActivity extends DiagnosticActivity {
     advanceImageGeneration();
     activePreview = null;
     base();
-    if (burstMembers != null && !selecting) {
-      burstDetail();
-      return;
-    }
     refreshSingleBest = this::gallery;
     subtitle = label("", 14, MUTED);
     listStatus = new StatusView(this);
     awaitingPhotoStatus = false;
     String title =
-        burstMembers != null ? "連写" : albumFolder == null ? "写真" : new File(albumFolder).getName();
+        burstMembers != null
+            ? "連写 " + burstMembers.size() + "枚"
+            : albumFolder == null ? "写真" : new File(albumFolder).getName();
     LinearLayout header;
+    shareStars = null;
     if (selecting) {
+      if (burstMembers != null) bestOnly = false;
       selectionAll = LibraryUi.text(this, "表示分を選択", this::toggleVisibleSelection);
       header = LibraryUi.toolbar(this, "写真を選択", selectionAll);
       selectionTitle = (TextView) header.getChildAt(0);
       selectionTitle.setTextSize(20);
       header.addView(LibraryUi.icon(this, R.drawable.ic_close, "選択を終了", this::endSelection), 0);
+    } else if (burstMembers != null) {
+      header =
+          LibraryUi.toolbar(
+              this,
+              title,
+              LibraryUi.text(this, "複数選択", this::beginSelection),
+              LibraryUi.icon(this, R.drawable.ic_more, "その他", this::photoMenu));
+      ((TextView) header.getChildAt(0)).setTextSize(20);
+      header.addView(LibraryUi.icon(this, R.drawable.ic_back, "戻る", this::onBackPressed), 0);
+      selectionTitle = null;
     } else {
       header =
           LibraryUi.toolbar(
@@ -684,7 +698,22 @@ public final class MainActivity extends DiagnosticActivity {
     }
     root.addView(header);
     if (!selecting) root.addView(LibraryUi.metadata(this, subtitle, listStatus));
-    if (rankFilter != 0 || !filter.equals("すべて")) {
+    if (burstMembers != null && !selecting) {
+      LinearLayout actions = row();
+      actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+      actions.addView(
+          LibraryUi.text(
+              this,
+              burstStarsOnly ? "すべて表示" : "セレクトのみ",
+              () -> {
+                burstStarsOnly = !burstStarsOnly;
+                gallery();
+              }));
+      shareStars = LibraryUi.text(this, "セレクトを共有", this::shareBurstStars);
+      actions.addView(shareStars);
+      root.addView(actions);
+    }
+    if (burstMembers == null && (rankFilter != 0 || !filter.equals("すべて"))) {
       String condition =
           (rankFilter == 0 ? "" : PhotoFilterSheet.RANKS[rankFilter])
               + (rankFilter != 0 && !filter.equals("すべて") ? " · " : "")
@@ -729,6 +758,7 @@ public final class MainActivity extends DiagnosticActivity {
     displayed = new ArrayList<>();
     rebuildDisplayed();
     adapter = new GalleryAdapter();
+    if (burstMembers != null && !selecting) grid.onCellDoubleClick(this::toggleStar);
     grid.setCells(adapter);
     shownGalleryKey =
         albumFolder + "|" + filter + "|" + rankFilter + "|" + String.valueOf(burstMembers);
@@ -748,7 +778,7 @@ public final class MainActivity extends DiagnosticActivity {
             burstRequest = DiagnosticLog.id();
             DiagnosticLog.event("burst.open", burstRequest, "count", members.size());
             burstMembers = new ArrayList<>(members);
-            burstPosition = 0;
+            burstStarsOnly = false;
             gallery();
           } else showPhoto(members.get(0), false, ViewerTrace.GRID);
         });
@@ -765,7 +795,7 @@ public final class MainActivity extends DiagnosticActivity {
           root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
           if (!selecting) {
             selecting = true;
-            bestOnly = true;
+            bestOnly = burstMembers == null;
             selectedPhotos.clear();
           }
           toggleSelection(pos);
@@ -1338,333 +1368,6 @@ public final class MainActivity extends DiagnosticActivity {
         && previous.sha().equals(next.sha());
   }
 
-  private String burstSavedNotice;
-
-  private void burstDetail() {
-    DiagnosticLog.event("screen.burstDetail", burstRequest);
-    grid = null;
-    burstPosition = Math.max(0, Math.min(burstPosition, burstMembers.size() - 1));
-    LinearLayout header = row();
-    header.setPadding(dp(20), dp(40), dp(20), dp(16));
-
-    LinearLayout heading = vertical();
-    TextView title = label("連写 " + burstMembers.size() + "枚", 20, TEXT);
-    title.setAccessibilityHeading(true);
-    title.setIncludeFontPadding(false);
-    title.setTypeface(
-        android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
-    title.setMinHeight(dp(28));
-    heading.addView(title);
-    subtitle = label("", 12, MUTED);
-    header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-
-    FrameLayout stage = new FrameLayout(this);
-    stage.setBackgroundColor(Color.BLACK);
-    ImageView hero = new DiagnosticImageView(this);
-    hero.setScaleType(ImageView.ScaleType.FIT_CENTER);
-    stage.addView(hero, new FrameLayout.LayoutParams(-1, -1));
-    ShareHistoryUi.Overlay sharedHero =
-        new ShareHistoryUi.Overlay(
-            this,
-            () -> {
-              android.graphics.drawable.Drawable drawable = hero.getDrawable();
-              if (drawable == null
-                  || drawable.getIntrinsicWidth() <= 0
-                  || drawable.getIntrinsicHeight() <= 0)
-                return new RectF(0, 0, stage.getWidth(), stage.getHeight());
-              RectF bounds =
-                  new RectF(0, 0, drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight());
-              hero.getImageMatrix().mapRect(bounds);
-              bounds.offset(
-                  hero.getLeft() + hero.getPaddingLeft(), hero.getTop() + hero.getPaddingTop());
-              return bounds;
-            },
-            42,
-            3,
-            false);
-    stage.addView(sharedHero, new FrameLayout.LayoutParams(-1, -1));
-    TextView rank = label("", 12, Color.WHITE);
-    rank.setGravity(Gravity.CENTER);
-    rank.setIncludeFontPadding(false);
-    rank.setPadding(dp(10), 0, dp(10), 0);
-    TextView rankState = label("", 13, MUTED);
-    rankState.setVisibility(View.GONE);
-    heading.addView(rankState);
-    FrameLayout.LayoutParams badge =
-        new FrameLayout.LayoutParams(-2, dp(28), Gravity.TOP | Gravity.START);
-    badge.setMargins(dp(12), dp(12), dp(12), 0);
-    stage.addView(rank, badge);
-    TextView notice = label("", 14, TEXT);
-    notice.setMinHeight(dp(48));
-    notice.setGravity(Gravity.CENTER_VERTICAL);
-    notice.setPadding(dp(14), dp(8), dp(14), dp(8));
-    android.graphics.drawable.GradientDrawable noticeBackground =
-        GalleryUi.shape(this, 0xf01c1c1f, 24);
-    noticeBackground.setStroke(dp(1), 0xff3a3a3f);
-    notice.setBackground(noticeBackground);
-    notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    notice.setVisibility(View.GONE);
-    FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
-    np.setMargins(dp(16), dp(48), dp(16), 0);
-    stage.addView(notice, np);
-    hero.setOnClickListener(v -> showPhoto(burstMembers.get(burstPosition)));
-    HorizontalScrollView stripScroll = new HorizontalScrollView(this);
-    stripScroll.setHorizontalScrollBarEnabled(false);
-    stripScroll.setFillViewport(true);
-    LinearLayout strip = row();
-    strip.setGravity(Gravity.CENTER);
-    strip.setPadding(0, 0, 0, 0);
-    List<PhotoRepository.Photo> members = new ArrayList<>();
-    for (int member : burstMembers) members.add(photos.get(member));
-    int screenGeneration = generation;
-    StatusView loading = new StatusView(this);
-    loading.collapseWhenIdle();
-    loading.asCompact();
-    heading.addView(loading);
-    Button retry = button("再試行", () -> {});
-    final Runnable[] selection = new Runnable[1];
-    BurstPreviews previews =
-        new BurstPreviews(
-            this,
-            hero,
-            stage,
-            strip,
-            loading,
-            retry,
-            members,
-            (image, photo, edge, complete) ->
-                previewInto(
-                    image,
-                    photo,
-                    edge,
-                    loaded -> {
-                      complete.accept(loaded);
-                      sharedHero.postInvalidateOnAnimation();
-                    },
-                    false,
-                    true),
-            () -> screenGeneration == generation && !isDestroyed(),
-            position -> {
-              burstPosition = position;
-              selection[0].run();
-            });
-    refreshShareBadges =
-        () -> {
-          if (burstMembers == null || burstPosition >= burstMembers.size()) return;
-          PhotoRepository.Photo current = photos.get(burstMembers.get(burstPosition));
-          sharedHero.items(historyFor(current), historyAnimating);
-          hero.setContentDescription(
-              current.name + "、タップで写真を拡大" + ShareHistoryUi.description(historyFor(current)));
-          previews.history(this::historyFor);
-        };
-    Runnable update =
-        () -> {
-          DiagnosticLog.event("burst.select", burstRequest, "position", burstPosition);
-          int member = burstMembers.get(burstPosition);
-          PhotoRepository.Photo photo = photos.get(member);
-          notice.setVisibility(View.GONE);
-          previews.select(burstPosition);
-          refreshShareBadges.run();
-          int bestPosition = 0;
-          String winners = "";
-          boolean tied = false;
-          String rankNumber = "", rankDescription = "順位が未決定";
-          StatusView.Symbol rankSymbol = StatusView.Symbol.UNKNOWN;
-          RankingStore.Snapshot snapshot = rankingStore.snapshot();
-          try {
-            PhotoRanking saved = rankingFor(snapshot, burstMembers);
-            if (saved.done()) {
-              List<String> positions = new ArrayList<>();
-              int[] ranks = new int[burstMembers.size()];
-              for (int i = 0; i < burstMembers.size(); i++) {
-                ranks[i] = saved.rankOf(photos.get(burstMembers.get(i)).archiveKey());
-                if (ranks[i] == 1) positions.add(Integer.toString(i + 1));
-              }
-              winners = String.join("・", positions);
-              bestPosition = Integer.parseInt(positions.get(0));
-              tied = positions.size() > 1;
-              previews.ranks(ranks);
-              int number = saved.rankOf(photo.archiveKey());
-              rankNumber = (number == 1 && tied ? "同率" : "") + number + "位";
-              rankDescription = rankNumber + "、順位決定済み";
-              rankSymbol = StatusView.Symbol.COMPLETE;
-            } else if (saved.decisions() > 0) {
-              rankDescription = "順位決めの途中";
-              rankSymbol = StatusView.Symbol.PAUSED;
-            }
-          } catch (Exception e) {
-            boolean pending = snapshot.phase() == RankingStore.Phase.PENDING;
-            rankDescription = pending ? "順位を読み込んでいます" : "順位を読み込めません";
-            rankSymbol = pending ? StatusView.Symbol.RUNNING : StatusView.Symbol.FAILED;
-          }
-          if (rankSymbol != StatusView.Symbol.COMPLETE)
-            previews.ranks(new int[burstMembers.size()]);
-          rank.setVisibility(rankSymbol == StatusView.Symbol.COMPLETE ? View.VISIBLE : View.GONE);
-          rank.setText(rankNumber);
-          rank.setContentDescription(rankDescription);
-          boolean winner = "1位".equals(rankNumber) || "同率1位".equals(rankNumber);
-          rank.setTextColor(winner ? 0xff241800 : Color.WHITE);
-          rank.setBackground(GalleryUi.shape(this, winner ? 0xfff5b947 : 0xa8000000, 14));
-          rankState.setVisibility(
-              rankSymbol == StatusView.Symbol.UNKNOWN ? View.GONE : View.VISIBLE);
-          RankingUi.state(rankState, rankSymbol, bestPosition);
-          if (rankSymbol == StatusView.Symbol.COMPLETE) rankState.setText(winners + "枚目");
-          else if (rankSymbol == StatusView.Symbol.RUNNING
-              || rankSymbol == StatusView.Symbol.FAILED) rankState.setText(rankDescription);
-          rankState.setContentDescription(
-              rankSymbol == StatusView.Symbol.COMPLETE
-                  ? "順位決定済み、1位は" + winners + "枚目" + (tied ? "、同率" : "")
-                  : rankDescription);
-          heading.setContentDescription("連写 " + burstMembers.size() + "枚、" + rankDescription);
-        };
-    selection[0] = update;
-    stripScroll.addView(strip);
-    LinearLayout controls = vertical();
-    controls.setPadding(dp(16), dp(8), dp(16), dp(20));
-    controls.addView(stripScroll);
-    controls.addView(retry);
-    Button sort = GalleryUi.neutralPrimary(button(sortLabel(), this::openRanking));
-    sort.setElevation(0);
-    sort.setStateListAnimator(null);
-    RankingUi.add(controls, sort, 8);
-    Button best =
-        RankingUi.action(button("この写真を1位に", this::chooseCurrentBest), false, 48, 14, null);
-    RankingUi.inline(best, RankingUi.star(this), "1位にする", 18);
-    best.setTooltipText(best.getContentDescription());
-    Button share =
-        RankingUi.action(
-            button(
-                "共有",
-                () -> {
-                  List<PhotoRepository.Photo> selected = new ArrayList<>();
-                  for (int member : burstMembers) selected.add(photos.get(member));
-                  shareMenu(selected);
-                }),
-            false,
-            48,
-            14,
-            "共有");
-    RankingUi.add(controls, RankingUi.pair(this, best, share), 8);
-    refreshBurstRanks =
-        () -> {
-          update.run();
-          String currentSortLabel = sortLabel();
-          sort.setText(currentSortLabel);
-          sort.setContentDescription(currentSortLabel);
-          boolean pending = rankingStore.snapshot().phase() == RankingStore.Phase.PENDING;
-          sort.setEnabled(!pending);
-          best.setEnabled(!pending);
-        };
-    RankingUi.addDock(
-        controls,
-        RankingUi.dock(
-            this,
-            button(
-                "前の写真",
-                () -> {
-                  burstPosition = (burstPosition + burstMembers.size() - 1) % burstMembers.size();
-                  update.run();
-                }),
-            button(
-                "次の写真",
-                () -> {
-                  burstPosition = (burstPosition + 1) % burstMembers.size();
-                  update.run();
-                }),
-            button("拡大", () -> showPhoto(burstMembers.get(burstPosition))),
-            button(
-                "選択",
-                () -> {
-                  selecting = true;
-                  bestOnly = true;
-                  gallery();
-                }),
-            button("その他", this::photoMenu)),
-        8);
-    root.addView(
-        new RankingUi.Screen(this, header, stage, controls, true),
-        new LinearLayout.LayoutParams(-1, 0, 1));
-    refreshBurstRanks.run();
-    if (burstSavedNotice != null) {
-      notice.setText("✓  " + burstSavedNotice);
-      burstSavedNotice = null;
-      notice.setVisibility(View.VISIBLE);
-      notice.postDelayed(() -> notice.setVisibility(View.GONE), 4000);
-    }
-  }
-
-  private void chooseCurrentBest() {
-    RankingStore.Snapshot snapshot = rankingStore.snapshot();
-    try {
-      RankingStore.Burst basis = rankingBasis(snapshot, burstMembers);
-      PhotoRanking saved = basis.ranking();
-      List<Integer> members = List.copyOf(burstMembers);
-      String current = photos.get(members.get(burstPosition)).archiveKey();
-      int position = burstPosition, screen = generation;
-      List<String> winners = new ArrayList<>();
-      if (saved.done())
-        for (int i = 0; i < members.size(); i++)
-          if (saved.best().contains(photos.get(members.get(i)).archiveKey()))
-            winners.add((i + 1) + "枚目");
-      boolean canAdd = saved.done() && !saved.best().contains(current);
-      boolean tiedWinner =
-          saved.done() && saved.best().contains(current) && saved.best().size() > 1;
-      RankingStore store = rankingStore;
-      BurstBestSheet[] sheet = new BurstBestSheet[1];
-      sheet[0] =
-          new BurstBestSheet(
-              this,
-              canAdd,
-              tiedWinner,
-              (position + 1) + "枚目。いまの1位：" + String.join("・", winners),
-              (together, done) -> {
-                long request = DiagnosticLog.id();
-                DiagnosticLog.event(
-                    "ranking.direct.start",
-                    request,
-                    "together",
-                    together ? 1 : 0,
-                    "count",
-                    saved.ids.size());
-                store
-                    .submitBurst(
-                        basis,
-                        () -> {
-                          if (together) return basis.ranking().addCoWinner(current);
-                          PhotoRanking next = new PhotoRanking(basis.ids(), "B:");
-                          while (!next.done()) next = next.choose(next.upper().equals(current));
-                          return next;
-                        })
-                    .whenCompleteAsync(
-                        (result, error) -> {
-                          boolean persisted = rankingAccepted(result, error);
-                          DiagnosticLog.event(
-                              persisted ? "ranking.direct.saved" : "ranking.direct.failed",
-                              request);
-                          if (isDestroyed() || isFinishing() || store != rankingStore) return;
-                          if (rankingReadConflict(result)) {
-                            sheet[0].dismiss();
-                            if (generation == screen) rankChangedFeedback();
-                            return;
-                          }
-                          done.accept(persisted);
-                          if (persisted
-                              && generation == screen
-                              && members.equals(burstMembers)
-                              && burstPosition == position) {
-                            burstSavedNotice = together ? "同率1位に追加しました" : "1位にしました";
-                            gallery();
-                            rankingFrame(root, "ranking.direct.frame", request);
-                          }
-                        },
-                        main::post);
-              });
-      sheet[0].show();
-    } catch (Exception e) {
-      reportUnreadableRanking(snapshot, this::chooseCurrentBest);
-    }
-  }
-
   private static boolean rankingAccepted(RankingStore.WriteResult result, Throwable error) {
     return error == null
         && result != null
@@ -1679,7 +1382,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void rankChangedFeedback() {
-    feedback(StatusView.Symbol.PAUSED, "順位が変わりました。確認してからもう一度操作してください", null, "");
+    feedback(StatusView.Symbol.PAUSED, "セレクトが変わりました。確認してからもう一度操作してください", null, "");
   }
 
   private static void rankingFrame(View view, String event, long request) {
@@ -1698,21 +1401,22 @@ public final class MainActivity extends DiagnosticActivity {
     view.invalidate();
   }
 
-  private PhotoRanking rankingFor(List<Integer> members) throws IOException {
-    return rankingFor(rankingStore.snapshot(), members);
-  }
-
-  private PhotoRanking rankingFor(RankingStore.Snapshot snapshot, List<Integer> members)
+  private Set<String> stars(RankingStore.Snapshot snapshot, List<Integer> group)
       throws IOException {
+    if (snapshot.phase() != RankingStore.Phase.READY)
+      throw new IOException("Selection unavailable");
     if (snapshot != cachedRanks) {
       rankCache.clear();
       cachedRanks = snapshot;
     }
-    PhotoRanking cached = rankCache.get(members);
-    if (cached != null) return cached;
-    PhotoRanking saved = rankingBasis(snapshot, members).ranking();
-    rankCache.put(List.copyOf(members), saved);
-    return saved;
+    Set<String> selected = rankCache.get(group);
+    if (selected == null) {
+      List<String> ids = new ArrayList<>();
+      for (int member : group) ids.add(photos.get(member).archiveKey());
+      selected = snapshot.selected(ids);
+      rankCache.put(List.copyOf(group), selected);
+    }
+    return selected;
   }
 
   private RankingStore.Burst rankingBasis(RankingStore.Snapshot snapshot, List<Integer> members)
@@ -1736,6 +1440,43 @@ public final class MainActivity extends DiagnosticActivity {
     watchedRankingStore = null;
   }
 
+  private List<List<Integer>> importedGroups;
+
+  private void importLegacyStars() {
+    RankingStore owner = rankingStore;
+    if (bundles == importedGroups
+        || bundles.isEmpty()
+        || owner.snapshot().phase() != RankingStore.Phase.READY) return;
+    List<PhotoRepository.Photo> source = photos;
+    List<List<Integer>> groups = bundles;
+    importedGroups = groups;
+    scans.execute(
+        () -> {
+          List<List<String>> bursts = new ArrayList<>();
+          for (List<Integer> group : groups) {
+            if (group.size() < 2) continue;
+            try {
+              List<String> ids = new ArrayList<>();
+              for (int i : group) ids.add(source.get(i).archiveKey());
+              bursts.add(ids);
+            } catch (IOException failure) {
+              DiagnosticLog.event("selection.legacy.keyFailed", 0);
+            }
+          }
+          if (!bursts.isEmpty())
+            owner
+                .submitLegacySelections(bursts)
+                .whenCompleteAsync(
+                    (result, error) -> {
+                      if (!rankingAccepted(result, error)) {
+                        if (importedGroups == groups) importedGroups = null;
+                        DiagnosticLog.event("selection.legacy.failed", 0);
+                      }
+                    },
+                    main::post);
+        });
+  }
+
   private void rankingsPublished(RankingStore owner) {
     if (!rankingForeground
         || isDestroyed()
@@ -1744,6 +1485,7 @@ public final class MainActivity extends DiagnosticActivity {
     RankingStore.Snapshot snapshot = owner.snapshot();
     if (snapshot == observedRanks) return;
     observedRanks = snapshot;
+    importLegacyStars();
     rankCache.clear();
     presentedSelection = null;
     if (rankFilterSheet != null && rankFilterSheet.isShowing()) rankFilterSheet.refreshCount();
@@ -1751,8 +1493,7 @@ public final class MainActivity extends DiagnosticActivity {
     else if (detail && returnToRanking) refreshExpandedComparison(snapshot, false);
     else if (detail) refreshSingleBest.run();
     else if (!albumHome) {
-      if (burstMembers != null && !selecting) refreshBurstRanks.run();
-      else if (grid != null && adapter != null) {
+      if (grid != null && adapter != null) {
         GalleryPosition position = GalleryPosition.capture(grid, photos, displayed);
         rebuildDisplayed();
         updateRankEmpty(displayedRanks);
@@ -1766,11 +1507,11 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void reportUnreadableRanking(RankingStore.Snapshot snapshot, Runnable retry) {
     if (snapshot.phase() == RankingStore.Phase.PENDING) {
-      feedback(StatusView.Symbol.RUNNING, "順位を読み込んでいます", null, "");
+      feedback(StatusView.Symbol.RUNNING, "セレクトを読み込んでいます", null, "");
     } else {
       feedback(
           StatusView.Symbol.FAILED,
-          "順位を読み込めませんでした",
+          "セレクトを読み込めませんでした",
           () -> {
             rankingStore.retryLoad();
             if (rankingStore.snapshot().phase() == RankingStore.Phase.READY) retry.run();
@@ -1782,16 +1523,16 @@ public final class MainActivity extends DiagnosticActivity {
   private void updateRankEmpty(RankingStore.Snapshot snapshot) {
     if (rankEmpty == null) return;
     if (rankFilterFailure != null) rankFilterFailure.setVisibility(View.GONE);
-    if (rankFilter != 0 && snapshot.phase() == RankingStore.Phase.PENDING) {
-      rankEmpty.begin("順位を読み込んでいます");
-    } else if (rankFilter != 0
+    if (activeFilter() != 0 && snapshot.phase() == RankingStore.Phase.PENDING) {
+      rankEmpty.begin("セレクトを読み込んでいます");
+    } else if (activeFilter() != 0
         && (snapshot.phase() == RankingStore.Phase.FAILED || rankFilterReadFailed)) {
       rankEmpty.clear();
       if (rankFilterFailure == null) {
         rankFilterFailure = vertical();
         rankFilterFailure.setGravity(Gravity.CENTER_HORIZONTAL);
         rankFilterFailure.setPadding(dp(24), 0, dp(24), 0);
-        TextView message = label("順位を読み込めませんでした", 14, TEXT);
+        TextView message = label("セレクトを読み込めませんでした", 14, TEXT);
         message.setGravity(Gravity.CENTER);
         message.setTag("catalog-ranking-failure");
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1799,7 +1540,7 @@ public final class MainActivity extends DiagnosticActivity {
         Button retry =
             LibraryUi.text(
                 this,
-                "順位を読み直す",
+                "セレクトを読み直す",
                 () -> {
                   rankingStore.retryLoad();
                   if (rankingStore.snapshot().phase() == RankingStore.Phase.READY) gallery();
@@ -1890,9 +1631,7 @@ public final class MainActivity extends DiagnosticActivity {
             bestOnly,
             group -> {
               try {
-                PhotoRanking r = rankingFor(result.ranks, group);
-                if (!r.done()) return null;
-                Set<String> best = new HashSet<>(r.best());
+                Set<String> best = stars(result.ranks, group);
                 Set<Integer> winners = new HashSet<>();
                 for (int member : group)
                   if (best.contains(photos.get(member).archiveKey())) winners.add(member);
@@ -1951,12 +1690,81 @@ public final class MainActivity extends DiagnosticActivity {
     return hasPhotos;
   }
 
-  private String sortLabel() {
+  private int activeFilter() {
+    return burstMembers == null ? rankFilter : burstStarsOnly ? 1 : 0;
+  }
+
+  private void toggleStar(int position) {
+    if (burstMembers == null
+        || selecting
+        || position >= displayed.size()
+        || remounting(position)
+        || !requireCurrentBurstGrouping(position)) return;
+    saveStars(displayed.get(position));
+  }
+
+  private void toggleCheckedStars() {
+    if (!savingStars
+        && burstMembers != null
+        && !selectionRemounting()
+        && requireCurrentBurstGrouping(-1)) {
+      List<Integer> targets = selectedBurstMembers();
+      if (targets.size() == selectedPhotos.size()) saveStars(targets);
+    }
+  }
+
+  private void saveStars(List<Integer> targets) {
+    if (targets.isEmpty()) return;
+    RankingStore owner = rankingStore;
+    RankingStore.Snapshot snapshot = displayedRanks;
     try {
-      PhotoRanking saved = rankingFor(burstMembers);
-      return saved.done() ? "ソート結果" : saved.decisions() > 0 ? "ソートを再開" : "ソート";
-    } catch (Exception e) {
-      return "ソート";
+      Set<String> ids = rankingIds(targets);
+      boolean choose = !stars(snapshot, burstMembers).containsAll(ids);
+      boolean batch = selecting;
+      if (batch) {
+        savingStars = true;
+        selectionSort.setEnabled(false);
+      }
+      owner
+          .submitSelection(snapshot, ids, choose)
+          .whenCompleteAsync(
+              (result, error) -> {
+                if (batch) savingStars = false;
+                if (isDestroyed() || isFinishing() || owner != rankingStore) return;
+                if (selecting) updateSelection();
+                if (rankingReadConflict(result)) rankChangedFeedback();
+                else if (!rankingAccepted(result, error))
+                  feedback(StatusView.Symbol.FAILED, "セレクトを保存できませんでした", null, "");
+                else if (grid != null)
+                  grid.announceForAccessibility(choose ? "セレクトしました" : "セレクトを解除しました");
+              },
+              main::post);
+    } catch (IOException | IllegalArgumentException e) {
+      reportUnreadableRanking(snapshot, this::gallery);
+    }
+  }
+
+  private void shareBurstStars() {
+    if (burstMembers == null || !requireCurrentBurstGrouping(-1)) return;
+    RankingStore.Snapshot snapshot = displayedRanks;
+    try {
+      Set<String> selected = stars(snapshot, burstMembers);
+      List<PhotoRepository.Photo> chosen = new ArrayList<>();
+      for (int member : burstMembers) {
+        PhotoRepository.Photo photo = photos.get(member);
+        if (selected.contains(photo.archiveKey())) {
+          if (GalleryRemount.pending(photo.uri)) {
+            explainGalleryWait(-1, true);
+            return;
+          }
+          chosen.add(photo);
+        }
+      }
+      List<PhotoRepository.Photo> source = photos;
+      if (!chosen.isEmpty())
+        shareMenu(chosen, snapshot, () -> source == photos && snapshot == rankingStore.snapshot());
+    } catch (IOException | IllegalArgumentException e) {
+      reportUnreadableRanking(snapshot, this::gallery);
     }
   }
 
@@ -1965,7 +1773,7 @@ public final class MainActivity extends DiagnosticActivity {
     for (List<Integer> group : bundles) for (int member : group) photoBundles.put(member, group);
     displayedRanks = rankingStore.snapshot();
     rankFilterReadFailed = false;
-    if (rankFilter != 0 && displayedRanks.phase() != RankingStore.Phase.READY) {
+    if (activeFilter() != 0 && displayedRanks.phase() != RankingStore.Phase.READY) {
       displayed = new ArrayList<>();
       return;
     }
@@ -1976,9 +1784,8 @@ public final class MainActivity extends DiagnosticActivity {
               photos,
               burstMembers == null ? bundles : List.of(burstMembers),
               burstMembers != null,
-              rankFilter,
-              snapshot,
-              members -> rankingFor(snapshot, members));
+              activeFilter(),
+              snapshot);
     } catch (IOException | IllegalArgumentException unreadable) {
       rankFilterReadFailed = true;
       displayed = new ArrayList<>();
@@ -1989,7 +1796,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (photos.isEmpty() || !requireCurrentBurstGrouping(-1)) return;
     showShareSelectionNotice(false);
     selecting = true;
-    bestOnly = true;
+    bestOnly = burstMembers == null;
     selectedPhotos.clear();
     gallery();
   }
@@ -2063,7 +1870,7 @@ public final class MainActivity extends DiagnosticActivity {
     DiagnosticLog.event("screen.selectionControls", 0);
     selectionCount = new SelectionUi.Summary(this);
     root.addView(selectionCount);
-    selectionRankStatus = status(StatusView.Symbol.RUNNING, "", "順位を読み込んでいます");
+    selectionRankStatus = status(StatusView.Symbol.RUNNING, "", "セレクトを読み込んでいます");
     selectionRankStatus.setTag("selection-rank-status");
     root.addView(selectionRankStatus);
     SelectionUi.BestSwitch check = new SelectionUi.BestSwitch(this);
@@ -2075,13 +1882,7 @@ public final class MainActivity extends DiagnosticActivity {
           bestOnly = enabled;
           updateSelection();
         });
-    root.addView(check, new LinearLayout.LayoutParams(-1, -2));
-    selectionBulk = null;
-    bulkSavedNotice = null;
-    if (burstMembers != null) {
-      selectionBulk = new BulkBestSheet.Entry(this, this::confirmBulkBest);
-      root.addView(selectionBulk, new LinearLayout.LayoutParams(-1, -2));
-    }
+    if (burstMembers == null) root.addView(check, new LinearLayout.LayoutParams(-1, -2));
     selectionShareNotice = label("共有する写真が変わりました。もう一度「共有」を押して確認してください", 14, TEXT);
     selectionShareNotice.setTag("selection-share-notice");
     selectionShareNotice.setPadding(dp(16), dp(6), dp(16), dp(6));
@@ -2089,9 +1890,11 @@ public final class MainActivity extends DiagnosticActivity {
     selectionShareNotice.setVisibility(selectionShareNeedsReview ? View.VISIBLE : View.GONE);
     root.addView(selectionShareNotice, new LinearLayout.LayoutParams(-1, -2));
     selectionShare = SelectionUi.action(this, "共有", true, this::shareSelection);
-    selectionSort = SelectionUi.action(this, "比較", false, () -> shareSelection(true));
+    selectionSort = SelectionUi.action(this, "セレクト", false, this::toggleCheckedStars);
+
     selectionTag = SelectionUi.action(this, "タグ", false, this::tagSelectedPhotos);
     root.addView(LibraryUi.actionBar(this, selectionTag, selectionSort, selectionShare));
+    if (burstMembers == null) selectionSort.setVisibility(View.GONE);
     updateSelection();
   }
 
@@ -2105,19 +1908,19 @@ public final class MainActivity extends DiagnosticActivity {
       for (int member : members) visible.add(photos.get(member).uri.toString());
     int hidden = 0;
     for (String key : selectedPhotos) if (!visible.contains(key)) hidden++;
-    List<Integer> bulkTargets = selectionBulk == null ? List.of() : selectedBurstMembers();
-    int outside = selectionBulk == null ? 0 : selectedPhotos.size() - bulkTargets.size();
+    List<Integer> bulkTargets = burstMembers == null ? List.of() : selectedBurstMembers();
+    int outside = burstMembers == null ? 0 : selectedPhotos.size() - bulkTargets.size();
     boolean rankUnavailable = result.retryRanking;
     selectionCount.setVisibility(rankUnavailable ? View.GONE : View.VISIBLE);
     selectionRankStatus.setVisibility(rankUnavailable ? View.VISIBLE : View.GONE);
     if (rankUnavailable) {
       if (result.ranks.phase() == RankingStore.Phase.PENDING) {
-        selectionRankStatus.begin("順位を読み込んでいます");
+        selectionRankStatus.begin("セレクトを読み込んでいます");
       } else {
         selectionRankStatus.show(
             StatusView.Symbol.FAILED,
             "",
-            "順位を読み込めませんでした",
+            "セレクトを読み込めませんでした",
             () -> {
               rankingStore.retryLoad();
               presentedSelection = null;
@@ -2132,10 +1935,27 @@ public final class MainActivity extends DiagnosticActivity {
         result.unresolved.size(),
         outside,
         !selectedPhotos.isEmpty());
-    if (selectionBulk != null) updateBulkBest(bulkTargets);
+
     if (selectionTitle != null)
       selectionTitle.setText(selectedPhotos.isEmpty() ? "写真を選択" : selectedPhotos.size() + "枚を選択");
-    selectionSort.setEnabled(!rankUnavailable && !result.unresolved.isEmpty());
+    if (burstMembers != null) {
+      selectionSort.setEnabled(false);
+      try {
+        boolean clear =
+            !bulkTargets.isEmpty()
+                && stars(result.ranks, burstMembers).containsAll(rankingIds(bulkTargets));
+        String action = clear ? "セレクトを解除" : "セレクト";
+        selectionSort.setText(action);
+        selectionSort.setContentDescription(action);
+        selectionSort.setEnabled(
+            !savingStars
+                && !bulkTargets.isEmpty()
+                && outside == 0
+                && result.ranks.phase() == RankingStore.Phase.READY);
+      } catch (IOException | IllegalArgumentException e) {
+        selectionSort.setEnabled(false);
+      }
+    }
     selectionTag.setEnabled(!selectedPhotos.isEmpty());
     ShareCapacityChecks.Snapshot capacity =
         shareCapacity.request(rankUnavailable ? List.of() : result.photos);
@@ -2170,180 +1990,6 @@ public final class MainActivity extends DiagnosticActivity {
     return ids;
   }
 
-  private void updateBulkBest(List<Integer> targets) {
-    if (rankingStore.snapshot().phase() == RankingStore.Phase.PENDING) {
-      selectionBulk.update("同率1位にする", "順位を読み込んでいます", "順位を読み込んでいます");
-      return;
-    }
-    if (targets.isEmpty()) {
-      selectionBulk.update("同率1位にする", "同率1位にする。この連写の写真を選ぶと使えます", "この連写の写真を選ぶと使えます");
-      return;
-    }
-    try {
-      PhotoRanking saved = rankingFor(burstMembers);
-      if (saved.done() && new HashSet<>(saved.best()).containsAll(rankingIds(targets))) {
-        selectionBulk.update("選んだ写真はすべて1位", "選んだ写真はすべて1位です", "選んだ写真はすべて1位です");
-        return;
-      }
-    } catch (IOException | IllegalArgumentException ignored) {
-      // Let the action surface the load error and offer a retry.
-    }
-    int count = targets.size();
-    String label =
-        count == 1 ? "1枚を1位に" : count + (count == burstMembers.size() ? "枚すべてを" : "枚を") + "同率1位に";
-    selectionBulk.update(label, "選んだ" + label + "する", null);
-  }
-
-  private void confirmBulkBest() {
-    if (selectionRemounting()) return;
-    List<Integer> members = List.copyOf(burstMembers);
-    List<Integer> targets = selectedBurstMembers();
-    if (targets.isEmpty()) return;
-    RankingStore.Snapshot snapshot = rankingStore.snapshot();
-    RankingStore.Burst basis;
-    PhotoRanking original;
-    Set<String> ids;
-    try {
-      basis = rankingBasis(snapshot, members);
-      original = basis.ranking();
-      ids = Set.copyOf(rankingIds(targets));
-    } catch (IOException | IllegalArgumentException e) {
-      reportUnreadableRanking(snapshot, this::confirmBulkBest);
-      return;
-    }
-    Set<String> winners = new HashSet<>(original.best());
-    if (winners.containsAll(ids)) return;
-
-    Set<Integer> visible = new HashSet<>();
-    for (List<Integer> tile : displayed) visible.addAll(tile);
-    List<Integer> ordinals = new ArrayList<>();
-    Set<Integer> targetMembers = new HashSet<>(targets);
-    int hidden = 0;
-    for (int i = 0; i < members.size(); i++) {
-      int member = members.get(i);
-      if (targetMembers.contains(member)) {
-        ordinals.add(i + 1);
-        if (!visible.contains(member)) hidden++;
-      }
-    }
-    int count = ids.size(), total = members.size();
-    boolean all = count == total;
-    int already = 0;
-    for (String id : ids) if (winners.contains(id)) already++;
-    String result = count == 1 ? "1枚を1位に" : count + "枚を同率1位に";
-    String action = original.done() ? result + "する" : count + "枚を1位にする";
-    String summary;
-    if (original.done()) {
-      summary =
-          all ? total + "枚すべてが同率1位になります。" : "いまの1位（" + winners.size() + "枚）はそのまま。ほかの順位の並びも保ちます。";
-      if (already > 0) summary += "うち" + already + "枚はすでに1位です。";
-    } else {
-      summary =
-          all
-              ? total + "枚すべてを同率1位にします。"
-              : "選んだ"
-                  + count
-                  + (count == 1 ? "枚を1位、" : "枚を同率1位、")
-                  + "ほかの"
-                  + (total - count)
-                  + "枚を同率"
-                  + (count + 1)
-                  + "位にします。";
-      if (original.decisions() > 0) summary += "途中の比較は置き換えます。";
-    }
-
-    int screen = generation;
-    RankingStore store = rankingStore;
-    BulkBestSheet[] sheet = new BulkBestSheet[1];
-    sheet[0] =
-        new BulkBestSheet(
-            this,
-            original.done(),
-            action,
-            summary,
-            hidden,
-            selectedPhotos.size() - targets.size(),
-            ordinals,
-            (ordinal, image) -> previewInto(image, photos.get(members.get(ordinal - 1)), dp(40)),
-            done -> {
-              long request = DiagnosticLog.id();
-              DiagnosticLog.event("ranking.bulk.start", request, "count", count);
-              store
-                  .submitBurst(basis, () -> basis.ranking().addCoWinners(ids))
-                  .whenCompleteAsync(
-                      (saved, error) -> {
-                        boolean persisted = rankingAccepted(saved, error);
-                        DiagnosticLog.event(
-                            persisted ? "ranking.bulk.saved" : "ranking.bulk.failed", request);
-                        if (isDestroyed() || isFinishing() || store != rankingStore) return;
-                        if (rankingReadConflict(saved)) {
-                          sheet[0].dismiss();
-                          if (generation == screen) rankChangedFeedback();
-                          return;
-                        }
-                        done.accept(persisted);
-                        if (persisted
-                            && generation == screen
-                            && selecting
-                            && members.equals(burstMembers))
-                          refreshAfterBulkBest(result + "しました", request);
-                      },
-                      main::post);
-            });
-    sheet[0].show();
-  }
-
-  private void refreshAfterBulkBest(String notice, long request) {
-    GalleryPosition position = GalleryPosition.capture(grid, photos, displayed);
-    rebuildDisplayed();
-    updateRankEmpty(displayedRanks);
-    adapter.notifyDataSetChanged();
-    if (position != null) position.restore(grid, photos, displayed);
-    updateSelection();
-
-    FrameLayout gridFrame = (FrameLayout) body.getChildAt(0);
-    if (bulkSavedNotice != null) gridFrame.removeView(bulkSavedNotice);
-    TextView message = label(notice, 14, TEXT);
-    message.setCompoundDrawablesRelative(
-        StatusView.glyphDrawable(StatusView.Symbol.COMPLETE, dp(18), TEXT), null, null, null);
-    message.setCompoundDrawablePadding(dp(8));
-    bulkSavedNotice = message;
-    message.setMinHeight(dp(48));
-    message.setGravity(Gravity.CENTER_VERTICAL);
-    message.setPadding(dp(14), dp(8), dp(14), dp(8));
-    android.graphics.drawable.GradientDrawable noticeShape = GalleryUi.shape(this, 0xf01c1c1f, 24);
-    noticeShape.setStroke(dp(1), 0xff3a3a3f);
-    message.setBackground(noticeShape);
-    message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-    params.setMargins(dp(16), 0, dp(16), dp(8));
-    gridFrame.addView(message, params);
-    message.postDelayed(
-        () -> {
-          gridFrame.removeView(message);
-          if (bulkSavedNotice == message) bulkSavedNotice = null;
-        },
-        4000);
-
-    View screen = root;
-    screen
-        .getViewTreeObserver()
-        .addOnPreDrawListener(
-            new ViewTreeObserver.OnPreDrawListener() {
-              @Override
-              public boolean onPreDraw() {
-                screen.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (screen.isHardwareAccelerated())
-                  screen
-                      .getViewTreeObserver()
-                      .registerFrameCommitCallback(
-                          () -> DiagnosticLog.event("ranking.bulk.frame", request));
-                return true;
-              }
-            });
-    screen.invalidate();
-  }
-
   private void endSelection() {
     showShareSelectionNotice(false);
     selecting = false;
@@ -2351,15 +1997,11 @@ public final class MainActivity extends DiagnosticActivity {
     selectedPhotos.clear();
     selectionCount = null;
     selectionShare = null;
-    selectionBulk = null;
+
     gallery();
   }
 
   private void shareSelection() {
-    shareSelection(false);
-  }
-
-  private void shareSelection(boolean sorting) {
     if (selectionRemounting()) return;
     DiagnosticLog.event("screen.shareSelection", 0);
     SelectionResult result = selectionResult();
@@ -2372,40 +2014,10 @@ public final class MainActivity extends DiagnosticActivity {
           });
       return;
     }
-    if (!sorting
-        && !result.photos.isEmpty()
-        && !shareCapacity.snapshot(result.photos).available.actionable()) return;
-    if (!sorting && (!result.photos.isEmpty() || !result.unresolved.isEmpty()))
-      showShareSelectionNotice(false);
-    if (!result.unresolved.isEmpty()) {
-      shareDialog =
-          new ShareUi.Confirmation(
-              this,
-              result.unresolved.size(),
-              () -> {
-                if (!isCurrentSelection(result)) {
-                  shareSelectionChanged();
-                  return;
-                }
-                selectionBurst = burstMembers == null ? null : new ArrayList<>(burstMembers);
-                rankingFromSelection = true;
-                burstMembers = new ArrayList<>(result.unresolved.get(0));
-                openRanking();
-              },
-              result.photos.isEmpty()
-                      || !shareCapacity.snapshot(result.photos).available.actionable()
-                  ? null
-                  : () -> {
-                    if (!isCurrentSelection(result)) {
-                      shareSelectionChanged();
-                      return;
-                    }
-                    if (shareCapacity.snapshot(result.photos).available.actionable())
-                      shareMenu(result.photos, result.ranks, () -> isCurrentSelection(result));
-                  });
-      shareDialog.show();
-    } else if (!result.photos.isEmpty())
-      shareMenu(result.photos, result.ranks, () -> isCurrentSelection(result));
+    if (result.photos.isEmpty() || !shareCapacity.snapshot(result.photos).available.actionable())
+      return;
+    showShareSelectionNotice(false);
+    shareMenu(result.photos, result.ranks, () -> isCurrentSelection(result));
   }
 
   private void leaveRanking() {
@@ -2468,21 +2080,12 @@ public final class MainActivity extends DiagnosticActivity {
                               candidates = loaded.photos;
                               candidateGroups = loaded.bundles;
                             }
-                          List<PhotoRepository.Photo> matching = candidates;
+
                           count = 0;
                           for (List<Integer> group :
                               RankedPhotoGroups.filter(
-                                  candidates,
-                                  candidateGroups,
-                                  false,
-                                  rank,
-                                  ranks,
-                                  members -> {
-                                    List<String> ids = new ArrayList<>();
-                                    for (int member : members)
-                                      ids.add(matching.get(member).archiveKey());
-                                    return ranks.burst(ids).ranking();
-                                  })) count += group.size();
+                                  candidates, candidateGroups, false, rank, ranks))
+                            count += group.size();
                         } catch (Exception unavailable) {
                           count = -1;
                         }
@@ -2622,11 +2225,31 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void updateCount() {
-    subtitle.setText(countText());
+    if (burstMembers != null && shareStars != null) {
+      shareStars.setEnabled(false);
+      try {
+        int count = stars(displayedRanks, burstMembers).size();
+        subtitle.setText("★ " + count + "枚をセレクト");
+        shareStars.setEnabled(count > 0);
+      } catch (IOException | IllegalArgumentException e) {
+        subtitle.setText(
+            displayedRanks.phase() == RankingStore.Phase.PENDING
+                ? "セレクトを読み込んでいます"
+                : "セレクトを読み込めませんでした");
+      }
+    } else subtitle.setText(countText());
   }
 
   private int adjacentPhotoPosition(int direction) {
     if (burstMembers != null) {
+      if (burstStarsOnly) {
+        for (int i = 0; i < displayed.size(); i++)
+          if (displayed.get(i).get(0) == index) {
+            int next = i + direction;
+            return next >= 0 && next < displayed.size() ? displayed.get(next).get(0) : -1;
+          }
+        return -1;
+      }
       int next = burstMembers.indexOf(index) + direction;
       return next >= 0 && next < burstMembers.size() ? burstMembers.get(next) : -1;
     }
@@ -3101,6 +2724,7 @@ public final class MainActivity extends DiagnosticActivity {
                       selectedPhotos.addAll(liveSelection);
                     }
                     bundles = snapshot.bundles;
+                    importLegacyStars();
                     rankCache.clear();
                     presentedSelection = null;
                   }
@@ -3112,6 +2736,7 @@ public final class MainActivity extends DiagnosticActivity {
                     selectedPhotos.clear();
                     selectedPhotos.addAll(restoredSelection);
                     burstMembers = restoredBurst(restored);
+                    if (burstMembers != null) bestOnly = false;
                     gallery();
                     return;
                   }
@@ -3514,10 +3139,10 @@ public final class MainActivity extends DiagnosticActivity {
       int representative = members.get(0);
       if (members.size() > 1)
         try {
-          PhotoRanking saved = rankingFor(snapshot, members);
-          if (saved.done())
+          Set<String> saved = stars(snapshot, members);
+          if (!saved.isEmpty())
             for (int member : members)
-              if (saved.best().contains(photos.get(member).archiveKey())) {
+              if (saved.contains(photos.get(member).archiveKey())) {
                 representative = member;
                 break;
               }
@@ -3559,23 +3184,16 @@ public final class MainActivity extends DiagnosticActivity {
       cell.badges.rank = "";
       cell.badges.rankFailed = false;
       List<Integer> group = photoBundles.get(members.get(0));
-      if (group != null && group.size() == 1 && !p.isVideo()) {
+      if (group != null && !p.isVideo()) {
         try {
-          if (snapshot.singleBest(p.archiveKey())) cell.badges.rank = "1位";
-        } catch (Exception e) {
-          rankReadDescription(cell, snapshot);
-        }
-      } else if (group != null && group.size() > 1) {
-        try {
-          PhotoRanking saved = rankingFor(snapshot, group);
-          cell.badges.rank =
-              saved.done() ? (members.size() > 1 ? "1位" : saved.rankOf(p.archiveKey()) + "位") : "";
+          if (stars(snapshot, group).contains(p.archiveKey())) {
+            cell.badges.rank = "★";
+            cell.setContentDescription(cell.getContentDescription() + "、セレクト済み");
+          }
         } catch (Exception e) {
           rankReadDescription(cell, snapshot);
         }
       }
-      if (!cell.badges.rank.isEmpty())
-        cell.setContentDescription(cell.getContentDescription() + "、" + cell.badges.rank);
       cell.badges.failed = false;
       cell.badges.invalidate();
       scrollingThumbnailInto(
@@ -3601,10 +3219,9 @@ public final class MainActivity extends DiagnosticActivity {
     boolean pending = snapshot.phase() == RankingStore.Phase.PENDING;
     cell.badges.rankFailed = !pending;
     cell.setContentDescription(
-        cell.getContentDescription() + (pending ? "、順位を読み込み中" : "、順位を読み込めませんでした"));
+        cell.getContentDescription() + (pending ? "、セレクトを読み込み中" : "、セレクトを読み込めませんでした"));
   }
 
-  /** Explicit singleton choice; never interpret a one-member comparison as a user choice. */
   private void singleBestAction(PhotoViewerUi viewer, PhotoRepository.Photo photo, int screen) {
     RankingStore store = rankingStore;
     SingleBestRecovery recovery = new SingleBestRecovery(viewer);
@@ -3613,13 +3230,15 @@ public final class MainActivity extends DiagnosticActivity {
       key = photo.archiveKey();
     } catch (IOException e) {
       Button retry =
-          viewer.action("1位", "1位", "順位を読み込めませんでした。押すと再試行", () -> showPhoto(index, false));
+          viewer.action("1位", "セレクト", "セレクトを読み込めませんでした。押すと再試行", () -> showPhoto(index, false));
       unknownStar(retry, false);
-      recovery.show("順位を読み込めませんでした", "順位を読み直す", retry::performClick);
+      recovery.show("セレクトを読み込めませんでした", "セレクトを読み直す", retry::performClick);
       return;
     }
+    RankingStore.Snapshot[] shown = {null};
+    List<Integer> group = photoBundles.getOrDefault(index, List.of(index));
     boolean[] chosen = {false}, loaded = {false}, busy = {false}, writeFailed = {false};
-    Button button = viewer.action("1位", "1位", "1位にする", () -> {});
+    Button button = viewer.action("1位", "セレクト", "セレクト", () -> {});
     Runnable refresh =
         () -> {
           if (busy[0]) return;
@@ -3627,7 +3246,8 @@ public final class MainActivity extends DiagnosticActivity {
           loaded[0] = false;
           if (snapshot.phase() == RankingStore.Phase.READY) {
             try {
-              boolean latest = snapshot.singleBest(key);
+              boolean latest = stars(snapshot, group).contains(key);
+              shown[0] = snapshot;
               if (latest != chosen[0]) writeFailed[0] = false;
               chosen[0] = latest;
               loaded[0] = true;
@@ -3636,14 +3256,14 @@ public final class MainActivity extends DiagnosticActivity {
           }
           if (loaded[0]) {
             PhotoViewerUi.bestState(button, chosen[0], false, writeFailed[0], false);
-            if (writeFailed[0]) recovery.show("順位を保存できませんでした", "保存を再試行", button::performClick);
+            if (writeFailed[0]) recovery.show("セレクトを保存できませんでした", "保存を再試行", button::performClick);
             else recovery.hide();
           } else {
             writeFailed[0] = false;
             boolean pending = snapshot.phase() == RankingStore.Phase.PENDING;
             unknownStar(button, pending);
             if (pending) recovery.hide();
-            else recovery.show("順位を読み込めませんでした", "順位を読み直す", button::performClick);
+            else recovery.show("セレクトを読み込めませんでした", "セレクトを読み直す", button::performClick);
           }
         };
     refreshSingleBest = refresh;
@@ -3665,7 +3285,7 @@ public final class MainActivity extends DiagnosticActivity {
           DiagnosticLog.event("ranking.single.start", request, "chosen", expected ? 0 : 1);
           PhotoViewerUi.bestState(button, expected, true, false, false);
           store
-              .submitSingleBest(key, expected, !expected)
+              .submitSelection(shown[0], List.of(key), !expected)
               .whenCompleteAsync(
                   (result, error) -> {
                     boolean saved = rankingAccepted(result, error);
@@ -3682,9 +3302,9 @@ public final class MainActivity extends DiagnosticActivity {
                     refresh.run();
                     if (!loaded[0]) return;
                     if (conflict) {
-                      button.announceForAccessibility("順位が変わりました。確認してからもう一度押してください");
+                      button.announceForAccessibility("セレクトが変わりました。確認してからもう一度押してください");
                     } else if (saved && chosen[0] == !expected) {
-                      button.announceForAccessibility(chosen[0] ? "1位にしました" : "1位を解除しました");
+                      button.announceForAccessibility(chosen[0] ? "セレクトしました" : "セレクトを解除しました");
                     }
                     rankingFrame(button, "ranking.single.frame", request);
                   },
@@ -3731,15 +3351,15 @@ public final class MainActivity extends DiagnosticActivity {
   private void unknownStar(Button button, boolean pending) {
     PhotoViewerUi.bestState(button, false, pending, !pending, true);
     ((com.google.android.material.button.MaterialButton) button).setCheckable(false);
-    button.setText("1位");
+    button.setText("セレクト");
     button.setCompoundDrawables(
         null,
         StatusView.glyphDrawable(
             pending ? StatusView.Symbol.RUNNING : StatusView.Symbol.FAILED, dp(24), TEXT),
         null,
         null);
-    button.setContentDescription(pending ? "順位を読み込み中" : "順位を読み込めませんでした。押すと再試行");
-    button.setStateDescription(pending ? "順位を読み込み中" : "読み込み失敗");
+    button.setContentDescription(pending ? "セレクトを読み込み中" : "セレクトを読み込めませんでした。押すと再試行");
+    button.setStateDescription(pending ? "セレクトを読み込み中" : "読み込み失敗");
   }
 
   private void showPhoto(int position, boolean fromRanking) {
@@ -3777,7 +3397,7 @@ public final class MainActivity extends DiagnosticActivity {
     base();
     viewerTrace = trace;
     root.setBackgroundColor(Color.BLACK);
-    PhotoViewerUi viewer = new PhotoViewerUi(this, photo);
+    PhotoViewerUi viewer = new PhotoViewerUi(this, photo, true);
     root.addView(viewer, new LinearLayout.LayoutParams(-1, 0, 1));
     FrameLayout photoFrame = viewer.stage;
     ZoomImageView image = viewer.image;
@@ -3819,15 +3439,17 @@ public final class MainActivity extends DiagnosticActivity {
     if (!fromRanking) {
       int within = burstMembers == null ? position : burstMembers.indexOf(position);
       int count = burstMembers == null ? photos.size() : burstMembers.size();
+      if (burstMembers != null && within >= 0) {
+        viewer.date.setText("連写　" + (within + 1) + " / " + count);
+        viewer.date.setContentDescription(
+            "連写 " + count + "枚中" + (within + 1) + "枚目、" + viewer.date.getContentDescription());
+      }
       Button previous = viewer.action("前の写真", "前へ", "前の写真", () -> adjacentPhoto(-1));
       Button next = viewer.action("次の写真", "次へ", "次の写真", () -> adjacentPhoto(1));
       previous.setEnabled(adjacentPhotoPosition(-1) >= 0);
       next.setEnabled(adjacentPhotoPosition(1) >= 0);
     }
-    viewer.zoom();
-    if (!fromRanking
-        && photoBundles.get(position) != null
-        && photoBundles.get(position).size() == 1) singleBestAction(viewer, photo, token);
+    if (!fromRanking) singleBestAction(viewer, photo, token);
     Button editPhoto = PhotoEditor.add(this, viewer, photo, actions);
     viewer.action("共有", "共有", "共有（元のファイルを共有します）", () -> shareMenu(photo));
     if (!fromRanking)
@@ -4108,7 +3730,7 @@ public final class MainActivity extends DiagnosticActivity {
     } catch (IOException | IllegalArgumentException unreadable) {
       expandedRankUnavailable = true;
       for (View action : rankingActions) action.setEnabled(false);
-      rankingMessage("順位を読み込めませんでした。戻って確認してください", true);
+      rankingMessage("セレクトを読み込めませんでした。戻って確認してください", true);
       return false;
     }
   }
@@ -4135,7 +3757,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (rankingBusy || basis == null) return;
     if (screen != generation || basis != rankingBasis) {
       if (rankingScreen || detail && returnToRanking)
-        rankingMessage("順位が変わりました。確認して選び直してください", false);
+        rankingMessage("セレクトが変わりました。確認して選び直してください", false);
       return;
     }
     RankingStore store = rankingStore;
@@ -4147,7 +3769,7 @@ public final class MainActivity extends DiagnosticActivity {
       view.setEnabled(false);
     }
     TextView saveStatus = rankingSaveStatus;
-    rankingMessage("順位を保存しています", false);
+    rankingMessage("セレクトを保存しています", false);
     store
         .submitBurst(basis, () -> change.apply(new PhotoRanking(members, displayedJournal)))
         .whenCompleteAsync(
@@ -4160,8 +3782,8 @@ public final class MainActivity extends DiagnosticActivity {
                   boolean saved = rankingAccepted(result, error);
                   if (rankingReadConflict(result)
                       || saved && !result.ranking().journal.equals(ranking.journal))
-                    rankingMessage("順位が変わりました。戻って確認してください", false);
-                  else if (!saved) rankingMessage("順位を保存できませんでした。もう一度選んでください", true);
+                    rankingMessage("セレクトが変わりました。戻って確認してください", false);
+                  else if (!saved) rankingMessage("セレクトを保存できませんでした。もう一度選んでください", true);
                 }
                 return;
               }
@@ -4185,14 +3807,14 @@ public final class MainActivity extends DiagnosticActivity {
                   showRanking();
                   if (!rankingAccepted(result, error)
                       || !result.ranking().journal.equals(ranking.journal))
-                    rankingMessage("順位が変わりました。確認して選び直してください", false);
+                    rankingMessage("セレクトが変わりました。確認して選び直してください", false);
                   return;
                 } catch (IOException | IllegalArgumentException unreadable) {
-                  rankingMessage("順位を読み込めませんでした。比較を開き直してください", true);
+                  rankingMessage("セレクトを読み込めませんでした。比較を開き直してください", true);
                   return;
                 }
               }
-              rankingMessage("順位を保存できませんでした。もう一度選んでください", true);
+              rankingMessage("セレクトを保存できませんでした。もう一度選んでください", true);
             },
             main::post);
   }
@@ -4205,7 +3827,7 @@ public final class MainActivity extends DiagnosticActivity {
     rankingSaveStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     rankingSaveStatus.setVisibility(View.GONE);
     parent.addView(rankingSaveStatus, new LinearLayout.LayoutParams(-1, -2));
-    if (rankingBusy) rankingMessage("順位を保存しています", false);
+    if (rankingBusy) rankingMessage("セレクトを保存しています", false);
   }
 
   private void rankingMessage(String message, boolean failed) {
@@ -4617,14 +4239,8 @@ public final class MainActivity extends DiagnosticActivity {
       List<Integer> group = photoBundles.get(index);
       if (group != null && snapshot.phase() == RankingStore.Phase.READY)
         try {
-          if (group.size() == 1) {
-            if (!photo.isVideo() && snapshot.singleBest(photo.archiveKey()))
-              best.add(photo.uri.toString());
-          } else {
-            PhotoRanking rank = rankingFor(snapshot, group);
-            if (rank.done() && rank.best().contains(photo.archiveKey()))
-              best.add(photo.uri.toString());
-          }
+          if (!photo.isVideo() && stars(snapshot, group).contains(photo.archiveKey()))
+            best.add(photo.uri.toString());
         } catch (Exception ignored) {
         }
     }

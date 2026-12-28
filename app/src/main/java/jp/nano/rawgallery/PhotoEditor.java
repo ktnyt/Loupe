@@ -106,7 +106,23 @@ final class PhotoEditor {
     this.worker = worker;
     this.preparation = preparation;
     preferences = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
-    button = viewer.action("編集", "編集", "手動編集。長押しで編集アプリを選ぶ", () -> activate(false));
+    button =
+        viewer.action(
+            "編集",
+            "編集",
+            viewer.selectLayout ? "外部アプリで編集。長押しで編集アプリを選ぶ" : "手動編集。長押しで編集アプリを選ぶ",
+            () -> activate(false));
+    if (viewer.selectLayout) {
+      viewer.action(
+          "内蔵編集",
+          "内蔵編集",
+          INTERNAL_LABEL,
+          () -> {
+            if (active != null || pending != null || picker != null || !viewerAvailable()) return;
+            pending = new Request(INTERNAL, Set.of(), false);
+            viewer.post(this::openAfterPicker);
+          });
+    }
     button.setOnLongClickListener(
         v -> {
           activate(true);
@@ -265,7 +281,8 @@ final class PhotoEditor {
       choices.addView(help);
     }
 
-    apps.add(0, new Destination(INTERNAL, INTERNAL_LABEL, null));
+    if (!viewer.selectLayout) apps.add(0, new Destination(INTERNAL, INTERNAL_LABEL, null));
+    int firstApp = choices.getChildCount();
     for (Destination app : apps) {
       boolean internal = INTERNAL.equals(app.packageName());
       Set<String> certificates = internal ? Set.of() : signingCertificates(app.packageName());
@@ -286,6 +303,12 @@ final class PhotoEditor {
             picker.dismiss();
           });
       choices.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+    if (choices.getChildCount() == firstApp) {
+      if (!longPress) choices.removeAllViews();
+      TextView empty = new TextView(context);
+      empty.setText("この写真を開ける外部アプリがありません。その他の操作から内蔵編集を使えます。");
+      choices.addView(empty);
     }
     ScrollView scroll = new ScrollView(context);
     scroll.addView(choices);
@@ -320,6 +343,7 @@ final class PhotoEditor {
     String mime = RawFormats.mime(photo.name);
     if (longPress
         || selected == null
+        || (viewer.selectLayout && INTERNAL.equals(selected))
         || (!INTERNAL.equals(selected)
             && (destinations(probe, mime, selected).isEmpty()
                 || !sameSigningApp(selected, certificates, signingCertificates(selected))))) {

@@ -74,7 +74,10 @@ final class RankingStore {
       Map<String, String> values = new HashMap<>();
       raw.forEach(
           (key, value) -> {
-            if (key != null && (key.startsWith("single-best-v1-") || key.startsWith("v1-"))) {
+            if (key != null
+                && (key.startsWith("select-v1-")
+                    || key.startsWith("single-best-v1-")
+                    || key.startsWith("v1-"))) {
               // A present null marks an unsupported type. Never retain mutable preference values.
               values.put(key, value instanceof String ? (String) value : null);
             }
@@ -82,9 +85,9 @@ final class RankingStore {
       return new Snapshot(namespace, Phase.READY, 0, values, null);
     }
 
-    Snapshot changed(String key, String value) {
+    Snapshot changed(Map<String, String> changes) {
       Map<String, String> next = new HashMap<>(values);
-      next.put(key, value);
+      next.putAll(changes);
       return new Snapshot(namespace, Phase.READY, revision + 1, next, null);
     }
 
@@ -110,6 +113,36 @@ final class RankingStore {
 
     boolean singleBest(String archiveKey) throws IOException {
       return decodeSingleBest(raw(singleBestKey(archiveKey)));
+    }
+
+    boolean selected(String archiveKey) throws IOException {
+      String value = raw(selectionKey(archiveKey));
+      return value == null ? singleBest(archiveKey) : decodeSingleBest(value);
+    }
+
+    // A burst journal is keyed by the digest of its complete, sorted membership. Until the
+    // worker has imported it, include its committed winners in the same snapshot as the UI.
+    Set<String> selected(List<String> memberIds) throws IOException {
+      requireReady();
+      Set<String> winners = new HashSet<>(legacyWinners(memberIds));
+      Set<String> result = new HashSet<>();
+      for (String id : memberIds) {
+        String value = raw(selectionKey(id));
+        if (value == null ? singleBest(id) || winners.contains(id) : decodeSingleBest(value))
+          result.add(id);
+      }
+      return Set.copyOf(result);
+    }
+
+    private List<String> legacyWinners(List<String> memberIds) throws IOException {
+      if (memberIds.size() < 2) return List.of();
+      Burst saved = burst(memberIds);
+      if (saved.storedJournal == null) return List.of();
+      try {
+        return saved.ranking().best(); // Empty while comparisons are unfinished.
+      } catch (IllegalArgumentException corrupt) {
+        throw new IOException("Invalid legacy burst ranking", corrupt);
+      }
     }
 
     Burst burst(List<String> memberIds) throws IOException {
@@ -147,6 +180,10 @@ final class RankingStore {
     }
   }
 
+  private static String selectionKey(String archiveKey) throws IOException {
+    return "select-v1-" + PhotoKeyDigest.sha256(archiveKey);
+  }
+
   private static String singleBestKey(String archiveKey) throws IOException {
     return "single-best-v1-" + PhotoKeyDigest.sha256(archiveKey);
   }
@@ -154,7 +191,7 @@ final class RankingStore {
   private static boolean decodeSingleBest(String value) throws IOException {
     if (value == null || value.equals("0")) return false;
     if (value.equals("1")) return true;
-    throw new IOException("Corrupt singleton best value");
+    throw new IOException("Corrupt photo selection value");
   }
 
   Snapshot snapshot() {
@@ -171,6 +208,49 @@ final class RankingStore {
 
   Subscription observe(Executor delivery, Runnable refresh) {
     return backend.observe(delivery, refresh);
+  }
+
+  CompletionStage<WriteResult> submitSelection(
+      Snapshot expected, Collection<String> ids, boolean selected) {
+    Set<String> targets = Set.copyOf(ids);
+    return backend
+        .submit(
+            current -> {
+              if (expected.namespace != current.namespace)
+                throw new IllegalArgumentException("Different ranking store");
+              expected.requireReady();
+              Map<String, String> changes = new HashMap<>();
+              for (String id : targets) {
+                String key = selectionKey(id);
+                String value = current.raw(key);
+                if (!Objects.equals(expected.raw(key), value)
+                    || (value == null && expected.singleBest(id) != current.singleBest(id)))
+                  return backend.result(Outcome.CONFLICT, null);
+                // Explicit zero prevents an old burst winner from reappearing on the next scan.
+                if (value == null || decodeSingleBest(value) != selected)
+                  changes.put(key, selected ? "1" : "0");
+              }
+              return backend.commit(changes, null);
+            })
+        .thenApply(RankingBackend.Attempt::result);
+  }
+
+  CompletionStage<WriteResult> submitLegacySelections(List<List<String>> bursts) {
+    List<List<String>> groups = new ArrayList<>();
+    for (List<String> ids : bursts) if (ids.size() > 1) groups.add(List.copyOf(ids));
+    return backend
+        .submit(
+            current -> {
+              Map<String, String> changes = new HashMap<>();
+              for (List<String> ids : groups) {
+                for (String winner : current.legacyWinners(ids)) {
+                  String key = selectionKey(winner);
+                  if (current.raw(key) == null) changes.put(key, "1");
+                }
+              }
+              return backend.commit(changes, null);
+            })
+        .thenApply(RankingBackend.Attempt::result);
   }
 
   private RankingBackend.Operation singleChange(String archiveKey, boolean expected, boolean next) {

@@ -219,7 +219,7 @@ final class SelectionUi {
   static final class BestSwitch extends MaterialSwitch {
     BestSwitch(Context c) {
       super(c);
-      setText("連写は1位だけ共有（同率を含む）");
+      setText("連写はセレクトのみ共有");
       setTextSize(14);
       setTextColor(GalleryUi.TEXT);
       setMinHeight(GalleryUi.dp(c, 48));
