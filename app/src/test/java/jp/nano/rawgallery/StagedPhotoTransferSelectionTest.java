@@ -1,6 +1,7 @@
 package jp.nano.rawgallery;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,6 +18,15 @@ class StagedPhotoTransferSelectionTest {
   private static final String ABSENT = "aa00-bb11";
   private static final String SETTLING = "cc22-dd33";
   private static final String WRITABLE = "ee44-ff55";
+
+  @Test
+  void knownMountOnlyWakesItsOwnQueueWithoutProbing() {
+    var queue = List.of(item("1", SETTLING), item("2", WRITABLE));
+    assertTrue(StagedTransferQueue.matchesMount(queue, "EE44-FF55", v -> fail("known volume")));
+    assertFalse(StagedTransferQueue.matchesMount(queue, ABSENT, v -> fail("wrong volume")));
+    assertTrue(StagedTransferQueue.matchesMount(queue, null, WRITABLE::equals));
+    assertFalse(StagedTransferQueue.matchesMount(queue, null, v -> false));
+  }
 
   @Test
   void selectsFirstVisibleDestinationWhenNoneIsWritable() throws IOException {

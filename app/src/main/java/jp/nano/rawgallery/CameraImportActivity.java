@@ -645,14 +645,25 @@ public final class CameraImportActivity extends AppCompatActivity {
         && !starting
         && sdPicker == null
         && pendingSdStart == null) refreshSdSource();
-    if (resumeUsb || (pendingUsbPermission && permission == null)) continuePendingUsb();
-    else if (resumeSd) resumeSdStart();
-    else if (!quickConsumed && getIntent().hasExtra(ATTACHED_SD_TARGET)) {
-      quickConsumed = true;
-      String target = getIntent().getStringExtra(ATTACHED_SD_TARGET);
-      getIntent().removeExtra(ATTACHED_SD_TARGET);
-      if (target != null) discoverQuickSource(false, target, SdStartMode.ATTACH);
-    } else if (consumeQuickImportIntent()) discoverQuickSource(false);
+    switch (ImportResume.next(
+        resumeUsb,
+        pendingUsbPermission,
+        permission != null,
+        resumeSd,
+        quickConsumed,
+        () -> getIntent().hasExtra(ATTACHED_SD_TARGET))) {
+      case USB -> continuePendingUsb();
+      case SD -> resumeSdStart();
+      case ATTACHED_SD -> {
+        quickConsumed = true;
+        String target = getIntent().getStringExtra(ATTACHED_SD_TARGET);
+        getIntent().removeExtra(ATTACHED_SD_TARGET);
+        if (target != null) discoverQuickSource(false, target, SdStartMode.ATTACH);
+      }
+      case QUICK_INTENT -> {
+        if (consumeQuickImportIntent()) discoverQuickSource(false);
+      }
+    }
   }
 
   private void readManualEntry(Intent intent, boolean fresh) {

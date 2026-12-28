@@ -172,12 +172,10 @@ public final class StagedPhotoTransfer {
               // The OS can announce a mounted card before MediaStore publishes its volume.
               // This event only wakes a worker; the worker verifies the destination before writing.
               String mounted = MountedCameraCard.notifiedVolumeUuid(intent);
-              if (CameraImportLedger.get(app).stagedTransfers().stream()
-                  .anyMatch(
-                      item ->
-                          mounted == null
-                              ? PhotoStorage.directoryIfWritable(app, item.volume()) != null
-                              : mounted.equalsIgnoreCase(item.volume())))
+              if (StagedTransferQueue.matchesMount(
+                  CameraImportLedger.get(app).stagedTransfers(),
+                  mounted,
+                  volume -> PhotoStorage.directoryIfWritable(app, volume) != null))
                 schedule(app, Wake.REPLACE, trace);
               else OperationTimeline.mark(trace, Point.SKIPPED, Skip.NO_MATCH, 0, 0);
             } catch (RuntimeException unavailable) {
