@@ -140,7 +140,7 @@ final class MediaObserverLifecycleChecks {
             TagDetailChecks.require(
                 handler.hasCallbacks(refresh), "live media notifications schedule refresh");
             handler.removeCallbacks(refresh);
-            previousVersion[0] = (long) RankingResultChecks.get(activity, "indexUpdateVersion");
+            previousVersion[0] = activity.indexUpdates.version();
             TagDetailChecks.require(
                 scans.getQueue().isEmpty(), gridField + " starts without reads");
             refresh.run();
@@ -163,7 +163,7 @@ final class MediaObserverLifecycleChecks {
                     && adapter == grid.getAdapter()
                     && redraws[0] == 0
                     && !status.isClickable()
-                    && !(boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
+                    && !activity.indexUpdates.pending(),
                 "unchanged " + gridField + " keeps its adapter and does not redraw");
           });
     } finally {
@@ -186,8 +186,8 @@ final class MediaObserverLifecycleChecks {
           test,
           () ->
               ready[0] =
-                  (long) RankingResultChecks.get(activity, "indexUpdateVersion") > previousVersion
-                      && (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate")
+                  activity.indexUpdates.version() > previousVersion
+                      && activity.indexUpdates.pending()
                       && !scans.getQueue().isEmpty());
       if (ready[0]) return;
       SystemClock.sleep(20);
@@ -201,9 +201,9 @@ final class MediaObserverLifecycleChecks {
                     + " refresh timeout: previousVersion="
                     + previousVersion
                     + ", currentVersion="
-                    + (long) RankingResultChecks.get(activity, "indexUpdateVersion")
+                    + activity.indexUpdates.version()
                     + ", pending="
-                    + (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate")
+                    + activity.indexUpdates.pending()
                     + ", queuedReads="
                     + scans.getQueue().size()));
   }
@@ -235,7 +235,7 @@ final class MediaObserverLifecycleChecks {
       throws Exception {
     PhotoMoveStatus before = PhotoMoveStatus.current();
     TagDetailChecks.require(!before.running(), "manual move fixture starts idle");
-    long indexVersion = (long) RankingResultChecks.get(activity, "indexUpdateVersion");
+    long indexVersion = activity.indexUpdates.version();
     CountDownLatch releaseScans = new CountDownLatch(1);
     try {
       holdWorker(scans, releaseScans, "list reader during manual move");
@@ -294,8 +294,7 @@ final class MediaObserverLifecycleChecks {
         test,
         () ->
             TagDetailChecks.require(
-                handler.hasCallbacks(refresh)
-                    && (long) RankingResultChecks.get(activity, "indexUpdateVersion") == version,
+                handler.hasCallbacks(refresh) && activity.indexUpdates.version() == version,
                 "notifications for the same completed count do not trigger repeated refreshes"));
   }
 
@@ -312,8 +311,8 @@ final class MediaObserverLifecycleChecks {
         () ->
             PhotoMoveStatus.current().running() == running
                 && handler.hasCallbacks(refresh) == running
-                && (long) RankingResultChecks.get(activity, "indexUpdateVersion") == version
-                && !(boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"));
+                && activity.indexUpdates.version() == version
+                && !activity.indexUpdates.pending());
   }
 
   /** Builds synthetic read pins and exercises the actual asynchronous thumbnail binder. */

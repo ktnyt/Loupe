@@ -418,7 +418,7 @@ final class VideoChecks {
             RankingResultChecks.set(screen, "albumFolder", "/synthetic/");
             RankingResultChecks.set(screen, "filter", "すべて");
             RankingResultChecks.set(screen, "rankFilter", 0);
-            RankingResultChecks.set(screen, "pendingIndexUpdate", false);
+            screen.indexUpdates.applied(screen.indexUpdates.version());
             RankingResultChecks.call(screen, "gallery");
           });
       TagDetailChecks.ui(

@@ -494,9 +494,8 @@ public final class ForegroundPreviewChecks {
     result.putBoolean(
         "foreground_startup_running",
         (boolean) field(field(activity, "refreshRequests"), "running"));
-    result.putBoolean(
-        "foreground_startup_pending", (boolean) field(activity, "pendingIndexUpdate"));
-    result.putLong("foreground_startup_version", (long) field(activity, "indexUpdateVersion"));
+    result.putBoolean("foreground_startup_pending", activity.indexUpdates.pending());
+    result.putLong("foreground_startup_version", activity.indexUpdates.version());
     result.putInt("foreground_startup_generation", (int) field(activity, "generation"));
     result.putBoolean(
         "foreground_startup_grid_attached", grid != null && grid.isAttachedToWindow());
@@ -592,7 +591,7 @@ public final class ForegroundPreviewChecks {
 
   private static boolean initialIndexReady(MainActivity activity) {
     return !((boolean) field(field(activity, "refreshRequests"), "running"))
-        && !((boolean) field(activity, "pendingIndexUpdate"));
+        && !(activity.indexUpdates.pending());
   }
 
   private static void settleInitialIndex(Instrumentation test, MainActivity activity) {

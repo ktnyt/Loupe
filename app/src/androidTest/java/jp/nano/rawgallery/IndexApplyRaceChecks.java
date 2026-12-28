@@ -53,9 +53,9 @@ final class IndexApplyRaceChecks {
       return new RaceState(
           hasIntendedPhoto(activity, expected),
           (boolean) get(activity, "detail"),
-          (boolean) get(activity, "pendingIndexUpdate"),
+          activity.indexUpdates.pending(),
           (int) get(activity, "generation"),
-          (long) get(activity, "indexUpdateVersion"));
+          activity.indexUpdates.version());
     } catch (Throwable ignored) {
       return null;
     }
@@ -145,8 +145,7 @@ final class IndexApplyRaceChecks {
                     hasIntendedPhoto(a, photo) && !(boolean) get(a, "detail"),
                     "intended photo in the synthetic gallery");
 
-                set(a, "indexUpdateVersion", (long) get(a, "indexUpdateVersion") + 1);
-                set(a, "pendingIndexUpdate", true);
+                a.indexUpdates.published();
                 call(a, "applyPendingIndexUpdate");
                 Method show = MainActivity.class.getDeclaredMethod("showPhoto", int.class);
                 show.setAccessible(true);
@@ -170,9 +169,7 @@ final class IndexApplyRaceChecks {
             test,
             () -> {
               try {
-                check(
-                    (boolean) get(a, "pendingIndexUpdate"),
-                    "discarded result retains pending update");
+                check(a.indexUpdates.pending(), "discarded result retains pending update");
                 check(
                     hasIntendedPhoto(a, photo)
                         && (boolean) get(a, "detail")
@@ -195,21 +192,21 @@ final class IndexApplyRaceChecks {
       test.runOnMainSync(a::onBackPressed);
       drain(test, a);
       check(((List<?>) get(a, "photos")).isEmpty(), "return applies authoritative empty folder");
-      check(!(boolean) get(a, "pendingIndexUpdate"), "successful apply clears pending update");
+      check(!a.indexUpdates.pending(), "successful apply clears pending update");
       // Queue an old read while Main is occupied, then publish a newer update before it applies.
       test.runOnMainSync(
           () -> {
             try {
-              set(a, "pendingIndexUpdate", true);
+              a.indexUpdates.retain();
               call(a, "loadIndexedPhotos");
               ((ExecutorService) get(a, "scans")).submit(() -> {}).get(5, TimeUnit.SECONDS);
-              set(a, "indexUpdateVersion", (long) get(a, "indexUpdateVersion") + 1);
+              a.indexUpdates.published();
             } catch (Exception e) {
               throw new RuntimeException(e);
             }
           });
       test.waitForIdleSync();
-      check((boolean) get(a, "pendingIndexUpdate"), "old read cannot clear newer update");
+      check(a.indexUpdates.pending(), "old read cannot clear newer update");
       test.runOnMainSync(
           () -> {
             try {
@@ -219,7 +216,7 @@ final class IndexApplyRaceChecks {
             }
           });
       drain(test, a);
-      check(!(boolean) get(a, "pendingIndexUpdate"), "latest read clears pending update");
+      check(!a.indexUpdates.pending(), "latest read clears pending update");
       return "PASS discarded list read survives viewer round-trip; old read cannot clear newer update; successful latest apply clears pending. No source photos changed; normal Activity startup may refresh the browsing index.\n";
     } finally {
       release.countDown();

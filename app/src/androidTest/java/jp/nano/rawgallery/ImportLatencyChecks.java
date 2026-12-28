@@ -155,7 +155,7 @@ final class ImportLatencyChecks {
           test.runOnMainSync(
               () -> {
                 try {
-                  state[0] = (boolean) field(a, "pendingIndexUpdate");
+                  state[0] = a.indexUpdates.pending();
                   state[1] =
                       (int) field(a, "generation") != generation[0]
                           || !(boolean) field(a, "detail");

@@ -65,7 +65,7 @@ final class GalleryPositionChecks {
       test.runOnMainSync(
           () -> {
             try {
-              RankingResultChecks.set(a, "pendingIndexUpdate", true);
+              a.indexUpdates.retain();
               load.invoke(a);
             } catch (Exception e) {
               throw new RuntimeException(e);
@@ -77,7 +77,7 @@ final class GalleryPositionChecks {
           test,
           "index reload applied and preserved live position",
           () ->
-              !(boolean) RankingResultChecks.get(a, "pendingIndexUpdate")
+              !a.indexUpdates.pending()
                   && RankingResultChecks.get(a, "photos") == beforeReload
                   && RankingResultChecks.get(a, "grid") == real
                   && real.isAttachedToWindow()

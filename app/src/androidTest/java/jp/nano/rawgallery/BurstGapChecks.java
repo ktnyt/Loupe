@@ -393,10 +393,7 @@ final class BurstGapChecks {
     rebuild(activity);
     EarlyDisplay.changed();
     ExpressiveUiChecks.awaitUi(
-        test,
-        10000,
-        () -> (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
-        "deferred update");
+        test, 10000, () -> activity.indexUpdates.pending(), "deferred update");
     ui(
         test,
         () -> {
@@ -435,10 +432,7 @@ final class BurstGapChecks {
     rebuild(activity);
     EarlyDisplay.changed();
     ExpressiveUiChecks.awaitUi(
-        test,
-        10000,
-        () -> (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
-        "viewer defers growth");
+        test, 10000, () -> activity.indexUpdates.pending(), "viewer defers growth");
     ui(
         test,
         () -> {
