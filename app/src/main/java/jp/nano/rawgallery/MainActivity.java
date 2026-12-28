@@ -2693,26 +2693,33 @@ public final class MainActivity extends DiagnosticActivity {
                 verifiedRelocatedThumbnails(visiblePhotos, snapshot.photos, 400);
             main.post(
                 () -> {
-                  if (isDestroyed() || token != generation || !libraryScreen().showsPhotoList())
-                    return;
-
-                  if (openBurst != null) {
-                    if (openBurst != burstMembers) {
+                  var decision =
+                      PhotoListUpdate.decide(
+                          !isDestroyed() && token == generation && libraryScreen().showsPhotoList(),
+                          openBurst,
+                          burstMembers,
+                          live != null && !unchangedBurst,
+                          () -> snapshot.burstGapMillis == savedBurstGapMillis());
+                  switch (decision) {
+                    case DISCARD -> {
+                      return;
+                    }
+                    case RETRY_PENDING -> {
                       applyPendingIndexUpdate();
                       return;
                     }
-                    // Keep the existing grid and gesture bindings for unrelated arrivals.
-                    // The parent gallery will read the latest state on return.
-                    if (live == null
-                        || unchangedBurst
-                        || snapshot.burstGapMillis != savedBurstGapMillis()) {
+                    case KEEP_FOR_PARENT -> {
                       pendingIndexUpdate = true;
                       return;
                     }
-                    if (grid.deferBurstUpdate(
-                        () -> {
-                          if (token == generation && !isDestroyed()) applyPendingIndexUpdate();
-                        })) return;
+                    case APPLY -> {
+                      if (openBurst != null
+                          && grid.deferBurstUpdate(
+                              () -> {
+                                if (token == generation && !isDestroyed())
+                                  applyPendingIndexUpdate();
+                              })) return;
+                    }
                   }
 
                   // Another read from this view can finish while this one is queued.
