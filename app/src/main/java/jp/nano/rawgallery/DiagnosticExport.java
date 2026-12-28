@@ -19,8 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
+import jp.nano.rawgallery.DiagnosticArchive.Entry;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -360,8 +359,6 @@ final class DiagnosticExport {
 
   private DiagnosticExport() {}
 
-  private record Entry(String name, String text) {}
-
   /** A one-time sanitized capture that carries only the SD consent generation until save. */
   static final class Prepared {
     private final List<Entry> entries;
@@ -379,7 +376,7 @@ final class DiagnosticExport {
     byte[] bytesForSave(Context context) throws IOException {
       boolean includeSd =
           sdConsent != null && sdConsent.equals(DiagnosticLog.sdImportConsent(context));
-      return zip(entries, includeSd);
+      return DiagnosticArchive.zip(entries, includeSd);
     }
   }
 
@@ -480,7 +477,7 @@ final class DiagnosticExport {
   }
 
   static byte[] archive(Map<String, byte[]> snapshots) throws IOException {
-    return zip(entries(snapshots), true);
+    return DiagnosticArchive.zip(entries(snapshots), true);
   }
 
   private static List<Entry> entries(Map<String, byte[]> snapshots) throws IOException {
@@ -516,25 +513,6 @@ final class DiagnosticExport {
       if (sanitized != null) entries.add(new Entry(CRASH_FILE, sanitized.toString() + "\n"));
     }
     return entries;
-  }
-
-  private static byte[] zip(List<Entry> entries, boolean includeSd) throws IOException {
-    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-    boolean hasEntries = false;
-    try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-      for (Entry entry : entries) {
-        if (!includeSd && SdImportLatency.FILE.equals(entry.name())) continue;
-        add(zip, entry.name(), entry.text());
-        hasEntries = true;
-      }
-    }
-    return hasEntries ? bytes.toByteArray() : new byte[0];
-  }
-
-  private static void add(ZipOutputStream zip, String name, String value) throws IOException {
-    zip.putNextEntry(new ZipEntry(name));
-    zip.write(value.getBytes(StandardCharsets.UTF_8));
-    zip.closeEntry();
   }
 
   private static String events(String source, Map<String, Integer> sessions) throws IOException {

@@ -48,17 +48,20 @@ final class JobState {
     int ready = prefs.getInt("ready", 0),
         total = prefs.getInt("total", 0),
         failed = prefs.getInt("failed", 0);
-    boolean known =
+    boolean countsRecorded =
         withCounts
             && recorded
             && prefs.getBoolean(prefix + "CountsKnown", false)
             && prefs.contains("ready")
             && prefs.contains("total")
-            && prefs.contains("failed")
-            && ready >= 0
-            && total >= ready
-            && failed >= 0
-            && failed <= total;
-    return new JobState(visible, recorded ? at : 0, known, ready, total, failed);
+            && prefs.contains("failed");
+    return observed(visible, recorded ? at : 0, countsRecorded, ready, total, failed);
+  }
+
+  static JobState observed(
+      Kind visible, long at, boolean countsRecorded, int ready, int total, int failed) {
+    boolean known =
+        countsRecorded && ready >= 0 && total >= ready && failed >= 0 && failed <= total;
+    return new JobState(visible, at, known, ready, total, failed);
   }
 }

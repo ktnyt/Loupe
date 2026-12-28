@@ -1,29 +1,32 @@
 # Loupe全体のリファクタリング計画
 
-対象は [#345](https://github.com/ktnyt/Loupe/issues/345) の責務分割。最初の変更は [#430](https://github.com/ktnyt/Loupe/issues/430) で扱う。利用者が同じ操作をしたとき、結果、待機や再試行の条件、保存データが変わらないことを各段階の完了条件とする。
+撮影直後に写真を取り込み、連写から好みのコマを選んで共有する。この一連の操作を保ちながら、機能ごとに変更と検証ができるようにする。[全体計画 #461](https://github.com/ktnyt/Loupe/issues/461) で各作業の進捗と検証結果を追跡する。
 
-## 対象の決め方
+## どこを分け、何を確認するか
 
-基点は v0.31.174（1aadebce）。棚卸しの6領域・26分類・240項目は、利用者向け144件、内部処理85件、互換維持7件、実験用3件、廃止済み1件を含む。コードと文書の静的調査なので、各項目に着手するときに現行の呼び出し元とテストを確認する。実験用アプリと通常版の入口を区別し、旧データを消したり廃止した機能を復活させたりしない。
+| 順 | 対象と担当 | 維持する動作 |
+| --- | --- | --- |
+| 1a | [一覧への反映 #462](https://github.com/ktnyt/Loupe/issues/462) · PhotoListUpdate | 開き直した連写に以前の読み込み結果を反映しない |
+| 1b | [更新の保留 #463](https://github.com/ktnyt/Loupe/issues/463) · IndexUpdates | ビューワーや複数選択から戻るまで更新を保留し、古い読み込みの完了で新しい更新を消さない |
+| 1c | [表示位置 #464](https://github.com/ktnyt/Loupe/issues/464) · LibraryPositions | アルバムや連写の表示位置を画面ごとに保持し、移動先の照合には既存の識別情報を使う |
+| 2 | [セレクトと共有 #465](https://github.com/ktnyt/Loupe/issues/465) · SelectionResult | 保存した星と一時選択を区別し、共有対象が変わったら再確認する |
+| 3 | [画像の読み込み #466](https://github.com/ktnyt/Loupe/issues/466) · EarlyGallery、PreviewDecoder | 転送直後の写真と索引の重複を防ぎ、初回表示と再表示の両方で向きと縮小率を守る |
+| 4 | [取り込み・移動 #467](https://github.com/ktnyt/Loupe/issues/467) · ImportResume、StagedTransferQueue | 復帰時の優先順を保つ。カードの接続通知だけで書き込みを許可しない |
+| 5 | [外部編集・AI編集 #468](https://github.com/ktnyt/Loupe/issues/468) · EditorCopy、NanoBananaJob | 編集アプリにはコピーの読み取りだけを許可し、結果不明のAI編集依頼は再送しない |
+| 6 | [クラウド #469](https://github.com/ktnyt/Loupe/issues/469) · E2CatalogSync、E2Cleanup | 復元一覧の公開に失敗した場合や同意を撤回した場合は、端末の原本を削除しない |
+| 7 | [設定・処理状況・診断 #470](https://github.com/ktnyt/Loupe/issues/470) · JobState、DashboardObservation、DiagnosticArchive | 未計測、0件、前回値を区別する。SDの診断情報は保存時にも同意を確かめる |
 
-原本と履歴にまたがる変更を最初に扱う。次に移動の入力を作る取り込みと、移動した写真を参照する閲覧を整理する。編集とクラウドは、原本、作業用コピー、出力の境界が定まった後に扱う。診断イベントは各段階で保ち、表示と出力の整理を最後に行う。
+通常版の対象は[現行設計](current-design.md)に従う。内蔵現像、タグ、カメラとの無線接続は対象外。過去のセレクトの引き継ぎを守り、旧タグDBや無線登録情報を削除しない。別アプリの raw-experiment は個別に扱う。
 
-## 実施順と検証
+## 通して確認する操作
 
-各行は独立した作業の候補。変更はさらに、単独で検証し差し戻せる単位に分ける。件数は棚卸しの分類を合算したもの。
+取り込み中にアルバムを開き、増えていく連写から2枚に星を付ける。1枚を拡大し、一覧に戻って選んだ写真を共有する。表示位置、写真の識別情報、星、実際に渡す内容を変更前後で比べる。動画の再生位置、キャンセル、再起動も影響範囲に応じて確認する。
 
-| 順 | 領域と分類 | 分離する責務 | 既存動作を確認する例 |
-| --- | --- | --- | --- |
-| 1 | 保存先と移動 22件（保存先、手動移動、段階転送） | 次の1件の選択、移動段階の実行、手動計画と事前検証、永続化 | 下記の再開検査。保存先変更だけでは既存の写真を動かさない |
-| 2 | 取り込み 53件（接続、SD、取り込み、設定） | CameraImportActivity の画面更新から接続元の選択、権限応答、開始条件を順に分ける。経路別の読み取りと共通の受領記録を分ける | camera-dual-slot.sh とカメラのAndroid検査で自動・手動・長押し、重複防止、接続中断を確認。USB再認識とカメラ側削除は専用機器で別途確認 |
-| 3 | 閲覧・整理・共有 81件（閲覧、動画、連写、順位、選択、タグ、共有） | PhotoRepository の索引と画像取得、MainActivity の画面復元、順位と一時選択、TagActivity の判断と学習、共有準備と履歴を別々に扱う | library-navigation、ranking-result、selected-tags、tag-confidence、share-history-restart-seed → share-history-restart-verify で位置・同順位・判断・共有履歴の保持を確認。動画の再生位置も確認 |
-| 4 | 編集と生成 57件（編集、現像、現像基盤、AI編集、実験版、ルック） | RawEditActivity の編集状態、描画、JPEG公開を分ける。外部編集用コピーとNano Bananaの送信・復旧は別に扱う | 合成DNGと RawEditInstrumentation の full=true で向きと原寸出力を確認。ArchiveInstrumentation の nano-banana と nano-cancel-write → nano-cancel-read で中止後の復旧と二重送信防止を確認。廃止済みルックの保管領域を変更しない |
-| 5 | クラウド 13件（クラウド保管、復元と容量整理、旧クラウド） | E2Panel の表示、E2AutoSync の再開判断、復元一覧の公開、E2Cleanup の削除判定を分ける | e2-batches、e2-catalog-local と合成データで保存先変更、再開、復元失敗、整理の同意撤回を確認。旧保管記録と転送中の原本を守る |
-| 6 | 設定と診断 14件（アクセスと設定、処理状況、診断） | 権限と設定の読み出し、DashboardActivity の表示、診断の記録と書き出しを分ける | diagnostics、diagnostic-failures、preparation-diagnostics で未計測と前回値、過去の記録、ZIPの出力項目を確認 |
+[Android検査](android-test-coverage.md)と実カードの抜き差しやHyperOSでの復帰は区別する。性能を比較するときは、同じ端末・写真・保存先で初回とキャッシュ生成後を分け、操作から実際の描画までを計測する。検査に通ったことだけで速度の改善を判断しない。
 
-横断する写真の識別子、DB、権限、バックグラウンド処理は、それを使う領域で検証する。共通化は、同じ意味と失敗時の動作を持つと確認できた部分に限る。言語やパッケージの一括変更は計画に含めない。
+## 写真移動で維持する条件
 
-## 第1段階の手順
+保存先を変更しただけでは、過去の写真は移らない。手動移動と取り込み後の段階転送で、原本の照合と履歴の更新順を守る。
 
 1. **選択と再開（#430）**　StagedTransferQueue は台帳の同じスナップショットから次の写真を選ぶ。StagedPhotoTransfer が排他、待機、実行、完了通知を担当する。PhotoMove.ItemMove は1件の開始時に決めた条件を保ち、永続記録に従って下表の処理を進める。
 2. **手動計画と事前検証（#432）**　PhotoMove.ManualSelection は履歴から候補を選び、ManualMovePreflight は候補順に原本の照合結果を反映する。旧アーカイブの移動開始には、PhotoMove が照合済みと認めた計画を必要とする。旧履歴、現行履歴、両方に載る写真、ORI、対象外を含む同じ入力で、候補の順序、件数、容量、除外理由を比較する。[専用の仮想SD](android-test-coverage.md#手動移動と事前検証)で手動移動と履歴の検査を行う。
@@ -38,13 +41,13 @@
 | UPDATING_HISTORY | 公開済みの内容を再検証して履歴と参照を更新する。照会失敗を消失と扱わない。消失時の再コピーは段階転送の既存条件に従う |
 | REMAPPED / DONE | 移動先と原本を再確認して削除可能な原本だけを削除する。削除後の中断からも完了を記録し、移動済み件数を重複加算しない |
 
-StagedPhotoTransferSelectionTest で選択順と台帳不一致、DependencyBoundaryTest で選択処理から実行側への依存を検査する。Androidでは camera-pilot-staged-transfer の中断・再開、原本と転送先の内容、表示の重複、タグと保管記録の対応を確認する。実機のカード交換や取り外しを伴う手動移動は [通常CIとは別の検査](android-test-coverage.md) として記録する。
+StagedPhotoTransferSelectionTest で選択順と台帳不一致、DependencyBoundaryTest で選択処理から実行側への依存を検査する。Androidでは camera-pilot-staged-transfer の中断・再開、原本と転送先の内容、表示の重複、保管記録の対応を確認する。実機のカード交換や取り外しを伴う手動移動は [通常CIとは別の検査](android-test-coverage.md) として記録する。
 
 待ち行列の全件読み出しはこの段階で維持する。読み出しの最適化には同じ件数・保存先構成での計測が必要になる。失敗した1枚のスキップは処理順と復旧仕様を変えるため、別の要件として扱う。
 
 ## 取り込みの責務（#439）
 
-- `CameraSourceLookup` は接続元を調べ、保存先とUSBの再確認後に使う経路を判定する。SD指定時はUSBやWi-Fiへ切り替えない。自動開始の復元と画面更新は `CameraImportActivity` が担う。
+- `CameraSourceLookup` は接続元を調べ、保存先とUSBの再確認後に使う経路を判定する。SD指定時はUSBへ切り替えない。自動開始の復元と画面更新は `CameraImportActivity` が担う。
 - `SdImportAccess` は写真全体とオリジナルへの権限を判定する。権限の応答や画面復帰を経ても、`SdImportRequest` が保存先、カードの取り外し、登録状態を再確認してから開始する。
 - `CameraPhotoImporter` は経路ごとの読み取りと保存結果の確認を終えてから、確認済みの写真を `commitReceipt` に渡す。保存済み写真の再利用と新規保存で、履歴、件数、転送量の扱いを区別する。
 
