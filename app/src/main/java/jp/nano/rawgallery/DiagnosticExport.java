@@ -97,6 +97,7 @@ final class DiagnosticExport {
           "bitmap.decode.end",
           "bitmap.decode.start",
           "burst.open",
+          "burst.updated",
           "burst.select",
           "cache.compact",
           "cache.compact_invalidated",

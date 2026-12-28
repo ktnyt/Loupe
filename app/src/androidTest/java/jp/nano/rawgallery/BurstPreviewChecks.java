@@ -190,6 +190,26 @@ final class BurstPreviewChecks {
             TagDetailChecks.inspect(root);
           });
       if (mode.equals("burst")) {
+        var resumed = new java.util.concurrent.atomic.AtomicInteger();
+        ui(
+            t,
+            () -> {
+              ScrollingGrid grid = (ScrollingGrid) get(a, "grid");
+              long down = SystemClock.uptimeMillis();
+              for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL}) {
+                var event = MotionEvent.obtain(down, down, action, 1f, 1f, 0);
+                try {
+                  grid.dispatchTouchEvent(event);
+                  require(
+                      grid.deferBurstUpdate(resumed::incrementAndGet),
+                      "hold updates through tap confirmation");
+                } finally {
+                  event.recycle();
+                }
+              }
+              require(resumed.get() == 0, "no rebind during touch");
+            });
+        DiagnosticChecks.waitFor(t, () -> resumed.get() == 1);
         DiagnosticChecks.waitFor(t, () -> frame(a, 2).image.getDrawable() != null);
         ConsistencyLayoutChecks.captureHardware(
             t, a, (View) get(a, "root"), a.getCacheDir(), "select-grid");

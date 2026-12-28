@@ -20,6 +20,7 @@ final class EarlyGalleryChecks {
     String volume = PhotoStorage.PRIMARY;
     String folder = "Pictures/CameraSync/OM-1/fixture-" + UUID.randomUUID() + "/";
     checkMovedBursts(context, folder);
+    checkJpegPublication();
     var values = new ContentValues();
     values.put(MediaStore.MediaColumns.DISPLAY_NAME, "early-gallery.jpg");
     values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
@@ -131,6 +132,29 @@ final class EarlyGalleryChecks {
     } finally {
       if (photo != null) EarlyGallery.published(List.of(photo));
       resolver.delete(uri, null, null);
+    }
+  }
+
+  private static void checkJpegPublication() {
+    for (int number : new int[] {0, 3}) {
+      byte[] tiff =
+          BurstMakerNoteFixture.tiff(
+              BurstMakerNoteFixture.makerNote(true, 3, number == 0 ? 0 : 1, number), false);
+      byte[] jpeg =
+          BurstMakerNoteFixture.jpeg(
+              new byte[] {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xda}, tiff);
+      var header = new EarlyPublication.Header("frame.JPEG", jpeg.length);
+      header.append(jpeg, jpeg.length);
+      var metadata = header.metadata();
+      require(
+          metadata != null
+              && metadata.model.equals("Loupe Fixture")
+              && metadata.taken > 0
+              && metadata.burstFrame.number() == number,
+          "JPEG EXIF with and without numbering");
+      var partial = new EarlyPublication.Header("frame.jpg", jpeg.length);
+      partial.append(jpeg, jpeg.length - 3);
+      require(partial.metadata() == null, "incomplete JPEG EXIF waits for inspection");
     }
   }
 
@@ -270,7 +294,15 @@ final class EarlyGalleryChecks {
             0,
             new PhotoIdentity("missing-" + UUID.randomUUID(), second.tagSource()),
             destination);
+    EarlyGallery.add(second);
     EarlyGallery.move(second.uri, second.mediaRevision, moved.movedIdentity, moved);
+    var secondHeader = new EarlyPublication.Header("frame.ORF", 1024);
+    byte[] secondData =
+        BurstMakerNoteFixture.tiff(BurstMakerNoteFixture.makerNote(true, 3, 1, 2), true);
+    secondHeader.append(secondData, secondData.length);
+    require(
+        EarlyGallery.captured(second, secondHeader.metadata()),
+        "a late capture follows the verified move");
     try {
       int[] groups = {0, 1};
       EarlyGallery.groupPending(
@@ -442,8 +474,7 @@ final class EarlyGalleryChecks {
     return snapshot;
   }
 
-  private static PhotoRepository.Photo read(Context context, Uri uri, String folder)
-      throws Exception {
+  static PhotoRepository.Photo read(Context context, Uri uri, String folder) throws Exception {
     String[] columns = {
       MediaStore.MediaColumns.DISPLAY_NAME,
       MediaStore.MediaColumns.SIZE,

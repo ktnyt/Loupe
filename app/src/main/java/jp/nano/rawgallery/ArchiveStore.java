@@ -228,7 +228,32 @@ final class ArchiveStore extends SQLiteOpenHelper {
   }
 
   static RawPreview.BurstFrame readJpegBurstFrame(InputStream input) throws IOException {
-    return new JpegBurstProbe(input).read();
+    return new JpegBurstProbe(input)
+        .read(
+            tiff -> {
+              var frame =
+                  RawPreview.readBurstFrame(
+                      new RawPreview.Source() {
+                        public long length() {
+                          return tiff.length;
+                        }
+
+                        public void read(long offset, byte[] data) {
+                          System.arraycopy(tiff, (int) offset, data, 0, data.length);
+                        }
+                      });
+              return frame.number() > 0 ? frame : null;
+            },
+            RawPreview.BurstFrame.NONE);
+  }
+
+  static RawPreview.BurstMetadata readJpegCapture(InputStream input) throws IOException {
+    return new JpegBurstProbe(input)
+        .read(tiff -> RawPreview.readBurstMetadata(tiff, tiff.length), null);
+  }
+
+  private interface ExifReader<T> {
+    T read(byte[] tiff) throws IOException;
   }
 
   /** Reads only bounded JPEG header segments, with no thumbnail or pixel decoding. */
@@ -241,9 +266,8 @@ final class ArchiveStore extends SQLiteOpenHelper {
       this.input = input;
     }
 
-    RawPreview.BurstFrame read() throws IOException {
-      if (requiredByte() != 0xff || requiredByte() != 0xd8 || requiredByte() != 0xff)
-        return RawPreview.BurstFrame.NONE;
+    <T> T read(ExifReader<T> reader, T absent) throws IOException {
+      if (requiredByte() != 0xff || requiredByte() != 0xd8 || requiredByte() != 0xff) return absent;
       byte[] header = new byte[EXIF.length];
       do {
         int marker = requiredByte();
@@ -261,24 +285,14 @@ final class ArchiveStore extends SQLiteOpenHelper {
             requireBudget(payload);
             byte[] tiff = new byte[payload];
             readFully(tiff);
-            RawPreview.BurstFrame frame =
-                RawPreview.readBurstFrame(
-                    new RawPreview.Source() {
-                      public long length() {
-                        return tiff.length;
-                      }
-
-                      public void read(long offset, byte[] data) {
-                        System.arraycopy(tiff, (int) offset, data, 0, data.length);
-                      }
-                    });
-            if (frame.number() > 0) return frame;
+            T result = reader.read(tiff);
+            if (result != null) return result;
             continue;
           }
         }
         skipFully(payload);
       } while (requiredByte() == 0xff);
-      return RawPreview.BurstFrame.NONE;
+      return absent;
     }
 
     private void requireBudget(int count) throws IOException {

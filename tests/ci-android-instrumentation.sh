@@ -417,6 +417,12 @@ run_instrumentation() {
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal
     "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/viewer-synthetic.jpg > "$work/viewer-synthetic.jpg"
+  elif [[ "$label" == 'burst-gap-millis (numbered=true)' && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
+    local stage
+    for stage in three four; do
+      "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/live-$stage.png" > "$RUNNER_TEMP/viewer-exif-live-$stage.png" || return 1
+      [[ -s "$RUNNER_TEMP/viewer-exif-live-$stage.png" ]] || return 1
+    done
   elif [[ "$label" == burst && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat cache/select-grid.png > "$RUNNER_TEMP/viewer-exif-select-grid.png"
   elif [[ "$label" == camera-pilot-sd-usb-reprobe && "${segment:-}" == camera && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then

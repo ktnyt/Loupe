@@ -11,7 +11,7 @@ final class LibraryScreenTest {
     "true, false, false, false, false, true,  ALBUMS,       false",
     "false,false, false, false, false, false, ALL_PHOTOS,   true",
     "false,false, false, false, false, true,  ALBUM_PHOTOS, true",
-    "false,false, false, false, true,  true,  BURST,        false",
+    "false,false, false, false, true,  true,  BURST,        true",
     "false,false, false, true,  true,  true,  SELECTION,    false",
     "false,true,  false, true,  true,  true,  PHOTO,        false",
     "false,true,  true,  true,  true,  true,  RANKING,      false"

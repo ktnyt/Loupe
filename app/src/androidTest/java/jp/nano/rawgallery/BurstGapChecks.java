@@ -164,7 +164,22 @@ final class BurstGapChecks {
       tap(test, TagDetailChecks.button(savedEditor, "キャンセル"));
       awaitClosed(test, savedEditor);
 
-      checkStaleBurst(test, activity, prefs, fixtures);
+      MainActivity liveGallery = activity;
+      var originalRankings = RankingResultChecks.get(activity, "rankingStore");
+      try (RankingFixture rankings = new RankingFixture(activity)) {
+        rankings.store.awaitReady();
+        ui(test, () -> RankingResultChecks.set(liveGallery, "rankingStore", rankings.store));
+        try {
+          checkStaleBurst(test, activity, prefs, fixtures, rankings.store);
+        } finally {
+          ui(
+              test,
+              () -> {
+                RankingResultChecks.set(liveGallery, "rankingStore", originalRankings);
+                RankingResultChecks.call(liveGallery, "watchRankings");
+              });
+        }
+      }
       checkRetry(test, activity);
       String numberedResult = "";
       if (checkNumbers) {
@@ -189,7 +204,7 @@ final class BurstGapChecks {
           + numberedResult
           + prefix
           + " numeric keyboard, visible validation, cancel/Back/outside, exact save, "
-          + "reopen, preset, stale burst/selection guard, individual photos after rebuild, index signature, "
+          + "reopen, preset, live burst growth, stale burst/selection guard, individual photos after rebuild, index signature, "
           + "and failed-save retry. Camera import and Nano Banana menu entries are enabled. "
           + (checkNumbers && rawSamples != null
               ? "Three real ORFs passed hash readback, frame cache/index and grouping off, and owned metadata cleanup. "
@@ -253,9 +268,13 @@ final class BurstGapChecks {
   }
 
   private static void checkStaleBurst(
-      Instrumentation test, MainActivity activity, SharedPreferences prefs, List<Uri> fixtures)
+      Instrumentation test,
+      MainActivity activity,
+      SharedPreferences prefs,
+      List<Uri> fixtures,
+      RankingStore rankings)
       throws Exception {
-    String folder = "Pictures/LoupeBurstGap-" + UUID.randomUUID() + "/";
+    String folder = "Pictures/CameraSync/LoupeBurstGap-" + UUID.randomUUID() + "/";
     seedBurst(activity, folder, fixtures);
     GalleryIndex.WORKER
         .submit(() -> GalleryIndex.rebuild(activity, true, () -> false))
@@ -275,6 +294,166 @@ final class BurstGapChecks {
                 RankingResultChecks.get(activity, "bundles").equals(List.of(List.of(0, 1))),
                 "fixture JPEGs start in one indexed burst"));
     tap(test, GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView()));
+    GalleryScreenChecks.settle(test, activity);
+    var originalGrid = RankingResultChecks.get(activity, "grid");
+    var before = snapshot(activity, folder);
+    String chosen = before.photos.get(1).archiveKey();
+    require(rankings.saveSingleBest(chosen, false, true), "select one frame before growth");
+    var paused = new CountDownLatch(1);
+    var resume = new CountDownLatch(1);
+    GalleryIndex.WORKER.submit(
+        () -> {
+          paused.countDown();
+          return resume.await(20, TimeUnit.SECONDS);
+        });
+    try {
+      require(paused.await(10, TimeUnit.SECONDS), "pause before the third receipt");
+      try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
+        publishFixture(activity, folder, "fixture-2.jpg", "image/jpeg", fixtures, input);
+      }
+      for (Uri uri : fixtures) {
+        Uri canonical =
+            ContentUris.withAppendedId(
+                MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY),
+                ContentUris.parseId(uri));
+        var photo = EarlyGalleryChecks.read(activity, canonical, folder);
+        var revision = photo.mediaRevision;
+        var header = new EarlyPublication.Header(photo.name, photo.size);
+        try (var stream = activity.getContentResolver().openInputStream(canonical)) {
+          byte[] prefix = stream.readNBytes(128 * 1024);
+          header.append(prefix, prefix.length);
+        }
+        EarlyPublication.imported(
+            activity.getApplicationContext(),
+            canonical,
+            photo.name,
+            folder,
+            photo.size,
+            revision.epoch(),
+            revision.added(),
+            revision.modified(),
+            0,
+            header);
+      }
+      ExpressiveUiChecks.awaitUi(
+          test,
+          10000,
+          () -> List.of(0, 1, 2).equals(RankingResultChecks.get(activity, "burstMembers")),
+          "third frame joins before indexing");
+      require(snapshot(activity, folder).photos.size() == 2, "the index still has two frames");
+    } finally {
+      resume.countDown();
+    }
+    rebuild(activity);
+    GalleryScreenChecks.settle(test, activity);
+    require(rankings.awaitReady().selected(chosen), "selection survives the new frame");
+    ConsistencyLayoutChecks.captureHardware(
+        test,
+        activity,
+        (View) RankingResultChecks.get(activity, "root"),
+        activity.getCacheDir(),
+        "live-three");
+    ui(
+        test,
+        () -> {
+          require(
+              originalGrid == RankingResultChecks.get(activity, "grid"),
+              "live update retains grid");
+          require(
+              "連写 3枚"
+                  .contentEquals(
+                      ((android.widget.TextView) RankingResultChecks.get(activity, "burstTitle"))
+                          .getText()),
+              "live burst title");
+          require(
+              ((List<?>) RankingResultChecks.get(activity, "displayed")).size() == 3,
+              "live burst displays the new frame");
+          require(
+              "★ 1枚をセレクト"
+                  .contentEquals(
+                      ((android.widget.TextView) RankingResultChecks.get(activity, "subtitle"))
+                          .getText()),
+              "selected count survives live growth");
+          require(
+              GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView())
+                  .performLongClick(),
+              "enter temporary selection during import");
+        });
+    var split = snapshot(activity, folder);
+    split.bundles.clear();
+    split.bundles.add(List.of(0));
+    split.bundles.add(List.of(1));
+    split.bundles.add(List.of(2));
+    require(
+        LiveBurst.match(before.photos, before.bundles.get(0), split) == null,
+        "a split cannot silently change the open burst");
+    try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
+      publishFixture(activity, folder, "fixture-3.jpg", "image/jpeg", fixtures, input);
+    }
+    rebuild(activity);
+    EarlyDisplay.changed();
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
+        "deferred update");
+    ui(
+        test,
+        () -> {
+          require(
+              List.of(0, 1, 2).equals(RankingResultChecks.get(activity, "burstMembers"))
+                  && ((Set<?>) RankingResultChecks.get(activity, "selectedPhotos")).size() == 1,
+              "new arrivals do not change a temporary selection");
+          activity.onBackPressed();
+        });
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> List.of(0, 1, 2, 3).equals(RankingResultChecks.get(activity, "burstMembers")),
+        "apply deferred growth after selection");
+    require(rankings.awaitReady().selected(chosen), "selection survives deferred update");
+    GalleryScreenChecks.settle(test, activity);
+    ConsistencyLayoutChecks.captureHardware(
+        test,
+        activity,
+        (View) RankingResultChecks.get(activity, "root"),
+        activity.getCacheDir(),
+        "live-four");
+    ui(
+        test,
+        () ->
+            require(
+                GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView()).performClick(),
+                "open viewer while importing"));
+    ExpressiveUiChecks.awaitUi(
+        test, 10000, () -> (boolean) RankingResultChecks.get(activity, "detail"), "viewer is open");
+    var fixedPhotos = RankingResultChecks.get(activity, "photos");
+    var fixedIndex = RankingResultChecks.get(activity, "index");
+    try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
+      publishFixture(activity, folder, "fixture-0a.jpg", "image/jpeg", fixtures, input);
+    }
+    rebuild(activity);
+    EarlyDisplay.changed();
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
+        "viewer defers growth");
+    ui(
+        test,
+        () -> {
+          require(
+              fixedPhotos == RankingResultChecks.get(activity, "photos")
+                  && fixedIndex.equals(RankingResultChecks.get(activity, "index")),
+              "viewer keeps its original frame");
+          activity.onBackPressed();
+        });
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> List.of(0, 1, 2, 3, 4).equals(RankingResultChecks.get(activity, "burstMembers")),
+        "return from viewer applies fifth frame");
+    GalleryScreenChecks.settle(test, activity);
     Bundle pendingRestore = new Bundle();
     ui(
         test,
@@ -344,7 +523,7 @@ final class BurstGapChecks {
         () ->
             require(
                 RankingResultChecks.get(activity, "bundles")
-                    .equals(List.of(List.of(0), List.of(1))),
+                    .equals(List.of(List.of(0), List.of(1), List.of(2), List.of(3), List.of(4))),
                 "new index splits the same fixture images into individual photos"));
   }
 

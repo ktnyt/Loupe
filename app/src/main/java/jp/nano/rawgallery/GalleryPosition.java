@@ -25,6 +25,10 @@ final class GalleryPosition {
     return new GalleryPosition(photo, cell, grid.getChildAt(0).getTop(), header);
   }
 
+  GalleryPosition relocated(LiveBurst burst) {
+    return new GalleryPosition(burst.locations().getOrDefault(photo, photo), cell, top, header);
+  }
+
   void restore(
       ScrollingGrid grid, List<PhotoRepository.Photo> photos, List<List<Integer>> displayed) {
     int target = Math.min(cell, Math.max(0, displayed.size() - 1));

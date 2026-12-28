@@ -683,6 +683,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
         var recent = EarlyGallery.captureFor(p, recentCaptures);
         entries.add(
             recent == null
+                    || (burstFrame(p, meta).number() > 0
+                        && burstFrame(recent.source(), recent.metadata()).number() == 0)
                 ? burstEntry(i, p, meta)
                 : burstEntry(i, recent.source(), recent.metadata()));
       }

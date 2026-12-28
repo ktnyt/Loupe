@@ -1,3 +1,4 @@
 <resources>
     <item name="burst_gesture_item" type="id" />
+    <string name="burst_frame_count" translatable="false">連写 %1$d枚</string>
 </resources>

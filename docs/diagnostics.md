@@ -254,7 +254,7 @@ E2の取消判定が共有公開ロック内で行う同期ネットワーク照
 
 試験中は対象画面の操作を控える。画面遷移や対象Activityのpauseは`test.import_interrupted`で失敗にし、一時退避後に復帰した回も比較に採用しない。`import-interruption`モードは戻る操作、`import-pause-interruption`は端末ホームへの退避と復帰を意図的に実行し、この検出と後片付けを検査する。合成コンテナでの結果を、利用者が取り込んだ実RAWや外部転送アプリの速度の検証済み結果として扱わない。
 
-索引の入力署名はMediaStoreの世代とArchiveStoreの写真レコード変更世代を使う。派生metadataの保存とDB/WALのcheckpointは再走査の理由にしない。走査中の入力変更は次の確認で検出する。前面の確認が変更なしでも、先行する背景更新で完成した索引を表示し、連写・選択・拡大・ソート中の反映は通常の一覧へ戻るまで保留する。
+索引の入力署名はMediaStoreの世代とArchiveStoreの写真レコード変更世代を使う。派生metadataの保存とDB/WALのcheckpointは再走査の理由にしない。走査中の入力変更は次の確認で検出する。前面の確認が変更なしでも、先行する背景更新で完成した索引を表示し、開いている連写の全コマが同じ束に残る場合は一覧を更新する。複数選択・写真の表示・比較中は一覧に戻るまで反映を保留する。
 
 `index-signature`モードは一時DBだけを使い、ArchiveStoreのschema1/2から3への移行と新規作成、既存記録の保全、metadata/checkpointで署名が変わらないこと、写真レコードの変更とrollbackを検査する。`import-deferred`は合成画像の拡大中に新規取り込みを行い、更新結果が保留され、戻る操作で一覧へ反映されることを検査する。
 
@@ -350,7 +350,7 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 
 ## 連写の先行表示
 
-`index.early_bursts` は索引更新前に一覧に追加した写真の集計です。`count` は先行表示の枚数、`ready` は機種・撮影時刻を確認できた枚数、`numbered` はそのうち連写番号のある枚数、`groups` は単写を含む表示単位の数です。キャッシュを読めなかった場合は `failed` に対象枚数を記録します。画面への反映時は `screen.index_applied` の `count` と `groups` を比較します。全体の索引は `index.publish_start` と `index.published` で確認できます。
+`index.early_bursts` は索引更新前に一覧に追加した写真の集計です。`count` は先行表示の枚数、`ready` は機種・撮影時刻を確認できた枚数、`numbered` はそのうち連写番号のある枚数、`groups` は単写を含む表示単位の数です。キャッシュを読めなかった場合は `failed` に対象枚数を記録します。画面への反映時は `screen.index_applied` の `count` と `groups` を比較します。開いている連写への反映は `burst.updated` の `count` で確認できる。全体の索引は `index.publish_start` と `index.published` で確認できます。
 
 ## SD reader availability
 
