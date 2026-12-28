@@ -150,6 +150,13 @@ final class GalleryPositionChecks {
       test.runOnMainSync(
           () -> {
             anchor[0] = GalleryPosition.capture(grid[0], photos, shown);
+            var previous = photos.get(28);
+            var relocated = Uri.parse("file:///moved-frame-28");
+            photos.set(28, new PhotoRepository.Photo(relocated, previous.name, "", 1, 1, 0));
+            anchor[0] =
+                anchor[0].relocated(
+                    new LiveBurst(
+                        java.util.List.of(28, 29), java.util.Map.of(previous.uri, relocated)));
             for (int i = 0; i < 4; i++) shown.add(0, Collections.singletonList(79 - i));
             adapter[0].notifyDataSetChanged();
             anchor[0].restore(grid[0], photos, shown);

@@ -366,6 +366,10 @@ public final class RawPreview {
                       },
                       true)
                   .readMakerBurstFrame();
+        } else if (collectCapture) {
+          // The timestamp can precede the MakerNote. Retry with the verified source
+          // instead of treating an unread frame number as a gap-only burst.
+          throw new InvalidDirectory("MakerNote が読み取り範囲外です");
         }
         return;
       }

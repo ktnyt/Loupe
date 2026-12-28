@@ -383,6 +383,41 @@ final class BurstGapChecks {
         (View) RankingResultChecks.get(activity, "root"),
         activity.getCacheDir(),
         "live-four");
+    ui(
+        test,
+        () ->
+            require(
+                GalleryScreenChecks.firstPhoto(activity.getWindow().getDecorView()).performClick(),
+                "open viewer while importing"));
+    ExpressiveUiChecks.awaitUi(
+        test, 10000, () -> (boolean) RankingResultChecks.get(activity, "detail"), "viewer is open");
+    var fixedPhotos = RankingResultChecks.get(activity, "photos");
+    var fixedIndex = RankingResultChecks.get(activity, "index");
+    try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
+      publishFixture(activity, folder, "fixture-0a.jpg", "image/jpeg", fixtures, input);
+    }
+    rebuild(activity);
+    EarlyDisplay.changed();
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> (boolean) RankingResultChecks.get(activity, "pendingIndexUpdate"),
+        "viewer defers growth");
+    ui(
+        test,
+        () -> {
+          require(
+              fixedPhotos == RankingResultChecks.get(activity, "photos")
+                  && fixedIndex.equals(RankingResultChecks.get(activity, "index")),
+              "viewer keeps its original frame");
+          activity.onBackPressed();
+        });
+    ExpressiveUiChecks.awaitUi(
+        test,
+        10000,
+        () -> List.of(0, 1, 2, 3, 4).equals(RankingResultChecks.get(activity, "burstMembers")),
+        "return from viewer applies fifth frame");
+    GalleryScreenChecks.settle(test, activity);
     Bundle pendingRestore = new Bundle();
     ui(
         test,
@@ -452,7 +487,7 @@ final class BurstGapChecks {
         () ->
             require(
                 RankingResultChecks.get(activity, "bundles")
-                    .equals(List.of(List.of(0), List.of(1), List.of(2), List.of(3))),
+                    .equals(List.of(List.of(0), List.of(1), List.of(2), List.of(3), List.of(4))),
                 "new index splits the same fixture images into individual photos"));
   }
 

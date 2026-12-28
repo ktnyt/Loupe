@@ -68,6 +68,18 @@ public final class BurstFrameTest {
             && timed.taken() == early.taken(),
         "unnumbered capture uses the existing gap policy");
     int distant = 250_000;
+    byte[] lateNote = Arrays.copyOf(raw, distant + modern.length);
+    ByteBuffer.wrap(lateNote).order(ByteOrder.LITTLE_ENDIAN).putInt(78, distant);
+    System.arraycopy(modern, 0, lateNote, distant, modern.length);
+    try {
+      RawPreview.readBurstMetadata(lateNote, 128 * 1024);
+      throw new AssertionError("an unread MakerNote is not proof of an unnumbered photo");
+    } catch (IOException expected) {
+      // A verified copy can be inspected after publication.
+    }
+    check(
+        early.equals(RawPreview.readBurstMetadata(lateNote, lateNote.length)),
+        "read the original number beyond the prefix even when the date is in range");
     int timePosition = raw.length - 20;
     var far = ByteBuffer.wrap(Arrays.copyOf(raw, timePosition)).order(ByteOrder.LITTLE_ENDIAN);
     far.putInt(66, distant);
