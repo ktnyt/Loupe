@@ -115,9 +115,14 @@ final class PhotoViewerUi extends ViewGroup {
     if (selectLayout) {
       LinearLayout controls = new LinearLayout(context);
       controls.setGravity(Gravity.CENTER_VERTICAL);
+      controls.setBaselineAligned(false);
+      paging.setBaselineAligned(false);
       controls.addView(paging, new LinearLayout.LayoutParams(-2, -2));
       controls.addView(new Space(context), new LinearLayout.LayoutParams(0, 1, 1));
       dock = new LinearLayout(context);
+      // Icon-only actions must not move with the baseline of their hidden state label.
+      dock.setBaselineAligned(false);
+      dock.setGravity(Gravity.CENTER_VERTICAL);
       android.graphics.drawable.GradientDrawable pill = GalleryUi.shape(context, 0xff252932, 30);
       pill.setStroke(dp(1), 0xff414752);
       dock.setBackground(pill);
@@ -537,6 +542,7 @@ final class PhotoViewerUi extends ViewGroup {
 
   private void compact(DockButton button) {
     button.compact = true;
+    button.setSingleLine();
     button.setMinHeight(dp(48));
     button.setMinimumHeight(dp(48));
     button.setInsetTop(0);
