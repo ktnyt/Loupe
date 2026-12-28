@@ -274,7 +274,7 @@ final class BurstGapChecks {
       List<Uri> fixtures,
       RankingStore rankings)
       throws Exception {
-    String folder = "Pictures/LoupeBurstGap-" + UUID.randomUUID() + "/";
+    String folder = "Pictures/CameraSync/LoupeBurstGap-" + UUID.randomUUID() + "/";
     seedBurst(activity, folder, fixtures);
     GalleryIndex.WORKER
         .submit(() -> GalleryIndex.rebuild(activity, true, () -> false))
@@ -299,16 +299,52 @@ final class BurstGapChecks {
     var before = snapshot(activity, folder);
     String chosen = before.photos.get(1).archiveKey();
     require(rankings.saveSingleBest(chosen, false, true), "select one frame before growth");
-    try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
-      publishFixture(activity, folder, "fixture-2.jpg", "image/jpeg", fixtures, input);
+    var paused = new CountDownLatch(1);
+    var resume = new CountDownLatch(1);
+    GalleryIndex.WORKER.submit(
+        () -> {
+          paused.countDown();
+          return resume.await(20, TimeUnit.SECONDS);
+        });
+    try {
+      require(paused.await(10, TimeUnit.SECONDS), "pause before the third receipt");
+      try (var input = activity.getContentResolver().openInputStream(fixtures.get(0))) {
+        publishFixture(activity, folder, "fixture-2.jpg", "image/jpeg", fixtures, input);
+      }
+      for (Uri uri : fixtures) {
+        Uri canonical =
+            ContentUris.withAppendedId(
+                MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY),
+                ContentUris.parseId(uri));
+        var photo = EarlyGalleryChecks.read(activity, canonical, folder);
+        var revision = photo.mediaRevision;
+        var header = new EarlyPublication.Header(photo.name, photo.size);
+        try (var stream = activity.getContentResolver().openInputStream(canonical)) {
+          byte[] prefix = stream.readNBytes(128 * 1024);
+          header.append(prefix, prefix.length);
+        }
+        EarlyPublication.imported(
+            activity.getApplicationContext(),
+            canonical,
+            photo.name,
+            folder,
+            photo.size,
+            revision.epoch(),
+            revision.added(),
+            revision.modified(),
+            0,
+            header);
+      }
+      ExpressiveUiChecks.awaitUi(
+          test,
+          10000,
+          () -> List.of(0, 1, 2).equals(RankingResultChecks.get(activity, "burstMembers")),
+          "third frame joins before indexing");
+      require(snapshot(activity, folder).photos.size() == 2, "the index still has two frames");
+    } finally {
+      resume.countDown();
     }
     rebuild(activity);
-    EarlyDisplay.changed();
-    ExpressiveUiChecks.awaitUi(
-        test,
-        10000,
-        () -> List.of(0, 1, 2).equals(RankingResultChecks.get(activity, "burstMembers")),
-        "third frame joins the open burst");
     GalleryScreenChecks.settle(test, activity);
     require(rankings.awaitReady().selected(chosen), "selection survives the new frame");
     ConsistencyLayoutChecks.captureHardware(

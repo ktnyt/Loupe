@@ -474,8 +474,7 @@ final class EarlyGalleryChecks {
     return snapshot;
   }
 
-  private static PhotoRepository.Photo read(Context context, Uri uri, String folder)
-      throws Exception {
+  static PhotoRepository.Photo read(Context context, Uri uri, String folder) throws Exception {
     String[] columns = {
       MediaStore.MediaColumns.DISPLAY_NAME,
       MediaStore.MediaColumns.SIZE,
