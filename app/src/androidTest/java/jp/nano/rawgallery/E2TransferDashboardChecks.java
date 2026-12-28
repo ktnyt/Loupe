@@ -27,8 +27,18 @@ final class E2TransferDashboardChecks {
       // No configured credentials or live bucket. Both checks must stop before publication.
       var plan = new E2Cleanup.Plan(30, java.util.List.of());
       for (boolean cancelled : new boolean[] {true, false}) {
+        Context guarded =
+            cancelled
+                ? new android.content.ContextWrapper(context) {
+                  @Override
+                  public SharedPreferences getSharedPreferences(String name, int mode) {
+                    throw new AssertionError(
+                        "cancellation must stop before the sync settings check");
+                  }
+                }
+                : context;
         try {
-          E2CatalogSync.finish(context, photos, bucket, () -> cancelled, plan, null);
+          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, null);
           throw new AssertionError("cancelled or disabled sync must not reach cleanup");
         } catch (java.io.IOException expected) {
           if (!"同期を中断したか、保存先が変わりました".equals(expected.getMessage())) throw expected;
