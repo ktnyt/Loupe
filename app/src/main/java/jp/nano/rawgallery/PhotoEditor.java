@@ -44,7 +44,6 @@ final class PhotoEditor {
   static final String PICKER_ACTION = "編集アプリを選ぶ";
   static final String REMEMBER_LABEL = "次回以降もこのアプリで開く";
   static final String FIRST_USE_HINT = "ロングタップで編集ソフトを変更できます";
-  private static final String COPY_URI_PREFIX = "content://jp.nano.rawgallery.share/";
 
   private final SharedPreferences preferences;
   private final Activity activity;
@@ -139,20 +138,11 @@ final class PhotoEditor {
         });
   }
 
-  private static Intent intent(String action, Uri copy, String mime) {
-    Intent intent =
-        new Intent(action)
-            .setDataAndType(copy, mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    intent.setClipData(ClipData.newRawUri("写真", copy));
-    return intent;
-  }
-
   private Map<String, Destination> destinations(Uri copy, String mime, String packageName) {
     PackageManager manager = activity.getPackageManager();
     Map<String, Destination> result = new LinkedHashMap<>();
     for (String action : List.of(Intent.ACTION_EDIT, Intent.ACTION_VIEW)) {
-      Intent intent = intent(action, copy, mime).setPackage(packageName);
+      Intent intent = EditorCopy.intent(action, copy, mime).setPackage(packageName);
       for (ResolveInfo match :
           manager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)) {
         ActivityInfo target = match.activityInfo;
@@ -311,12 +301,7 @@ final class PhotoEditor {
     if (picker != null || pending != null || !viewerAvailable() || !button.isEnabled()) return;
     String selected = preferences.getString(DEFAULT_APP, null);
     Set<String> certificates = preferences.getStringSet(DEFAULT_CERTIFICATES, Set.of());
-    // Same provider and original extension as the copy, with no original URI or filename.
-    Uri probe =
-        Uri.parse(
-            COPY_URI_PREFIX
-                + "00000000-0000-0000-0000-000000000000."
-                + RawFormats.extension(photo.name));
+    Uri probe = EditorCopy.probe(photo.name);
     String mime = RawFormats.mime(photo.name);
     if (longPress
         || selected == null
@@ -352,13 +337,13 @@ final class PhotoEditor {
                   SharePreparation.Result prepared = preparation.prepare(List.of(photo), true);
                   files = prepared.files;
                   if (request.cancelled) {
-                    discard(files);
+                    EditorCopy.discard(files);
                     return;
                   }
                   DiagnosticLog.event("photo.edit.prepare.complete", request.event);
                   main.post(() -> ready(request, prepared));
                 } catch (Exception error) {
-                  discard(files);
+                  EditorCopy.discard(files);
                   main.post(
                       () -> {
                         if (!current(request)) return;
@@ -377,13 +362,12 @@ final class PhotoEditor {
 
   private void ready(Request request, SharePreparation.Result prepared) {
     if (!current(request) || !viewer.hasWindowFocus()) {
-      discard(prepared.files);
+      EditorCopy.discard(prepared.files);
       if (active == request) cancel(false);
       return;
     }
     finish(request);
-    File file = prepared.files.get(0);
-    Uri copy = Uri.parse(COPY_URI_PREFIX + file.getName());
+    Uri copy = EditorCopy.uri(prepared.files.get(0));
     try {
       Destination app =
           destinations(copy, prepared.mimeType, request.destination).get(request.destination);
@@ -402,11 +386,11 @@ final class PhotoEditor {
             .apply();
       }
     } catch (ActivityNotFoundException error) {
-      discard(prepared.files);
+      EditorCopy.discard(prepared.files);
       PhotoViewerUi.editState(button, false, true, "この形式で編集アプリを開けませんでした");
       DiagnosticLog.event("photo.edit.chooser.unavailable", request.event);
     } catch (SecurityException error) {
-      discard(prepared.files);
+      EditorCopy.discard(prepared.files);
       PhotoViewerUi.editState(button, false, true, "編集アプリに写真を渡せませんでした");
       DiagnosticLog.event("photo.edit.chooser.denied", request.event);
     }
@@ -427,9 +411,5 @@ final class PhotoEditor {
     finish(request);
     DiagnosticLog.event("photo.edit.prepare.cancelled", request.event);
     if (announce) button.announceForAccessibility("編集の準備を中止しました");
-  }
-
-  private static void discard(List<File> files) {
-    if (files != null) for (File file : files) file.delete();
   }
 }
