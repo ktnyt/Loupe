@@ -41,7 +41,7 @@ final class CameraOperationAdmissionChecks {
     try {
       checkStartFailure(activity);
       checkDeliveryIdentity(activity);
-      checkReservationBlocksTransfers(activity);
+      checkReservationBlocksTransfers(test, activity);
       checkUsbDelivery(test, activity);
       checkMoveCancellation(test, activity);
       checkSdCancellation(test, activity);
@@ -120,19 +120,31 @@ final class CameraOperationAdmissionChecks {
     requirePreparationAvailable();
   }
 
-  private static void checkReservationBlocksTransfers(Activity activity) {
+  private static void checkReservationBlocksTransfers(Instrumentation test, Activity activity) {
     var starts = new AtomicReference<Intent>();
     Context capture = captureStart(activity, starts);
     try (var reservation = CameraImportGate.tryReservePreparation()) {
       require(reservation != null, "Reserve preparation");
       require(
           !PhotoMoveService.launch(capture, null), "Photo move was accepted during reservation");
-      try {
-        CameraDifferentialService.startWifi(capture, false);
-        throw new AssertionError("Wi-Fi transfer was accepted during reservation");
-      } catch (IllegalStateException expected) {
-        require(starts.get() == null, "Transfer was submitted to Android during reservation");
-      }
+      var failure = new AtomicReference<String>();
+      CameraDifferentialService.submitConfirmedSd(
+          capture,
+          Uri.parse("content://invalid/tree/test"),
+          false,
+          null,
+          null,
+          0,
+          PhotoStorage.PRIMARY,
+          false,
+          false,
+          null,
+          false,
+          new CameraDifferentialService.SdConfirmation((unused, message) -> failure.set(message)));
+      test.waitForIdleSync();
+      require(
+          failure.get() != null && starts.get() == null,
+          "Reserved preparation must block SD submission before Android dispatch");
       CameraDifferentialService.updateAuto(capture);
       var watch = starts.get();
       require(watch != null && "watch".equals(watch.getAction()), "WATCH startup did not pass");

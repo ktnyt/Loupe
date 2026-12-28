@@ -9,20 +9,6 @@ import java.util.Locale;
 public final class CameraSourceKey {
   private CameraSourceKey() {}
 
-  public static String wifi(String ssid, String bssid) {
-    if (ssid == null || bssid == null) return null;
-    if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length() >= 2)
-      ssid = ssid.substring(1, ssid.length() - 1);
-    if (ssid.isEmpty() || ssid.length() > 128 || ssid.equalsIgnoreCase("<unknown ssid>"))
-      return null;
-    bssid = bssid.toLowerCase(Locale.ROOT);
-    if (!bssid.matches("[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
-        || bssid.equals("02:00:00:00:00:00")
-        || bssid.equals("00:00:00:00:00:00")
-        || (Integer.parseInt(bssid.substring(0, 2), 16) & 1) != 0) return null;
-    return "wifi-ap:" + hash("camera-wifi-v1", ssid, bssid);
-  }
-
   public static String sd(String uuid, long totalBytes) {
     if (uuid == null || !uuid.matches("(?i)[0-9a-f]{4}-?[0-9a-f]{4}") || totalBytes <= 0)
       return null;

@@ -166,32 +166,6 @@ class CameraOperationAdmissionTest {
   }
 
   @Test
-  void pairedQueueRetainsCurrentAdmissionBetweenWorkers() {
-    var queue = new CameraRegisteredQueue();
-    try (var active = admit();
-        var duplicate = admit();
-        var queued = admit()) {
-      queue.started("first");
-      queue.offer("first", true);
-      duplicate.close();
-      queue.offer("next", false);
-      queue.offer("next", true);
-      queued.close();
-      var next = queue.finished(false);
-      assertNotNull(next);
-      assertEquals("next", next.profileId);
-      assertTrue(next.verify);
-      assertFalse(CameraImportGate.lock.isLocked());
-      assertNull(CameraImportGate.tryReservePreparation());
-      queue.started(next.profileId);
-      queue.offer("cancelled", false);
-      assertNull(queue.finished(true));
-      active.close();
-      preparationAvailable();
-    }
-  }
-
-  @Test
   void reservationCanBeCanceledByCurrentOwnerOnly() {
     var ui = reserve();
     ui.close();

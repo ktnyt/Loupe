@@ -270,7 +270,7 @@ final class NanoBananaBackgroundChecks {
       await(
           "synthetic viewer loaded",
           () -> RankingResultChecks.get(screen, "activePreview") != null);
-      // Exercise the actual viewer tag action while the slow service is running below.
+      // Exercise the actual viewer actions while the slow service is running below.
       Fake first = new Fake(store, jpeg, saved);
       factory.fake = first;
       synchronized (created) {
@@ -322,41 +322,27 @@ final class NanoBananaBackgroundChecks {
               ((Integer) RankingResultChecks.get(screen, "index")) == 1
                   && RankingResultChecks.get(screen, "activePreview") != null
                   && viewerWindow.hasWindowFocus());
-      Instrumentation.ActivityMonitor tags =
-          test.addMonitor(TagActivity.class.getName(), null, false);
-      View[] tagActionSheet = {null};
+      View[] actionSheet = {null};
       TagDetailChecks.ui(
           test,
           () -> {
             View more = findLabel(screen.getWindow().getDecorView(), "写真のその他の操作");
             TagDetailChecks.require(
-                more != null && more.performClick(), "open current viewer tag sheet");
-            View tag = findWindowLabel("タグ");
-            if (tag != null) tagActionSheet[0] = tag.getRootView();
-            TagDetailChecks.require(
-                tag != null && tag.performClick(),
-                "normal viewer tag control responds during generation");
+                more != null && more.performClick(), "open current viewer action sheet");
+            View close = findWindowLabel("閉じる");
+            TagDetailChecks.require(close != null, "viewer actions available during generation");
+            actionSheet[0] = close.getRootView();
           });
-      Activity tagScreen = tags.waitForActivityWithTimeout(10000);
-      test.removeMonitor(tags);
-      TagDetailChecks.require(
-          tagScreen instanceof TagActivity, "normal tag screen opens during generation");
-      TagDetailChecks.ui(test, tagScreen::finish);
-      GenerationIndicatorChecks.await(
-          test,
-          "viewer action sheet regains focus after closing tags",
-          () -> tagScreen.isDestroyed() && tagActionSheet[0].hasWindowFocus());
       synchronized (created) {
         TagDetailChecks.require(
-            created.equals(List.of(TagActivity.class.getName())),
-            "only requested tag navigation occurred while generating");
+            created.isEmpty(), "viewer actions stay in the current activity during generation");
         created.clear();
       }
-      captureWindow(test, tagActionSheet[0], "nano-background-viewer-" + width + "-" + font);
+      captureWindow(test, actionSheet[0], "nano-background-viewer-" + width + "-" + font);
       TagDetailChecks.ui(
           test,
           () -> {
-            View close = findLabel(tagActionSheet[0], "閉じる");
+            View close = findLabel(actionSheet[0], "閉じる");
             TagDetailChecks.require(
                 close != null && close.performClick(), "close restored action sheet");
           });

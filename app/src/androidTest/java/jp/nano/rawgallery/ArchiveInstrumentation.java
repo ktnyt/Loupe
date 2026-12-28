@@ -7,7 +7,7 @@ import android.os.Bundle;
 
 /** Entry point for Loupe instrumentation checks. */
 public final class ArchiveInstrumentation extends Instrumentation {
-  private boolean systemInsetsTest, singleBestTest, expressiveUiTest, selectedTagsTest;
+  private boolean systemInsetsTest, singleBestTest, expressiveUiTest;
   private boolean foregroundStartupProbe, foregroundStartupSettled;
   private SdImportLatencyChecks.StartupControl sdRestartStartup;
   private Bundle sdRestartStartupResults;
@@ -17,14 +17,13 @@ public final class ArchiveInstrumentation extends Instrumentation {
       generationIndicatorTest,
       removeLookTest;
   private boolean material3Test, materialGalleryTest;
-  private int tagWidth;
+  private int fixtureWidth;
   private boolean sortDimensionsSpecified;
-  private float tagFont;
+  private float fixtureFont;
 
   @Override
   public void callActivityOnCreate(android.app.Activity activity, Bundle state) {
-    if ("camera-pilot-wifi-quick".equals(cameraPilotMode))
-      CameraWifiQuickChecks.activityCreated(activity);
+
     if (nanoBackgroundTest) NanoBananaBackgroundChecks.activityCreated(activity);
     boolean dualSlotUi =
         (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode)
@@ -38,8 +37,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         && (activity instanceof MainActivity || activity instanceof E2SyncActivity)) {
       var config =
           new android.content.res.Configuration(activity.getResources().getConfiguration());
-      config.fontScale = tagFont;
-      config.screenWidthDp = tagWidth;
+      config.fontScale = fixtureFont;
+      config.screenWidthDp = fixtureWidth;
       activity
           .getResources()
           .updateConfiguration(config, activity.getResources().getDisplayMetrics());
@@ -47,64 +46,44 @@ public final class ArchiveInstrumentation extends Instrumentation {
     if (dualSlotUi) {
       var config =
           new android.content.res.Configuration(activity.getResources().getConfiguration());
-      config.fontScale = tagFont;
-      config.screenWidthDp = tagWidth;
+      config.fontScale = fixtureFont;
+      config.screenWidthDp = fixtureWidth;
       activity
           .getResources()
           .updateConfiguration(config, activity.getResources().getDisplayMetrics());
     }
-    if ((ep7WifiTest
-            || ("camera-pilot-qr-ui".equals(cameraPilotMode)
-                || (("camera-pilot-wifi-quick".equals(cameraPilotMode)
-                        || "camera-pilot-quick-import".equals(cameraPilotMode))
-                    || ("camera-pilot-import-progress".equals(cameraPilotMode)
-                        || "camera-pilot-usb-launch".equals(cameraPilotMode)))))
-        && (activity instanceof Ep7WifiActivity
-            || activity instanceof CameraImportActivity
-            || activity instanceof CameraBleActivity)) {
+    if (wiredCameraUi() && activity instanceof CameraImportActivity) {
       var config =
           new android.content.res.Configuration(
               activity.getBaseContext().getResources().getConfiguration());
-      config.fontScale = tagFont;
-      config.screenWidthDp = tagWidth;
+      config.fontScale = fixtureFont;
+      config.screenWidthDp = fixtureWidth;
       activity
           .getResources()
           .updateConfiguration(config, activity.getResources().getDisplayMetrics());
     }
 
     if ((systemInsetsTest
-            || selectedTagsTest
             || singleBestTest
-            || tagDetailTest
-            || confidenceUiTest
             || resultTest
             || galleryScreenTest
             || photoEditTest
             || sortTest
             || videoTest
             || removeLookTest)
-        && (activity instanceof TagActivity
-            || activity instanceof MainActivity
-            || activity instanceof VideoActivity
-            || removeLookTest && activity instanceof RawEditActivity)
-        && tagWidth > 0) {
+        && (activity instanceof MainActivity || activity instanceof VideoActivity)
+        && fixtureWidth > 0) {
       android.content.res.Configuration config =
           new android.content.res.Configuration(
               activity.getBaseContext().getResources().getConfiguration());
-      config.fontScale = tagFont;
-      config.screenWidthDp = tagWidth;
+      config.fontScale = fixtureFont;
+      config.screenWidthDp = fixtureWidth;
       // Test process resources only; never writes system settings.
       activity
           .getResources()
           .updateConfiguration(config, activity.getResources().getDisplayMetrics());
     }
-    if ((confidenceUiTest || tagDetailTest || removeLookTest) && activity instanceof TagActivity)
-      TagFixtureIsolation.install((TagActivity) activity);
-    if (removeLookTest
-        && activity instanceof RawEditActivity
-        && state == null
-        && activity.getIntent().getBooleanExtra("removeLookLegacyFixture", false))
-      state = LookRemovalChecks.legacyState(activity.getIntent());
+
     boolean photoStorageUi =
         photoStorageUiMode()
             && (activity instanceof PhotoStorageActivity
@@ -112,10 +91,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
     if (photoStorageUi) {
       int availablePx = PhotoStorageChecks.availableDisplay(activity).width();
       float density = activity.getResources().getDisplayMetrics().density;
-      photoStorageEffectiveWidth = Math.min(tagWidth, (int) Math.floor(availablePx / density));
+      photoStorageEffectiveWidth = Math.min(fixtureWidth, (int) Math.floor(availablePx / density));
       var config =
           new android.content.res.Configuration(activity.getResources().getConfiguration());
-      config.fontScale = tagFont;
+      config.fontScale = fixtureFont;
       config.screenWidthDp = photoStorageEffectiveWidth;
       activity
           .getResources()
@@ -126,13 +105,15 @@ public final class ArchiveInstrumentation extends Instrumentation {
       activity
           .getWindow()
           .setLayout(
-              GalleryUi.dp(activity, tagWidth), android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+              GalleryUi.dp(activity, fixtureWidth),
+              android.view.ViewGroup.LayoutParams.MATCH_PARENT);
     if (amazonRetirementUi
         && (activity instanceof MainActivity || activity instanceof E2SyncActivity)) {
       activity
           .getWindow()
           .setLayout(
-              GalleryUi.dp(activity, tagWidth), android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+              GalleryUi.dp(activity, fixtureWidth),
+              android.view.ViewGroup.LayoutParams.MATCH_PARENT);
     }
     if (photoStorageUi)
       activity
@@ -140,32 +121,26 @@ public final class ArchiveInstrumentation extends Instrumentation {
           .setLayout(
               GalleryUi.dp(activity, photoStorageEffectiveWidth),
               android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-    if (ep7WifiTest
-        || ("camera-pilot-qr-ui".equals(cameraPilotMode)
-            || (("camera-pilot-wifi-quick".equals(cameraPilotMode)
-                    || "camera-pilot-quick-import".equals(cameraPilotMode))
-                || ("camera-pilot-import-progress".equals(cameraPilotMode)
-                    || "camera-pilot-usb-launch".equals(cameraPilotMode)))))
+    if (wiredCameraUi())
       activity
           .getWindow()
           .setLayout(
-              GalleryUi.dp(activity, tagWidth), android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+              GalleryUi.dp(activity, fixtureWidth),
+              android.view.ViewGroup.LayoutParams.MATCH_PARENT);
     if ((systemInsetsTest
-            || selectedTagsTest
             || singleBestTest
-            || tagDetailTest
-            || confidenceUiTest
             || resultTest
             || galleryScreenTest
             || photoEditTest
             || sortTest
             || videoTest
             || removeLookTest)
-        && tagWidth > 0)
+        && fixtureWidth > 0)
       activity
           .getWindow()
           .setLayout(
-              GalleryUi.dp(activity, tagWidth), android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+              GalleryUi.dp(activity, fixtureWidth),
+              android.view.ViewGroup.LayoutParams.MATCH_PARENT);
   }
 
   private boolean shareHistoryTest,
@@ -173,7 +148,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       shareHistoryHandoffTest,
       shareHistoryCallbackTest;
   private boolean shareHistoryRestartSeed, shareHistoryRestartVerify;
-  private boolean cameraTabsTest, ep7WifiTest, cameraBenchmarkTest;
+  private boolean cameraTabsTest;
   private String photoStorageMode;
   private int photoStorageEffectiveWidth;
 
@@ -197,7 +172,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       viewerScreenTest,
       shareScreenTest;
   private boolean photoEditTest;
-  private boolean consistencyTest, syncControlsTest, tagDetailTest, resultTest, resultTalkBack;
+  private boolean consistencyTest, syncControlsTest, resultTest, resultTalkBack;
   private boolean dashboardTalkBackTest;
   private boolean dashboardLayoutTest;
   private boolean dashboardTest;
@@ -209,17 +184,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
   private boolean systemBackTest;
   private boolean burstTest, realBurstTest, burstGapTest;
   private boolean diagnosticTest, diagnosticFailureTest, sheetTest;
-  private boolean lifecycleTest;
-  private boolean relatedTest;
   private boolean bulkWinnerTest,
       coWinnerTest,
       positionTest,
       sortTest,
       tabsTest,
-      albumTagsTest,
+      albumLibraryTest,
       comparisonLabelsTest,
       actionLabelsTest;
-  private boolean confidenceUiTest;
   private boolean e2ArchiveTest, e2BackgroundTest, e2CatalogLocalTest, e2CatalogScaleTest;
   private String e2MixedMediaOperation, e2MixedMediaToken, e2LargeOriginalToken;
   private boolean e2LargeOriginalTest, e2LargeCacheTest;
@@ -324,10 +296,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
     shareHistoryRestartVerify =
         args != null && "share-history-restart-verify".equals(args.getString("mode"));
     if (shareHistoryScreenTest) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+      fixtureWidth = Integer.parseInt(args.getString("width", "400"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
-    confidenceUiTest = args != null && "tag-confidence".equals(args.getString("mode"));
+
     archiveScanTest = args != null && "archive-scan".equals(args.getString("mode"));
     indexApplyRaceTest = args != null && "index-apply-race".equals(args.getString("mode"));
     importDeferredTest = args != null && "import-deferred".equals(args.getString("mode"));
@@ -350,7 +322,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     systemInsetsTest = args != null && "system-insets".equals(args.getString("mode"));
     singleBestTest = args != null && "single-best".equals(args.getString("mode"));
     expressiveUiTest = args != null && "expressive-ui".equals(args.getString("mode"));
-    selectedTagsTest = args != null && "selected-tags".equals(args.getString("mode"));
+
     viewerScreenTest = args != null && "viewer-screen".equals(args.getString("mode"));
     photoEditTest = args != null && "photo-edit".equals(args.getString("mode"));
     shareToggleTest = args != null && "share-toggle".equals(args.getString("mode"));
@@ -367,12 +339,9 @@ public final class ArchiveInstrumentation extends Instrumentation {
     resultTalkBack = args != null && "ranking-result-talkback".equals(args.getString("mode"));
     resultTest =
         resultTalkBack || (args != null && "ranking-result".equals(args.getString("mode")));
-    tagDetailTest = args != null && "tag-detail".equals(args.getString("mode"));
+
     if ((systemInsetsTest
-            || selectedTagsTest
             || singleBestTest
-            || tagDetailTest
-            || confidenceUiTest
             || resultTest
             || galleryScreenTest
             || photoEditTest
@@ -383,8 +352,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
             || generationIndicatorTest
             || removeLookTest)
         && args.containsKey("width")) {
-      tagWidth = Integer.parseInt(args.getString("width"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+      fixtureWidth = Integer.parseInt(args.getString("width"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     sortDimensionsSpecified = sortTest && args.containsKey("width");
     syncControlsTest = args != null && "sync-controls".equals(args.getString("mode"));
@@ -400,7 +369,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     systemBackTest = args != null && "system-back".equals(args.getString("mode"));
     actionLabelsTest = args != null && "action-labels".equals(args.getString("mode"));
     comparisonLabelsTest = args != null && "comparison-labels".equals(args.getString("mode"));
-    albumTagsTest = args != null && "album-tags".equals(args.getString("mode"));
+    albumLibraryTest = args != null && "album-library".equals(args.getString("mode"));
     cameraPilotMode = args == null ? null : args.getString("mode");
     if (cameraPilotMode != null && !cameraPilotMode.startsWith("camera-pilot-"))
       cameraPilotMode = null;
@@ -408,23 +377,19 @@ public final class ArchiveInstrumentation extends Instrumentation {
         || CameraSdSwapChecks.MODE.equals(cameraPilotMode)
         || CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode)
         || StagedTransferUiChecks.MODE.equals(cameraPilotMode)) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+      fixtureWidth = Integer.parseInt(args.getString("width", "400"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     if (StagedTransferUiChecks.MODE.equals(cameraPilotMode)
         && "narrow".equals(args.getString("ui_profile"))) {
-      tagWidth = 320;
-      tagFont = 1.3f;
+      fixtureWidth = 320;
+      fixtureFont = 1.3f;
     }
-    if (("camera-pilot-qr-ui".equals(cameraPilotMode)
-        || (("camera-pilot-wifi-quick".equals(cameraPilotMode)
-                || "camera-pilot-quick-import".equals(cameraPilotMode))
-            || ("camera-pilot-import-progress".equals(cameraPilotMode)
-                || "camera-pilot-usb-launch".equals(cameraPilotMode))))) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+    if (wiredCameraUi()) {
+      fixtureWidth = Integer.parseInt(args.getString("width", "400"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
-    cameraBenchmarkTest = args != null && "camera-benchmark".equals(args.getString("mode"));
+
     if (args != null
         && java.util.List.of(
                 "photo-storage",
@@ -451,14 +416,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
                 "photo-storage-abandon-detach-restored")
             .contains(args.getString("mode", ""))) photoStorageMode = args.getString("mode");
     if (photoStorageUiMode()) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+      fixtureWidth = Integer.parseInt(args.getString("width", "400"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
-    ep7WifiTest = args != null && "ep7-wifi".equals(args.getString("mode"));
-    if (ep7WifiTest) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
-    }
+
     cameraTabsTest = args != null && "camera-tabs".equals(args.getString("mode"));
     tabsTest = args != null && "library-tabs".equals(args.getString("mode"));
     positionTest = args != null && "gallery-position".equals(args.getString("mode"));
@@ -466,8 +427,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
     realBurstTest = args != null && "burst-real".equals(args.getString("mode"));
     diagnosticTest = args != null && "diagnostics".equals(args.getString("mode"));
     diagnosticFailureTest = args != null && "diagnostic-failures".equals(args.getString("mode"));
-    lifecycleTest = args != null && "tag-lifecycle".equals(args.getString("mode"));
-    relatedTest = args != null && "related".equals(args.getString("mode"));
+
     jpegTest = args != null && "jpeg".equals(args.getString("mode"));
     e2LargeOriginalTest = args != null && "e2-large-original".equals(args.getString("mode"));
     e2LargeCacheTest = args != null && "e2-large-cache".equals(args.getString("mode"));
@@ -502,8 +462,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
             .contains(args.getString("mode", ""))) e2CatalogMode = args.getString("mode");
     sheetTest = args != null && "sheets".equals(args.getString("mode"));
     if (amazonRetirementUi) {
-      tagWidth = Integer.parseInt(args.getString("width", "400"));
-      tagFont = Float.parseFloat(args.getString("font", "1.0"));
+      fixtureWidth = Integer.parseInt(args.getString("width", "400"));
+      fixtureFont = Float.parseFloat(args.getString("font", "1.0"));
     }
     start();
   }
@@ -530,9 +490,10 @@ public final class ArchiveInstrumentation extends Instrumentation {
   }
 
   private void validateSortDimensions(Context context) {
-    if (tagWidth <= 0 || !Float.isFinite(tagFont) || tagFont <= 0)
+    if (fixtureWidth <= 0 || !Float.isFinite(fixtureFont) || fixtureFont <= 0)
       throw new IllegalArgumentException("sort dimensions must be finite and positive");
-    if (GalleryUi.dp(context, tagWidth) > context.getResources().getDisplayMetrics().widthPixels)
+    if (GalleryUi.dp(context, fixtureWidth)
+        > context.getResources().getDisplayMetrics().widthPixels)
       throw new IllegalArgumentException("sort width exceeds device");
   }
 
@@ -601,14 +562,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if ("raw-edit-diagnostics".equals(mode)) {
-        results.putString(
-            "stream",
-            RawEditDiagnosticsChecks.run(
-                this, "true".equals(cameraPilotArguments.getString("disposable-avd"))));
-        finish(-1, results);
-        return;
-      }
+
       if (mode.equals("share-selection-timing") || mode.equals("e2-preview-growth")) {
         AmazonRetirementUpgradeChecks.requireDisposable(
             context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
@@ -656,19 +610,12 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (selectedTagsTest) {
-        results.putString(
-            "stream",
-            SelectedPhotoTagsChecks.run(
-                this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
-        finish(-1, results);
-        return;
-      }
+
       if (expressiveUiTest) {
         results.putString(
             "stream",
             ExpressiveUiChecks.run(
-                this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
@@ -676,21 +623,23 @@ public final class ArchiveInstrumentation extends Instrumentation {
         results.putString(
             "stream",
             WindowInsetsChecks.run(
-                this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
       if (singleBestTest) {
         results.putString(
             "stream",
-            SingleBestChecks.run(this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+            SingleBestChecks.run(
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
       if (removeLookTest) {
         results.putString(
             "stream",
-            LookRemovalChecks.run(this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+            LookRemovalChecks.run(
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
@@ -698,7 +647,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         results.putString(
             "stream",
             GenerationIndicatorChecks.run(
-                this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
@@ -706,7 +655,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         results.putString(
             "stream",
             NanoBananaBackgroundChecks.run(
-                this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
@@ -721,7 +670,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
         NanoBananaApiChecks.run();
         results.putString(
             "stream",
-            NanoBananaChecks.run(this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f)
+            NanoBananaChecks.run(
+                    this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f)
                 + "Synthetic HTTPS API outcomes, cause retention, no POST retry and disconnect"
                 + " covered.\n");
         finish(-1, results);
@@ -730,7 +680,8 @@ public final class ArchiveInstrumentation extends Instrumentation {
       if (videoTest) {
         results.putString(
             "stream",
-            VideoChecks.run(this, tagWidth > 0 ? tagWidth : 400, tagFont > 0 ? tagFont : 1f));
+            VideoChecks.run(
+                this, fixtureWidth > 0 ? fixtureWidth : 400, fixtureFont > 0 ? fixtureFont : 1f));
         finish(-1, results);
         return;
       }
@@ -805,18 +756,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (confidenceUiTest) {
-        var delays =
-            switch (cameraPilotArguments.getString("confidence_rebuild_delay_ms", "0")) {
-              case "0" -> java.util.List.of(0);
-              case "12000" -> java.util.List.of(12_000);
-              case "both" -> java.util.List.of(0, 12_000);
-              default -> throw new IllegalArgumentException("Unsupported confidence rebuild delay");
-            };
-        results.putString("stream", ConfidenceUiChecks.run(this, tagWidth, delays));
-        finish(-1, results);
-        return;
-      }
+
       if (amazonRetirementUpgrade != null) {
         AmazonRetirementUpgradeChecks.requireDisposable(
             context, "true".equals(cameraPilotArguments.getString("disposable-avd")));
@@ -828,14 +768,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
                       this, cameraPilotArguments.getString("consent", ""));
               case "amazon-retirement-verify" -> AmazonRetirementUpgradeChecks.verify(this);
               case "amazon-retirement-viewer" ->
-                  AmazonRetirementUpgradeChecks.viewer(this, tagWidth, tagFont);
+                  AmazonRetirementUpgradeChecks.viewer(this, fixtureWidth, fixtureFont);
               case "amazon-retirement-consent-write" ->
                   AmazonRetirementUpgradeChecks.writeConsentRestart(
                       this, cameraPilotArguments.getString("consent-run", ""));
               case "amazon-retirement-consent-read" ->
                   AmazonRetirementUpgradeChecks.readConsentRestart(
                       this, cameraPilotArguments.getString("consent-run", ""));
-              default -> AmazonRetirementUpgradeChecks.controls(this, tagWidth, tagFont);
+              default -> AmazonRetirementUpgradeChecks.controls(this, fixtureWidth, fixtureFont);
             });
         finish(-1, results);
         return;
@@ -860,7 +800,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (shareHistoryScreenTest) {
-        results.putString("stream", ShareHistoryScreenChecks.run(this, tagWidth, tagFont));
+        results.putString("stream", ShareHistoryScreenChecks.run(this, fixtureWidth, fixtureFont));
         finish(-1, results);
         return;
       }
@@ -909,23 +849,23 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (shareScreenTest) {
-        results.putString("stream", ShareScreenChecks.run(this, tagWidth));
+        results.putString("stream", ShareScreenChecks.run(this, fixtureWidth));
         finish(-1, results);
         return;
       }
       if (shareCapacityTest) {
-        results.putString("stream", ShareCapacityUiChecks.run(this, tagWidth, tagFont));
+        results.putString("stream", ShareCapacityUiChecks.run(this, fixtureWidth, fixtureFont));
         finish(-1, results);
         return;
       }
       if (photoEditTest) {
         String exif = ExifParityChecks.run(context);
-        results.putString("stream", PhotoEditChecks.run(this, tagWidth, tagFont) + exif);
+        results.putString("stream", PhotoEditChecks.run(this, fixtureWidth, fixtureFont) + exif);
         finish(-1, results);
         return;
       }
       if (viewerScreenTest) {
-        results.putString("stream", ViewerScreenChecks.run(this, tagWidth));
+        results.putString("stream", ViewerScreenChecks.run(this, fixtureWidth));
         finish(-1, results);
         return;
       }
@@ -933,20 +873,16 @@ public final class ArchiveInstrumentation extends Instrumentation {
         results.putString(
             "stream",
             GalleryScreenChecks.run(
-                this, tagWidth, galleryTalkBack, shareToggleTest, materialGalleryTest));
+                this, fixtureWidth, galleryTalkBack, shareToggleTest, materialGalleryTest));
         finish(-1, results);
         return;
       }
       if (resultTest) {
-        results.putString("stream", RankingResultChecks.run(this, tagWidth, resultTalkBack));
+        results.putString("stream", RankingResultChecks.run(this, fixtureWidth, resultTalkBack));
         finish(-1, results);
         return;
       }
-      if (tagDetailTest) {
-        results.putString("stream", TagDetailChecks.run(this, tagWidth));
-        finish(-1, results);
-        return;
-      }
+
       if (syncControlsTest) {
         results.putString("stream", SyncControlChecks.run(this));
         finish(-1, results);
@@ -1013,7 +949,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       boolean navigation = "library-navigation".equals(mode);
-      if ((albumTagsTest || tabsTest || positionTest || navigation)
+      if ((albumLibraryTest || tabsTest || positionTest || navigation)
           && "true".equals(cameraPilotArguments.getString("libraryFixture"))) {
         String libraryReport;
         try (LibraryMediaFixture fixture = new LibraryMediaFixture(context)) {
@@ -1021,7 +957,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
           libraryReport =
               switch (mode) {
                 case "library-navigation" -> fixture.checkNavigation(this);
-                case "album-tags" -> AlbumTagEntryChecks.run(this);
+                case "album-library" -> AlbumTagEntryChecks.run(this);
                 case "library-tabs" -> LibraryTabsChecks.run(this);
                 case "gallery-position" -> GalleryPositionChecks.run(this);
                 default -> throw new AssertionError(mode);
@@ -1035,7 +971,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (albumTagsTest) {
+      if (albumLibraryTest) {
         results.putString("stream", AlbumTagEntryChecks.run(this));
         finish(-1, results);
         return;
@@ -1047,33 +983,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       }
       if (cameraPilotMode != null) {
         String result;
-        if (cameraPilotMode.equals("camera-pilot-wifi")) {
-          android.app.Activity pilotUi =
-              startActivitySync(
-                  new android.content.Intent(getTargetContext(), Ep7WifiActivity.class)
-                      .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-          try {
-            runOnMainSync(
-                () -> {
-                  pilotUi
-                      .getWindow()
-                      .addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  disablePilotActions(pilotUi.getWindow().getDecorView());
-                  android.widget.TextView status =
-                      pilotUi.getWindow().getDecorView().findViewWithTag("ep7-status");
-                  if (status != null) status.setText("4枚の保存と差分取り込みを検査しています…");
-                });
-            result = CameraImportPilotChecks.runWifi(this);
-          } finally {
-            runOnMainSync(
-                () -> {
-                  pilotUi
-                      .getWindow()
-                      .clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  pilotUi.finish();
-                });
-          }
-        } else if (cameraPilotMode.equals("camera-pilot-usb-launch-choice"))
+        if (cameraPilotMode.equals("camera-pilot-usb-launch-choice"))
           result = CameraUsbLaunchChecks.choice(this, cameraPilotArguments);
         else if (cameraPilotMode.equals("camera-pilot-usb-launch"))
           result = CameraUsbLaunchChecks.run(this);
@@ -1082,31 +992,26 @@ public final class ArchiveInstrumentation extends Instrumentation {
         else if ("camera-pilot-import-preview-queue".equals(cameraPilotMode))
           result = jp.nano.rawgallery.camera.CameraImportPreviewQueueChecks.run(getTargetContext());
         else if (CameraDualSlotUiChecks.MODE.equals(cameraPilotMode))
-          result = CameraDualSlotUiChecks.run(this, tagWidth, tagFont);
+          result = CameraDualSlotUiChecks.run(this, fixtureWidth, fixtureFont);
         else if (CameraSdSwapChecks.MODE.equals(cameraPilotMode))
-          result = CameraSdSwapChecks.run(this, tagWidth, tagFont);
+          result = CameraSdSwapChecks.run(this, fixtureWidth, fixtureFont);
         else if (CameraSdUsbReprobeChecks.MODE.equals(cameraPilotMode))
-          result = CameraSdUsbReprobeChecks.run(this, tagWidth, tagFont);
+          result = CameraSdUsbReprobeChecks.run(this, fixtureWidth, fixtureFont);
         else if (StagedTransferChecks.MODE.equals(cameraPilotMode))
           result =
               StagedTransferChecks.run(this, cameraPilotArguments.getString("public_ori_path"));
         else if (StagedTransferBackgroundChecks.MODE.equals(cameraPilotMode))
           result = StagedTransferBackgroundChecks.run(this);
         else if (StagedTransferUiChecks.MODE.equals(cameraPilotMode))
-          result = StagedTransferUiChecks.run(this, tagWidth, tagFont);
+          result = StagedTransferUiChecks.run(this, fixtureWidth, fixtureFont);
         else if (cameraPilotMode.equals("camera-pilot-import-progress"))
           result = CameraImportProgressChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-import-history"))
           result = CameraImportHistoryChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-wifi-quick"))
-          result = CameraWifiQuickChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-quick-import"))
           result = CameraQuickImportChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-ui")) result = CameraQrUiChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-image"))
-          result = CameraQrImageChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-status"))
-          result = CameraSavedWakeChecks.status(this);
+        else if (cameraPilotMode.equals("camera-pilot-sd-baseline"))
+          result = CameraImportPilotChecks.runSdBaseline(this);
         else if (cameraPilotMode.equals("camera-pilot-sd-source-diagnostic"))
           result = CameraImportPilotChecks.runSdSourceDiagnostic(this, cameraPilotArguments);
         else if (cameraPilotMode.equals("camera-pilot-sd-source-synthetic"))
@@ -1119,24 +1024,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
           result = jp.nano.rawgallery.camera.CameraDocumentSourceChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-sd-revision"))
           result = jp.nano.rawgallery.camera.SdSavedRevisionChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-paired-guards"))
-          result = CameraPairedPilotChecks.guardChecks(this);
-        else if (cameraPilotMode.equals("camera-pilot-paired-wifi"))
-          result = CameraPairedPilotChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-paired-session"))
-          result = jp.nano.rawgallery.camera.CameraPairedSessionChecks.run();
-        else if (cameraPilotMode.equals("camera-pilot-ble-advertisement"))
-          result = CameraSavedWakeChecks.advertisement(this);
-        else if (cameraPilotMode.equals("camera-pilot-ble-saved"))
-          result = CameraSavedWakeChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-credentials"))
-          result = jp.nano.rawgallery.camera.CameraCredentialChecks.run(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-seed"))
-          result = jp.nano.rawgallery.camera.CameraCredentialChecks.seed(this);
-        else if (cameraPilotMode.equals("camera-pilot-qr-verify"))
-          result = jp.nano.rawgallery.camera.CameraCredentialChecks.verify(this);
-        else if (cameraPilotMode.equals("camera-pilot-ble-diagnostics"))
-          result = CameraBleDiagnosticsChecks.run(this);
         else if (cameraPilotMode.equals("camera-pilot-sd-guards"))
           result = CameraImportPilotChecks.runSdGuardChecks(this);
         else if (cameraPilotMode.equals("camera-pilot-sd"))
@@ -1148,11 +1035,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (cameraBenchmarkTest) {
-        results.putString("stream", CameraImportBenchmarkChecks.run(this));
-        finish(-1, results);
-        return;
-      }
+
       if (photoStorageMode != null) {
         String secondary = cameraPilotArguments.getString("secondaryVolume");
         String photoStorageReport;
@@ -1171,18 +1054,19 @@ public final class ArchiveInstrumentation extends Instrumentation {
           photoStorageReport = LegacyArchiveMoveChecks.checkSnapshots(this, secondary, cadence);
         } else if ("photo-storage-archive-ui".equals(photoStorageMode)) {
           photoStorageReport =
-              LegacyArchiveMoveChecks.captureUi(this, secondary, tagWidth, tagFont);
+              LegacyArchiveMoveChecks.captureUi(this, secondary, fixtureWidth, fixtureFont);
         } else if ("photo-storage-inventory-ui".equals(photoStorageMode)) {
           int records = Integer.parseInt(cameraPilotArguments.getString("history_count", "1900"));
           photoStorageReport =
-              PhotoStorageChecks.captureInventoryUi(this, secondary, tagWidth, tagFont, records);
+              PhotoStorageChecks.captureInventoryUi(
+                  this, secondary, fixtureWidth, fixtureFont, records);
         } else if (photoStorageUiMode()) {
           photoStorageReport =
               PhotoStorageChecks.captureUi(
                   this,
                   secondary,
-                  tagWidth,
-                  tagFont,
+                  fixtureWidth,
+                  fixtureFont,
                   !"photo-storage-ui".equals(photoStorageMode),
                   "photo-storage-ui-run".equals(photoStorageMode) ? 0 : 1);
         } else if ("photo-storage-performance".equals(photoStorageMode)) {
@@ -1195,11 +1079,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (ep7WifiTest) {
-        results.putString("stream", Ep7WifiChecks.run(this));
-        finish(-1, results);
-        return;
-      }
+
       if (cameraTabsTest) {
         results.putString("stream", CameraTabsChecks.run(this));
         finish(-1, results);
@@ -1221,17 +1101,17 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (bulkWinnerTest) {
-        results.putString("stream", BurstBulkWinnerChecks.run(this, tagWidth, tagFont));
+        results.putString("stream", BurstBulkWinnerChecks.run(this, fixtureWidth, fixtureFont));
         finish(-1, results);
         return;
       }
       if (coWinnerTest) {
-        results.putString("stream", BurstCoWinnerChecks.run(this, tagWidth, tagFont));
+        results.putString("stream", BurstCoWinnerChecks.run(this, fixtureWidth, fixtureFont));
         finish(-1, results);
         return;
       }
       if (sortTest) {
-        results.putString("stream", SortNamingChecks.run(this, tagWidth, tagFont));
+        results.putString("stream", SortNamingChecks.run(this, fixtureWidth, fixtureFont));
         finish(-1, results);
         return;
       }
@@ -1329,16 +1209,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
-      if (lifecycleTest) {
-        results.putString("stream", TagLifecycleChecks.run(this));
-        finish(-1, results);
-        return;
-      }
-      if (relatedTest) {
-        results.putString("stream", RelatedPhotoChecks.run(context));
-        finish(-1, results);
-        return;
-      }
+
       if (jpegTest) {
         testJpeg(context);
         results.putString(
@@ -1378,7 +1249,6 @@ public final class ArchiveInstrumentation extends Instrumentation {
     result.append(prefix).append(failure.getClass().getName());
     if (failure instanceof ShareHistoryHandoffChecks.ReceiptFailure
         || failure instanceof PhotoStorageChecks.CheckFailure
-        || failure instanceof PhotoEditChecks.MonoTintFailure
         || failure instanceof PhotoEditChecks.MissingAppFailure
         || failure instanceof jp.nano.rawgallery.camera.StagedLedgerChecks.CheckFailure)
       result.append(": ").append(failure.getMessage());
@@ -1439,10 +1309,9 @@ public final class ArchiveInstrumentation extends Instrumentation {
     return java.util.HexFormat.of().formatHex(digest.digest());
   }
 
-  private static void disablePilotActions(android.view.View view) {
-    if (view instanceof android.widget.Button) view.setEnabled(false);
-    if (view instanceof android.view.ViewGroup)
-      for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++)
-        disablePilotActions(((android.view.ViewGroup) view).getChildAt(i));
+  private boolean wiredCameraUi() {
+    return "camera-pilot-quick-import".equals(cameraPilotMode)
+        || "camera-pilot-import-progress".equals(cameraPilotMode)
+        || "camera-pilot-usb-launch".equals(cameraPilotMode);
   }
 }

@@ -187,6 +187,7 @@ final class DiagnosticExportChecks {
 
   static void checkStagedMetrics() throws Exception {
     checkTimeline();
+    checkLegacyEditorEvents();
     JSONObject metrics =
         event("photo_move.run", 1)
             .put("result", "completed")
@@ -412,6 +413,21 @@ final class DiagnosticExportChecks {
     require(!safe.contains(SECRET) && !safe.contains(PATH) && !output.has("private_number"));
   }
 
+  private static void checkLegacyEditorEvents() throws Exception {
+    JSONObject completed =
+        event("raw_edit.load.end", 1).put("request", 7).put("outcome", "PREVIEW_APPLIED");
+    JSONObject invalid = event("raw_edit.load.end", 2).put("request", 8).put("outcome", SECRET);
+    String events = completed + "\n" + invalid + "\n";
+    String retained =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", events.getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    require(
+        retained.lines().count() == 1 && !retained.contains(PATH) && !retained.contains(SECRET));
+    require("PREVIEW_APPLIED".equals(new JSONObject(retained).getString("outcome")));
+  }
+
   static String run(Instrumentation test) throws Exception {
     Context context = test.getTargetContext();
     require("ranchu".equals(Build.HARDWARE));
@@ -491,7 +507,7 @@ final class DiagnosticExportChecks {
                     "recent-operations.json")));
     String timeline = contents.get(OperationTimeline.FILE);
     require(timeline.contains("CAMERA_SD_IMPORT") && timeline.contains("CLOUD_SYNC"));
-    require(timeline.contains("RAW_LOAD") && timeline.contains("SHARE_HANDOFF"));
+    require(timeline.contains("SHARE_PREPARE") && timeline.contains("SHARE_HANDOFF"));
     for (String value : contents.values()) {
       require(!value.contains(SECRET) && !value.contains(PATH) && !value.contains(SESSION));
     }

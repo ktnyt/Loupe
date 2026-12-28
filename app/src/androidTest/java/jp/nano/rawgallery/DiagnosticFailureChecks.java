@@ -76,7 +76,7 @@ final class DiagnosticFailureChecks {
     }
     return "PASS bounded crash and OS exit summaries, simultaneous delegation and storage error,"
         + " log privacy, generated image without a path, Nano Banana preferences and"
-        + " credential messages, SD registration and SD/Wi-Fi source rejection and retry";
+        + " credential messages, SD registration and SD source rejection and retry";
   }
 
   private static void sanitizedExitTraces() throws Exception {
@@ -909,11 +909,7 @@ final class DiagnosticFailureChecks {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     try {
       DiagnosticChecks.waitFor(test, screen::hasWindowFocus);
-      DiagnosticChecks.waitFor(
-          test,
-          () ->
-              field(screen, "wifiCancellation") == null
-                  && field(screen, "sdStatusCancellation") == null);
+      DiagnosticChecks.waitFor(test, () -> field(screen, "sdStatusCancellation") == null);
       Executor requests = (Executor) field(null, "SOURCE_IO");
       Executor status = (Executor) field(null, "SOURCE_STATUS_IO");
       CountDownLatch entered = new CountDownLatch(4), release = new CountDownLatch(1);
@@ -935,7 +931,6 @@ final class DiagnosticFailureChecks {
         Method discover =
             CameraImportActivity.class.getDeclaredMethod("discoverQuickSource", boolean.class);
         Method statusRefresh = CameraImportActivity.class.getDeclaredMethod("refreshSdSource");
-        Method loadWifi = CameraImportActivity.class.getDeclaredMethod("loadWifiProfiles");
         Method verify =
             CameraImportActivity.class.getDeclaredMethod(
                 "verifySdSourceAsync",
@@ -987,12 +982,6 @@ final class DiagnosticFailureChecks {
                   BUSY.contentEquals(((TextView) field(screen, "sdStatus")).getText())
                       && field(screen, "sdStatusCancellation") == null,
                   "SD status busy");
-              screen.wifiProfileLoader = (owner, cancellation) -> List.of();
-              invoke(loadWifi, screen);
-              require(
-                  BUSY.contentEquals(((TextView) field(screen, "wifiStatus")).getText())
-                      && field(screen, "wifiCancellation") == null,
-                  "Wi-Fi status busy");
             });
         capture(test, screen, "diagnostics-source-busy.png");
         test.runOnMainSync(
@@ -1042,34 +1031,8 @@ final class DiagnosticFailureChecks {
                   (request, cancellation) ->
                       new CameraImportActivity.SdLocation("fixture", "fixture");
               invoke(verify, screen, picked, null, false, callback);
-              invoke(loadWifi, screen);
             });
-        DiagnosticChecks.waitFor(
-            test,
-            () ->
-                verified.get() == 1
-                    && field(screen, "wifiCancellation") == null
-                    && ((TextView) field(screen, "wifiStatus"))
-                        .getText()
-                        .toString()
-                        .contains("QR"));
-        showWifiCard(test, screen);
-        capture(test, screen, "diagnostics-wifi-unregistered.png");
-        test.runOnMainSync(
-            () -> {
-              screen.wifiProfileLoader =
-                  (owner, cancellation) -> {
-                    throw new IOException(SENTINEL);
-                  };
-              invoke(loadWifi, screen);
-            });
-        DiagnosticChecks.waitFor(
-            test,
-            () ->
-                "登録カメラを確認できませんでした。"
-                    .contentEquals(((TextView) field(screen, "wifiStatus")).getText()));
-        showWifiCard(test, screen);
-        capture(test, screen, "diagnostics-wifi-read-error.png");
+        DiagnosticChecks.waitFor(test, () -> verified.get() == 1);
       } finally {
         release.countDown();
       }
@@ -1138,15 +1101,6 @@ final class DiagnosticFailureChecks {
     }
   }
 
-  private static void showWifiCard(Instrumentation test, CameraImportActivity screen) {
-    test.runOnMainSync(
-        () -> {
-          View status = (View) field(screen, "wifiStatus");
-          View card = (View) status.getParent();
-          card.requestRectangleOnScreen(new Rect(0, 0, card.getWidth(), card.getHeight()), true);
-        });
-  }
-
   private static void checkPrivacy(Context context, long fixture) throws Exception {
     File directory = new File(context.getFilesDir(), "diagnostics");
     File previous = new File(directory, "previous.jsonl");
@@ -1155,17 +1109,10 @@ final class DiagnosticFailureChecks {
     int start = log.lastIndexOf("\"fixture\":" + fixture + "}");
     require(start >= 0, "this run produced the diagnostic fixture marker");
     log = log.substring(start);
-    String finalPhase = exceptionRecord("camera.wifi_profiles", "failed", IOException.class);
-    require(log.contains(finalPhase), "this run produced the regular Wi-Fi read error");
     require(
         log.contains(exceptionRecord("fixture.diagnostics", "failed", IllegalStateException.class)),
         "this run produced the fixture failure");
-    for (String phase :
-        List.of(
-            "camera.source_lookup",
-            "camera.sd_verify",
-            "camera.sd_status",
-            "camera.wifi_profiles")) {
+    for (String phase : List.of("camera.source_lookup", "camera.sd_verify", "camera.sd_status")) {
       require(
           log.contains(
               exceptionRecord(

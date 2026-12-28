@@ -12,7 +12,11 @@ ROOT = Path(__file__).resolve().parent.parent
 GRADLE = 'app/build.gradle'
 JUNIT = 'app/src/test/java/HostRegressionTest.java'
 HOST = 'tests/host-regression.sh'
-SHELL_CHECKS = {'RawEditFullSourceTest.java': 'tests/raw-full-source.sh'}
+SHELL_CHECKS = {
+    'RawEditFullSourceTest.java': 'tests/raw-full-source.sh',
+    'RawEditStateTest.java': 'tests/raw-edit-state.sh',
+    'RawEditToneTest.java': 'tests/raw-edit-state.sh',
+}
 EXTERNAL_CHECKS = {
     'RawPreviewCorpusTest.java': 'tests/raw-corpus.sh',
     'RawPreviewTest.java': 'tests/run.sh',
@@ -200,7 +204,8 @@ def shell_routes(launchers, junit_mains, junit_scripts):
         for filename, launcher in checks.items():
             require(launcher in launchers, f'{launcher}: missing tracked launcher for {filename}')
             mains = shell_mains(launcher)
-            same(mains, {Path(filename).stem}, f'{launcher} main calls')
+            same(mains, {Path(f).stem for f, path in checks.items() if path == launcher},
+                 f'{launcher} main calls')
             if launcher in junit_scripts:
                 dedicated_mains.update(mains)
 

@@ -47,6 +47,7 @@ public final class OperationBreadcrumbs {
     CLOUD_CATALOG_DOWNLOAD,
     CLOUD_ORIGINAL_DOWNLOAD,
     CLOUD_CLEANUP,
+    // Accept historical editor labels when reading diagnostics written before the upgrade.
     RAW_LOAD,
     RAW_ADJUST,
     RAW_FULL_PREVIEW,
@@ -140,8 +141,6 @@ public final class OperationBreadcrumbs {
           CLOUD_MANUAL_UPLOAD,
           CLOUD_CATALOG_DOWNLOAD,
           CLOUD_ORIGINAL_DOWNLOAD,
-          RAW_LOAD,
-          RAW_EXPORT,
           SHARE_PREPARE,
           SHARE_HANDOFF,
           NANO_GENERATION,

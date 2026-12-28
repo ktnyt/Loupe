@@ -557,15 +557,16 @@ final class DiagnosticExport {
           boolean scroll = SCROLL_EVENTS.contains(event);
           boolean indexScan =
               "index.scan_mediastore".equals(event) || "index.scan_saf".equals(event);
-          boolean rawLoad =
-              RawEditLoadTrace.START.equals(event) || RawEditLoadTrace.END.equals(event);
+          // Accept only fixed labels from diagnostics recorded before the upgrade.
+          boolean legacyRawLoad =
+              "raw_edit.load.start".equals(event) || "raw_edit.load.end".equals(event);
           if ((history == null
                   && !viewer
                   && !admission
                   && !preparation
                   && !scroll
                   && !indexScan
-                  && !rawLoad
+                  && !legacyRawLoad
                   && !EVENTS.contains(event))
               || !SESSION.matcher(session).matches()
               || number(data.opt("seq")) == null
@@ -588,8 +589,8 @@ final class DiagnosticExport {
             safe.append(output).append('\n');
             continue;
           }
-          if (rawLoad) {
-            if (!rawLoadFields(event, data, output)) continue;
+          if (legacyRawLoad) {
+            if (!legacyRawLoadFields(event, data, output)) continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
             safe.append(output).append('\n');
@@ -676,18 +677,16 @@ final class DiagnosticExport {
     return safe.toString();
   }
 
-  private static boolean rawLoadFields(String event, JSONObject data, JSONObject output)
+  private static boolean legacyRawLoadFields(String event, JSONObject data, JSONObject output)
       throws JSONException {
     if (data.getLong("request") <= 0 || data.getLong("seq") <= 0 || data.getLong("ns") <= 0)
       return false;
-    if (RawEditLoadTrace.START.equals(event)) return true;
+    if ("raw_edit.load.start".equals(event)) return true;
     if (!(data.opt("outcome") instanceof String outcome)) return false;
-    try {
-      output.put("outcome", RawEditLoadTrace.Outcome.valueOf(outcome).name());
-      return true;
-    } catch (IllegalArgumentException ignored) {
-      return false;
-    }
+    if (!Set.of("PREVIEW_APPLIED", "IO", "NATIVE", "MEMORY", "RUNTIME", "CANCELLED")
+        .contains(outcome)) return false;
+    output.put("outcome", outcome);
+    return true;
   }
 
   private static boolean indexScanFields(JSONObject data, JSONObject output) throws JSONException {

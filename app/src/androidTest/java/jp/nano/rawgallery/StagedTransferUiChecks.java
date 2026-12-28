@@ -293,8 +293,7 @@ final class StagedTransferUiChecks {
                 60,
                 70)
             .withIdentity(
-                new PhotoIdentity(
-                    ArchiveStore.key(before), TagStore.source(before), before.sortTime()));
+                new PhotoIdentity(ArchiveStore.key(before), before.tagSource(), before.sortTime()));
     var replacement =
         new PhotoRepository.Photo(
             before.uri, before.name, before.folder, before.size, 90, before.taken, 91, 92);

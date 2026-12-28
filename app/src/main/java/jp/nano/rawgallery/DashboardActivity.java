@@ -11,19 +11,15 @@ import java.util.concurrent.ExecutorService;
 
 /** Read-only display of small persisted observations. Never enumerates photos or starts jobs. */
 public final class DashboardActivity extends DiagnosticActivity {
-  private static final String[] NAMES = {"読み込み中の仮画像", "表示用プレビュー", "タグのための写真の解析", "自動のタグ付け"};
-  private static final String[] TECH = {"ThumbHash", "プレビューキャッシュ", "画像の特徴の解析", "自動のタグ付け"};
+  private static final String[] NAMES = {"読み込み中の仮画像", "表示用プレビュー"};
+  private static final String[] TECH = {"ThumbHash", "プレビューキャッシュ"};
   private static final String[] ABOUT = {
     "写真一覧で、サムネイルが届くまでのあいだに出す、ぼかした仮画像を準備します。表示用プレビューと同じ準備ジョブで作ります。",
     "写真を開いたときにすぐ表示できるよう、表示用の縮小画像を前もって作ります。仮画像と同じ準備ジョブで作ります。",
-    "「似た写真にもタグを付ける」で候補を探すために、写真を端末内で解析します。",
-    "解析の結果から自動で付けたタグの数です。"
   };
   private static final String[] COUNTS = {
     "この工程だけの件数と結果はまだ記録していません。",
     "準備済みは、ファイルがあることを確かめて準備に成功した数です（すべてを読み込んで確かめた数ではありません）。対象は直近に数えた端末内の写真です。",
-    "件数はタグの画面の中だけで数えていて、ここではまだ使えません。",
-    "件数はタグの画面の中だけで数えていて、ここではまだ使えません。"
   };
 
   interface Source {
@@ -44,7 +40,7 @@ public final class DashboardActivity extends DiagnosticActivity {
   private ScrollView scroll;
   private TextView heading, announcement;
   private int detail = -1, listY, epoch;
-  private final View[] cards = new View[4];
+  private final View[] cards = new View[NAMES.length];
   private boolean returnAccessibilityFocus, returnKeyboardFocus;
   private boolean foreground;
 
@@ -53,6 +49,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     super.onCreate(saved);
     if (saved != null) {
       detail = saved.getInt("detail", -1);
+      if (detail >= NAMES.length) detail = -1;
       listY = saved.getInt("listY");
       observation = DashboardObservation.restore(saved.getBundle("observation"));
       returnAccessibilityFocus = saved.getBoolean("returnAX");
@@ -167,9 +164,6 @@ public final class DashboardActivity extends DiagnosticActivity {
       condition();
       card(0);
       card(1);
-      label("タグ", 16);
-      card(2);
-      card(3);
       if (!E2Settings.configuredBucket(this).isEmpty()) {
         label("クラウド", 16);
         Button e2 =
@@ -192,12 +186,10 @@ public final class DashboardActivity extends DiagnosticActivity {
       String[] labels = fields(detail);
       for (int n = 0; n < labels.length; n++) detailField(labels[n], detail, n);
       detailTime();
-      if (detail < 2) {
-        View gap = new View(this);
-        content.addView(gap, new LinearLayout.LayoutParams(1, dp(12)));
-        job();
-        condition();
-      }
+      View gap = new View(this);
+      content.addView(gap, new LinearLayout.LayoutParams(1, dp(12)));
+      job();
+      condition();
       fixed("", ABOUT[detail]);
       fixed("技術名", TECH[detail]);
       fixed("数値について", COUNTS[detail]);
@@ -320,11 +312,7 @@ public final class DashboardActivity extends DiagnosticActivity {
   }
 
   private String[] fields(int index) {
-    return index == 3
-        ? new String[] {"付けた数"}
-        : index == 1
-            ? new String[] {"準備済み", "対象"}
-            : new String[] {index == 2 ? "解析済み" : "準備済み", "対象", "失敗"};
+    return index == 1 ? new String[] {"準備済み", "対象"} : new String[] {"準備済み", "対象", "失敗"};
   }
 
   private String value(int index, int field) {

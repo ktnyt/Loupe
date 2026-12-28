@@ -12,7 +12,7 @@ import androidx.appcompat.app.AlertDialog;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** Synthetic menus only: no user photos, tags, ranking or selection are changed. */
+/** Synthetic menus only: no user photos, ranking or selection are changed. */
 final class SheetChecks {
   private static void actualMenus(
       Instrumentation test, MainActivity activity, int width, float font) throws Exception {
@@ -229,11 +229,10 @@ final class SheetChecks {
               GalleryUi.Sheet builder = new GalleryUi.Sheet(context);
               if (mode == 2) {
                 EditText input = new EditText(activity);
-                input.setHint("タグ名");
-                builder.setTitle("新しいタグ").setView(input).setPositiveButton("作成", null);
+                input.setHint("名前");
+                builder.setTitle("新規作成").setView(input).setPositiveButton("作成", null);
               } else {
-                String[] items =
-                    mode == 0 ? new String[] {"カメラで絞り込み", "タグ", "設定とその他"} : new String[40];
+                String[] items = mode == 0 ? new String[] {"カメラで絞り込み", "設定とその他"} : new String[40];
                 if (mode == 1 || mode == 3)
                   for (int i = 0; i < items.length; i++) items[i] = "項目 " + i;
                 builder.setItems(items, (d, which) -> clicked[0] = true);
@@ -251,7 +250,6 @@ final class SheetChecks {
                       && dimension.type == android.util.TypedValue.TYPE_DIMENSION,
                   "list row minimum height resolves for mode " + mode);
               dialog[0] = builder.create();
-              // This is the same override pattern used by the tag creation screen.
               dialog[0].setOnShowListener(d -> shown[0] = true);
             });
         for (int repeat = 0; repeat < 2; repeat++) {

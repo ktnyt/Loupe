@@ -257,18 +257,9 @@ final class ExpressiveUiChecks {
   }
 
   static void directEditorEntries(
-      Instrumentation t,
-      MainActivity a,
-      File source,
-      List<File> ownedCopies,
-      File dir,
-      String prefix)
-      throws Exception {
+      Instrumentation t, MainActivity a, File source, File dir, String prefix) throws Exception {
     byte[] before = java.nio.file.Files.readAllBytes(source.toPath());
     int index = (int) RankingResultChecks.get(a, "index");
-    Instrumentation.ActivityMonitor monitor =
-        t.addMonitor(RawEditActivity.class.getName(), null, false);
-    RawEditActivity[] editor = {null};
     android.content.SharedPreferences editorPreferences =
         a.getSharedPreferences(PhotoEditor.PREFERENCES, Context.MODE_PRIVATE);
     String previous = editorPreferences.getString(PhotoEditor.DEFAULT_APP, null);
@@ -294,43 +285,10 @@ final class ExpressiveUiChecks {
       ConsistencyLayoutChecks.frame(t, firstPicker);
       PhotoEditChecks.capture(t, dir, prefix + "-first");
       TagDetailChecks.require(
-          TagDetailChecks.button(firstPicker, PhotoEditor.INTERNAL_LABEL) == null,
+          TagDetailChecks.button(firstPicker, "Loupeの内蔵編集") == null,
           "the pencil only offers external destinations");
       PhotoEditChecks.dialog(t, PhotoEditor.PICKER_TITLE, "閉じる");
       awaitUi(t, 10000, a::hasWindowFocus, "external picker returns focus");
-      ViewerScreenChecks.clickSecondary(t, a, "内蔵編集");
-      Activity launched = t.waitForMonitorWithTimeout(monitor, 15000);
-      TagDetailChecks.require(
-          launched instanceof RawEditActivity, "overflow opens the internal editor");
-      editor[0] = (RawEditActivity) launched;
-      Uri input = editor[0].getIntent().getData();
-      TagDetailChecks.require(
-          input != null && "jp.nano.rawgallery.share".equals(input.getAuthority()),
-          "manual editor receives prepared app-owned copy");
-      File copy = new File(a.getCacheDir(), "shares/" + input.getLastPathSegment());
-      ownedCopies.add(copy);
-      TagDetailChecks.require(
-          Arrays.equals(before, java.nio.file.Files.readAllBytes(copy.toPath())),
-          "manual preparation preserves synthetic source bytes");
-      awaitUi(
-          t,
-          30000,
-          () ->
-              editor[0].hasWindowFocus()
-                  && TagDetailChecks.button(editor[0].getWindow().getDecorView(), "保存") != null
-                  && TagDetailChecks.button(editor[0].getWindow().getDecorView(), "保存").isEnabled(),
-          "internal editor preview becomes ready");
-      ConsistencyLayoutChecks.captureHardware(
-          t, editor[0], editor[0].getWindow().getDecorView(), dir, prefix + "-manual-entry");
-      TagDetailChecks.ui(t, editor[0]::onBackPressed);
-      awaitUi(t, 10000, a::hasWindowFocus, "Back from unedited manual editor restores viewer");
-      TagDetailChecks.ui(
-          t,
-          () ->
-              TagDetailChecks.require(
-                  (boolean) RankingResultChecks.get(a, "detail")
-                      && (int) RankingResultChecks.get(a, "index") == index,
-                  "manual Back retains photo identity"));
       TagDetailChecks.ui(
           t, () -> ViewerScreenChecks.viewer(a).actionButton("編集").performLongClick());
       View longPicker = ShareScreenChecks.modal(t, a);
@@ -341,10 +299,6 @@ final class ExpressiveUiChecks {
       PhotoEditChecks.dialog(t, PhotoEditor.PICKER_TITLE, "閉じる");
       awaitUi(t, 10000, a::hasWindowFocus, "picker dismiss restores viewer");
     } finally {
-      Activity observed = editor[0] != null ? editor[0] : monitor.getLastActivity();
-      if (observed instanceof RawEditActivity && !observed.isFinishing())
-        TagDetailChecks.ui(t, observed::finish);
-      t.removeMonitor(monitor);
       editorPreferences
           .edit()
           .putString(PhotoEditor.DEFAULT_APP, previous)
@@ -586,7 +540,7 @@ final class ExpressiveUiChecks {
             TagDetailChecks.require(description(v, "写真のその他の操作") != null, "secondary action entry");
           });
       capture(t, a, dir, prefix + "-viewer");
-      directEditorEntries(t, a, files.get(0), files, dir, prefix);
+      directEditorEntries(t, a, files.get(0), dir, prefix);
       TagDetailChecks.ui(t, a::onBackPressed);
       GalleryScreenChecks.settle(t, a);
       TagDetailChecks.ui(
@@ -596,7 +550,7 @@ final class ExpressiveUiChecks {
                   !(boolean) RankingResultChecks.get(a, "detail")
                       && (int) RankingResultChecks.get(a, "rankFilter") == 2,
                   "viewer Back preserves filter"));
-      return "PASS expressive UI: generated-photo gallery/filter/selection/viewer captures; native three-item bottom navigation, draft/cancel/apply, explicit singleton rank filtering, selection navigation suppression/header actions/best-only and Back retention; first-use app selection and actual internal editor and native AI entry/cancel without saving; "
+      return "PASS expressive UI: generated-photo gallery/filter/selection/viewer captures; native three-item bottom navigation, draft/cancel/apply, explicit singleton rank filtering, selection navigation suppression/header actions/best-only and Back retention; first-use app selection and Nano Banana entry/cancel without saving; "
           + width
           + "dp font"
           + font

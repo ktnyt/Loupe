@@ -5,7 +5,6 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
-import jp.nano.rawgallery.AutomaticTagsTest;
 import jp.nano.rawgallery.BestShotSelectionTest;
 import jp.nano.rawgallery.BurstFrameTest;
 import jp.nano.rawgallery.BurstGapSettingsTest;
@@ -19,22 +18,15 @@ import jp.nano.rawgallery.IndexRefreshRequestsTest;
 import jp.nano.rawgallery.NanoBananaE2Test;
 import jp.nano.rawgallery.PhotoRankingTest;
 import jp.nano.rawgallery.RankingStoreTest;
-import jp.nano.rawgallery.RawEditToneTest;
 import jp.nano.rawgallery.RawPreviewStructureTest;
-import jp.nano.rawgallery.RelatedPhotosTest;
 import jp.nano.rawgallery.ShareCapacityTest;
 import jp.nano.rawgallery.ShareHistoryValidationTest;
 import jp.nano.rawgallery.SharePreparationTest;
 import jp.nano.rawgallery.SyncPolicyTest;
-import jp.nano.rawgallery.TagConfidenceTest;
-import jp.nano.rawgallery.TagJudgmentsTest;
 import jp.nano.rawgallery.VideoFormatsTest;
-import jp.nano.rawgallery.camera.CameraBleRecoveryTest;
 import jp.nano.rawgallery.camera.CameraCardRoutingTest;
-import jp.nano.rawgallery.camera.CameraConnectionWaitTest;
 import jp.nano.rawgallery.camera.CameraImportCopyTest;
 import jp.nano.rawgallery.camera.CameraImportOperationGateTest;
-import jp.nano.rawgallery.camera.CameraRegisteredQueueTest;
 import jp.nano.rawgallery.camera.PhotoImportCopyCheckKt;
 import jp.nano.rawgallery.camera.SdPendingRetryTest;
 import jp.nano.rawgallery.camera.SdUsbReprobeTest;
@@ -43,11 +35,6 @@ import org.junit.jupiter.api.Test;
 /** Lets Gradle and IDEs run the same checks as the standalone host commands. */
 public class HostRegressionTest {
   private static final String[] NO_ARGS = {};
-
-  @Test
-  void automaticTags() throws Exception {
-    AutomaticTagsTest.main(NO_ARGS);
-  }
 
   @Test
   void bestShotSelection() throws Exception {
@@ -70,16 +57,6 @@ public class HostRegressionTest {
   }
 
   @Test
-  void cameraBleProtocol() throws Exception {
-    CameraBleProtocolTest.main(NO_ARGS);
-  }
-
-  @Test
-  void cameraBleRecovery() throws Exception {
-    CameraBleRecoveryTest.main(NO_ARGS);
-  }
-
-  @Test
   void cameraCardRouting() throws Exception {
     CameraCardRoutingTest.main(NO_ARGS);
   }
@@ -95,11 +72,6 @@ public class HostRegressionTest {
   }
 
   @Test
-  void cameraConnectionWait() throws Exception {
-    CameraConnectionWaitTest.main(NO_ARGS);
-  }
-
-  @Test
   void cameraExFatCheck() throws Exception {
     CameraExFatCheck.main(NO_ARGS);
   }
@@ -112,16 +84,6 @@ public class HostRegressionTest {
   @Test
   void cameraImportOperationGate() throws Exception {
     CameraImportOperationGateTest.main(NO_ARGS);
-  }
-
-  @Test
-  void cameraQrCredentials() throws Exception {
-    CameraQrCredentialsTest.main(NO_ARGS);
-  }
-
-  @Test
-  void cameraRegisteredQueue() throws Exception {
-    CameraRegisteredQueueTest.main(NO_ARGS);
   }
 
   @Test
@@ -142,11 +104,6 @@ public class HostRegressionTest {
   @Test
   void digestCompatibility() throws Exception {
     DigestCompatibilityTest.main(NO_ARGS);
-  }
-
-  @Test
-  void ep7WifiClient() throws Exception {
-    Ep7WifiClientTest.main(NO_ARGS);
   }
 
   @Test
@@ -175,23 +132,8 @@ public class HostRegressionTest {
   }
 
   @Test
-  void rawEditState() throws Exception {
-    RawEditStateTest.main(NO_ARGS);
-  }
-
-  @Test
-  void rawEditTone() throws Exception {
-    RawEditToneTest.main(NO_ARGS);
-  }
-
-  @Test
   void rawPreviewStructure() throws Exception {
     RawPreviewStructureTest.main(NO_ARGS);
-  }
-
-  @Test
-  void relatedPhotos() throws Exception {
-    RelatedPhotosTest.main(NO_ARGS);
   }
 
   @Test
@@ -215,16 +157,6 @@ public class HostRegressionTest {
   }
 
   @Test
-  void tagConfidence() throws Exception {
-    TagConfidenceTest.main(NO_ARGS);
-  }
-
-  @Test
-  void tagJudgments() throws Exception {
-    TagJudgmentsTest.main(NO_ARGS);
-  }
-
-  @Test
   void videoFormats() throws Exception {
     VideoFormatsTest.main(NO_ARGS);
   }
@@ -232,6 +164,24 @@ public class HostRegressionTest {
   @Test
   void photoImportCopy() {
     PhotoImportCopyCheckKt.main();
+  }
+
+  @Test
+  void rawEditStateAndTone() throws Exception {
+    Path script = Path.of(System.getProperty("loupe.repoRoot", "."), "tests/raw-edit-state.sh");
+    if (Files.notExists(script)) script = Path.of("../tests/raw-edit-state.sh");
+    ProcessBuilder command = new ProcessBuilder("sh", script.toString()).inheritIO();
+    String javaBin = Path.of(System.getProperty("java.home"), "bin").toString();
+    command
+        .environment()
+        .put("PATH", javaBin + File.pathSeparator + command.environment().getOrDefault("PATH", ""));
+    Process check = command.start();
+    try {
+      assertTrue(check.waitFor(120, TimeUnit.SECONDS), "RAW state and tone check timed out");
+      assertEquals(0, check.exitValue(), "RAW state and tone check failed");
+    } finally {
+      if (check.isAlive()) check.destroyForcibly();
+    }
   }
 
   @Test

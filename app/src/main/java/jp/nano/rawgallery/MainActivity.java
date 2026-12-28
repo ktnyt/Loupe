@@ -258,8 +258,7 @@ public final class MainActivity extends DiagnosticActivity {
   private TextView selectionShareNotice;
   private boolean selectionShareNeedsReview;
   private TextView selectionTitle;
-  private Button selectionShare, selectionAll, selectionSort, selectionTag;
-  private SelectedPhotoTags selectionTags;
+  private Button selectionShare, selectionAll, selectionSort;
 
   private GalleryAdapter adapter;
   private String filter = "すべて";
@@ -834,13 +833,12 @@ public final class MainActivity extends DiagnosticActivity {
     MoreMenuUi.show(
         this,
         "その他",
-        new String[] {"カメラで絞り込み", "タグ", "設定とその他"},
+        new String[] {"カメラで絞り込み", "設定とその他"},
         (d, which) -> {
           if (which == 0 && !selecting) chooseFilter();
           else if (which == 0)
             feedback(
                 StatusView.Symbol.PAUSED, "選択を終了してからカメラを変更してください", this::endSelection, "選択を終了");
-          else if (which == 1) openTags(null);
           else galleryMenu();
         });
   }
@@ -1845,21 +1843,6 @@ public final class MainActivity extends DiagnosticActivity {
     return false;
   }
 
-  private void tagSelectedPhotos() {
-    if (selectionRemounting()) return;
-    LinkedHashMap<String, PhotoRepository.Photo> chosen = new LinkedHashMap<>();
-    for (PhotoRepository.Photo photo : photos)
-      if (selectedPhotos.contains(photo.uri.toString()) && !photo.isVideo())
-        chosen.put(photo.uri.toString(), photo);
-    if (chosen.isEmpty()) return;
-    if (chosen.size() != selectedPhotos.size()) {
-      feedback(StatusView.Symbol.FAILED, "選択した写真を確認できませんでした。選択は保持されています", null, "");
-      return;
-    }
-    selectionTags = new SelectedPhotoTags(this, new ArrayList<>(chosen.values()), actions);
-    selectionTags.show();
-  }
-
   private void toggleVisibleSelection() {
     showShareSelectionNotice(false);
     boolean remove = allVisibleSelected();
@@ -1877,14 +1860,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void libraryMenu() {
     finishAlbumWait(AlbumAction.LEFT);
-    MoreMenuUi.show(
-        this,
-        "ライブラリ",
-        new String[] {"タグ", "設定とその他"},
-        (dialog, which) -> {
-          if (which == 0) openTags(null);
-          else galleryMenu();
-        });
+    galleryMenu();
   }
 
   private void selectionControls() {
@@ -1913,9 +1889,8 @@ public final class MainActivity extends DiagnosticActivity {
     selectionShare = SelectionUi.action(this, "共有", true, this::shareSelection);
     selectionSort = SelectionUi.action(this, "セレクト", false, this::toggleCheckedStars);
 
-    selectionTag = SelectionUi.action(this, "タグ", false, this::tagSelectedPhotos);
-    root.addView(LibraryUi.actionBar(this, selectionTag, selectionSort, selectionShare));
     if (burstMembers == null) selectionSort.setVisibility(View.GONE);
+    root.addView(LibraryUi.actionBar(this, selectionSort, selectionShare));
     updateSelection();
   }
 
@@ -1977,7 +1952,6 @@ public final class MainActivity extends DiagnosticActivity {
         selectionSort.setEnabled(false);
       }
     }
-    selectionTag.setEnabled(!selectedPhotos.isEmpty());
     ShareCapacityChecks.Snapshot capacity =
         shareCapacity.request(rankUnavailable ? List.of() : result.photos);
     selectionCount.capacity(result.photos.isEmpty() ? null : capacity.available);
@@ -2142,15 +2116,6 @@ public final class MainActivity extends DiagnosticActivity {
     }
     gallery();
     if (reload) loadIndexedPhotos();
-  }
-
-  private void openTags(PhotoRepository.Photo photo) {
-    Intent intent = new Intent(this, TagActivity.class);
-    boolean albumRoot = albumHome && !detail && photo == null;
-    intent.putExtra("folder", albumRoot ? null : albumFolder);
-    intent.putExtra("camera", albumRoot ? "すべて" : filter);
-    if (photo != null) intent.putExtra("photo", photo.uri.toString());
-    startActivity(intent);
   }
 
   private android.app.Dialog galleryMenu() {
@@ -3477,8 +3442,6 @@ public final class MainActivity extends DiagnosticActivity {
     if (!fromRanking)
       viewer.action(
           "Nano Banana", "AI編集", "Nano Bananaで写真を編集", () -> NanoBananaUi.show(this, photo));
-    if (!fromRanking && "content".equals(photo.uri.getScheme()))
-      viewer.action("タグ", "タグ", "タグ", () -> openTags(photo));
     viewer.action(
         "情報",
         "情報",
@@ -4087,7 +4050,7 @@ public final class MainActivity extends DiagnosticActivity {
     int first = root.getChildCount();
     LinearLayout controls = vertical();
     Button share =
-        TagDetailUi.action(
+        RankingControls.action(
             this,
             "共有",
             true,
@@ -4099,7 +4062,7 @@ public final class MainActivity extends DiagnosticActivity {
     share.setCompoundDrawables(null, null, null, null);
     controls.addView(share, new LinearLayout.LayoutParams(-1, -2));
     Button mode =
-        TagDetailUi.action(
+        RankingControls.action(
             this,
             ranking.bestOnly() ? "すべての順位を決める" : "1位を決める",
             false,
@@ -4108,14 +4071,15 @@ public final class MainActivity extends DiagnosticActivity {
     mode.setEnabled(!rankingBusy);
     controls.addView(mode, new LinearLayout.LayoutParams(-1, -2));
     rankingSaveIndicator(controls);
-    Button undo = TagDetailUi.dockButton(this, "直前の操作を取り消す", () -> saveRanking(PhotoRanking::undo));
+    Button undo =
+        RankingControls.dockButton(this, "直前の操作を取り消す", () -> saveRanking(PhotoRanking::undo));
     undo.setText("取り消し");
     undo.setEnabled(!rankingBusy && ranking.decisions() > 0);
-    controls.addView(TagDetailUi.dock(this, undo));
+    controls.addView(RankingControls.dock(this, undo));
     rankingActions.addAll(List.of(undo, mode));
-    TagDetailUi.gaps(controls);
+    RankingControls.gaps(controls);
     root.addView(controls);
-    TagDetailUi.footer(root, first);
+    RankingControls.footer(root, first);
   }
 
   private void confirmResort() {
@@ -4559,7 +4523,6 @@ public final class MainActivity extends DiagnosticActivity {
     endViewerTrace(ViewerTrace.DETACHED);
     stopWatchingRankings();
     mediaRefreshClosed = true;
-    if (selectionTags != null) selectionTags.dismiss();
     advanceImageGeneration();
     shareAttempt++;
     if (shareProgress != null) shareProgress.dismiss();

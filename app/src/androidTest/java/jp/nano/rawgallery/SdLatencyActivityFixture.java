@@ -187,8 +187,6 @@ final class SdLatencyActivityFixture {
             "runOwnedRequest",
             Intent.class,
             CameraDifferentialService.SdConfirmation.class,
-            boolean.class,
-            boolean.class,
             String.class,
             String.class,
             long.class);
@@ -243,8 +241,6 @@ final class SdLatencyActivityFixture {
             worker,
             request,
             confirmation,
-            false,
-            true,
             PhotoStorage.PRIMARY,
             null,
             MountedCameraCard.detachGeneration());

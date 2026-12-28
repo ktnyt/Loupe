@@ -10,13 +10,10 @@ final class StorageContractChecks {
   private static final List<String> MODES =
       List.of(
           "camera-history-migration",
-          "confidence-store",
           "camera-ledger",
           "camera-ledger-teardown",
           "index-signature",
-          "removable-album-persistence",
-          "tags",
-          "automatic");
+          "removable-album-persistence");
 
   static String runIfRequested(Instrumentation test, String mode) throws Exception {
     if (!"storage-contracts".equals(mode)) {
@@ -40,21 +37,16 @@ final class StorageContractChecks {
     String result =
         switch (mode) {
           case "camera-history-migration" -> CameraSyncHistoryMigrationCheck.run(context);
-          case "confidence-store" -> ConfidenceStoreChecks.run(context);
           case "camera-ledger" -> CameraImportLedgerChecks.run(test);
           case "camera-ledger-teardown" -> CameraImportLedgerChecks.checkTeardown(test);
           case "index-signature" -> IndexSignatureChecks.run(context);
           case "removable-album-persistence" ->
               "PASS removable album persistence: " + RemovableAlbumPersistenceChecks.run(context);
-          case "tags" -> "PASS " + TagStoreChecks.run(context);
-          case "automatic" ->
-              "PASS " + AutomaticTagChecks.run(context) + BatchTagChecks.run(context);
           default -> throw new AssertionError(mode);
         };
     boolean passed =
         switch (mode) {
           case "camera-history-migration" -> result.equals("PASS CameraSync history migration");
-          case "confidence-store" -> result.startsWith("PASS confidence SQLite:");
           case "camera-ledger" -> result.startsWith("PASS camera ledger:");
           case "camera-ledger-teardown" -> result.startsWith("PASS camera ledger teardown:");
           default -> result.startsWith("PASS ");

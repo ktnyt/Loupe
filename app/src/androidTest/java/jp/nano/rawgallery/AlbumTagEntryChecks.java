@@ -11,7 +11,7 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.util.List;
 
-/** Entry/return checks only; never create, infer, edit or delete user tags. */
+/** Verifies settings and viewer menus and checks gallery state after closing them. */
 final class AlbumTagEntryChecks {
   interface Check {
     boolean run() throws Exception;
@@ -80,7 +80,7 @@ final class AlbumTagEntryChecks {
     Bitmap screen = t.getUiAutomation().takeScreenshot();
     Bitmap crop = Bitmap.createBitmap(screen, xy[0], xy[1], view.getWidth(), height);
     try (FileOutputStream out =
-        new FileOutputStream(new File(a.getCacheDir(), "album-tags-" + name + ".png"))) {
+        new FileOutputStream(new File(a.getCacheDir(), "album-library-" + name + ".png"))) {
       crop.compress(Bitmap.CompressFormat.PNG, 100, out);
     } finally {
       crop.recycle();
@@ -88,8 +88,7 @@ final class AlbumTagEntryChecks {
     }
   }
 
-  static Activity openTagsViaMenu(Instrumentation t, MainActivity a, boolean viewer)
-      throws Exception {
+  static View openMenu(Instrumentation t, MainActivity a, boolean viewer) throws Exception {
     main(
         t,
         () -> {
@@ -99,22 +98,14 @@ final class AlbumTagEntryChecks {
           return true;
         });
     View menu = ShareScreenChecks.modal(t, a);
-    waitFor(t, "tag menu item", () -> button(menu, "タグ") != null);
-    Instrumentation.ActivityMonitor monitor =
-        t.addMonitor(TagActivity.class.getName(), null, false);
-    try {
-      main(
-          t,
-          () -> {
-            button(menu, "タグ").performClick();
-            return true;
-          });
-      Activity result = t.waitForMonitorWithTimeout(monitor, 10000);
-      if (result == null) throw new AssertionError("TagActivity missing");
-      return result;
-    } finally {
-      t.removeMonitor(monitor);
-    }
+    waitFor(t, "menu ready", () -> button(menu, viewer ? "閉じる" : "処理の状況") != null);
+    main(
+        t,
+        () -> {
+          if (button(menu, "タグ") != null) throw new AssertionError("obsolete tag action");
+          return true;
+        });
+    return menu;
   }
 
   static String run(Instrumentation t) throws Exception {
@@ -123,7 +114,6 @@ final class AlbumTagEntryChecks {
             t.startActivitySync(
                 new Intent(t.getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-    Activity[] tagScreen = {null};
     StringBuilder result = new StringBuilder();
     try {
       GalleryScreenChecks.finishInitialIndex(t, a);
@@ -175,28 +165,8 @@ final class AlbumTagEntryChecks {
             .append(" will be checked on return.\n");
       View root = (View) field(a, "root");
       capture(t, a, root, root.getHeight(), "real-library");
-      main(
-          t,
-          () -> {
-            set(a, "albumFolder", "/__stale_album__");
-            set(a, "filter", "GR");
-            return true;
-          });
-      long start = SystemClock.uptimeMillis();
-      Activity tag = openTagsViaMenu(t, a, false);
-      tagScreen[0] = tag;
-      waitFor(
-          t,
-          "tag screen visible",
-          () -> tag.hasWindowFocus() && button(tag.getWindow().getDecorView(), "新しいタグ") != null);
-      result
-          .append("Library menu to focused tag screen: ")
-          .append(SystemClock.uptimeMillis() - start)
-          .append(" ms (polling upper bound, not first GPU frame).\n");
-      Intent intent = tag.getIntent();
-      if (intent.getStringExtra("folder") != null
-          || !"すべて".equals(intent.getStringExtra("camera"))
-          || intent.hasExtra("photo")) throw new AssertionError("root scope leaked");
+      openMenu(t, a, false);
+      PhotoEditChecks.capture(t, a.getCacheDir(), "library-settings");
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       waitFor(
           t,
@@ -222,31 +192,13 @@ final class AlbumTagEntryChecks {
             return true;
           });
       GalleryScreenChecks.settle(t, a);
-      Activity scoped = openTagsViaMenu(t, a, false);
-      tagScreen[0] = scoped;
-      waitFor(
-          t,
-          "scoped tag screen receives focus before Back",
-          () -> {
-            Button create = button(scoped.getWindow().getDecorView(), "新しいタグ");
-            return scoped.hasWindowFocus()
-                && !scoped.isFinishing()
-                && !scoped.isDestroyed()
-                && !a.hasWindowFocus()
-                && create != null
-                && create.isShown();
-          });
-      if (!"/__existing_scope__".equals(scoped.getIntent().getStringExtra("folder"))
-          || !"GR".equals(scoped.getIntent().getStringExtra("camera")))
-        throw new AssertionError("existing scope changed");
+      openMenu(t, a, false);
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
       Check scopedGalleryResumed =
           () -> {
             View scopedRoot = (View) field(a, "root");
             Button menu = button(scopedRoot, "設定とその他");
-            return (scoped.isFinishing() || scoped.isDestroyed())
-                && !scoped.hasWindowFocus()
-                && a.hasWindowFocus()
+            return a.hasWindowFocus()
                 && !a.isFinishing()
                 && !a.isDestroyed()
                 && !(boolean) field(a, "albumHome")
@@ -255,7 +207,7 @@ final class AlbumTagEntryChecks {
                 && menu != null
                 && menu.isShown();
           };
-      waitFor(t, "Back from tags restores the scoped gallery", scopedGalleryResumed);
+      waitFor(t, "Back from settings restores the scoped gallery", scopedGalleryResumed);
       GalleryScreenChecks.settle(t, a);
       int eligibleAlbum = -1;
       PhotoRepository.Photo firstPhoto = null;
@@ -272,7 +224,7 @@ final class AlbumTagEntryChecks {
         }
       }
       if (firstPhoto == null)
-        result.append("SKIP real viewer tag entry: no album begins with a single indexed photo.\n");
+        result.append("SKIP real viewer menu: no album begins with a single indexed photo.\n");
       else {
         int albumPosition = eligibleAlbum;
         GalleryIndex.Album album = albums.get(albumPosition);
@@ -329,33 +281,7 @@ final class AlbumTagEntryChecks {
             t,
             "indexed photo viewer visible",
             () -> a.hasWindowFocus() && (boolean) field(a, "detail"));
-        Activity fromPhoto = openTagsViaMenu(t, a, true);
-        tagScreen[0] = fromPhoto;
-        waitFor(
-            t,
-            "viewer tag screen visible",
-            () ->
-                fromPhoto.hasWindowFocus()
-                    && button(fromPhoto.getWindow().getDecorView(), "新しいタグ") != null);
-        if (!album.folder.equals(fromPhoto.getIntent().getStringExtra("folder"))
-            || !"すべて".equals(fromPhoto.getIntent().getStringExtra("camera"))
-            || !photo.uri.toString().equals(fromPhoto.getIntent().getStringExtra("photo")))
-          throw new AssertionError("viewer-photo scope changed");
-        t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        waitFor(
-            t,
-            "viewer tag screen finished",
-            () ->
-                !fromPhoto.hasWindowFocus()
-                    && (fromPhoto.isFinishing() || fromPhoto.isDestroyed()));
-        View restoredMenu = ShareScreenChecks.modal(t, a);
-        waitFor(
-            t,
-            "viewer action sheet restored",
-            () ->
-                restoredMenu.hasWindowFocus()
-                    && button(restoredMenu, "タグ") != null
-                    && button(restoredMenu, "閉じる") != null);
+        View restoredMenu = openMenu(t, a, true);
         main(
             t,
             () -> {
@@ -374,7 +300,7 @@ final class AlbumTagEntryChecks {
                   || index < 0
                   || index >= visible.size()
                   || !photo.uri.equals(((PhotoRepository.Photo) visible.get(index)).uri))
-                throw new AssertionError("viewer selection lost after tags");
+                throw new AssertionError("viewer selection lost after menu dismissal");
               return true;
             });
         t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
@@ -383,7 +309,7 @@ final class AlbumTagEntryChecks {
           if (catalog.albums().size() != albums.size()
               || catalog.load(photo.folder, "すべて").photos.stream()
                   .noneMatch(indexed -> photo.uri.equals(indexed.uri)))
-            throw new AssertionError("tag visit changed the gallery index");
+            throw new AssertionError("menu visit changed the gallery index");
         }
         result.append("PASS real viewer secondary menu retains photo/folder/camera scope.\n");
       }
@@ -425,13 +351,12 @@ final class AlbumTagEntryChecks {
               });
           capture(t, a, controls[0], controls[0].getHeight(), width + "-" + scale);
         }
-      return "PASS native library menu root scope ignores stale album/camera; actual TagActivity and Back preserve observed album position; scoped gallery menu retained; 4 width/font toolbar+navigation combinations. Any sparse-data skips are listed above. Tag data unmodified; no create/inference/edit actions. TalkBack speech not tested.\n"
+      return "PASS native library menu and viewer actions omit tags. Back preserves album position and gallery scope. Four width/font toolbar and navigation combinations checked.\n"
           + result;
     } finally {
       main(
           t,
           () -> {
-            if (tagScreen[0] != null && !tagScreen[0].isFinishing()) tagScreen[0].finish();
             a.finish();
             return true;
           });

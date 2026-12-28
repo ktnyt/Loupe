@@ -442,7 +442,7 @@ final class CameraImportLedgerChecks {
       byte[] missingFixture = jpegWithComment(0x551L, "MISSING1");
       CameraImportFile missingSource =
           source(
-              "wifi:missing-fixture",
+              "usb:missing-fixture",
               "DCIM/100CAM/MISSING.JPG",
               missingFixture,
               "missing-stamp",
@@ -501,7 +501,7 @@ final class CameraImportLedgerChecks {
           "corruption fixtures differ while retaining the same byte length");
       CameraImportFile corruptSource =
           source(
-              "wifi:corrupt-fixture",
+              "usb:corrupt-fixture",
               "DCIM/100CAM/CORRUPT.JPG",
               sourceFixture,
               "corrupt-stamp",
@@ -583,7 +583,7 @@ final class CameraImportLedgerChecks {
     folders.add(folder);
     byte[] bytes = jpegWithComment(0x710L + change.ordinal(), "PEND0001");
     var source =
-        source("wifi:pending-fixture", "DCIM/100CAM/PENDING.JPG", bytes, "pending-" + change, 0);
+        source("usb:pending-fixture", "DCIM/100CAM/PENDING.JPG", bytes, "pending-" + change, 0);
     long contents = ledger.contentCount(), receipts = ledger.receiptCount();
     var reads = new AtomicInteger();
     var received = new AtomicInteger();
@@ -688,7 +688,7 @@ final class CameraImportLedgerChecks {
     String folder = CameraPhotoPublisher.folder(folderName, false);
     ownedFolders.add(folder);
     byte[] bytes = jpegWithComment(0x553L, "MTIME001");
-    var source = source("wifi:mtime-fixture", "DCIM/100CAM/MTIME.JPG", bytes, "mtime-stamp", 0);
+    var source = source("usb:mtime-fixture", "DCIM/100CAM/MTIME.JPG", bytes, "mtime-stamp", 0);
     var importer = new CameraPhotoImporter(context, ledger, PhotoStorage.PRIMARY);
     var saved = importPhoto(importer, source, bytes, folderName, false, true);
     var recorded = ledger.known(source);
@@ -809,17 +809,17 @@ final class CameraImportLedgerChecks {
           !sha256(jpeg).equals(sha256(sameLengthDifferentContent)),
           "synthetic JPEG fixture contents differ");
 
-      CameraImportFile wifi =
+      CameraImportFile usb =
           source(
-              "wifi:synthetic-camera",
+              "usb:synthetic-camera",
               "DCIM/100CAM/PAIR.JPG",
               jpeg,
               "2026-11-15T10:11:12",
               1794737472L);
-      CameraPhotoImporter.Result first = importPhoto(importer, wifi, jpeg, folder, false, true);
+      CameraPhotoImporter.Result first = importPhoto(importer, usb, jpeg, folder, false, true);
       require(
           first.imported && first.contentChecked && first.sourceBytesRead == jpeg.length,
-          "first synthetic Wi-Fi import publishes verified content");
+          "first synthetic USB import publishes verified content");
       CameraImportLedger.Content original = ledger.find(sha256(jpeg), jpeg.length);
       require(
           original != null && original.uri.equals(first.uri.toString()),
@@ -838,14 +838,14 @@ final class CameraImportLedgerChecks {
               && second.contentChecked
               && second.sourceBytesRead == jpeg.length
               && first.uri.equals(second.uri),
-          "same original from SD binds to the Wi-Fi publication");
+          "same original from SD binds to the USB publication");
       require(
           ledger.contentCount() == 1 && ledger.receiptCount() == 2,
           "one content has two cross-route receipts");
 
       CameraImportFile renamed =
           source(
-              "wifi:synthetic-camera",
+              "usb:synthetic-camera",
               "DCIM/100CAM/RENAMED.JPG",
               jpeg,
               "2026-11-15T10:11:12",
@@ -860,7 +860,7 @@ final class CameraImportLedgerChecks {
 
       final int[] reads = {0};
       CameraPhotoImporter.Result fast =
-          importer.importPhoto(wifi, out -> reads[0]++, folder, true, false, () -> false);
+          importer.importPhoto(usb, out -> reads[0]++, folder, true, false, () -> false);
       require(
           reads[0] == 0
               && fast.sourceBytesRead == 0
@@ -870,7 +870,7 @@ final class CameraImportLedgerChecks {
           "verified known source uses the explicit stable-source fast path without reading bytes");
 
       CameraPhotoImporter.Result strictChanged =
-          importPhoto(importer, wifi, sameLengthDifferentContent, folder, false, true);
+          importPhoto(importer, usb, sameLengthDifferentContent, folder, false, true);
       require(
           strictChanged.imported
               && strictChanged.contentChecked
@@ -882,10 +882,10 @@ final class CameraImportLedgerChecks {
 
       // A cross-route bind carries the existing capture group to the route where the RAW arrives.
       byte[] pairJpeg = jpegWithComment(0x17L, "PAIR0001");
-      CameraImportFile pairWifi =
-          source("wifi:pair-camera", "DCIM/100CAM/GROUP.JPG", pairJpeg, "pair-date", 1794737473L);
+      CameraImportFile pairUsb =
+          source("usb:pair-camera", "DCIM/100CAM/GROUP.JPG", pairJpeg, "pair-date", 1794737473L);
       CameraPhotoImporter.Result pair =
-          importPhoto(importer, pairWifi, pairJpeg, folder, false, true);
+          importPhoto(importer, pairUsb, pairJpeg, folder, false, true);
       CameraImportFile pairSd =
           source("sd:pair-volume", "DCIM/100CAM/GROUP.JPG", pairJpeg, "pair-date", 1794737473L);
       importPhoto(importer, pairSd, pairJpeg, folder, false, true);
@@ -1206,7 +1206,7 @@ final class CameraImportLedgerChecks {
         var result = importPhoto(importer, sources.get(i), fixtures.get(i), folder, false, true);
         require(!result.imported && saved.get(i).equals(result.uri), "Reread adds no duplicates");
       }
-      var identical = source("wifi:synthetic-ori", "DCIM/100CAM/COPY.ORI", ori, runId, 1);
+      var identical = source("usb:synthetic-ori", "DCIM/100CAM/COPY.ORI", ori, runId, 1);
       var match = importPhoto(importer, identical, ori, folder, false, true);
       require(
           !match.imported
@@ -1311,7 +1311,7 @@ final class CameraImportLedgerChecks {
       throws Exception {
     byte[] incoming = olympusRaw("+09:00", runId + "-replacement");
     var source =
-        source("wifi:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
+        source("usb:ori-crash", "DCIM/100CAM/SIBLING.oRi", incoming, runId, 1_767_326_645L);
     long before = ledger.contentCount();
     var publisher =
         new CameraPhotoPublisher(
@@ -1486,7 +1486,7 @@ final class CameraImportLedgerChecks {
     byte[] bytes = jpegWithComment(0x731L + boundary.ordinal(), "CRASH000");
     CameraImportFile source =
         source(
-            "wifi:crash-fixture",
+            "usb:crash-fixture",
             "DCIM/100CAM/CRASH.JPG",
             bytes,
             "crash-" + suffix,

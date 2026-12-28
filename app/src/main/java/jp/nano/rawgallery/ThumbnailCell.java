@@ -72,8 +72,7 @@ final class ThumbnailCell extends FrameLayout {
       shared = value;
     }
 
-    StatusView.Symbol tagState;
-    boolean cloud, failed, rankFailed, selectionMode, selected, partial, tagAtRight, photoSelection;
+    boolean cloud, failed, rankFailed, selectionMode, selected, partial, photoSelection;
     boolean burstSelection, video;
 
     Badges(Context context) {
@@ -186,11 +185,6 @@ final class ThumbnailCell extends FrameLayout {
         int opacity = ShareHistoryUi.alpha(shareAppeared);
         drawShareBadge(canvas, w, h, edge, rankWidth, opacity);
         if (opacity < 255) postInvalidateOnAnimation();
-      }
-      if (tagState != null) {
-        if (tagAtRight) box(canvas, w - 30, h - 26, 24, 20);
-        StatusView.glyph(
-            canvas, paint, tagState, tagAtRight ? w - 28 : 5, h - 26, 20, GalleryUi.TEXT, 0);
       }
       if (rankFailed)
         StatusView.glyph(canvas, paint, StatusView.Symbol.FAILED, 5, h - 26, 20, 0xffff8a7a, 0);

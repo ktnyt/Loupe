@@ -10,15 +10,12 @@ import android.widget.*;
 import java.io.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Synthetic UI only: no tag/database writes, permissions, synchronization or external recipients.
- */
 final class ConsistencyLayoutChecks {
   static String run(Instrumentation t) throws Exception {
-    TagActivity a =
-        (TagActivity)
+    DashboardActivity a =
+        (DashboardActivity)
             t.startActivitySync(
-                new Intent(t.getTargetContext(), TagActivity.class)
+                new Intent(t.getTargetContext(), DashboardActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     Configuration original = new Configuration(a.getResources().getConfiguration());
     DisplayMetrics metrics = new DisplayMetrics();
@@ -28,10 +25,6 @@ final class ConsistencyLayoutChecks {
     AtomicInteger actions = new AtomicInteger();
     int captures = 0;
     try {
-      // Finish the activity's read before replacing its UI with synthetic cases.
-      ((java.util.concurrent.ExecutorService) AlbumTagEntryChecks.field(a, "worker"))
-          .submit(() -> {})
-          .get();
       t.waitForIdleSync();
       t.runOnMainSync(() -> a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
       for (int width : new int[] {320, 400})
@@ -47,145 +40,67 @@ final class ConsistencyLayoutChecks {
                         a.createConfigurationContext(config), R.style.AppTheme);
               });
           Context c = context[0];
-          {
-            final LinearLayout[] albumScreen = {null};
-            t.runOnMainSync(
-                () -> {
-                  LinearLayout screen = column(c);
-                  screen.setBackgroundColor(GalleryUi.BG);
-                  LinearLayout header = column(c);
-                  screen.addView(
-                      LibraryUi.toolbar(
-                          c,
-                          "アルバム",
-                          LibraryUi.icon(
-                              c, R.drawable.ic_settings, "設定とその他", actions::incrementAndGet)));
-                  TextView count = new TextView(c);
-                  count.setText("6件");
-                  StatusView status = new StatusView(c);
-                  status.finish();
-                  header.addView(LibraryUi.metadata(c, count, status));
-                  ScrollingGrid grid = new ScrollingGrid(c);
-                  grid.addHeaderView(header, null, false);
-                  AlbumListUi.configureGrid(c, grid);
-                  if (grid.getDividerHeight() != 0) throw new AssertionError("album header gap");
-                  grid.setCells(
-                      new BaseAdapter() {
-                        public int getCount() {
-                          return 6;
-                        }
-
-                        public Object getItem(int p) {
-                          return p;
-                        }
-
-                        public long getItemId(int p) {
-                          return p;
-                        }
-
-                        public View getView(int p, View old, ViewGroup parent) {
-                          LinearLayout cell = AlbumListUi.cell(c);
-                          ((ImageView) cell.getChildAt(0))
-                              .setImageDrawable(
-                                  new android.graphics.drawable.ColorDrawable(
-                                      p % 2 == 0 ? 0xff718774 : 0xffa4b7c3));
-                          ((TextView) cell.getChildAt(1)).setText(p == 0 ? "嵐山 10.18" : "カメラ");
-                          ((TextView) cell.getChildAt(2)).setText("51枚");
-                          return cell;
-                        }
-                      });
-                  screen.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
-                  screen.addView(
-                      new LibraryTabs(c, true, true, value -> actions.incrementAndGet()));
-                  mount(a, screen, c, width);
-                  albumScreen[0] = screen;
-                });
-            t.waitForIdleSync();
-            check(t, albumScreen[0]);
-            capture(t, albumScreen[0], dir, "albums-full-" + width + "-" + scale);
-            captures++;
-            if (width == 400 && scale == 1f)
-              captureHardware(t, a, albumScreen[0], dir, "albums-hardware");
-          }
-          for (String state : new String[] {"normal", "long", "empty", "fail", "off"}) {
-            final LinearLayout[] root = {null};
-            t.runOnMainSync(
-                () -> {
-                  LinearLayout screen = column(c);
-                  screen.setBackgroundColor(GalleryUi.BG);
-                  LinearLayout content = column(c);
-                  content.addView(TagListUi.title(c));
-                  TextView scope = TagListUi.scope(c);
-                  scope.setText("嵐山 10.18 · 2個");
-                  content.addView(scope);
-                  if (state.equals("empty")) content.addView(TagListUi.empty(c));
-                  else if (state.equals("fail"))
-                    content.addView(TagListUi.failure(c, actions::incrementAndGet));
-                  else {
-                    String[] names =
-                        state.equals("long")
-                            ? new String[] {
-                              "空",
-                              "二〇二六年の秋に京都と奈良をめぐった家族旅行で撮った、あとで写真集にまとめたい写真",
-                              "夕景",
-                              "スクラムフェスの会場と登壇のようす（ダミーの長い名前）",
-                              "紅葉"
-                            }
-                            : new String[] {"空", "夕景"};
-                    for (int i = 0; i < names.length; i++) {
-                      Button b = TagListUi.row(c, names[i], actions::incrementAndGet);
-                      TagListUi.summary(b, names[i], i == 0 ? 3 : 2, i == 0 ? 0 : 1);
-                      Bitmap photo = Bitmap.createBitmap(112, 112, Bitmap.Config.ARGB_8888);
-                      Canvas canvas = new Canvas(photo);
-                      Paint paint = new Paint();
-                      paint.setShader(
-                          new LinearGradient(
-                              0,
-                              0,
-                              112,
-                              112,
-                              i == 0 ? 0xff427f9e : 0xffc5947a,
-                              i == 0 ? 0xffd4c7a1 : 0xff615d75,
-                              Shader.TileMode.CLAMP));
-                      canvas.drawRect(0, 0, 112, 112, paint);
-                      TagListUi.photo(b, photo);
-                      if (state.equals("off")) {
-                        b.setEnabled(false);
-                        b.setAlpha(.38f);
+          final LinearLayout[] albumScreen = {null};
+          t.runOnMainSync(
+              () -> {
+                LinearLayout screen = column(c);
+                screen.setBackgroundColor(GalleryUi.BG);
+                LinearLayout header = column(c);
+                screen.addView(
+                    LibraryUi.toolbar(
+                        c,
+                        "アルバム",
+                        LibraryUi.icon(
+                            c, R.drawable.ic_settings, "設定とその他", actions::incrementAndGet)));
+                TextView count = new TextView(c);
+                count.setText("6件");
+                StatusView status = new StatusView(c);
+                status.finish();
+                header.addView(LibraryUi.metadata(c, count, status));
+                ScrollingGrid grid = new ScrollingGrid(c);
+                grid.addHeaderView(header, null, false);
+                AlbumListUi.configureGrid(c, grid);
+                if (grid.getDividerHeight() != 0) throw new AssertionError("album header gap");
+                grid.setCells(
+                    new BaseAdapter() {
+                      public int getCount() {
+                        return 6;
                       }
-                      content.addView(b);
-                    }
-                  }
-                  ScrollView scroll = new ScrollView(c);
-                  scroll.addView(content);
-                  screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-                  View line = new View(c);
-                  line.setBackgroundColor(0xff26262a);
-                  screen.addView(line, new LinearLayout.LayoutParams(-1, GalleryUi.dp(c, 1)));
-                  LinearLayout footer = TagListUi.footer(c, actions::incrementAndGet);
-                  if (state.equals("off")) {
-                    footer.getChildAt(0).setEnabled(false);
-                    footer.getChildAt(0).setAlpha(.38f);
-                  }
-                  screen.addView(footer);
-                  mount(a, screen, c, width);
-                  root[0] = screen;
-                });
-            t.waitForIdleSync();
-            Thread.sleep(100);
-            check(t, root[0]);
-            capture(t, root[0], dir, "tags-" + width + "-" + scale + "-" + state);
-            captures++;
-            if (state.equals("fail")) {
-              int before = actions.get();
-              t.runOnMainSync(() -> clickAll(root[0]));
-              if (actions.get() != before + 2) throw new AssertionError("retry/create callbacks");
-            }
-          }
+
+                      public Object getItem(int p) {
+                        return p;
+                      }
+
+                      public long getItemId(int p) {
+                        return p;
+                      }
+
+                      public View getView(int p, View old, ViewGroup parent) {
+                        LinearLayout cell = AlbumListUi.cell(c);
+                        ((ImageView) cell.getChildAt(0))
+                            .setImageDrawable(
+                                new android.graphics.drawable.ColorDrawable(
+                                    p % 2 == 0 ? 0xff718774 : 0xffa4b7c3));
+                        ((TextView) cell.getChildAt(1)).setText(p == 0 ? "嵐山 10.18" : "カメラ");
+                        ((TextView) cell.getChildAt(2)).setText("51枚");
+                        return cell;
+                      }
+                    });
+                screen.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+                screen.addView(new LibraryTabs(c, true, true, value -> actions.incrementAndGet()));
+                mount(a, screen, c, width);
+                albumScreen[0] = screen;
+              });
+          t.waitForIdleSync();
+          check(t, albumScreen[0]);
+          capture(t, albumScreen[0], dir, "albums-full-" + width + "-" + scale);
+          captures++;
+          if (width == 400 && scale == 1f)
+            captureHardware(t, a, albumScreen[0], dir, "albums-hardware");
         }
       return "PASS "
           + captures
-          + " synthetic real-device captures at 320/400dp font 1/1.3. Text ellipsis/height, child horizontal bounds, minimum48dp controls, and retry/create callbacks checked. Output "
+          + " synthetic real-device captures at 320/400dp font 1/1.3. Text ellipsis/height, child horizontal bounds, minimum48dp controls checked. Output "
           + dir
           + "\n";
     } finally {
@@ -208,13 +123,6 @@ final class ConsistencyLayoutChecks {
     frame.setBackgroundColor(GalleryUi.BG);
     frame.addView(root, new FrameLayout.LayoutParams(GalleryUi.dp(c, width), GalleryUi.dp(c, 760)));
     a.setContentView(frame);
-  }
-
-  private static void clickAll(View view) {
-    if (view instanceof Button && view.isEnabled()) view.performClick();
-    else if (view instanceof ViewGroup)
-      for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
-        clickAll(((ViewGroup) view).getChildAt(i));
   }
 
   private static void check(Instrumentation t, View root) {

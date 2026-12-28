@@ -5,15 +5,11 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
-import android.net.ConnectivityManager;
-import android.net.Network;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import java.io.IOException;
-import java.net.HttpURLConnection;
-import java.net.Proxy;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -27,11 +23,8 @@ import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 import jp.nano.rawgallery.camera.CameraPhotoImporter;
 import jp.nano.rawgallery.camera.CameraPhotoPublisher;
-import jp.nano.rawgallery.camera.CameraSourceIdentity;
-import jp.nano.rawgallery.camera.CameraWifiNetwork;
-import jp.nano.rawgallery.camera.Ep7WifiClient;
 
-/** Small, reversible Wi-Fi/SD pilot. All state is namespaced by a validated run UUID. */
+/** Small, reversible SD pilot. All state is namespaced by a validated run UUID. */
 final class CameraImportPilotChecks {
   private static final String INDEX_PREFS = "camera_import_pilot";
   private static final String RUN_PREFS_PREFIX = "camera_import_pilot_";
@@ -50,13 +43,7 @@ final class CameraImportPilotChecks {
 
   private CameraImportPilotChecks() {}
 
-  static String runWifi(Instrumentation instrumentation) throws Exception {
-    return runWifi(instrumentation, null);
-  }
-
-  static String runWifi(
-      Instrumentation instrumentation, jp.nano.rawgallery.camera.CameraPairedSession paired)
-      throws Exception {
+  static String runSdBaseline(Instrumentation instrumentation) throws Exception {
     Context context = instrumentation.getTargetContext();
     if (!CameraImportGate.lock.tryLock()) throw new IOException("Another camera import is active");
     PilotSession session = null;
@@ -64,26 +51,16 @@ final class CameraImportPilotChecks {
     try {
       cleanup(instrumentation);
       session = createSession(context);
-      ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
-      if (connectivity == null) throw new IOException("Wi-Fi network service is unavailable");
-      Network network = paired == null ? CameraWifiNetwork.select(connectivity) : paired.network;
-      if (network == null)
-        throw new IOException("No unambiguous camera Wi-Fi network is available");
-      String identity = CameraSourceIdentity.wifi(context, network);
-      boolean stable = identity != null;
-      String sourceId = stable ? identity : "wifi-session:" + network.getNetworkHandle();
-      Ep7WifiClient client =
-          paired == null
-              ? new Ep7WifiClient(
-                  url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY),
-                  () -> false)
-              : paired.client;
-
       long listStart = System.nanoTime();
-      Ep7WifiClient.Listing listing = client.list();
-      requireNetwork(context, connectivity, network, identity);
-      List<Ep7WifiClient.Entry> selected = selectWifi(listing.photos);
-      long selectedBytes = totalWifiBytes(selected);
+      Uri tree = savedTree(context);
+      CameraDocumentSource.Listing listing = CameraDocumentSource.list(context, tree, () -> false);
+      boolean stable = listing.stable;
+      List<CameraDocumentSource.Entry> selected = selectSd(listing.photos);
+      if (selected.size() != MAX_FILES
+          || selected.stream().filter(entry -> isJpeg(entry.file.name)).count() != JPEG_COUNT
+          || selected.stream().filter(entry -> isRaw(entry.file.name)).count() != RAW_COUNT)
+        throw new IOException("SD baseline needs two JPEG and two RAW originals within 256 MiB");
+      long selectedBytes = totalSdBytes(selected);
       double listSeconds = elapsed(listStart);
       CameraImportLedger ledger = new CameraImportLedger(context, session.databaseName);
       try {
@@ -97,21 +74,20 @@ final class CameraImportPilotChecks {
         List<String> firstUris = new ArrayList<>(selected.size());
         List<String> firstSourceShas = new ArrayList<>(selected.size());
         List<CameraImportFile> sources = new ArrayList<>(selected.size());
-        for (Ep7WifiClient.Entry entry : selected) {
-          requireNetwork(context, connectivity, network, identity);
-          CameraImportFile source = wifiSource(sourceId, entry);
+        for (CameraDocumentSource.Entry entry : selected) {
+          CameraImportFile source = entry.file;
           sources.add(source);
           CameraPhotoImporter.Result result =
               importer.importPhoto(
                   source,
-                  out -> copyWifi(context, connectivity, network, identity, client, entry, out),
+                  out -> CameraDocumentSource.copy(context, entry, out, () -> false),
                   session.folderName,
                   stable,
                   false,
                   () -> false);
           require(
               result.contentChecked && result.sourceBytesRead == source.bytes,
-              "Wi-Fi first pass did not read and verify the selected source");
+              "SD baseline first pass did not read and verify the selected source");
           firstBytes = Math.addExact(firstBytes, result.sourceBytesRead);
           if (result.imported) firstPublished++;
           CameraImportLedger.Content content = ledger.known(source);
@@ -119,26 +95,25 @@ final class CameraImportPilotChecks {
               content != null
                   && content.uri.equals(result.uri.toString())
                   && content.sourceBytes == source.bytes,
-              "Wi-Fi first pass did not retain a verified receipt");
+              "SD baseline first pass did not retain a verified receipt");
           firstSourceShas.add(content.sourceSha);
           firstUris.add(result.uri.toString());
         }
         double firstSeconds = elapsed(firstStart);
-        require(firstBytes == selectedBytes, "Wi-Fi first pass byte total changed");
+        require(firstBytes == selectedBytes, "SD baseline first pass byte total changed");
 
         long historyStart = System.nanoTime();
         long historyBytes = 0;
         for (int i = 0; i < selected.size(); i++) {
-          Ep7WifiClient.Entry entry = selected.get(i);
+          CameraDocumentSource.Entry entry = selected.get(i);
           CameraImportFile source = sources.get(i);
-          requireNetwork(context, connectivity, network, identity);
           final int[] copies = {0};
           CameraPhotoImporter.Result result =
               importer.importPhoto(
                   source,
                   out -> {
                     copies[0]++;
-                    copyWifi(context, connectivity, network, identity, client, entry, out);
+                    CameraDocumentSource.copy(context, entry, out, () -> false);
                   },
                   session.folderName,
                   stable,
@@ -146,15 +121,15 @@ final class CameraImportPilotChecks {
                   () -> false);
           require(
               !result.imported && result.uri.toString().equals(firstUris.get(i)),
-              "Wi-Fi history pass created a new publication");
+              "SD baseline history pass created a new publication");
           if (stable) {
             require(
                 copies[0] == 0 && result.sourceBytesRead == 0 && !result.contentChecked,
-                "Stable Wi-Fi history lookup unexpectedly transferred source bytes");
+                "Stable SD baseline history lookup unexpectedly transferred source bytes");
           } else {
             require(
                 copies[0] == 1 && result.sourceBytesRead == source.bytes && result.contentChecked,
-                "Unstable Wi-Fi history fallback did not verify the complete source");
+                "Unstable SD baseline history fallback did not verify the complete source");
           }
           historyBytes = Math.addExact(historyBytes, result.sourceBytesRead);
         }
@@ -163,13 +138,12 @@ final class CameraImportPilotChecks {
         long strictStart = System.nanoTime();
         long strictBytes = 0;
         for (int i = 0; i < selected.size(); i++) {
-          Ep7WifiClient.Entry entry = selected.get(i);
+          CameraDocumentSource.Entry entry = selected.get(i);
           CameraImportFile source = sources.get(i);
-          requireNetwork(context, connectivity, network, identity);
           CameraPhotoImporter.Result result =
               importer.importPhoto(
                   source,
-                  out -> copyWifi(context, connectivity, network, identity, client, entry, out),
+                  out -> CameraDocumentSource.copy(context, entry, out, () -> false),
                   session.folderName,
                   stable,
                   true,
@@ -179,16 +153,16 @@ final class CameraImportPilotChecks {
                   && result.contentChecked
                   && result.sourceBytesRead == source.bytes
                   && result.uri.toString().equals(firstUris.get(i)),
-              "Wi-Fi strict pass did not verify the existing publication");
+              "SD baseline strict pass did not verify the existing publication");
           strictBytes = Math.addExact(strictBytes, result.sourceBytesRead);
         }
         double strictSeconds = elapsed(strictStart);
-        require(ledger.pending().isEmpty(), "Wi-Fi pilot left pending publications");
+        require(ledger.pending().isEmpty(), "SD baseline left pending publications");
         long newContents = ledger.contentCount() - contentsBefore;
         long newReceipts = ledger.receiptCount() - receiptsBefore;
-        saveWifiResults(session, stable, sources, firstSourceShas, firstUris);
+        saveSdResults(session, stable, sources, firstSourceShas, firstUris);
         success = true;
-        return "PASS pilot-wifi"
+        return "PASS pilot-sd-baseline"
             + " stable="
             + stable
             + " listFiles="
@@ -260,16 +234,16 @@ final class CameraImportPilotChecks {
     if (!CameraImportGate.lock.tryLock()) throw new IOException("DIAGNOSTIC_GATE_BUSY");
     try {
       PilotSession session;
-      List<WifiProof> proof;
+      List<SdProof> proof;
       try {
         session = loadCurrentSession(context);
         if (session == null || !context.getDatabasePath(session.databaseName).exists())
           throw new IOException("DIAGNOSTIC_MISSING_PROOF");
         validateSession(session);
-        proof = loadWifiProof(session);
+        proof = loadSdProof(session);
         if (proof.size() != MAX_FILES) throw new IOException("DIAGNOSTIC_MISSING_PROOF");
         int jpegs = 0, raws = 0;
-        for (WifiProof file : proof) {
+        for (SdProof file : proof) {
           if (isJpeg(file.relativePath)) jpegs++;
           else if (isRaw(file.relativePath)) raws++;
         }
@@ -301,7 +275,7 @@ final class CameraImportPilotChecks {
       List<CameraDocumentSource.Entry> selected;
       try {
         selected =
-            selectSdForWifi(
+            selectSdForBaseline(
                 CameraDocumentSource.list(
                         context, tree, () -> Thread.currentThread().isInterrupted())
                     .photos,
@@ -325,7 +299,7 @@ final class CameraImportPilotChecks {
       boolean needsPermission = !permission;
       for (int index : indexes) {
         CameraDocumentSource.Entry entry = selected.get(index);
-        WifiProof expected = proof.get(index);
+        SdProof expected = proof.get(index);
         DiagnosticRead first = diagnosticDefault(context, entry.uri, expected.bytes, budget);
         DiagnosticRead repeat =
             first.valid()
@@ -447,7 +421,7 @@ final class CameraImportPilotChecks {
 
   private static List<Integer> diagnosticIndexes(
       String runId,
-      List<WifiProof> proof,
+      List<SdProof> proof,
       int targetIndex,
       long expectedBytes,
       String expectedRunFingerprint)
@@ -487,7 +461,7 @@ final class CameraImportPilotChecks {
   }
 
   private static String diagnosticBaseline(
-      SharedPreferences baseline, PilotSession session, int index, WifiProof proof) {
+      SharedPreferences baseline, PilotSession session, int index, SdProof proof) {
     if (!session.runId.equals(baseline.getString("run_id", null))
         || !proof.sourceSha.equals(baseline.getString("proof_" + index, null))
         || proof.bytes != baseline.getLong("bytes_" + index, -1)) return null;
@@ -860,11 +834,11 @@ final class CameraImportPilotChecks {
     require(
         !late.valid() && late.bytes == 3 && late.reason.equals("READ_TIMEOUT"),
         "Late EOF never succeeds");
-    java.util.List<WifiProof> targets =
+    java.util.List<SdProof> targets =
         java.util.Arrays.asList(
-            new WifiProof("DCIM/first.JPG", 3, first.sha, ""),
-            new WifiProof("DCIM/second.JPG", 4, first.sha, ""),
-            new WifiProof("DCIM/control.ORF", 5, first.sha, ""));
+            new SdProof("DCIM/first.JPG", 3, first.sha, ""),
+            new SdProof("DCIM/second.JPG", 4, first.sha, ""),
+            new SdProof("DCIM/control.ORF", 5, first.sha, ""));
     String runFingerprint = diagnosticRunFingerprint("synthetic-run");
     require(
         diagnosticIndexes("synthetic-run", targets, 1, 4, runFingerprint)
@@ -899,7 +873,7 @@ final class CameraImportPilotChecks {
                   throw new AssertionError("Synthetic baseline must remain read-only");
                 });
     PilotSession session = new PilotSession("synthetic-run", "", "", "", null);
-    WifiProof proof = new WifiProof("synthetic", 3, first.sha, "");
+    SdProof proof = new SdProof("synthetic", 3, first.sha, "");
     stored.put("run_id", session.runId);
     stored.put("proof_0", first.sha);
     stored.put("bytes_0", 3L);
@@ -946,6 +920,17 @@ final class CameraImportPilotChecks {
     }
   }
 
+  private static Uri savedTree(Context context) throws IOException {
+    String treeValue =
+        context
+            .getSharedPreferences("camera_import", Context.MODE_PRIVATE)
+            .getString("sd_tree_uri", null);
+    if (treeValue == null) throw new IOException("No saved SD card tree is available");
+    Uri tree = Uri.parse(treeValue);
+    if (!DocumentsContract.isTreeUri(tree)) throw new IOException("Saved SD card tree is invalid");
+    return tree;
+  }
+
   static String runSd(Instrumentation instrumentation) throws Exception {
     Context context = instrumentation.getTargetContext();
     if (!CameraImportGate.lock.tryLock()) throw new IOException("Another camera import is active");
@@ -954,18 +939,11 @@ final class CameraImportPilotChecks {
     try {
       session = loadCurrentSession(context);
       if (session == null || !context.getDatabasePath(session.databaseName).exists()) {
-        throw new IOException("Wi-Fi pilot baseline is missing; run Wi-Fi pilot first");
+        throw new IOException("SD baseline is missing; run SD baseline first");
       }
-      List<WifiProof> wifiProof = loadWifiProof(session);
-      if (wifiProof.size() != MAX_FILES) throw new IOException("Wi-Fi pilot proof is incomplete");
-      String treeValue =
-          context
-              .getSharedPreferences("camera_import", Context.MODE_PRIVATE)
-              .getString("sd_tree_uri", null);
-      if (treeValue == null) throw new IOException("No saved SD card tree is available");
-      Uri tree = Uri.parse(treeValue);
-      if (!DocumentsContract.isTreeUri(tree))
-        throw new IOException("Saved SD card tree is invalid");
+      List<SdProof> sdProof = loadSdProof(session);
+      if (sdProof.size() != MAX_FILES) throw new IOException("baseline proof is incomplete");
+      Uri tree = savedTree(context);
 
       CameraImportLedger ledger = new CameraImportLedger(context, session.databaseName);
       try {
@@ -974,8 +952,8 @@ final class CameraImportPilotChecks {
         long scanStart = System.nanoTime();
         CameraDocumentSource.Listing listing =
             CameraDocumentSource.list(context, tree, () -> false);
-        boolean crossRoute = true;
-        List<CameraDocumentSource.Entry> selected = selectSdForWifi(listing.photos, wifiProof);
+        boolean baselineVerified = true;
+        List<CameraDocumentSource.Entry> selected = selectSdForBaseline(listing.photos, sdProof);
         long selectedBytes = totalSdBytes(selected);
         double scanSeconds = elapsed(scanStart);
         long contentsBefore = ledger.contentCount();
@@ -984,10 +962,10 @@ final class CameraImportPilotChecks {
         long firstStart = System.nanoTime();
         long firstBytes = 0;
         int firstPublished = 0;
-        int crossMatches = 0;
+        int baselineMatches = 0;
         for (int i = 0; i < selected.size(); i++) {
           CameraDocumentSource.Entry entry = selected.get(i);
-          WifiProof expectedProof = wifiProof.get(i);
+          SdProof expectedProof = sdProof.get(i);
           CameraPhotoImporter.Result result =
               importer.importPhoto(
                   entry.file,
@@ -1001,18 +979,18 @@ final class CameraImportPilotChecks {
               "SD first pass did not read and verify the selected source");
           firstBytes = Math.addExact(firstBytes, result.sourceBytesRead);
           if (result.imported) firstPublished++;
-          if (crossRoute) {
-            WifiProof proof = wifiProof.get(i);
+          if (baselineVerified) {
+            SdProof proof = sdProof.get(i);
             require(
                 !result.imported && result.uri.toString().equals(proof.uri),
-                "SD source content did not match the Wi-Fi publication");
+                "SD source content did not match the baseline publication");
             CameraImportLedger.Content known = ledger.known(entry.file);
             require(
                 known != null
                     && known.sourceSha.equals(proof.sourceSha)
                     && known.uri.equals(proof.uri),
-                "SD receipt did not bind to the Wi-Fi original");
-            crossMatches++;
+                "SD receipt did not bind to the baseline original");
+            baselineMatches++;
           }
           firstUris.add(result.uri.toString());
         }
@@ -1020,8 +998,9 @@ final class CameraImportPilotChecks {
         require(firstBytes == selectedBytes, "SD first pass byte total changed");
         long newContents = ledger.contentCount() - contentsBefore;
         long newReceipts = ledger.receiptCount() - receiptsBefore;
-        if (crossRoute && (crossMatches != MAX_FILES || newContents != 0 || firstPublished != 0)) {
-          throw new IOException("Cross-route pilot did not verify all Wi-Fi originals");
+        if (baselineVerified
+            && (baselineMatches != MAX_FILES || newContents != 0 || firstPublished != 0)) {
+          throw new IOException("SD repeat pilot did not verify all baseline originals");
         }
 
         long historyStart = System.nanoTime();
@@ -1029,7 +1008,7 @@ final class CameraImportPilotChecks {
         for (int i = 0; i < selected.size(); i++) {
           CameraDocumentSource.Entry entry = selected.get(i);
           final int[] copies = {0};
-          WifiProof expectedProof = wifiProof.get(i);
+          SdProof expectedProof = sdProof.get(i);
           CameraPhotoImporter.Result result =
               importer.importPhoto(
                   entry.file,
@@ -1054,15 +1033,15 @@ final class CameraImportPilotChecks {
                     && result.sourceBytesRead == entry.file.bytes
                     && result.contentChecked,
                 "Unstable SD history fallback did not verify source content");
-          if (crossRoute) {
-            WifiProof proof = wifiProof.get(i);
+          if (baselineVerified) {
+            SdProof proof = sdProof.get(i);
             CameraImportLedger.Content known = ledger.known(entry.file);
             require(
                 result.uri.toString().equals(proof.uri)
                     && known != null
                     && known.sourceSha.equals(proof.sourceSha)
                     && known.uri.equals(proof.uri),
-                "SD history pass did not retain the Wi-Fi content binding");
+                "SD history pass did not retain the baseline content binding");
           }
           historyBytes = Math.addExact(historyBytes, result.sourceBytesRead);
         }
@@ -1074,8 +1053,8 @@ final class CameraImportPilotChecks {
             "SD history pass changed content or receipt counts");
         success = true;
         return "PASS pilot-sd"
-            + " crossRouteVerified="
-            + crossRoute
+            + " baselineVerifiedVerified="
+            + baselineVerified
             + " stable="
             + listing.stable
             + " selectedFiles="
@@ -1090,8 +1069,8 @@ final class CameraImportPilotChecks {
             + firstBytes
             + " firstPublished="
             + firstPublished
-            + " crossMatches="
-            + crossMatches
+            + " baselineMatches="
+            + baselineMatches
             + " newContents="
             + newContents
             + " newReceipts="
@@ -1127,7 +1106,7 @@ final class CameraImportPilotChecks {
       StringBuilder actual = new StringBuilder();
       for (byte value : digest.digest())
         actual.append(String.format(Locale.ROOT, "%02x", value & 255));
-      require(expectedSha.equals(actual.toString()), "SD source SHA does not match Wi-Fi proof");
+      require(expectedSha.equals(actual.toString()), "SD source SHA does not match baseline proof");
     } catch (java.security.NoSuchAlgorithmException impossible) {
       throw new AssertionError(impossible);
     }
@@ -1221,7 +1200,7 @@ final class CameraImportPilotChecks {
     return new PilotSession(runId, databaseName, folderName, prefsName, prefs);
   }
 
-  private static void saveWifiResults(
+  private static void saveSdResults(
       PilotSession session,
       boolean stable,
       List<CameraImportFile> sources,
@@ -1229,59 +1208,59 @@ final class CameraImportPilotChecks {
       List<String> uris)
       throws IOException {
     if (uris.size() != MAX_FILES || sources.size() != MAX_FILES || sourceShas.size() != MAX_FILES) {
-      throw new IOException("Invalid Wi-Fi pilot result set");
+      throw new IOException("Invalid SD baseline result set");
     }
     SharedPreferences.Editor editor =
         session
             .prefs
             .edit()
-            .putBoolean("wifi_complete", true)
-            .putBoolean("wifi_stable", stable)
-            .putInt("wifi_count", uris.size());
+            .putBoolean("baseline_complete", true)
+            .putBoolean("baseline_stable", stable)
+            .putInt("baseline_count", uris.size());
     for (int i = 0; i < uris.size(); i++) {
-      if (!validSha(sourceShas.get(i))) throw new IOException("Invalid Wi-Fi pilot fingerprint");
-      editor.putString("wifi_path_" + i, sources.get(i).relativePath);
-      editor.putLong("wifi_bytes_" + i, sources.get(i).bytes);
-      editor.putString("wifi_sha_" + i, sourceShas.get(i));
-      editor.putString("wifi_uri_" + i, uris.get(i));
+      if (!validSha(sourceShas.get(i))) throw new IOException("Invalid SD baseline fingerprint");
+      editor.putString("baseline_path_" + i, sources.get(i).relativePath);
+      editor.putLong("baseline_bytes_" + i, sources.get(i).bytes);
+      editor.putString("baseline_sha_" + i, sourceShas.get(i));
+      editor.putString("baseline_uri_" + i, uris.get(i));
     }
-    if (!editor.commit()) throw new IOException("Could not save Wi-Fi pilot results");
+    if (!editor.commit()) throw new IOException("Could not save SD baseline results");
   }
 
-  private static List<WifiProof> loadWifiProof(PilotSession session) throws IOException {
-    if (!session.prefs.getBoolean("wifi_complete", false)) return new ArrayList<>();
-    int count = session.prefs.getInt("wifi_count", -1);
+  private static List<SdProof> loadSdProof(PilotSession session) throws IOException {
+    if (!session.prefs.getBoolean("baseline_complete", false)) return new ArrayList<>();
+    int count = session.prefs.getInt("baseline_count", -1);
     if (count != MAX_FILES)
-      throw new IOException("Complete Wi-Fi pilot proof is missing selected files");
-    List<WifiProof> proof = new ArrayList<>(count);
+      throw new IOException("Complete baseline proof is missing selected files");
+    List<SdProof> proof = new ArrayList<>(count);
     Set<String> paths = new HashSet<>();
     for (int i = 0; i < count; i++) {
-      String path = session.prefs.getString("wifi_path_" + i, null);
-      long bytes = session.prefs.getLong("wifi_bytes_" + i, 0);
-      String sha = session.prefs.getString("wifi_sha_" + i, null);
-      String value = session.prefs.getString("wifi_uri_" + i, null);
+      String path = session.prefs.getString("baseline_path_" + i, null);
+      long bytes = session.prefs.getLong("baseline_bytes_" + i, 0);
+      String sha = session.prefs.getString("baseline_sha_" + i, null);
+      String value = session.prefs.getString("baseline_uri_" + i, null);
       if (path == null
           || bytes <= 0
           || bytes > MAX_PILOT_BYTES
           || !validSha(sha)
           || value == null) {
-        throw new IOException("Wi-Fi pilot content proof is incomplete");
+        throw new IOException("SD baseline content proof is incomplete");
       }
       try {
         new CameraImportFile("pilot-proof", path, bytes, "", 0);
       } catch (IllegalArgumentException invalidPath) {
-        throw new IOException("Wi-Fi pilot path proof is invalid", invalidPath);
+        throw new IOException("SD baseline path proof is invalid", invalidPath);
       }
       if (!paths.add(path.toUpperCase(Locale.ROOT)))
-        throw new IOException("Duplicate Wi-Fi pilot path proof");
+        throw new IOException("Duplicate SD baseline path proof");
       Uri uri = Uri.parse(value);
       if (!"content".equals(uri.getScheme())
           || !"media".equals(uri.getAuthority())
           || uri.getPath() == null
           || !uri.getPath().matches("/(?:external|external_primary)/images/media/[0-9]+")) {
-        throw new IOException("Wi-Fi pilot URI is invalid");
+        throw new IOException("SD baseline URI is invalid");
       }
-      proof.add(new WifiProof(path, bytes, sha, value));
+      proof.add(new SdProof(path, bytes, sha, value));
     }
     return proof;
   }
@@ -1387,28 +1366,6 @@ final class CameraImportPilotChecks {
     }
   }
 
-  private static List<Ep7WifiClient.Entry> selectWifi(List<Ep7WifiClient.Entry> photos)
-      throws IOException {
-    List<Ep7WifiClient.Entry> jpegs = new ArrayList<>();
-    List<Ep7WifiClient.Entry> raws = new ArrayList<>();
-    for (Ep7WifiClient.Entry entry : photos) {
-      if (isJpeg(entry.name())) jpegs.add(entry);
-      else if (isRaw(entry.name())) raws.add(entry);
-    }
-    Comparator<Ep7WifiClient.Entry> order = Comparator.comparing(entry -> entry.path);
-    jpegs.sort(order);
-    raws.sort(order);
-    if (jpegs.size() < JPEG_COUNT || raws.size() < RAW_COUNT) {
-      throw new IOException("Camera needs two JPEG and two RAW pilot photos");
-    }
-    List<Ep7WifiClient.Entry> selected = new ArrayList<>(MAX_FILES);
-    selected.addAll(jpegs.subList(0, JPEG_COUNT));
-    selected.addAll(raws.subList(0, RAW_COUNT));
-    if (totalWifiBytes(selected) > MAX_PILOT_BYTES)
-      throw new IOException("Wi-Fi pilot exceeds 256 MiB");
-    return selected;
-  }
-
   private static List<CameraDocumentSource.Entry> selectSd(List<CameraDocumentSource.Entry> photos)
       throws IOException {
     List<CameraDocumentSource.Entry> ordered = new ArrayList<>(photos);
@@ -1426,13 +1383,13 @@ final class CameraImportPilotChecks {
     return selected;
   }
 
-  private static List<CameraDocumentSource.Entry> selectSdForWifi(
-      List<CameraDocumentSource.Entry> photos, List<WifiProof> proof) throws IOException {
+  private static List<CameraDocumentSource.Entry> selectSdForBaseline(
+      List<CameraDocumentSource.Entry> photos, List<SdProof> proof) throws IOException {
     if (proof.size() != MAX_FILES)
-      throw new IOException("Wi-Fi cross-route proof must contain four files");
+      throw new IOException("SD baseline repeat proof must contain four files");
     List<CameraDocumentSource.Entry> selected = new ArrayList<>(proof.size());
     Set<String> selectedUris = new HashSet<>();
-    for (WifiProof expected : proof) {
+    for (SdProof expected : proof) {
       List<CameraDocumentSource.Entry> matches = new ArrayList<>();
       for (CameraDocumentSource.Entry entry : photos) {
         if (entry.file.bytes == expected.bytes
@@ -1441,14 +1398,14 @@ final class CameraImportPilotChecks {
         }
       }
       if (matches.isEmpty())
-        throw new IOException("A Wi-Fi pilot file is missing from the selected SD tree");
+        throw new IOException("A SD baseline file is missing from the selected SD tree");
       if (matches.size() != 1 || !selectedUris.add(matches.get(0).uri.toString())) {
-        throw new IOException("A Wi-Fi pilot file is ambiguous in the selected SD tree");
+        throw new IOException("A SD baseline file is ambiguous in the selected SD tree");
       }
       selected.add(matches.get(0));
     }
     if (totalSdBytes(selected) > MAX_PILOT_BYTES)
-      throw new IOException("SD cross-route pilot exceeds 256 MiB");
+      throw new IOException("SD repeat pilot exceeds 256 MiB");
     return selected;
   }
 
@@ -1492,51 +1449,11 @@ final class CameraImportPilotChecks {
     return upper.endsWith(".DNG") || upper.endsWith(".RW2") || upper.endsWith(".ORF");
   }
 
-  private static CameraImportFile wifiSource(String sourceId, Ep7WifiClient.Entry entry) {
-    return new CameraImportFile(
-        sourceId, entry.path.substring(1), entry.bytes, entry.date + ":" + entry.time, 0);
-  }
-
-  private static long totalWifiBytes(List<Ep7WifiClient.Entry> entries) throws IOException {
-    long bytes = 0;
-    for (Ep7WifiClient.Entry entry : entries) {
-      if (entry.bytes <= 0 || entry.bytes > MAX_PILOT_BYTES)
-        throw new IOException("Unsupported Wi-Fi pilot file size");
-      bytes = Math.addExact(bytes, entry.bytes);
-    }
-    return bytes;
-  }
-
   private static long totalSdBytes(List<CameraDocumentSource.Entry> entries) throws IOException {
     long bytes = 0;
     for (CameraDocumentSource.Entry entry : entries) bytes = Math.addExact(bytes, entry.file.bytes);
     if (bytes > MAX_PILOT_BYTES) throw new IOException("SD pilot exceeds 256 MiB");
     return bytes;
-  }
-
-  private static void requireNetwork(
-      Context context, ConnectivityManager manager, Network network, String expectedIdentity)
-      throws IOException {
-    if (manager.getNetworkCapabilities(network) == null)
-      throw new IOException("Camera Wi-Fi disconnected");
-    if (expectedIdentity != null
-        && !expectedIdentity.equals(CameraSourceIdentity.wifi(context, network))) {
-      throw new IOException("Camera Wi-Fi identity changed during pilot");
-    }
-  }
-
-  private static void copyWifi(
-      Context context,
-      ConnectivityManager manager,
-      Network network,
-      String expectedIdentity,
-      Ep7WifiClient client,
-      Ep7WifiClient.Entry entry,
-      java.io.OutputStream output)
-      throws IOException {
-    requireNetwork(context, manager, network, expectedIdentity);
-    client.copyOriginal(entry, output);
-    requireNetwork(context, manager, network, expectedIdentity);
   }
 
   private static double elapsed(long start) {
@@ -1577,13 +1494,13 @@ final class CameraImportPilotChecks {
     }
   }
 
-  private static final class WifiProof {
+  private static final class SdProof {
     final String relativePath;
     final long bytes;
     final String sourceSha;
     final String uri;
 
-    WifiProof(String relativePath, long bytes, String sourceSha, String uri) {
+    SdProof(String relativePath, long bytes, String sourceSha, String uri) {
       this.relativePath = relativePath;
       this.bytes = bytes;
       this.sourceSha = sourceSha;

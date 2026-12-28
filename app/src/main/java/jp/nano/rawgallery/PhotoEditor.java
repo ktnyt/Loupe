@@ -40,8 +40,6 @@ final class PhotoEditor {
   static final String PREFERENCES = "photo-editor";
   static final String DEFAULT_APP = "default-app";
   static final String DEFAULT_CERTIFICATES = "default-certificates";
-  static final String INTERNAL = "internal";
-  static final String INTERNAL_LABEL = "Loupeの内蔵編集";
   static final String PICKER_TITLE = "編集アプリを選択";
   static final String PICKER_ACTION = "編集アプリを選ぶ";
   static final String REMEMBER_LABEL = "次回以降もこのアプリで開く";
@@ -106,23 +104,7 @@ final class PhotoEditor {
     this.worker = worker;
     this.preparation = preparation;
     preferences = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
-    button =
-        viewer.action(
-            "編集",
-            "編集",
-            viewer.selectLayout ? "外部アプリで編集。長押しで編集アプリを選ぶ" : "手動編集。長押しで編集アプリを選ぶ",
-            () -> activate(false));
-    if (viewer.selectLayout) {
-      viewer.action(
-          "内蔵編集",
-          "内蔵編集",
-          INTERNAL_LABEL,
-          () -> {
-            if (active != null || pending != null || picker != null || !viewerAvailable()) return;
-            pending = new Request(INTERNAL, Set.of(), false);
-            viewer.post(this::openAfterPicker);
-          });
-    }
+    button = viewer.action("編集", "編集", "外部アプリで編集。長押しで編集アプリを選ぶ", () -> activate(false));
     button.setOnLongClickListener(
         v -> {
           activate(true);
@@ -257,9 +239,6 @@ final class PhotoEditor {
     List<Destination> apps = new ArrayList<>(destinations(probe, mime, null).values());
     Collator labelOrder = Collator.getInstance();
     apps.sort((first, second) -> labelOrder.compare(first.label(), second.label()));
-    Map<String, Integer> labelCounts = new LinkedHashMap<>();
-    labelCounts.put(INTERNAL_LABEL, 1);
-    for (Destination app : apps) labelCounts.merge(app.label(), 1, Integer::sum);
 
     MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity);
     Context context = builder.getContext();
@@ -281,18 +260,16 @@ final class PhotoEditor {
       choices.addView(help);
     }
 
-    if (!viewer.selectLayout) apps.add(0, new Destination(INTERNAL, INTERNAL_LABEL, null));
     int firstApp = choices.getChildCount();
     for (Destination app : apps) {
-      boolean internal = INTERNAL.equals(app.packageName());
-      Set<String> certificates = internal ? Set.of() : signingCertificates(app.packageName());
-      if (!internal && certificates.isEmpty()) continue;
+      Set<String> certificates = signingCertificates(app.packageName());
+      if (certificates.isEmpty()) continue;
       MaterialButton row = MaterialUi.button(context);
       row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-      boolean ambiguous = !internal && labelCounts.get(app.label()) > 1;
-      row.setText(ambiguous ? app.label() + "\n" + app.packageName() : app.label());
+      row.setText(
+          context.getString(R.string.external_editor_identity, app.label(), app.packageName()));
       if (app.packageName().equals(selected)
-          && (internal || sameSigningApp(selected, remembered, certificates))) {
+          && sameSigningApp(selected, remembered, certificates)) {
         row.setStateDescription("現在の既定");
       }
       row.setOnClickListener(
@@ -307,7 +284,7 @@ final class PhotoEditor {
     if (choices.getChildCount() == firstApp) {
       if (!longPress) choices.removeAllViews();
       TextView empty = new TextView(context);
-      empty.setText("この写真を開ける外部アプリがありません。その他の操作から内蔵編集を使えます。");
+      empty.setText("この写真を開ける外部アプリがありません。");
       choices.addView(empty);
     }
     ScrollView scroll = new ScrollView(context);
@@ -343,10 +320,10 @@ final class PhotoEditor {
     String mime = RawFormats.mime(photo.name);
     if (longPress
         || selected == null
-        || (viewer.selectLayout && INTERNAL.equals(selected))
-        || (!INTERNAL.equals(selected)
-            && (destinations(probe, mime, selected).isEmpty()
-                || !sameSigningApp(selected, certificates, signingCertificates(selected))))) {
+        // A previous version used this sentinel for the built-in editor.
+        || "internal".equals(selected)
+        || destinations(probe, mime, selected).isEmpty()
+        || !sameSigningApp(selected, certificates, signingCertificates(selected))) {
       showPicker(longPress, selected, certificates, probe, mime);
       return;
     }
@@ -408,21 +385,15 @@ final class PhotoEditor {
     File file = prepared.files.get(0);
     Uri copy = Uri.parse(COPY_URI_PREFIX + file.getName());
     try {
-      if (INTERNAL.equals(request.destination)) {
-        RawEditActivity.open(activity, copy);
-        DiagnosticLog.event("photo.edit.internal.open", request.event);
-      } else {
-        Destination app =
-            destinations(copy, prepared.mimeType, request.destination).get(request.destination);
-        if (app == null
-            || !sameSigningApp(
-                request.destination,
-                request.certificates,
-                signingCertificates(request.destination))) throw new ActivityNotFoundException();
-        button.requestFocus();
-        activity.startActivity(app.intent());
-        DiagnosticLog.event("photo.edit.external.open", request.event);
-      }
+      Destination app =
+          destinations(copy, prepared.mimeType, request.destination).get(request.destination);
+      if (app == null
+          || !sameSigningApp(
+              request.destination, request.certificates, signingCertificates(request.destination)))
+        throw new ActivityNotFoundException();
+      button.requestFocus();
+      activity.startActivity(app.intent());
+      DiagnosticLog.event("photo.edit.external.open", request.event);
       if (request.remember) {
         preferences
             .edit()

@@ -15,9 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Maps storage locations to the logical keys originally used by ranks, shares and tag judgments.
- */
+/** Maps storage locations to persistent photo identities used by selection, ranks and sharing. */
 final class PhotoIdentityIndex {
   private static final String STAGED_BIRTH = "staged-birth\n";
   private static final String UNPROVED_DOCUMENT = "staged-document\n";
@@ -338,13 +336,9 @@ final class PhotoIdentityIndex {
     if (display != file) {
       // A persisted grant may already exist on the first scan after upgrading from the aggregate
       // gallery.
-      String mediaTag = file.tagSource(), mediaArchive = file.archiveKey();
+      String mediaArchive = file.archiveKey();
       boolean differentKeys = !archive.equals(mediaArchive);
       if (differentKeys && rankings == null) throw new RankingPreparationRequired();
-      try (TagStore tags = new TagStore(context)) {
-        if (tags.photoId(display, false) == null && tags.photoId(file, false) != null)
-          tag = mediaTag;
-      }
       if (differentKeys) {
         try (ShareHistoryStore shares = new ShareHistoryStore(context)) {
           if (!rankings.selected(archive)

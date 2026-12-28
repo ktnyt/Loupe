@@ -1065,8 +1065,7 @@ final class StagedTransferBackgroundChecks {
       require(
           fresh.movedIdentity != null
               && identity.equals(
-                  new PhotoIdentity(
-                      ArchiveStore.key(fresh), TagStore.source(fresh), fresh.sortTime())),
+                  new PhotoIdentity(ArchiveStore.key(fresh), fresh.tagSource(), fresh.sortTime())),
           "Archive, tag and sorting identity are unchanged");
     }
 

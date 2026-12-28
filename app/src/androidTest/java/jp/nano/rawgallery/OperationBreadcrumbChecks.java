@@ -33,19 +33,21 @@ final class OperationBreadcrumbChecks {
       OperationBreadcrumbs.record(phase, Result.SUCCEEDED);
     }
     require(OperationBreadcrumbs.snapshot().length() == OperationBreadcrumbs.MAX_ROWS, "ring size");
-    for (int i = 0; i < 100; i++) OperationBreadcrumbs.record(Phase.RAW_LOAD, Result.FAILED);
+    for (int i = 0; i < 100; i++)
+      OperationBreadcrumbs.record(Phase.CLOUD_ORIGINAL_DOWNLOAD, Result.FAILED);
     JSONArray recent = OperationBreadcrumbs.snapshot();
     int matching = 0;
     for (int i = 0; i < recent.length(); i++) {
       JSONObject row = recent.getJSONObject(i);
-      if ("RAW_LOAD".equals(row.getString("phase")) && "FAILED".equals(row.getString("result")))
-        matching++;
+      if ("CLOUD_ORIGINAL_DOWNLOAD".equals(row.getString("phase"))
+          && "FAILED".equals(row.getString("result"))) matching++;
     }
     require(matching == 1, "burst of identical failures is coalesced");
     require(
         recent.getJSONObject(recent.length() - 1).getString("result").equals("FAILED"),
         "snapshot retains most recent event");
 
+    // Legacy RAW_LOAD rows must survive sanitization and restart after upgrading.
     JSONArray malformed =
         new JSONArray()
             .put(label("RAW_LOAD", PRIVATE, 0))
@@ -139,7 +141,9 @@ final class OperationBreadcrumbChecks {
 
   private static void recentCapture(Context context, JSONArray failureRows, int installedVersion)
       throws Exception {
-    require(OperationBreadcrumbs.checkpoint(Phase.RAW_EXPORT), "major RAW export checkpoints");
+    require(
+        OperationBreadcrumbs.checkpoint(Phase.SHARE_PREPARE),
+        "major share preparation checkpoints");
     require(OperationBreadcrumbs.checkpoint(Phase.PHOTO_MOVE), "major photo move checkpoints");
     require(OperationBreadcrumbs.checkpoint(Phase.GALLERY_INDEX), "normal launch checkpoints");
     require(
@@ -149,7 +153,7 @@ final class OperationBreadcrumbChecks {
             && !OperationBreadcrumbs.checkpoint(Phase.VIEWER_ORIGINAL),
         "per-photo events never request disk checkpoints");
 
-    OperationBreadcrumbs.record(Phase.RAW_EXPORT, Result.PARTIAL);
+    OperationBreadcrumbs.record(Phase.SHARE_PREPARE, Result.PARTIAL);
     for (Phase phase : Phase.values()) {
       if (OperationBreadcrumbs.checkpoint(phase)) continue;
       for (Result result : Result.values()) OperationBreadcrumbs.record(phase, result);
@@ -164,7 +168,7 @@ final class OperationBreadcrumbChecks {
           "minor storm displaces the major entry from the live ring");
     JSONObject trigger = checkpoint.getJSONObject(checkpoint.length() - 1);
     require(
-        trigger.getString("phase").equals("RAW_EXPORT")
+        trigger.getString("phase").equals("SHARE_PREPARE")
             && trigger.getString("result").equals("PARTIAL"),
         "checkpoint retains its major trigger despite minor churn");
     for (int i = 0; i < checkpoint.length(); i++)

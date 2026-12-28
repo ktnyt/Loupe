@@ -97,8 +97,7 @@ final class ArchiveScanChecks {
         PhotoIdentityIndex.save(
             moves.getWritableDatabase(),
             original,
-            new PhotoIdentity(
-                PhotoKeyDigest.sha256("original:" + folder), TagStore.source(original)),
+            new PhotoIdentity(PhotoKeyDigest.sha256("original:" + folder), original.tagSource()),
             localFile.toString());
       }
 

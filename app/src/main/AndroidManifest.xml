@@ -4,20 +4,10 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <!-- Keeps the connectedDevice foreground service eligible for SAF-mounted cards. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -55,9 +45,6 @@
         <service android:name=".camera.ImportService" android:exported="false"
                  android:foregroundServiceType="connectedDevice" />
         <service android:name=".camera.CameraDifferentialService" android:exported="false" android:foregroundServiceType="connectedDevice" />
-        <activity android:name=".CameraBleActivity" android:exported="false" />
-        <activity android:name=".CameraQrScanActivity" android:exported="false" />
-        <activity android:name=".Ep7WifiActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".PhotoStorageActivity" android:exported="false" />
         <activity android:name=".PhotoStorageInventoryActivity" android:exported="false" />
         <service android:name=".PhotoMoveService" android:exported="false" android:foregroundServiceType="dataSync" />
@@ -70,7 +57,6 @@
             </intent-filter>
         </receiver>
         <activity android:name=".CameraImportActivity" android:exported="false" />
-        <activity android:name=".RawEditActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".DashboardActivity" android:exported="false" />
         <service android:name=".NanoBananaService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Old task entries return to browsing without submitting an old request. -->
@@ -87,7 +73,6 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-        <activity android:name=".TagActivity" android:exported="false" />
         <service android:name=".PreviewPreparationJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <service android:name=".GalleryIndexJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <receiver android:name=".ShareHistoryReceiver" android:exported="false" />

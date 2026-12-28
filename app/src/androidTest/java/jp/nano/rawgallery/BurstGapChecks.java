@@ -657,13 +657,18 @@ final class BurstGapChecks {
         () ->
             ExpressiveUiChecks.description(activity.getWindow().getDecorView(), "設定とその他")
                 .performClick());
-    return openPickerFromMenu(test, activity);
+    return openPickerFromSettings(test, activity);
   }
 
   private static View openPickerFromMenu(Instrumentation test, MainActivity activity)
       throws Exception {
     View menu = modal(test, activity, view -> TagDetailChecks.button(view, "設定とその他") != null);
     ui(test, () -> TagDetailChecks.button(menu, "設定とその他").performClick());
+    return openPickerFromSettings(test, activity);
+  }
+
+  private static View openPickerFromSettings(Instrumentation test, MainActivity activity)
+      throws Exception {
     View settings = modal(test, activity, view -> TagDetailChecks.button(view, "連写のまとめ方") != null);
     ui(
         test,

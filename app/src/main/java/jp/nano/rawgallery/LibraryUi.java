@@ -63,28 +63,23 @@ final class LibraryUi {
     return row;
   }
 
-  static View actionBar(Context c, Button tag, Button compare, Button share) {
+  static View actionBar(Context c, Button compare, Button share) {
     LinearLayout bar = new LinearLayout(c);
     bar.setGravity(Gravity.CENTER_VERTICAL);
     bar.setPadding(dp(c, 6), dp(c, 6), dp(c, 6), dp(c, 6));
     bar.setBackground(GalleryUi.shape(c, GalleryUi.PANEL, 28));
-    LinearLayout tools = new LinearLayout(c);
-    tools.setBackground(GalleryUi.shape(c, 0xff303744, 24));
-    for (Button button : new Button[] {tag, compare}) {
-      MaterialUi.text(button);
-      button.setTextSize(14);
-      button.setMinHeight(dp(c, 52));
-      button.setMinimumHeight(dp(c, 52));
-      button.setCompoundDrawables(null, null, null, null);
-      tools.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
-    }
-    bar.addView(tools, new LinearLayout.LayoutParams(0, -2, 2));
+    MaterialUi.text(compare);
+    compare.setTextSize(14);
+    compare.setMinHeight(dp(c, 52));
+    compare.setMinimumHeight(dp(c, 52));
+    compare.setCompoundDrawables(null, null, null, null);
+    bar.addView(compare, new LinearLayout.LayoutParams(0, -2, 1));
     share.setTextSize(14);
     share.setMinHeight(dp(c, 52));
     share.setMinimumHeight(dp(c, 52));
     share.setCompoundDrawables(null, null, null, null);
-    LinearLayout.LayoutParams primary = new LinearLayout.LayoutParams(0, -2, 1.35f);
-    primary.leftMargin = dp(c, 8);
+    LinearLayout.LayoutParams primary = new LinearLayout.LayoutParams(0, -2, 1);
+    if (compare.getVisibility() != View.GONE) primary.setMarginStart(dp(c, 8));
     bar.addView(share, primary);
     LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
     p.setMargins(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 10));

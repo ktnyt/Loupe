@@ -108,7 +108,7 @@ jobs:
         if: ${{ !inputs.checks }}
         run: |
           python3 scripts/ci_gradle.py -PloupeUpgradeSeed=true :app:assembleDebug :app:assembleDebugAndroidTest
-          python3 scripts/check-native-apk-assets.py app/build/outputs/apk/debug/app-debug.apk
+          python3 scripts/check-native-apk-assets.py --gallery app/build/outputs/apk/debug/app-debug.apk
       - name: Inspect APK signature and required features
         if: ${{ !inputs.checks }}
         run: |
@@ -151,7 +151,7 @@ jobs:
           python3 scripts/deploy-apk.py --sdk "$ANDROID_HOME" inspect \
             --apk app/build/outputs/apk/release/app-release.apk --certificate "$fingerprint" \
             --require-non-debuggable --require-no-shizuku
-          python3 scripts/check-native-apk-assets.py app/build/outputs/apk/release/app-release.apk
+          python3 scripts/check-native-apk-assets.py --gallery app/build/outputs/apk/release/app-release.apk
           python3 scripts/check-native-apk-assets.py raw-experiment/build/outputs/apk/debug/raw-experiment-debug.apk
       - name: Record extra APK provenance
         id: record

@@ -23,7 +23,6 @@ PASS_CODE = "INSTRUMENTATION_CODE: -1\n"
 NANO = "INSTRUMENTATION_RESULT: stream=PASS synthetic nano\n"
 VIEWER = "INSTRUMENTATION_RESULT: stream=PASS synthetic viewer\n"
 LOGCAT_FIXTURES = {
-    "tag-confidence (confidence_rebuild_delay_ms=both)": ("LoupeConfidenceGate:I", "event=gateEnd"),
     "nano-background": ("LoupeNanoFixture:E", "E LoupeNanoFixture: synthetic geometry\n"),
     "viewer-screen": ("LoupeViewerTap:I", "I LoupeViewerTap: result fit=false\n"),
 }
@@ -179,7 +178,6 @@ run_instrumentation camera-pilot-staged-transfer
     def test_canonical_mode_results(self):
         for mode, stream in (
             ("camera-history-migration", HISTORY),
-            ("confidence-store", CONFIDENCE),
             ("camera-ledger", LEDGER),
             ("camera-ledger-teardown", TEARDOWN),
         ):
@@ -187,7 +185,7 @@ run_instrumentation camera-pilot-staged-transfer
                 self.check_result(mode, stream + PASS_CODE)
 
     def test_storage_batch_requires_all_members_once_in_order(self):
-        names = "camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic".split()
+        names = "camera-history-migration camera-ledger camera-ledger-teardown index-signature removable-album-persistence".split()
         modes = [row.split()[0] for row in MANIFEST.read_text().splitlines() if row.strip() and not row.startswith("#")]
         self.assertEqual(modes.count("storage-contracts"), 1)
         self.assertTrue(set(names).isdisjoint(modes))
@@ -213,17 +211,11 @@ run_instrumentation camera-pilot-staged-transfer
 
     def test_shared_ui_fixtures_require_both_results_in_order(self):
         rows = [line.split() for line in MANIFEST.read_text().splitlines()]
-        names = {"tag-confidence", "library-navigation", "library-tabs", "gallery-position"}
+        names = {"library-navigation", "library-tabs", "gallery-position"}
         self.assertEqual(
             [row for row in rows if row and row[0] in names],
-            [["tag-confidence", "confidence_rebuild_delay_ms", "both"],
-             ["library-navigation", "libraryFixture", "true"]],
+            [["library-navigation", "libraryFixture", "true"]],
         )
-        for result in ("0, 12000", "0", "12000", "12000, 0", "0, 0"):
-            stream = f"INSTRUMENTATION_RESULT: stream=PASS tag confidence UI rebuild-ms=[{result}] done\n"
-            self.check_result("tag-confidence (confidence_rebuild_delay_ms=both)",
-                              stream + PASS_CODE, expected_status=0 if result == "0, 12000" else 1,
-                              logcat_status=None if result == "0, 12000" else 0)
         for result in ("library-tabs gallery-position", "gallery-position", "library-tabs",
                        "gallery-position library-tabs", "library-tabs gallery-position SKIP"):
             stream = f"INSTRUMENTATION_RESULT: stream=PASS {result}\n"
@@ -232,8 +224,6 @@ run_instrumentation camera-pilot-staged-transfer
 
     def test_shared_ui_fixtures_reject_incomplete_output(self):
         for mode, result, logcat in (
-            ("tag-confidence (confidence_rebuild_delay_ms=both)",
-             "tag confidence UI rebuild-ms=[0, 12000] done", 0),
             ("library-navigation (libraryFixture=true)", "library-tabs gallery-position", None),
         ):
             stream = f"INSTRUMENTATION_RESULT: stream=PASS {result}"
@@ -370,12 +360,10 @@ if [[ "$3" == "${BLOCKING_MODE:-}" ]]; then
 fi
 [[ "$3" != "${FAILING_MODE:-}" ]] || exit 7
 case "$3" in
-  tag-confidence) stream='tag confidence UI rebuild-ms=[0, 12000] host dispatch' ;;
   library-navigation) stream='library-tabs gallery-position' ;;
   burst-gap-millis) stream='burst-gap-millis numbered: host dispatch' ;;
-  storage-contracts) stream='camera-history-migration confidence-store camera-ledger camera-ledger-teardown index-signature removable-album-persistence tags automatic' ;;
+  storage-contracts) stream='camera-history-migration camera-ledger camera-ledger-teardown index-signature removable-album-persistence' ;;
   camera-history-migration) stream='CameraSync history migration' ;;
-  confidence-store) stream='confidence SQLite: host dispatch' ;;
   camera-ledger) stream='camera ledger: host dispatch' ;;
   camera-ledger-teardown) stream='camera ledger teardown: host dispatch' ;;
   foreground-preview-lanes) stream='foreground preview: host dispatch' ;;
@@ -553,7 +541,7 @@ class InstrumentationDispatchTests(unittest.TestCase):
         modes = MANIFEST.read_text(encoding="utf-8")
         rows = [" ".join(line.split()) for line in modes.splitlines()
                 if line.strip() and not line.startswith("#")]
-        starts = [0, rows.index("album-tags libraryFixture true"), rows.index("camera-pilot-usb-launch"),
+        starts = [0, rows.index("album-library libraryFixture true"), rows.index("camera-pilot-usb-launch"),
                   rows.index("sheets"), len(rows)]
         completed = []
         for i, segment in enumerate(("ranking", "sharing", "camera", "settings")):
@@ -571,12 +559,12 @@ class InstrumentationDispatchTests(unittest.TestCase):
         self.assertEqual(completed, rows)
 
     def test_four_segments_reject_missing_duplicate_or_disordered_boundaries(self):
-        for markers in ("album-tags libraryFixture true", "sheets", "sheets\nsheets", "sheets\nalbum-tags libraryFixture true"):
+        for markers in ("album-library libraryFixture true", "sheets", "sheets\nsheets", "sheets\nalbum-library libraryFixture true"):
             modes = f"one\ncamera-pilot-usb-launch\n{markers}\n"
             result, _ = self.run_dispatch(modes, segment="ranking")
             self.assertNotEqual(result.returncode, 0)
         modes = MANIFEST.read_text()
-        for boundary in ("album-tags libraryFixture true", "camera-pilot-usb-launch", "sheets"):
+        for boundary in ("album-library libraryFixture true", "camera-pilot-usb-launch", "sheets"):
             for count in (0, 2):
                 changed = modes.replace(f"\n{boundary}\n", "\n" + (boundary + "\n") * count)
                 result, _ = self.run_dispatch(changed, segment="settings")

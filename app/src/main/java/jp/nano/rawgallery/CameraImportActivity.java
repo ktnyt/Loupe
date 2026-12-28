@@ -202,23 +202,6 @@ public final class CameraImportActivity extends AppCompatActivity {
           java.util.concurrent.TimeUnit.SECONDS,
           new java.util.concurrent.SynchronousQueue<>());
 
-  // Instance-scoped loader lets instrumentation supply metadata without touching registrations.
-  interface WifiProfileLoader {
-    List<CameraQuickImportSources.Profile> load(
-        android.content.Context context, android.os.CancellationSignal cancellation)
-        throws IOException;
-  }
-
-  WifiProfileLoader wifiProfileLoader = CameraQuickImportSources::wifiProfiles;
-
-  private LinearLayout wifiActions;
-  private TextView wifiStatus;
-  private MaterialButton wifiSettings;
-  private android.os.CancellationSignal wifiCancellation;
-  private int wifiGeneration;
-  private boolean wifiLaunching;
-  private Runnable wifiTimeout;
-
   private SharedPreferences settings;
   private final Runnable refresh =
       new Runnable() {
@@ -405,23 +388,6 @@ public final class CameraImportActivity extends AppCompatActivity {
               "取り込みの通知を許可する",
               () -> requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 402));
     }
-    LinearLayout wifiTrial = card(root, "Wi-Fi取り込み");
-    wifiTrial.setTag("wifi-import-card");
-    TextView wifiHeading = (TextView) wifiTrial.getChildAt(0);
-    wifiTrial.removeView(wifiHeading);
-    LinearLayout wifiHeader = new LinearLayout(this);
-    wifiHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
-    wifiHeader.addView(wifiHeading, new LinearLayout.LayoutParams(0, -2, 1));
-    wifiSettings =
-        LibraryUi.icon(this, R.drawable.ic_viewer_edit, "Wi-Fi取り込み設定", this::openWifiSettings);
-    wifiSettings.setTag("wifi-import-settings");
-    wifiHeader.addView(wifiSettings);
-    wifiTrial.addView(wifiHeader);
-    wifiStatus = status(wifiTrial);
-    wifiStatus.setTag("wifi-import-status");
-    wifiActions = new LinearLayout(this);
-    wifiActions.setOrientation(LinearLayout.VERTICAL);
-    wifiTrial.addView(wifiActions, new LinearLayout.LayoutParams(-1, -2));
     addSdImportCard(root);
     if (state != null) sdReprobe.restoreState(state);
     renderSdSource(CameraQuickImportSources.SdState.CHECKING);
@@ -584,7 +550,6 @@ public final class CameraImportActivity extends AppCompatActivity {
     handler.post(refresh);
     loadCameras();
     loadLedgerCounts();
-    loadWifiProfiles();
   }
 
   @Override
@@ -594,7 +559,6 @@ public final class CameraImportActivity extends AppCompatActivity {
     sdReprobe.stop();
     handler.removeCallbacks(refresh);
     handler.removeCallbacks(refreshAfterMountChange);
-    cancelWifiLoad();
     super.onStop();
   }
 
@@ -673,7 +637,6 @@ public final class CameraImportActivity extends AppCompatActivity {
     super.onPostResume();
     StagedPhotoTransfer.kick(this);
     quickResumed = true;
-    wifiLaunching = false;
     sdReprobe.resume(removeMountObserver != null);
     renderStatus();
     if (handleManualEntry()) return;
@@ -949,12 +912,7 @@ public final class CameraImportActivity extends AppCompatActivity {
         });
   }
 
-  CameraSourceLookup.SdDiscovery sdDiscovery =
-      (context, sdOnly, cancellation) ->
-          sdOnly
-              ? CameraQuickImportSources.Sources.fromSd(
-                  CameraQuickImportSources.inspectSd(context, cancellation), List.of())
-              : CameraQuickImportSources.resolve(context, cancellation);
+  CameraSourceLookup.SdDiscovery sdDiscovery = CameraQuickImportSources::inspectSd;
 
   private void finishSourceLookup(
       CameraSourceLookup.Result result,
@@ -987,8 +945,7 @@ public final class CameraImportActivity extends AppCompatActivity {
       startFromScreen(true);
       return;
     }
-    var outcome = result.sources();
-    var inspected = outcome == null ? null : outcome.sdSource;
+    var inspected = result.source();
     var validated = inspected == null ? null : CameraQuickImportSources.recheckSd(this, inspected);
     Uri readyTree = validated == null ? null : validated.reachableTree();
     if (automaticOpen != null) {
@@ -1022,35 +979,8 @@ public final class CameraImportActivity extends AppCompatActivity {
       connectionFailure = state.message;
       renderStatus();
       pickSdTree(lookup.expectedTarget(), result.kinds(), false, mode);
-    } else if (route == Route.LOOKUP_FAILED) {
-      connectionFailure = "登録情報を確認できませんでした。QRの登録を確認してください。";
-      renderStatus();
-    } else if (route == Route.WIFI) openQuickProfile(outcome.profiles.get(0).id);
-    else if (route == Route.CHOOSE_WIFI) {
-      String[] names = outcome.profiles.stream().map(p -> p.name).toArray(String[]::new);
-      new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-          .setTitle("取り込むカメラを選択")
-          .setItems(names, (dialog, index) -> openQuickProfile(outcome.profiles.get(index).id))
-          .setNegativeButton("キャンセル", (d, w) -> quickCancelled())
-          .setOnCancelListener(d -> quickCancelled())
-          .show();
     } else {
-      new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-          .setTitle("取り込み元を登録")
-          .setMessage("カメラのQRを登録するか、SDカードのフォルダを選んでください。Wi-Fi情報のない登録はQRの再登録が必要です。")
-          .setPositiveButton(
-              "カメラを登録",
-              (d, w) -> {
-                if (quickAvailable()) startActivity(new Intent(this, CameraBleActivity.class));
-              })
-          .setNeutralButton(
-              "SDを選ぶ",
-              (d, w) -> {
-                if (quickAvailable()) pickSdTree();
-              })
-          .setNegativeButton("キャンセル", (d, w) -> quickCancelled())
-          .setOnCancelListener(d -> quickCancelled())
-          .show();
+      showSdFailure("SDカードを確認できませんでした。接続を確認してからやり直してください。");
     }
   }
 
@@ -1108,142 +1038,13 @@ public final class CameraImportActivity extends AppCompatActivity {
         && !pendingSdPermission
         && !pendingUsbPermission
         && !resumeSd
-        && !resumeUsb
-        && !wifiLaunching;
-  }
-
-  private void openWifiSettings() {
-    if (!canStartSourceAction()) return;
-    wifiLaunching = true;
-    renderWifiEnabled();
-    try {
-      startActivity(new Intent(this, Ep7WifiActivity.class));
-    } catch (RuntimeException unavailable) {
-      wifiLaunching = false;
-      wifiStatus.setText("設定を開けませんでした。もう一度お試しください。");
-      renderWifiEnabled();
-    }
-  }
-
-  private void startWifiProfile(String id) {
-    if (!canStartSourceAction() || wifiCancellation != null) return;
-    wifiLaunching = true; // Consume before Activity launch, including two clicks in one UI turn.
-    renderWifiEnabled();
-    try {
-      startActivity(
-          new Intent(this, CameraBleActivity.class)
-              .putExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID, id));
-    } catch (RuntimeException unavailable) {
-      wifiLaunching = false;
-      wifiStatus.setText("接続を開始できませんでした。設定を確認してもう一度お試しください。");
-      renderWifiEnabled();
-    }
-  }
-
-  private void renderWifiEnabled() {
-    boolean enabled = canStartSourceAction();
-    if (wifiSettings != null) wifiSettings.setEnabled(enabled);
-    if (wifiActions != null)
-      for (int i = 0; i < wifiActions.getChildCount(); i++)
-        wifiActions.getChildAt(i).setEnabled(enabled && wifiCancellation == null);
-  }
-
-  private void cancelWifiLoad() {
-    wifiGeneration++;
-    if (wifiTimeout != null) handler.removeCallbacks(wifiTimeout);
-    wifiTimeout = null;
-    if (wifiCancellation != null) wifiCancellation.cancel();
-    wifiCancellation = null;
-  }
-
-  private void loadWifiProfiles() {
-    cancelWifiLoad();
-    int generation = wifiGeneration;
-    var cancellation = new android.os.CancellationSignal();
-    wifiCancellation = cancellation;
-    wifiActions.removeAllViews();
-    wifiStatus.setText("登録カメラを確認しています…");
-    renderWifiEnabled();
-    wifiTimeout =
-        () -> {
-          if (wifiCancellation != cancellation || generation != wifiGeneration) return;
-          cancelWifiLoad();
-          showWifiProfiles(null);
-        };
-    handler.postDelayed(wifiTimeout, 3000);
-    try {
-      SOURCE_STATUS_IO.execute(
-          () -> {
-            List<CameraQuickImportSources.Profile> profiles = null;
-            try {
-              profiles = wifiProfileLoader.load(getApplicationContext(), cancellation);
-            } catch (IOException | RuntimeException unavailable) {
-              DiagnosticLog.exception(
-                  "camera.wifi_profiles",
-                  cancellation.isCanceled() ? "cancelled" : "failed",
-                  unavailable);
-            }
-            var outcome = profiles;
-            handler.post(
-                () -> {
-                  if (wifiCancellation != cancellation
-                      || generation != wifiGeneration
-                      || isFinishing()
-                      || isDestroyed()) return;
-                  handler.removeCallbacks(wifiTimeout);
-                  wifiTimeout = null;
-                  wifiCancellation = null;
-                  showWifiProfiles(outcome);
-                });
-          });
-    } catch (java.util.concurrent.RejectedExecutionException busy) {
-      DiagnosticLog.exception("camera.wifi_profiles", "busy", busy);
-      cancelWifiLoad();
-      showWifiProfiles(null, CameraQuickImportSources.SdState.BUSY.message);
-    }
-  }
-
-  private void showWifiProfiles(List<CameraQuickImportSources.Profile> profiles) {
-    showWifiProfiles(profiles, "登録カメラを確認できませんでした。");
-  }
-
-  private void showWifiProfiles(List<CameraQuickImportSources.Profile> profiles, String failure) {
-    wifiActions.removeAllViews();
-    if (profiles == null) {
-      wifiStatus.setText(failure);
-      button(wifiActions, "もう一度確認する", this::loadWifiProfiles).setTag("wifi-import-retry");
-    } else if (profiles.isEmpty()) {
-      wifiStatus.setText("QRでカメラを登録すると、ここから取り込めます。");
-      button(wifiActions, "カメラを登録・接続する", this::openWifiSettings).setTag("wifi-import-setup");
-    } else {
-      wifiStatus.setText("カメラをタップすると接続して取り込みます。");
-      for (var profile : profiles) {
-        Button action =
-            button(wifiActions, profile.name + "から取り込む", () -> startWifiProfile(profile.id));
-        action.setTag("wifi-import-profile:" + profile.id);
-        MaterialUi.filled(action);
-        action.setMinHeight(dp(56));
-        if (wifiActions.getChildCount() > 1) {
-          LinearLayout.LayoutParams spacing = (LinearLayout.LayoutParams) action.getLayoutParams();
-          spacing.topMargin = dp(8);
-          action.setLayoutParams(spacing);
-        }
-      }
-    }
-    renderWifiEnabled();
+        && !resumeUsb;
   }
 
   private void quickCancelled() {
     sdCtaInput = null;
     connectionFailure = "取り込みをキャンセルしました。";
     renderStatus();
-  }
-
-  private void openQuickProfile(String id) {
-    if (!quickAvailable()) return;
-    startActivity(
-        new Intent(this, CameraBleActivity.class)
-            .putExtra(CameraBleActivity.EXTRA_QUICK_PROFILE_ID, id));
   }
 
   static UsbDevice connected(Context context) {
@@ -1383,7 +1184,6 @@ public final class CameraImportActivity extends AppCompatActivity {
     stop.setVisibility(active ? View.VISIBLE : View.GONE);
     stop.setEnabled(active && !PROGRESS.getStopRequested());
     setText(stop, PROGRESS.getStopRequested() ? "中止しています" : "中止");
-    renderWifiEnabled();
     auto.setEnabled(UsbLaunchSettings.isEnabled(this) && !active && !migrating && !manualOnly);
     migrate.setEnabled(!active && !starting && !migrating && !sdReprobe.busy());
     sdReprobeButton.setEnabled(

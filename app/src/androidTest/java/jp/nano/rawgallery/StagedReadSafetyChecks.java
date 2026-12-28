@@ -26,6 +26,19 @@ import jp.nano.rawgallery.camera.StagedLedgerChecks;
 
 /** Synthetic interleavings in the retained-reference and original-removal paths. */
 final class StagedReadSafetyChecks {
+  private static byte[] rawFixture(Instrumentation test) throws Exception {
+    try (var input = test.getContext().getAssets().open("paired-raw.dng")) {
+      byte[] fixture = new byte[8374];
+      new java.io.DataInputStream(input).readFully(fixture);
+      require(
+          input.read() == -1
+              && StagedLedgerChecks.hash(fixture)
+                  .equals("4023becedf958580cc4a9a6f1118ea66cbd34c9ded887ea8fb893a033717bee1"),
+          "paired RAW source identity differs");
+      return fixture;
+    }
+  }
+
   private StagedReadSafetyChecks() {}
 
   static void run(Instrumentation test, String volume) throws Exception {
@@ -35,7 +48,7 @@ final class StagedReadSafetyChecks {
     }
     try (var fixture = new PhotoStorageChecks.Fixture(base, volume);
         var raw = new java.io.ByteArrayOutputStream()) {
-      raw.write(PairedRawEditorChecks.source(test));
+      raw.write(rawFixture(test));
       raw.write(PhotoStorageChecks.jpeg(0xffa77327));
       rejectsSwappedDescriptor(fixture, "SAFE.DNG", raw.toByteArray());
     }
@@ -254,7 +267,7 @@ final class StagedReadSafetyChecks {
     var context = fixture.isolatedContext();
     byte[] first = PhotoStorageChecks.jpeg(0xff345bc9);
     byte[] second = PhotoStorageChecks.jpeg(0xffa24832);
-    byte[] prefix = raw ? PairedRawEditorChecks.source(test) : new byte[0];
+    byte[] prefix = raw ? rawFixture(test) : new byte[0];
     int length = prefix.length + Math.max(first.length, second.length);
     byte[] original = Arrays.copyOf(prefix, length);
     byte[] edited = Arrays.copyOf(prefix, length);
@@ -479,7 +492,7 @@ final class StagedReadSafetyChecks {
   private static void retainsSelectionOnlyForOriginalBirth(
       Context context, PhotoMoveStore store, PhotoRepository.Photo retained) throws IOException {
     var pin = retained.mediaRevision;
-    String archiveKey = ArchiveStore.key(retained), sourceKey = TagStore.source(retained);
+    String archiveKey = ArchiveStore.key(retained), sourceKey = retained.tagSource();
     var chosen = MainActivity.selectionKeys(List.of(retained.uri.toString()), List.of(retained));
     var sameBirth =
         new MediaRevision(pin.canonical(), pin.epoch(), pin.added(), pin.modified() + 1);
@@ -488,7 +501,7 @@ final class StagedReadSafetyChecks {
             context, store, observedRevision(retained, retained.modified + 1, sameBirth));
     require(
         archiveKey.equals(ArchiveStore.key(samePhoto))
-            && sourceKey.equals(TagStore.source(samePhoto))
+            && sourceKey.equals(samePhoto.tagSource())
             && MainActivity.restoreSelection(chosen, null, List.of(samePhoto))
                 .contains(retained.uri.toString()),
         "An edit of the same physical row retains the moved logical identity");
@@ -505,19 +518,18 @@ final class StagedReadSafetyChecks {
       var fresh = resolveObservedIdentity(context, store, recycled);
       require(
           !archiveKey.equals(ArchiveStore.key(fresh))
-              && !sourceKey.equals(TagStore.source(fresh))
+              && !sourceKey.equals(fresh.tagSource())
               && MainActivity.restoreSelection(chosen, null, List.of(fresh)).isEmpty(),
           "An old selection cannot select a recycled staged row with the same legacy fields");
       require(
-          TagStore.source(resolveObservedIdentity(context, store, recycled))
-              .equals(TagStore.source(fresh)),
+          resolveObservedIdentity(context, store, recycled).tagSource().equals(fresh.tagSource()),
           "The new physical row keeps its own persisted identity");
     }
     require(
         sourceKey.equals(
-            TagStore.source(
-                resolveObservedIdentity(
-                    context, store, observedRevision(retained, retained.modified, pin)))),
+            resolveObservedIdentity(
+                    context, store, observedRevision(retained, retained.modified, pin))
+                .tagSource()),
         "Refusing a recycled identity preserves the original physical binding");
   }
 

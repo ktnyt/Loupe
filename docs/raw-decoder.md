@@ -28,7 +28,7 @@ The result owns a Java-allocated direct ByteBuffer in native byte order, row-maj
 
 `NativeRaw.Image.originalWidth/originalHeight` describe the effective full-resolution oriented image, independently of the small preview dimensions. The prepared cache's validated dimensions are authoritative for zoom and export. `RawEditFullSource` reads bounded regions and previews from this private RGB16 disk cache without a full-image Java buffer. Source-copy leases outlive cooperative preparation cancellation and remove input only after the last owner has finished.
 
-`NativeJpeg` feeds contiguous RGB8 strips into one libjpeg-turbo 3.2.1 encoder. The official source is pinned at `third-party/libjpeg-turbo/libjpeg-turbo-3.2.1.tar.gz`, SHA256 `c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f`, with the upstream notices and license files bundled in both APKs. It links statically, without Android private JPEG APIs. The encoder duplicates the caller's file descriptor, enforces row and direct-buffer bounds, then finishes/flushes/syncs/closes its own descriptor. The caller retains ownership of the original descriptor. No source EXIF is copied.
+`NativeJpeg` feeds contiguous RGB8 strips into one libjpeg-turbo 3.2.1 encoder. The official source is pinned at `third-party/libjpeg-turbo/libjpeg-turbo-3.2.1.tar.gz`, SHA256 `c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f`, with the upstream notices and license files bundled in the raw-experiment APK. It links statically, without Android private JPEG APIs. The encoder duplicates the caller's file descriptor, enforces row and direct-buffer bounds, then finishes/flushes/syncs/closes its own descriptor. The caller retains ownership of the original descriptor. No source EXIF is copied.
 
 The preview-first scheduling, tiled shader coordinates/halo, MediaStore publication/cancellation and acceptance criteria are defined in [the full-resolution contract](raw-full-resolution-contract.md).
 
@@ -37,7 +37,7 @@ The preview-first scheduling, tiled shader coordinates/halo, MediaStore publicat
 Host smoke checker is built from the same decoding core:
 
 ```sh
-cmake -S app/src/main/cpp -B /tmp/loupe-raw-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S raw-experiment/src/main/cpp -B /tmp/loupe-raw-host -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/loupe-raw-host
 /tmp/loupe-raw-host/raw_decode_check --self-test
 /tmp/loupe-raw-host/raw_decode_check /path/to/local/sample.raw

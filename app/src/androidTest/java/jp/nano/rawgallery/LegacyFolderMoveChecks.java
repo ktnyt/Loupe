@@ -695,7 +695,7 @@ final class LegacyFolderMoveChecks {
     var moved = run.f.photo(target);
     require(
         identity.archiveKey().equals(ArchiveStore.key(moved))
-            && identity.tagSource().equals(TagStore.source(moved)),
+            && identity.tagSource().equals(moved.tagSource()),
         "The exact archive and tag identities follow the replacement");
     if (!run.kind.pair) return;
     try (PhotoMove inventory = run.mover(ignored -> {})) {
