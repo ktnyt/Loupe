@@ -266,8 +266,7 @@ public final class MainActivity extends DiagnosticActivity {
   private String albumFolder;
   private boolean albumHome = true, resumed;
   private final IndexRefreshRequests refreshRequests = new IndexRefreshRequests();
-  private boolean pendingIndexUpdate;
-  private long indexUpdateVersion;
+  final IndexUpdates indexUpdates = new IndexUpdates();
   private boolean reportedAlbums;
   private boolean mediaRefreshClosed;
   private int refreshedManualMoveItems;
@@ -2305,7 +2304,7 @@ public final class MainActivity extends DiagnosticActivity {
     OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.STARTED);
     DiagnosticLog.event("screen.loadAlbums", burstRequest);
     int token = generation;
-    long updateVersion = indexUpdateVersion;
+    long updateVersion = indexUpdates.version();
     PendingAlbum selected = pendingAlbum;
     Map<String, VisibleThumbnail> visibleCovers = visibleThumbnails(albumGridView);
     scans.execute(
@@ -2346,8 +2345,8 @@ public final class MainActivity extends DiagnosticActivity {
                   if (isDestroyed()
                       || !albumHome
                       || token != generation
-                      || updateVersion != indexUpdateVersion) return;
-                  pendingIndexUpdate = false;
+                      || updateVersion != indexUpdates.version()) return;
+                  indexUpdates.applied(updateVersion);
                   main.removeCallbacks(retryRemovableAlbums);
                   if (albumRefreshActive() && retryDelay >= 0)
                     main.postAtTime(retryRemovableAlbums, snapshotUptime + retryDelay);
@@ -2366,7 +2365,7 @@ public final class MainActivity extends DiagnosticActivity {
                   if (!isDestroyed()
                       && albumHome
                       && token == generation
-                      && updateVersion == indexUpdateVersion) {
+                      && updateVersion == indexUpdates.version()) {
                     OperationBreadcrumbs.failure(Phase.GALLERY_INDEX, Result.FAILED);
                     finishAlbumWait(AlbumAction.FAILED);
                     listStatus.show(
@@ -2659,7 +2658,7 @@ public final class MainActivity extends DiagnosticActivity {
     OperationBreadcrumbs.record(Phase.GALLERY_INDEX, Result.STARTED);
     DiagnosticLog.event("screen.loadIndexedPhotos", burstRequest);
     int token = generation;
-    long updateVersion = indexUpdateVersion;
+    long updateVersion = indexUpdates.version();
     Map<String, VisibleThumbnail> visiblePhotos = visibleThumbnails(grid);
     List<PhotoRepository.Photo> shownPhotos = photos;
     List<Integer> openBurst = burstMembers;
@@ -2709,7 +2708,7 @@ public final class MainActivity extends DiagnosticActivity {
                       return;
                     }
                     case KEEP_FOR_PARENT -> {
-                      pendingIndexUpdate = true;
+                      indexUpdates.retain();
                       return;
                     }
                     case APPLY -> {
@@ -2726,7 +2725,7 @@ public final class MainActivity extends DiagnosticActivity {
                   boolean replacePhotos =
                       shownPhotos == photos ? photosChanged : !samePhotos(photos, snapshot.photos);
                   boolean changed = replacePhotos || !bundles.equals(snapshot.bundles);
-                  if (updateVersion == indexUpdateVersion) pendingIndexUpdate = false;
+                  indexUpdates.applied(updateVersion);
                   indexedBurstGapMillis = snapshot.burstGapMillis;
                   if (sdObservations != null)
                     sdObservations.applied(
@@ -2812,7 +2811,7 @@ public final class MainActivity extends DiagnosticActivity {
                 () -> {
                   if (!isDestroyed()
                       && token == generation
-                      && updateVersion == indexUpdateVersion
+                      && updateVersion == indexUpdates.version()
                       && libraryScreen().showsPhotoList()) {
                     awaitingPhotoStatus = true;
                     OperationBreadcrumbs.failure(Phase.GALLERY_INDEX, Result.FAILED);
@@ -2971,8 +2970,7 @@ public final class MainActivity extends DiagnosticActivity {
                 }
                 if (!failed) {
                   // A preceding background job may have published the current index.
-                  pendingIndexUpdate = true;
-                  indexUpdateVersion++;
+                  indexUpdates.published();
                   applyPendingIndexUpdate();
                 }
                 if (next != IndexRefreshRequests.NONE)
@@ -2982,10 +2980,10 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void applyPendingIndexUpdate() {
-    if (!pendingIndexUpdate) return;
     LibraryScreen shown = libraryScreen();
+    if (!indexUpdates.canApply(shown)) return;
     if (shown == LibraryScreen.ALBUMS) loadAlbums();
-    else if (shown.showsPhotoList()) loadIndexedPhotos();
+    else loadIndexedPhotos();
   }
 
   private void requestPhotoAccess() {
@@ -3017,10 +3015,9 @@ public final class MainActivity extends DiagnosticActivity {
         || earlyReadQueued
         || earlyVersion == EarlyDisplay.version()) return;
     earlyVersion = EarlyDisplay.version();
-    pendingIndexUpdate = true;
-    indexUpdateVersion++;
+    indexUpdates.published();
     LibraryScreen screen = libraryScreen();
-    if (screen != LibraryScreen.ALBUMS && !screen.showsPhotoList()) {
+    if (!indexUpdates.canApply(screen)) {
       // A read begun before opening the viewer must not clear this deferred update.
       return;
     }
