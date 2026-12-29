@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import jp.nano.rawgallery.GalleryRemount;
 import jp.nano.rawgallery.PhotoStorage;
+import jp.nano.rawgallery.StagedPhotoTransfer;
 import jp.nano.rawgallery.StorageDiagnostics.Reprobe;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Reader;
 import jp.nano.rawgallery.camera.SdUsbReprobe.Snapshot;
@@ -328,7 +329,13 @@ public final class SdUsbReprobeController {
       show(State.BUSY);
       return true;
     }
-    var reservation = CameraImportGate.tryReservePreparation();
+    // The published count is only an early veto. The worker checks durable state under lock.
+    if (!explicitRetry && StagedPhotoTransfer.state(activity).pending() > 0) {
+      diagnostic.finish(State.BUSY.name());
+      show(State.BUSY);
+      return true;
+    }
+    var reservation = CameraImportGate.tryReservePreparation(explicitRetry);
     if (reservation == null) {
       diagnostic.finish(State.BUSY.name());
       show(State.BUSY);

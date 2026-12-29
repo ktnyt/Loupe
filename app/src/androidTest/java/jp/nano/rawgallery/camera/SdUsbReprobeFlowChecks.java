@@ -40,6 +40,15 @@ public final class SdUsbReprobeFlowChecks {
                   "Opening import must not reset a reader with staged transfers");
             }
           }
+          try (var transfer = CameraImportGate.tryAcquireBackgroundTransfer();
+              var flow = new Harness(activity)) {
+            require(transfer != null, "Acquire staged transfer");
+            flow.setUnpermitted();
+            flow.controller.requestOnOpen(false, () -> true, true, ignored -> {}, null, () -> {});
+            require(
+                !transfer.shouldYield() && !flow.permissionRequested() && !flow.controller.busy(),
+                "Opening import must not interrupt a staged transfer for permission");
+          }
           var state = new android.os.Bundle();
           try (var original = new Harness(activity)) {
             original.setUnpermitted();
@@ -136,7 +145,10 @@ public final class SdUsbReprobeFlowChecks {
       test.runOnMainSync(
           () -> {
             flow.start();
-            flow.request();
+            flow.platform.pendingTransfer = true;
+            require(
+                flow.controller.request(true, true, true, value -> flow.restored = value),
+                "Explicit retry remains available");
             flow.controller.pause();
             flow.platform.snapshot = mounted(SOURCE, true);
             flow.platform.permission.accept(true);
