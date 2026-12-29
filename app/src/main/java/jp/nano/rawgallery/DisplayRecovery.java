@@ -49,24 +49,17 @@ final class DisplayRecovery {
           var witness = StagedFileWitness.read(fd, target.bytes());
           try (var source = new PhotoRepository.DescriptorSource(fd.dup(), target.bytes())) {
             phase = "display.digest";
-            try (var stream = source.rewindStream()) {
-              PhotoMove.verifyStagedBytes(stream, target.bytes(), target.sha(), stopped);
-            }
-            witness.requireSame(fd);
-            PhotoMove.check(stopped);
-            phase = "display.decode";
             File tmp = File.createTempFile("verified-display-", ".jpg", context.getCacheDir());
             try {
+              try (var stream = source.rewindStream();
+                  var output = photo.isJpeg() ? new FileOutputStream(tmp) : null) {
+                PhotoMove.verifyStagedBytes(stream, output, target.bytes(), target.sha(), stopped);
+              }
+              witness.requireSame(fd);
+              PhotoMove.check(stopped);
+              phase = "display.decode";
               PhotoRepository.Preview preview;
               if (photo.isJpeg()) {
-                try (var input = source.rewindStream();
-                    var output = new FileOutputStream(tmp)) {
-                  byte[] buf = new byte[65536];
-                  for (int n; (n = input.read(buf)) != -1; ) {
-                    PhotoMove.check(stopped);
-                    output.write(buf, 0, n);
-                  }
-                }
                 preview = PreviewDecoder.originalJpeg(tmp);
               } else {
                 var raw = RawPreview.inspect(source);
@@ -90,7 +83,12 @@ final class DisplayRecovery {
               result = "success";
               return new PhotoRepository.ViewerImage(preview, bitmap);
             } finally {
-              tmp.delete();
+              try {
+                java.nio.file.Files.deleteIfExists(tmp.toPath());
+              } catch (IOException | SecurityException cleanup) {
+                result = "failed";
+                throw cleanup;
+              }
             }
           }
         }

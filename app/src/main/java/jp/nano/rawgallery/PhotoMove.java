@@ -2037,7 +2037,13 @@ final class PhotoMove implements AutoCloseable {
 
   static void verifyStagedBytes(
       InputStream in, long bytes, String expectedSha, BooleanSupplier stopped) throws IOException {
-    if (!expectedSha.equals(hash(in, null, bytes, stopped)))
+    verifyStagedBytes(in, null, bytes, expectedSha, stopped);
+  }
+
+  static void verifyStagedBytes(
+      InputStream in, OutputStream output, long bytes, String expectedSha, BooleanSupplier stopped)
+      throws IOException {
+    if (!expectedSha.equals(hash(in, output, bytes, stopped)))
       throw new Failure("写真の読み戻しがオリジナルと一致しません。", FailureReason.SHA_MISMATCH);
   }
 
