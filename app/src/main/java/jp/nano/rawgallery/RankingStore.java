@@ -115,6 +115,21 @@ final class RankingStore {
       return decodeSingleBest(raw(singleBestKey(archiveKey)));
     }
 
+    // Only per-photo flags can be counted outside the current gallery. Legacy burst
+    // journals require the complete group and are evaluated by selected(memberIds).
+    Set<String> selectionDigests() throws IOException {
+      requireReady();
+      Set<String> result = new HashSet<>();
+      for (String key : values.keySet()) {
+        String prefix = key.startsWith("select-v1-") ? "select-v1-" : "single-best-v1-";
+        if (!key.startsWith(prefix)) continue;
+        String digest = key.substring(prefix.length());
+        if (prefix.equals("single-best-v1-") && values.containsKey("select-v1-" + digest)) continue;
+        if (decodeSingleBest(raw(key))) result.add(digest);
+      }
+      return result;
+    }
+
     boolean selected(String archiveKey) throws IOException {
       return selected(archiveKey, false);
     }

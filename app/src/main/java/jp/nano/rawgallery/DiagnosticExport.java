@@ -121,6 +121,7 @@ final class DiagnosticExport {
           "image.draw_superseded",
           "image.fail",
           "image.recovery",
+          "storage.breakdown",
           "image.failure_applied",
           "image.frame_commit",
           "image.frame_unavailable",
@@ -582,6 +583,29 @@ final class DiagnosticExport {
                     ? OperationTimeline.copyFields(event, data, output)
                     : StorageDiagnostics.copyFields(event, data, output))) continue;
             output.put("wall_ms", data.get("wall_ms"));
+            output.put(
+                "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
+            safe.append(output).append('\n');
+            continue;
+          }
+          if ("storage.breakdown".equals(event)) {
+            boolean valid = true;
+            for (String field :
+                List.of(
+                    "photos",
+                    "size_unknown",
+                    "selected_here",
+                    "selected_other",
+                    "selection_unmatched",
+                    "receipt_matches",
+                    "receipt_missing",
+                    "receipt_unknown")) {
+              if (!scrollNumber(data, output, field, -1, Integer.MAX_VALUE)) {
+                valid = false;
+                break;
+              }
+            }
+            if (!valid) continue;
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
             safe.append(output).append('\n');

@@ -355,3 +355,7 @@ adb -s SERIAL shell am instrument -w -e mode photo-storage-performance \
 ## SD reader availability
 
 PERMISSION_REQUIRED means automatic entry could not check a supported USB reader without permission. SD_READ_FAILURE_LIMIT means eight consecutive originals were unavailable. Neither event proves physical removal.
+
+## ストレージの内訳
+
+記録中にストレージ画面の集計が完了すると、`storage.breakdown` に写真数、サイズ不明数、保存先内外のセレクト数、一覧と対応しない個別記録数、自動保管記録との一致・不一致・判定不能の件数を出力する。未確認の項目は -1 とする。写真名や写真キーは含めない。

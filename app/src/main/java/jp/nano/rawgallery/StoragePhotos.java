@@ -16,39 +16,44 @@ import java.util.function.BooleanSupplier;
 final class StoragePhotos {
   private StoragePhotos() {}
 
-  record Group(String month, int count, long bytes) {}
+  record Amount(int count, long bytes, int unknown) {}
+
+  record Group(String month, Amount amount) {}
+
+  record Receipts(Amount matched, Amount unselected, int noMatch, int insufficient) {}
 
   record Summary(
-      int count,
-      long bytes,
-      int selectedCount,
-      long selectedBytes,
+      Amount all,
+      Amount selected,
+      Amount unselected,
       List<Group> months,
-      long backedUpUnselectedBytes) {
-    Summary(int count, long bytes, int selectedCount, long selectedBytes, List<Group> months) {
-      this(count, bytes, selectedCount, selectedBytes, months, -1);
-    }
-
+      Receipts receipts,
+      int elsewhere,
+      int unmatched) {
     Summary {
       months = List.copyOf(months);
     }
   }
 
-  private static final Summary UNKNOWN = new Summary(-1, -1, -1, -1, List.of());
-
   static Summary read(Context context, String volume, BooleanSupplier stopped) throws IOException {
     check(stopped);
     var file = context.getDatabasePath(GalleryIndex.FILE_NAME);
-    if (!file.isFile()) return UNKNOWN;
+    if (!file.isFile()) return null;
     // Opening through SQLiteOpenHelper can create or upgrade the index. A corruption handler
     // must not delete it either. The publisher already merges SAF and MediaStore by physical path.
     try (var db =
         SQLiteDatabase.openDatabase(
             file.getPath(), null, SQLiteDatabase.OPEN_READONLY, ignored -> {})) {
       var backup = StorageBackup.load(context, volume, stopped);
-      var ranks = new RankingStore(context).awaitReady();
+      RankingStore.Snapshot ranks;
+      try {
+        ranks = new RankingStore(context).awaitReady();
+      } catch (IOException unavailable) {
+        check(stopped);
+        ranks = null;
+      }
       var totals =
-          new Totals(ZoneId.systemDefault(), ranks, backup == null ? null : backup::matches);
+          new Totals(ZoneId.systemDefault(), ranks, backup == null ? null : backup::classify);
       check(stopped);
       // Keep the entire burst for legacy rankings, even when members span storage volumes.
       int after = -1;
@@ -56,14 +61,14 @@ final class StoragePhotos {
       while (true) {
         check(stopped);
         try (var rows = GalleryIndex.storageRows(db, after)) {
-          if (!rows.moveToFirst() || rows.isNull(0)) return UNKNOWN;
+          if (!rows.moveToFirst() || rows.isNull(0)) return null;
           if (after < 0) published = rows.getLong(0);
-          if (published != rows.getLong(0)) return UNKNOWN;
+          if (published != rows.getLong(0)) return null;
           if (rows.isNull(1)) break;
           do {
             check(stopped);
             if (rows.isNull(2) || rows.getInt(1) <= after || rows.getLong(0) != published)
-              return UNKNOWN;
+              return null;
             after = rows.getInt(1);
             var photo = GalleryIndex.photo(rows, 3);
             totals.add(rows.getInt(2), photo, volume.equals(volumeOf(photo.uri)));
@@ -73,6 +78,28 @@ final class StoragePhotos {
       check(stopped);
       var summary = totals.summary(stopped);
       check(stopped);
+      if (DiagnosticLog.currentRecorder() != null) {
+        var r = summary.receipts();
+        DiagnosticLog.event(
+            "storage.breakdown",
+            DiagnosticLog.parent(),
+            "photos",
+            summary.all.count,
+            "size_unknown",
+            summary.all.unknown,
+            "selected_here",
+            summary.selected == null ? -1 : summary.selected.count,
+            "selected_other",
+            summary.elsewhere,
+            "selection_unmatched",
+            summary.unmatched,
+            "receipt_matches",
+            r == null ? -1 : r.matched.count,
+            "receipt_missing",
+            r == null ? -1 : r.noMatch,
+            "receipt_unknown",
+            r == null ? -1 : r.insufficient);
+      }
       return summary;
     }
   }
@@ -102,16 +129,22 @@ final class StoragePhotos {
   private static final class Count {
     int count;
     long bytes;
+    int unknown;
 
     void add(long size) {
       count++;
-      if (size <= 0 || bytes < 0 || Long.MAX_VALUE - bytes < size) bytes = -1;
+      if (size <= 0) unknown++;
+      else if (bytes < 0 || Long.MAX_VALUE - bytes < size) bytes = -1;
       else bytes += size;
+    }
+
+    Amount result() {
+      return new Amount(count, bytes, unknown);
     }
   }
 
   interface BackupMatch {
-    boolean matches(PhotoRepository.Photo photo) throws IOException;
+    StorageBackup.Result classify(PhotoRepository.Photo photo) throws IOException;
   }
 
   static final class Totals {
@@ -122,7 +155,7 @@ final class StoragePhotos {
     private final Map<YearMonth, Count> months =
         new TreeMap<>(Comparator.nullsLast(Comparator.reverseOrder()));
 
-    private record Member(String key, long size, boolean local, boolean receipt) {}
+    private record Member(String key, long size, boolean local, StorageBackup.Result receipt) {}
 
     private final Map<Integer, List<Member>> groups = new HashMap<>();
 
@@ -141,7 +174,7 @@ final class StoragePhotos {
                   photo.archiveKey(),
                   photo.size,
                   onVolume,
-                  onVolume && backup != null && backup.matches(photo)));
+                  onVolume && backup != null ? backup.classify(photo) : null));
       if (!onVolume) return;
       all.add(photo.size);
       long time = photo.sortTime();
@@ -154,21 +187,51 @@ final class StoragePhotos {
     }
 
     Summary summary(BooleanSupplier stopped) throws IOException {
-      Count selected = new Count(), backedUpUnselected = new Count();
+      Count selected = new Count(),
+          unselected = new Count(),
+          matched = new Count(),
+          backedUpUnselected = new Count();
+      int noMatch = 0, insufficient = 0, elsewhere = 0;
+      Set<String> remaining = null;
+      try {
+        if (ranks != null) remaining = ranks.selectionDigests();
+      } catch (IOException unavailable) {
+        check(stopped);
+      }
       for (var group : groups.values()) {
         check(stopped);
         List<String> ids = new ArrayList<>(group.size());
-        boolean local = false;
+
         for (var member : group) {
           ids.add(member.key);
-          local |= member.local;
         }
-        if (!local) continue;
-        Set<String> chosen = ranks.selected(ids);
+
+        Set<String> chosen = Set.of();
+        if (remaining != null) {
+          try {
+            chosen = ranks.selected(ids);
+            for (String key : chosen) remaining.remove(PhotoKeyDigest.sha256(key));
+          } catch (IOException unavailable) {
+            check(stopped);
+            remaining = null;
+          }
+        }
         for (var member : group) {
-          if (!member.local) continue;
-          if (chosen.contains(member.key)) selected.add(member.size);
-          else if (member.receipt) backedUpUnselected.add(member.size);
+          boolean picked = chosen.contains(member.key);
+          if (!member.local) {
+            if (picked) elsewhere++;
+            continue;
+          }
+          (picked ? selected : unselected).add(member.size);
+          if (member.receipt != null)
+            switch (member.receipt) {
+              case MATCH -> {
+                matched.add(member.size);
+                if (!picked) backedUpUnselected.add(member.size);
+              }
+              case NO_MATCH -> noMatch++;
+              case UNKNOWN -> insufficient++;
+            }
         }
       }
       List<Group> result = new ArrayList<>();
@@ -176,15 +239,22 @@ final class StoragePhotos {
           (date, count) -> {
             String label =
                 date == null ? "日付不明" : date.getYear() + "年" + date.getMonthValue() + "月";
-            result.add(new Group(label, count.count, count.bytes));
+            result.add(new Group(label, count.result()));
           });
       return new Summary(
-          all.count,
-          all.bytes,
-          selected.count,
-          selected.bytes,
+          all.result(),
+          remaining == null ? null : selected.result(),
+          remaining == null ? null : unselected.result(),
           result,
-          backup == null ? -1 : backedUpUnselected.bytes);
+          backup == null
+              ? null
+              : new Receipts(
+                  matched.result(),
+                  remaining == null ? null : backedUpUnselected.result(),
+                  noMatch,
+                  insufficient),
+          remaining == null ? -1 : elsewhere,
+          remaining == null ? -1 : remaining.size());
     }
   }
 }

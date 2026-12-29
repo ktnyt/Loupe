@@ -146,27 +146,35 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     if (photos == null) {
       note(summary, external && usage.card() == null ? "保存先を接続してください。" : "写真の内訳は未計測です。");
     } else {
-      row(summary, "写真", amount(photos.count(), photos.bytes()));
-      row(summary, "セレクト", amount(photos.selectedCount(), photos.selectedBytes()));
-      if (photos.selectedCount() >= 0 && photos.count() >= photos.selectedCount()) {
-        long other =
-            photos.selectedBytes() < 0 || photos.bytes() < 0
-                ? -1
-                : photos.bytes() - photos.selectedBytes();
-        row(summary, "未セレクト", amount(photos.count() - photos.selectedCount(), other));
+      quantity(summary, "写真", photos.all());
+      quantity(summary, "セレクト", photos.selected());
+      quantity(summary, "未セレクト", photos.unselected());
+      if (photos.elsewhere() > 0)
+        note(summary, "一覧のほかの写真にもセレクトが" + count(photos.elsewhere()) + "あります。");
+      if (photos.unmatched() > 0)
+        note(summary, "現在の一覧に対応する写真が見つからないセレクト記録が" + photos.unmatched() + "件あります。");
+      if (photos.selected() == null) note(summary, "セレクトの記録を読み取れませんでした。");
+      else if (photos.selected().count() == 0 && photos.elsewhere() == 0 && photos.unmatched() == 0)
+        note(summary, "一覧の写真に一致するセレクト記録はありません。");
+      note(summary, "保存先の写真のみ集計しています。動画は含みません。");
+      var records = panel("クラウドへの保管記録");
+      var receipts = photos.receipts();
+      if (receipts == null) note(records, "自動保管の記録を確認できませんでした。");
+      else {
+        quantity(records, "記録と一致", receipts.matched());
+        quantity(records, "うち未セレクト", receipts.unselected());
+        row(records, "一致なし", count(receipts.noMatch()));
+        row(records, "判定できず", count(receipts.insufficient()));
+        note(records, "この端末の自動保管記録と照合しました。手動で保管した写真や、移動・更新した写真は一致しない場合があります。");
+        if (receipts.insufficient() > 0) note(records, "サイズや更新情報が足りない写真は判定できません。");
       }
-      note(summary, "Loupeの一覧に登録された写真の集計です。動画は含みません。");
+      row(records, "解放できる容量", "未確認");
+      note(records, "原本の照合が必要です。この画面では写真を削除しません。");
     }
-    row(summary, "解放できる容量", "未確認");
-    if (photos != null && photos.backedUpUnselectedBytes() >= 0) {
-      note(summary, "未セレクトのうち、クラウドへの保管記録がある写真は " + size(photos.backedUpUnselectedBytes()) + " です。");
-    }
-    note(summary, "原本の照合が必要です。この画面で写真が削除されることはありません。");
     if (photos != null && !photos.months().isEmpty()) {
       var months = panel("撮影月別");
       note(months, "撮影日がない写真は一覧の日付を使います。");
-      for (var group : photos.months())
-        row(months, group.month(), amount(group.count(), group.bytes()));
+      for (var group : photos.months()) quantity(months, group.month(), group.amount());
     }
   }
 
@@ -192,8 +200,21 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     return card;
   }
 
-  private String amount(int count, long bytes) {
-    return count < 0 ? "未計測" : String.format(java.util.Locale.JAPAN, "%,d枚　%s", count, size(bytes));
+  private String count(int n) {
+    return String.format(java.util.Locale.JAPAN, "%,d枚", n);
+  }
+
+  private void quantity(LinearLayout card, String label, StoragePhotos.Amount amount) {
+    if (amount == null) {
+      row(card, label, "未確認");
+      return;
+    }
+    String value = count(amount.count());
+    if (amount.unknown() == 0) value += "　" + size(amount.bytes());
+    else if (amount.unknown() == amount.count() || amount.bytes() < 0) value += "　未計測";
+    else value += "　判明分 約" + size(amount.bytes());
+    row(card, label, value);
+    if (amount.unknown() > 0) note(card, "うちサイズ不明 " + count(amount.unknown()));
   }
 
   private String size(long n) {

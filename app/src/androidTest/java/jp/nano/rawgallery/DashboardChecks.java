@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class DashboardChecks {
   static String run(Instrumentation t) throws Exception {
     StorageUsageChecks.run(t.getTargetContext());
+    StorageBackupChecks.run(t.getTargetContext());
     String file = "dashboard-test-" + java.util.UUID.randomUUID();
     SharedPreferences p = t.getTargetContext().getSharedPreferences(file, 0);
     DashboardActivity a = null;
