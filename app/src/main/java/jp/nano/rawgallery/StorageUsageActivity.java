@@ -236,9 +236,16 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     line.setGravity(Gravity.CENTER_VERTICAL);
     var label = text(line, name, 14, GalleryUi.MUTED);
     var amount = text(line, value, 14, GalleryUi.TEXT);
-    label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 0.42f));
-    amount.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 0.58f));
-    amount.setGravity(Gravity.END);
+    float required =
+        label.getPaint().measureText(name) + amount.getPaint().measureText(value) + dp(16);
+    if (required > dp(getResources().getConfiguration().screenWidthDp - 64)) {
+      line.setOrientation(LinearLayout.VERTICAL);
+      line.setPadding(0, dp(4), 0, dp(4));
+    } else {
+      label.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+      amount.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+      amount.setGravity(Gravity.END);
+    }
     line.setScreenReaderFocusable(true);
     parent.addView(line);
   }

@@ -227,9 +227,9 @@ final class DashboardLayoutChecks {
             });
         onMain(t, () -> checkStorage(content, sample));
         String name = width + "-" + scale + "-storage-" + state;
+        storageFrame(t, scroll, false);
         capture(t, output, name + ".png");
-        onMain(t, () -> scroll.scrollTo(0, scroll.getChildAt(0).getHeight()));
-        t.waitForIdleSync();
+        storageFrame(t, scroll, true);
         capture(t, output, name + "-bottom.png");
       }
       return 4;
@@ -247,6 +247,44 @@ final class DashboardLayoutChecks {
       if (screen != null)
         AlbumTagEntryChecks.waitFor(t, "return to dashboard", dashboard::hasWindowFocus);
     }
+  }
+
+  private static void storageFrame(Instrumentation t, ScrollView scroll, boolean bottom)
+      throws Exception {
+    var committed = new java.util.concurrent.CountDownLatch(1);
+    onMain(
+        t,
+        () -> {
+          scroll.scrollTo(0, bottom ? scroll.getChildAt(0).getHeight() : 0);
+          if (scroll.isHardwareAccelerated()) {
+            scroll.getViewTreeObserver().registerFrameCommitCallback(committed::countDown);
+          } else {
+            scroll.postOnAnimation(() -> scroll.postOnAnimation(committed::countDown));
+          }
+          scroll.invalidate();
+        });
+    if (!committed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      throw new AssertionError("storage frame not drawn");
+    t.waitForIdleSync();
+    onMain(
+        t,
+        () -> {
+          int end = Math.max(0, scroll.getChildAt(0).getHeight() - scroll.getHeight());
+          if (scroll.getScrollY() != (bottom ? end : 0))
+            throw new AssertionError("storage scroll position");
+          if (bottom) {
+            var reload = AlbumTagEntryChecks.button(scroll, "再読み込み");
+            var visible = new android.graphics.Rect();
+            if (reload == null
+                || !reload.getGlobalVisibleRect(visible)
+                || visible.height() != reload.getHeight())
+              throw new AssertionError("reload not fully visible");
+          }
+        });
+    var presented = new java.util.concurrent.CountDownLatch(1);
+    onMain(t, () -> scroll.postOnAnimation(() -> scroll.postOnAnimation(presented::countDown)));
+    if (!presented.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      throw new AssertionError("storage frame not presented");
   }
 
   private static void checkStorage(View content, StorageUsage sample) {
