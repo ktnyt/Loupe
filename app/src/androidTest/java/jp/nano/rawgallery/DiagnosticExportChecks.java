@@ -349,6 +349,12 @@ final class DiagnosticExportChecks {
             + invalidTiming
             + "\n"
             + task
+            + "\n"
+            + event("task.fail", 14)
+                .put("pool", "GalleryIndex.worker")
+                .put("error", "OutOfMemoryError")
+            + "\n"
+            + event("image.fail", 15).put("error", "FileNotFoundException").put("message", PATH)
             + "\n";
     String safe =
         unzip(
@@ -356,7 +362,10 @@ final class DiagnosticExportChecks {
                     Map.of("events.jsonl", log.getBytes(StandardCharsets.UTF_8))))
             .get("events.jsonl");
     String[] rows = safe.split("\n");
-    require(rows.length == 4);
+    require(rows.length == 6);
+    require("GalleryIndex.worker".equals(new JSONObject(rows[4]).getString("pool")));
+    require("OutOfMemoryError".equals(new JSONObject(rows[4]).getString("error")));
+    require("FileNotFoundException".equals(new JSONObject(rows[5]).getString("error")));
     JSONObject exportedPhase = new JSONObject(rows[0]);
     require("PRUNE".equals(exportedPhase.getString("stage")));
     require(exportedPhase.getInt("inventory_checked") == 11);

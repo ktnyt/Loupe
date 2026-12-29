@@ -44,7 +44,12 @@ final class DiagnosticExecutor extends ThreadPoolExecutor {
                 } catch (ExecutionException e) {
                   if (DiagnosticLog.currentRecorder() != null)
                     DiagnosticLog.event(
-                        "task.fail", request, "error", e.getCause().getClass().getSimpleName());
+                        "task.fail",
+                        request,
+                        "pool",
+                        name,
+                        "error",
+                        e.getCause().getClass().getSimpleName());
                 } catch (InterruptedException e) {
                   Thread.currentThread().interrupt();
                 }
@@ -52,7 +57,8 @@ final class DiagnosticExecutor extends ThreadPoolExecutor {
             }
           } catch (RuntimeException | Error e) {
             if (DiagnosticLog.currentRecorder() != null)
-              DiagnosticLog.event("task.fail", request, "error", e.getClass().getSimpleName());
+              DiagnosticLog.event(
+                  "task.fail", request, "pool", name, "error", e.getClass().getSimpleName());
             throw e;
           } finally {
             if (DiagnosticLog.currentRecorder() != null)

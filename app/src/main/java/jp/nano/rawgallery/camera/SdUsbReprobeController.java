@@ -41,7 +41,7 @@ import jp.nano.rawgallery.camera.SdUsbReprobe.UnsupportedReason;
 public final class SdUsbReprobeController {
   public static final String REOPEN_IMPORT = "SDカードを確認できませんでした。取り込み画面を開き直してください。";
   private static final String LOG = "LoupeSdReprobe";
-  private static final long REMOUNT_WAIT_MS = 12_000;
+  private static final long REMOUNT_WAIT_MS = 25_000;
   private static final long PERMISSION_WAIT_MS = 60_000;
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -87,11 +87,14 @@ public final class SdUsbReprobeController {
   private Reprobe importOpen;
 
   interface Platform extends SdUsbReprobe.Platform {
+    boolean transferPending();
+
     Closeable requestPermission(Activity activity, Reader reader, Consumer<Boolean> callback)
         throws IOException;
   }
 
   private static final class Request {
+    final boolean explicitRetry;
     final Snapshot snapshot;
     final CameraImportGate.Reservation reservation;
     final Reprobe diagnostic;
@@ -100,7 +103,12 @@ public final class SdUsbReprobeController {
     Boolean granted;
     Runnable onMediaChanged;
 
-    Request(Snapshot snapshot, CameraImportGate.Reservation reservation, Reprobe diagnostic) {
+    Request(
+        Snapshot snapshot,
+        CameraImportGate.Reservation reservation,
+        Reprobe diagnostic,
+        boolean explicitRetry) {
+      this.explicitRetry = explicitRetry;
       this.snapshot = snapshot;
       this.reservation = reservation;
       this.diagnostic = diagnostic;
@@ -385,7 +393,7 @@ public final class SdUsbReprobeController {
       return true;
     }
     permissionRequired = admission == State.PERMISSION;
-    Request request = new Request(snapshot, reservation, diagnostic);
+    Request request = new Request(snapshot, reservation, diagnostic, explicitRetry);
     request.onMediaChanged = onMediaChanged;
     pending = request;
     onRestored = restored;
@@ -470,6 +478,7 @@ public final class SdUsbReprobeController {
               request.mediaGeneration,
               reservation,
               now,
+              request.explicitRetry,
               request.onMediaChanged,
               request.diagnostic);
       running = attempt;
@@ -536,6 +545,7 @@ public final class SdUsbReprobeController {
   }
 
   private static final class Run implements Runnable {
+    private final boolean explicitRetry;
     private final Platform platform;
     private final WeakReference<SdUsbReprobeController> owner;
     private final Snapshot admitted;
@@ -585,10 +595,12 @@ public final class SdUsbReprobeController {
         long mediaGeneration,
         CameraImportGate.Reservation reservation,
         LongSupplier now,
+        boolean explicitRetry,
         Runnable onMediaChanged,
         Reprobe diagnostic) {
       this.platform = platform;
       this.owner = owner;
+      this.explicitRetry = explicitRetry;
       this.admitted = admitted;
       this.previousSource = SdUsbReprobe.readableSource(admitted);
       this.mediaGeneration = mediaGeneration;
@@ -613,6 +625,10 @@ public final class SdUsbReprobeController {
         acquired = CameraImportGate.tryLockAfterBackground(this::stopped);
         if (!acquired) {
           result = stopped() ? State.CANCELLED : State.BUSY;
+        } else if (!explicitRetry && platform.transferPending()) {
+          // Claiming the reader disconnects the destination too. The ledger survives
+          // process restarts and pauses, unlike the last published progress banner.
+          result = State.BUSY;
         } else {
           result =
               SdUsbReprobe.run(
@@ -768,6 +784,16 @@ public final class SdUsbReprobeController {
 
     AndroidUsb(Context app) {
       this.app = app;
+    }
+
+    @Override
+    public boolean transferPending() {
+      try {
+        var ledger = CameraImportLedger.get(app);
+        return ledger.stagedCounts().pending() > 0 || ledger.hasStagedPublication();
+      } catch (RuntimeException unavailable) {
+        return true;
+      }
     }
 
     @Override
