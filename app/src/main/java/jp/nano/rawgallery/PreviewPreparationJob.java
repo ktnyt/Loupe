@@ -126,12 +126,18 @@ public final class PreviewPreparationJob extends JobService {
         c.getSharedPreferences("preview-preparation", 0), "preparation", active.get() > 0, true);
   }
 
+  static org.json.JSONObject diagnostics(Context c) throws org.json.JSONException {
+    synchronized (active) {
+      return PreparationFailures.snapshot(
+          c.getSharedPreferences("preview-preparation", 0), active.get() > 0);
+    }
+  }
+
   // The worker is single-threaded. Measure new previews separately from the inventory.
   private int baseline;
   private long started;
 
-  private void save(
-      boolean countsKnown, int ready, int total, int failed, JobState.Kind kind, String state) {
+  private void save(boolean countsKnown, PreparationTrace trace, JobState.Kind kind, String state) {
     synchronized (active) {
       JobState.write(
               getSharedPreferences("preview-preparation", 0).edit(),
@@ -139,11 +145,12 @@ public final class PreviewPreparationJob extends JobService {
               kind,
               System.currentTimeMillis())
           .putBoolean("preparationCountsKnown", countsKnown)
-          .putInt("ready", ready)
-          .putInt("total", total)
-          .putInt("failed", failed)
+          .putInt("ready", trace.ready)
+          .putInt("total", trace.total)
+          .putInt("failed", trace.failures.total())
+          .putString(PreparationFailures.KEY, countsKnown ? trace.failures.encoded() : null)
           .putString("state", state)
-          .putInt("added", countsKnown ? ready - baseline : -1)
+          .putInt("added", countsKnown ? trace.ready - baseline : -1)
           .putLong("elapsedMs", countsKnown ? SystemClock.elapsedRealtime() - started : 0)
           .apply();
     }
@@ -213,7 +220,7 @@ public final class PreviewPreparationJob extends JobService {
             } catch (java.io.IOException | SecurityException e) {
               DiagnosticLog.exception("preparation.item", "failed", e);
               unavailable.set(trace.inventoryChecked);
-              trace.failed++;
+              trace.failures.add(PreparationFailures.Stage.INVENTORY, e);
             }
           }
           trace.inventoryChecked++;
@@ -223,7 +230,7 @@ public final class PreviewPreparationJob extends JobService {
         baseline = trace.ready;
         started = SystemClock.elapsedRealtime();
         trace.stage(PreparationTrace.Stage.STATUS);
-        save(countsKnown, trace.ready, trace.total, trace.failed, JobState.Kind.RUNNING, "準備中");
+        save(countsKnown, trace, JobState.Kind.RUNNING, "準備中");
         inventory = false;
         trace.phase(PreparationTrace.Stage.READINESS);
         for (PhotoRepository.Photo p : photos) {
@@ -240,16 +247,11 @@ public final class PreviewPreparationJob extends JobService {
           if (getFilesDir().getUsableSpace() < 1024L * 1024 * 1024) {
             lowSpace = true;
             trace.stage(PreparationTrace.Stage.STATUS);
-            save(
-                countsKnown,
-                trace.ready,
-                trace.total,
-                trace.failed,
-                JobState.Kind.PAUSED,
-                "空き容量が少ないため一時停止");
+            save(countsKnown, trace, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");
             retry = true;
             break;
           }
+          var failureStage = PreparationFailures.Stage.PREVIEW;
           try {
             trace.stage(PreparationTrace.Stage.PREVIEW);
             if (!repository.prepare(p, () -> cancel.get() || paused())) {
@@ -259,6 +261,7 @@ public final class PreviewPreparationJob extends JobService {
             trace.previewsReturned++;
             if (!wasReady && repository.prepared(p)) trace.ready++;
             trace.sample();
+            failureStage = PreparationFailures.Stage.PLACEHOLDER;
             trace.stage(PreparationTrace.Stage.PLACEHOLDER);
             if (!cancel.get() && !paused() && !PreviewPlaceholders.get(this).has(p)) {
               android.graphics.Bitmap small = PhotoRepository.bitmap(repository.preview(p), 64);
@@ -280,24 +283,22 @@ public final class PreviewPreparationJob extends JobService {
               retry = true;
               break;
             }
-            trace.failed++;
+            trace.failures.add(failureStage, e);
           }
           trace.stage(PreparationTrace.Stage.STATUS);
-          save(countsKnown, trace.ready, trace.total, trace.failed, JobState.Kind.RUNNING, "準備中");
+          save(countsKnown, trace, JobState.Kind.RUNNING, "準備中");
         }
         trace.stage(PreparationTrace.Stage.STATUS);
         if (cancel.get() || paused() || (retry && !lowSpace)) {
           retry = true;
-          save(countsKnown, trace.ready, trace.total, trace.failed, JobState.Kind.PAUSED, "一時停止中");
+          save(countsKnown, trace, JobState.Kind.PAUSED, "一時停止中");
         } else if (!retry && !cancel.get()) {
           save(
               countsKnown,
-              trace.ready,
-              trace.total,
-              trace.failed,
-              trace.failed == 0 ? JobState.Kind.COMPLETE : JobState.Kind.PARTIAL,
-              trace.failed == 0 ? "準備できました" : "一部の写真を準備できませんでした");
-          if (trace.failed != 0)
+              trace,
+              trace.failures.total() == 0 ? JobState.Kind.COMPLETE : JobState.Kind.PARTIAL,
+              trace.failures.total() == 0 ? "準備できました" : "一部の写真を準備できませんでした");
+          if (trace.failures.total() != 0)
             OperationBreadcrumbs.record(Phase.BACKGROUND_PREPARATION, Result.PARTIAL);
         }
       } finally {
@@ -312,9 +313,7 @@ public final class PreviewPreparationJob extends JobService {
         trace.stage(PreparationTrace.Stage.STATUS);
         save(
             countsKnown,
-            trace.ready,
-            trace.total,
-            trace.failed,
+            trace,
             paused ? JobState.Kind.PAUSED : JobState.Kind.FAILED,
             paused ? "一時停止中" : "準備を再開できませんでした");
       }

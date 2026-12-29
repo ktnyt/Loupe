@@ -1287,6 +1287,24 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     return matches;
   }
 
+  // Only old rows without all three v6 columns are eligible. A partial receipt is not proof.
+  List<StagedAlias> legacyRecordDestinations(String file, String image) {
+    List<StagedAlias> matches = new ArrayList<>();
+    try (var rows =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT DISTINCT "
+                    + STAGED_ALIAS_FIELDS
+                    + ",target_path FROM staged_aliases WHERE target_uri IN (?,?) LIMIT 2",
+                new String[] {file, image})) {
+      while (rows.moveToNext()) {
+        if (!rows.isNull(6) || !rows.isNull(7) || !rows.isNull(8)) return List.of();
+        matches.add(stagedAlias(rows));
+      }
+    }
+    return matches;
+  }
+
   private static String stagedAliasVersion(PhotoRepository.Photo photo) {
     return PhotoRepository.isPrimaryStagedDocument(photo)
         ? photo.uri.toString()

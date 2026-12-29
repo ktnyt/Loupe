@@ -245,6 +245,61 @@ final class StagedSafChecks {
           require(
               verified.link().oldKey().equals(oldKey) && verified.link().useSelection(),
               "Recover original selection and history from exact bytes");
+          var db = journal.getWritableDatabase();
+          var alias = journal.stagedDestinations(relocated.toString(), null).get(0);
+          var revision = PhotoMoveRevision.decodePublished(alias.pin().version());
+          String version =
+              PhotoIdentity.tagLocationVersion(
+                  candidate.target(),
+                  revision.bytes(),
+                  revision.modified(),
+                  SyncPolicy.secondsToMillis(revision.added()),
+                  0);
+          db.beginTransaction();
+          try {
+            db.execSQL(
+                "UPDATE staged_aliases SET sha=? WHERE target_uri=?",
+                new Object[] {"0".repeat(64), relocated.toString()});
+            var trace = new RecordEvidence.Trace();
+            try {
+              PhotoRecordRecovery.verifyCandidate(
+                  context, journal, reader, candidate, detached, flags, null, () -> false, trace);
+              throw new AssertionError("Mismatched digest accepted");
+            } catch (java.io.IOException error) {
+              trace.failed(error);
+              require(
+                  trace.counts[RecordEvidence.Stage.DIGEST.ordinal()] == 1,
+                  "Report digest rejection");
+            }
+            db.execSQL(
+                "UPDATE local_photos SET media_version=? WHERE archive_key=? AND media_version=?",
+                new Object[] {version, oldKey, candidate.birth()});
+            db.execSQL(
+                "UPDATE staged_aliases SET bytes=NULL,sha=NULL,target_path=NULL WHERE target_uri=?",
+                new Object[] {relocated.toString()});
+            var legacy =
+                PhotoRecordRecovery.candidates(db, flags, java.util.Set.of(oldKey), () -> false)
+                    .get(path);
+            require(legacy != null && legacy.legacy(), "Find legacy identity");
+            var recovered =
+                PhotoRecordRecovery.verifyCandidate(
+                    context, journal, reader, legacy, detached, flags, null, () -> false);
+            require(
+                recovered.link().oldKey().equals(oldKey) && recovered.link().useSelection(),
+                "Verify legacy receipt against imported bytes");
+            db.execSQL(
+                "UPDATE staged_aliases SET bytes=1 WHERE target_uri=?",
+                new Object[] {relocated.toString()});
+            try {
+              PhotoRecordRecovery.verifyCandidate(
+                  context, journal, reader, legacy, detached, flags, recovered, () -> false);
+              throw new AssertionError("Partial receipt accepted");
+            } catch (java.io.IOException expected) {
+              // Incomplete modern receipts must not fall back to the import ledger.
+            }
+          } finally {
+            db.endTransaction();
+          }
           var cleared =
               flags.changed(
                   java.util.Map.of(

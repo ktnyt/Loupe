@@ -14,12 +14,19 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /** Publishes a completed archive to a location explicitly chosen by the user. */
 final class DiagnosticDestination {
-  private static final String FILE_NAME = "Loupe-diagnostics.zip";
+  static String archiveName(Date date) {
+    return "Loupe-diagnostics-"
+        + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(date)
+        + ".zip";
+  }
 
   static Intent folderPicker(Context context) {
     Intent intent =
@@ -58,7 +65,7 @@ final class DiagnosticDestination {
   static String downloads(Context context, byte[] archive) throws IOException {
     var resolver = context.getContentResolver();
     ContentValues values = new ContentValues();
-    values.put(MediaStore.MediaColumns.DISPLAY_NAME, FILE_NAME);
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, archiveName(new Date()));
     values.put(MediaStore.MediaColumns.MIME_TYPE, "application/zip");
     values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
     values.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -110,6 +117,7 @@ final class DiagnosticDestination {
     if (folderName == null) throw new IOException("Diagnostic folder unavailable");
 
     var resolver = context.getContentResolver();
+    String filename = availableName(context, tree, folderId, archiveName(new Date()));
     // The picker grants access to a folder. Only createDocument confers ownership of a new file.
     Uri created =
         DocumentsContract.createDocument(
@@ -135,7 +143,7 @@ final class DiagnosticDestination {
 
               @Override
               public Uri publish() throws IOException {
-                Uri renamed = DocumentsContract.renameDocument(resolver, created, FILE_NAME);
+                Uri renamed = DocumentsContract.renameDocument(resolver, created, filename);
                 if (renamed == null) throw new IOException("Diagnostic document not published");
                 return renamed;
               }
@@ -146,6 +154,34 @@ final class DiagnosticDestination {
               }
             });
     return describe(context, published, folderName);
+  }
+
+  private static String availableName(Context context, Uri tree, String folderId, String name)
+      throws IOException {
+    Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId);
+    var names = new java.util.HashSet<String>();
+    try (var cursor =
+        context
+            .getContentResolver()
+            .query(
+                children,
+                new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null,
+                null,
+                null)) {
+      if (cursor == null) throw new IOException("Diagnostic folder unavailable");
+      while (cursor.moveToNext()) names.add(cursor.getString(0));
+    }
+    return availableName(name, names);
+  }
+
+  static String availableName(String name, java.util.Set<String> names) {
+    String stem = name.substring(0, name.length() - 4);
+    String candidate = name;
+    for (int suffix = 1; names.contains(candidate); suffix++) {
+      candidate = stem + " (" + suffix + ").zip";
+    }
+    return candidate;
   }
 
   private static String describe(Context context, Uri file, String folderName) {

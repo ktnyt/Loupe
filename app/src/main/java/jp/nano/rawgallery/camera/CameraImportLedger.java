@@ -1141,6 +1141,16 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
   }
 
+  public synchronized boolean hasReceipt(MoveContent content) {
+    try (var row =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM receipts WHERE source_sha=? AND source_bytes=? LIMIT 1",
+                new String[] {content.sourceSha(), Long.toString(content.sourceBytes())})) {
+      return row.moveToFirst();
+    }
+  }
+
   public synchronized List<MoveContent> moveContents(String selectedSha, String[] references) {
     return moveContents(getReadableDatabase(), selectedSha, references);
   }

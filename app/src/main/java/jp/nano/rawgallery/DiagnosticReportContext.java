@@ -54,6 +54,11 @@ final class DiagnosticReportContext {
       // Optional platform observations are omitted if their service cannot answer.
     }
     report.put("network", network(context));
+    try {
+      report.put("preview_preparation", PreviewPreparationJob.diagnostics(context));
+    } catch (RuntimeException unavailable) {
+      report.put("preview_preparation", JSONObject.NULL);
+    }
     return report;
   }
 
