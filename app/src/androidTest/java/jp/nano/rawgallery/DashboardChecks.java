@@ -134,7 +134,7 @@ final class DashboardChecks {
             var recovery = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
             recovery.recovered(3, 4);
             require(
-                recovery.snapshot().detail().equals("照合一致 3件　確認できず 4件"),
+                recovery.snapshot().detail().equals("照合一致 3件\n確認できず 4件"),
                 "separate matches and rejections");
             var interrupted = new GalleryProgress.Run(GalleryProgress.Stage.MEDIA);
             interrupted.close();

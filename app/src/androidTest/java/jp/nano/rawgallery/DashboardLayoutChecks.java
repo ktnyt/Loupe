@@ -86,7 +86,8 @@ final class DashboardLayoutChecks {
                   a.scanSource = () -> kind.equals("running") ? scan : null;
                   var history = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
                   history.recovered(12, 3);
-                  a.recoverySource = () -> kind.equals("complete") ? history : null;
+                  a.recoverySource =
+                      () -> kind.equals("complete") || kind.equals("running") ? history : null;
                   set(a, "observation", value);
                   set(a, "detail", -1);
                   invoke(a, "screen");

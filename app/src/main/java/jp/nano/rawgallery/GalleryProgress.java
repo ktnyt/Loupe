@@ -122,6 +122,7 @@ final class GalleryProgress {
 
     String title() {
       if (active()) return stage.label;
+      if (state == State.COMPLETE && stage == Stage.RECOVERY) return "セレクトと共有履歴の照合結果";
       String name = stage == Stage.RECOVERY ? "セレクトと共有履歴の照合" : "写真一覧の更新";
       return name
           + switch (state) {
@@ -133,7 +134,7 @@ final class GalleryProgress {
 
     String detail() {
       if (state == State.COMPLETE && stage == Stage.RECOVERY)
-        return "照合一致 " + number(done) + "件　確認できず " + number(rejected) + "件";
+        return "照合一致 " + number(done) + "件\n確認できず " + number(rejected) + "件";
       if (state == State.COMPLETE) return number(done) + "件を一覧に反映";
       if (done < 0) return "";
       String count = number(done) + (total > 0 ? " / " + number(total) : "") + "件";
@@ -145,7 +146,7 @@ final class GalleryProgress {
       if (!active())
         return new SimpleDateFormat("HH:mm:ss", Locale.JAPAN).format(new Date(wall))
             + "　所要 "
-            + duration(seconds);
+            + (seconds == 0 ? "1秒未満" : duration(seconds));
       return "経過 " + duration(seconds) + (unchanged >= 10 ? "　進捗更新から " + duration(unchanged) : "");
     }
 
