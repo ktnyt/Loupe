@@ -7,6 +7,36 @@ import org.junit.jupiter.api.Test;
 
 class PhotoRecordRecoveryTest {
   @Test
+  void newPublicationCannotReuseOldRecordsBeforeVerification() throws Exception {
+    var id = new PhotoIdentity("folder", "tag");
+    var photo = new PhotoRepository.Photo(null, "a.jpg", "DCIM/", 3, 32, 0, 0, 0, id);
+    var verified =
+        new PhotoRecordRecovery.Verified(
+            photo.snapshotCacheKey(),
+            new PhotoRecordRecovery.Link("original", true, false),
+            "digest",
+            null);
+    long mount = GalleryRemount.state.stableGeneration();
+    try {
+      PhotoRecordRecovery.publishVerified(mount, Map.of("folder", verified));
+      var displayed = photo.withTaken(1);
+      assertEquals("original", displayed.selectionId());
+      assertEquals("original", displayed.historyId());
+      assertEquals("folder", displayed.archiveKey());
+      assertTrue(PhotoRecordRecovery.invalidatePublication());
+      assertFalse(displayed.recordsCurrent());
+      assertThrows(java.io.IOException.class, displayed::selectionId);
+      assertEquals("folder", displayed.historyId());
+      var sameMetadata = photo.withTaken(1);
+      assertEquals("folder", sameMetadata.selectionId());
+      assertEquals("folder", sameMetadata.historyId());
+      assertNull(sameMetadata.records);
+    } finally {
+      PhotoRecordRecovery.publishVerified(mount, Map.of());
+    }
+  }
+
+  @Test
   void bothDirectionsKeepExplicitClearsAndReselection() throws Exception {
     var original = "original";
     var detached = "folder";

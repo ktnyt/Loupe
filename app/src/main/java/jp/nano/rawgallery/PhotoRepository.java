@@ -172,12 +172,17 @@ public final class PhotoRepository {
           shareSourceRevision);
     }
 
+    boolean recordsCurrent() {
+      return records == null || records.equals(PhotoRecordRecovery.lookup(this));
+    }
+
     String selectionId() throws IOException {
+      if (!recordsCurrent()) throw new IOException("写真の記録を再確認しています");
       return records == null ? archiveKey() : records.selection(archiveKey());
     }
 
     String historyId() throws IOException {
-      return records == null ? archiveKey() : records.history(archiveKey());
+      return records == null || !recordsCurrent() ? archiveKey() : records.history(archiveKey());
     }
 
     String archiveKey() throws IOException {

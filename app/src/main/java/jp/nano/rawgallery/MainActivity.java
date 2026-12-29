@@ -77,7 +77,7 @@ public final class MainActivity extends DiagnosticActivity {
   private List<ShareHistoryUi.Item> historyFor(PhotoRepository.Photo photo) {
     try {
       var current = shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
-      if (photo.records == null) return current;
+      if (photo.records == null || !photo.recordsCurrent()) return current;
       var previous = shareHistory.getOrDefault(photo.records.oldKey(), Collections.emptyList());
       return ShareHistoryUi.merge(previous, current);
     } catch (IOException unavailable) {
@@ -2969,6 +2969,7 @@ public final class MainActivity extends DiagnosticActivity {
         || earlyReadQueued
         || earlyVersion == EarlyDisplay.version()) return;
     earlyVersion = EarlyDisplay.version();
+    rankCache.clear();
     indexUpdates.published();
     LibraryScreen screen = libraryScreen();
     if (!indexUpdates.canApply(screen)) {
@@ -3271,6 +3272,10 @@ public final class MainActivity extends DiagnosticActivity {
           if (!loaded[0]) {
             store.retryLoad();
             refresh.run();
+            return;
+          }
+          if (!photo.recordsCurrent()) {
+            rankChangedFeedback();
             return;
           }
           boolean expected = chosen[0];

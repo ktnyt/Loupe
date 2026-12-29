@@ -715,6 +715,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       DiagnosticLog.event("index.publish_start", request, "groups", groups.size());
       SQLiteDatabase db = index.getWritableDatabase();
       long publishedAt;
+      boolean invalidated;
       db.beginTransaction();
       try {
         db.delete("photos", null, null);
@@ -788,11 +789,12 @@ final class GalleryIndex extends SQLiteOpenHelper {
         ContentValues state = new ContentValues();
         state.put("id", 1);
         state.put("signature", before + captureSignature);
-        publishedAt = System.currentTimeMillis();
+        publishedAt = Math.max(previousUpdate + 1, System.currentTimeMillis());
         state.put("updated", publishedAt);
         db.insertWithOnConflict("state", null, state, SQLiteDatabase.CONFLICT_REPLACE);
         if (generation != GalleryRemount.state.generation()
             || !access.equals(GalleryRemount.Access.read(c))) throw new StorageChanged();
+        invalidated = PhotoRecordRecovery.invalidatePublication();
         db.setTransactionSuccessful();
       } finally {
         db.endTransaction();
@@ -802,7 +804,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
       EarlyGallery.published(photos);
       PhotoRecordRecovery.schedule(c, generation, publishedAt);
       // A background publisher may be ahead of the activity's queued rescan.
-      if (restored && GalleryRemount.state.stableGeneration() == generation) EarlyDisplay.changed();
+      if ((invalidated || restored) && GalleryRemount.state.stableGeneration() == generation)
+        EarlyDisplay.changed();
       if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
       return true;

@@ -40,7 +40,25 @@ final class PhotoRecordRecovery {
 
   private record Overlay(long mount, Map<String, Verified> links) {}
 
-  private static volatile Overlay active = new Overlay(-1, Map.of());
+  private static final Overlay EMPTY = new Overlay(-1, Map.of());
+  private static volatile Overlay active = EMPTY;
+  // Cached witnesses can avoid a second hash, but can never authorize a lookup.
+  private static volatile Overlay proofs = EMPTY;
+
+  static synchronized boolean publishVerified(long mount, Map<String, Verified> links) {
+    var previous = active;
+    active = new Overlay(mount, Map.copyOf(links));
+    proofs = active;
+    return notifyChange(previous.mount, mount, previous.links, links);
+  }
+
+  static synchronized boolean invalidatePublication() {
+    latest = 0;
+    if (pending != null) pending.cancel(false);
+    boolean changed = !active.links.isEmpty();
+    active = EMPTY;
+    return changed;
+  }
 
   static Link lookup(PhotoRepository.Photo photo) {
     var state = active;
@@ -64,7 +82,9 @@ final class PhotoRecordRecovery {
   // An index publication can overtake the Sharesheet callback or the star write.
   // Keep the operated document, never just its filename, until its own bytes are checked.
   static void observe(PhotoRepository.Photo photo) {
-    if (photo.records != null
+    if (photo.uri == null
+        || photo.records != null
+        || photo.mediaRevision != null
         || photo.movedIdentity == null
         || PhotoRepository.cameraSyncDocumentPath(photo.uri) == null
         || GalleryRemount.volume(photo.uri) == null) return;
@@ -263,7 +283,7 @@ final class PhotoRecordRecovery {
             } else continue;
             if (!shared.contains(detached) && !ranks.hasFlag(detached)) continue;
           }
-          var prior = active.mount == mount ? active.links.get(key) : null;
+          var prior = proofs.mount == mount ? proofs.links.get(key) : null;
           var verified = verifyCandidate(app, store, mover, old, photo, ranks, prior, stopped);
           links.put(key, verified);
           detachedKeys.put(key, detached);
@@ -290,14 +310,13 @@ final class PhotoRecordRecovery {
       PhotoMove.check(stopped);
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
-        var previous = active;
-        active = new Overlay(mount, Map.copyOf(links));
+        boolean changed = publishVerified(mount, links);
         remember.apply();
+        var verifiedKeys = new HashSet<>(detachedKeys.values());
         observations
             .entrySet()
-            .removeIf(
-                e -> detachedKeys.containsValue(e.getValue().photo.movedIdentity.archiveKey()));
-        if (notifyChange(previous.mount, mount, previous.links, links)) EarlyDisplay.changed();
+            .removeIf(e -> verifiedKeys.contains(e.getValue().photo.movedIdentity.archiveKey()));
+        if (changed) EarlyDisplay.changed();
       }
       DiagnosticLog.event(
           "records.recovered",
