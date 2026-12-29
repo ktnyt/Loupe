@@ -173,7 +173,7 @@ public final class PhotoRepository {
     }
 
     boolean recordsCurrent() {
-      return records == null || records.equals(PhotoRecordRecovery.lookup(this));
+      return java.util.Objects.equals(records, PhotoRecordRecovery.lookup(this));
     }
 
     String selectionId() throws IOException {

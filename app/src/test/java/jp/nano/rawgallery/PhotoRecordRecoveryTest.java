@@ -31,6 +31,10 @@ class PhotoRecordRecoveryTest {
       assertEquals("folder", sameMetadata.selectionId());
       assertEquals("folder", sameMetadata.historyId());
       assertNull(sameMetadata.records);
+      PhotoRecordRecovery.publishVerified(mount, Map.of("folder", verified));
+      assertFalse(sameMetadata.recordsCurrent());
+      assertThrows(java.io.IOException.class, sameMetadata::selectionId);
+      assertEquals("original", sameMetadata.withTaken(1).selectionId());
     } finally {
       PhotoRecordRecovery.publishVerified(mount, Map.of());
     }

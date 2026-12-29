@@ -3275,6 +3275,7 @@ public final class MainActivity extends DiagnosticActivity {
             return;
           }
           if (!photo.recordsCurrent()) {
+            if (generation == screen && detail) showPhoto(index, returnToRanking);
             rankChangedFeedback();
             return;
           }
@@ -3371,7 +3372,25 @@ public final class MainActivity extends DiagnosticActivity {
     showPhoto(position, fromRanking, ViewerTrace.OTHER);
   }
 
+  // Keep the viewer's target fixed. Rebind just its burst to the current record
+  // references when opening or retrying, without replacing the gallery underneath it.
+  private void rebindRecordKeys(int position) {
+    if (position < 0 || position >= photos.size()) return;
+    List<PhotoRepository.Photo> rebound = null;
+    for (int member : photoBundles.getOrDefault(position, List.of(position))) {
+      var photo = photos.get(member);
+      if (photo.recordsCurrent()) continue;
+      if (rebound == null) rebound = new ArrayList<>(photos);
+      rebound.set(member, photo.withTaken(photo.taken));
+    }
+    if (rebound != null) {
+      photos = rebound;
+      rankCache.clear();
+    }
+  }
+
   private void showPhoto(int position, boolean fromRanking, String origin) {
+    rebindRecordKeys(position);
     PhotoRepository.Photo photo =
         position >= 0 && position < photos.size() ? photos.get(position) : null;
     if (photo != null && GalleryRemount.pending(photo.uri)) {
