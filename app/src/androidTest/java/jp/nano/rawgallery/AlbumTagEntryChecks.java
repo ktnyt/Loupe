@@ -62,7 +62,7 @@ final class AlbumTagEntryChecks {
   static Button button(View v, String name) {
     if (v instanceof Button
         && (name.contentEquals(((Button) v).getText())
-            || name.contentEquals(v.getContentDescription()))) return (Button) v;
+            || android.text.TextUtils.equals(name, v.getContentDescription()))) return (Button) v;
     if (v instanceof ViewGroup)
       for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
         Button b = button(((ViewGroup) v).getChildAt(i), name);
