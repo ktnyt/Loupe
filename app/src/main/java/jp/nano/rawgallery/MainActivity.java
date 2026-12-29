@@ -3269,14 +3269,14 @@ public final class MainActivity extends DiagnosticActivity {
         v -> {
           if (busy[0]) return;
           GalleryUi.feedback(v);
-          if (!loaded[0]) {
-            store.retryLoad();
-            refresh.run();
-            return;
-          }
           if (!photo.recordsCurrent()) {
             if (generation == screen && detail) showPhoto(index, returnToRanking);
             rankChangedFeedback();
+            return;
+          }
+          if (!loaded[0]) {
+            store.retryLoad();
+            refresh.run();
             return;
           }
           boolean expected = chosen[0];
