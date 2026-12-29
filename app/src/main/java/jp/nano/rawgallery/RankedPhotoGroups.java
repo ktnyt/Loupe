@@ -22,7 +22,7 @@ final class RankedPhotoGroups {
       }
       if (members.size() == 1 && photos.get(members.get(0)).isVideo()) continue;
       List<String> ids = new ArrayList<>();
-      for (int member : members) ids.add(photos.get(member).archiveKey());
+      for (int member : members) ids.add(photos.get(member).selectionId());
       Set<String> selected = ranks.selected(ids);
       for (int i = 0; i < members.size(); i++) {
         if (selected.contains(ids.get(i)) == (filter != 2)) result.add(List.of(members.get(i)));

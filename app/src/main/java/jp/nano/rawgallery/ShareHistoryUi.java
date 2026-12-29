@@ -35,6 +35,20 @@ final class ShareHistoryUi {
     }
   }
 
+  static List<Item> merge(List<Item> previous, List<Item> current) {
+    if (previous.isEmpty()) return current;
+    if (current.isEmpty()) return previous;
+    var combined = new ArrayList<>(previous);
+    combined.addAll(current);
+    combined.sort(
+        Comparator.comparingLong((Item a) -> a.entry.handedOffAt)
+            .reversed()
+            .thenComparing(a -> a.entry.packageName));
+    var packages = new HashSet<String>();
+    combined.removeIf(item -> !packages.add(item.entry.packageName));
+    return List.copyOf(combined);
+  }
+
   static Map<String, List<Item>> load(Context context) {
     Map<String, List<ShareHistoryStore.Entry>> stored;
     try (ShareHistoryStore db = new ShareHistoryStore(context)) {

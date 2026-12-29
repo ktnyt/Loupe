@@ -62,6 +62,7 @@ public final class PhotoRepository {
     final PhotoIdentity movedIdentity;
     final MediaRevision mediaRevision;
     final ShareSourceRevision shareSourceRevision;
+    final PhotoRecordRecovery.Link records;
     private volatile String cachedLegacyArchiveKey;
 
     public Photo(Uri u, String n, String f, long s, long m, long t) {
@@ -122,6 +123,7 @@ public final class PhotoRepository {
       this.movedIdentity = movedIdentity;
       this.mediaRevision = mediaRevision;
       this.shareSourceRevision = shareSourceRevision;
+      this.records = movedIdentity == null ? null : PhotoRecordRecovery.lookup(this);
     }
 
     String snapshotCacheKey() {
@@ -168,6 +170,14 @@ public final class PhotoRepository {
           identity,
           mediaRevision,
           shareSourceRevision);
+    }
+
+    String selectionId() throws IOException {
+      return records != null && records.useSelection() ? records.oldKey() : archiveKey();
+    }
+
+    String historyId() throws IOException {
+      return records == null ? archiveKey() : records.oldKey();
     }
 
     String archiveKey() throws IOException {

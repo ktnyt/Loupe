@@ -121,6 +121,7 @@ final class DiagnosticExport {
           "image.draw_superseded",
           "image.fail",
           "image.recovery",
+          "records.recovered",
           "storage.breakdown",
           "image.failure_applied",
           "image.frame_commit",
@@ -588,18 +589,20 @@ final class DiagnosticExport {
             safe.append(output).append('\n');
             continue;
           }
-          if ("storage.breakdown".equals(event)) {
+          if ("storage.breakdown".equals(event) || "records.recovered".equals(event)) {
             boolean valid = true;
             for (String field :
-                List.of(
-                    "photos",
-                    "size_unknown",
-                    "selected_here",
-                    "selected_other",
-                    "selection_unmatched",
-                    "receipt_matches",
-                    "receipt_missing",
-                    "receipt_unknown")) {
+                "records.recovered".equals(event)
+                    ? List.of("candidates", "verified", "selected", "shared", "rejected")
+                    : List.of(
+                        "photos",
+                        "size_unknown",
+                        "selected_here",
+                        "selected_other",
+                        "selection_unmatched",
+                        "receipt_matches",
+                        "receipt_missing",
+                        "receipt_unknown")) {
               if (!scrollNumber(data, output, field, -1, Integer.MAX_VALUE)) {
                 valid = false;
                 break;

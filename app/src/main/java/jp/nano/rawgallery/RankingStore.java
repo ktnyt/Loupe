@@ -130,6 +130,11 @@ final class RankingStore {
       return result;
     }
 
+    boolean hasFlag(String key) throws IOException {
+      requireReady();
+      return values.containsKey(selectionKey(key)) || values.containsKey(singleBestKey(key));
+    }
+
     boolean selected(String archiveKey) throws IOException {
       return selected(archiveKey, false);
     }

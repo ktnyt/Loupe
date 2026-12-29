@@ -76,7 +76,10 @@ public final class MainActivity extends DiagnosticActivity {
 
   private List<ShareHistoryUi.Item> historyFor(PhotoRepository.Photo photo) {
     try {
-      return shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
+      var current = shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
+      if (photo.records == null) return current;
+      var previous = shareHistory.getOrDefault(photo.historyId(), Collections.emptyList());
+      return ShareHistoryUi.merge(previous, current);
     } catch (IOException unavailable) {
       return Collections.emptyList();
     }
@@ -1396,7 +1399,7 @@ public final class MainActivity extends DiagnosticActivity {
     if (snapshot.phase() != RankingStore.Phase.READY)
       throw new IOException("Selection unavailable");
     if (group.size() == 1) {
-      String id = photos.get(group.get(0)).archiveKey();
+      String id = photos.get(group.get(0)).selectionId();
       return snapshot.selected(id) ? Set.of(id) : Set.of();
     }
     if (snapshot != cachedRanks) {
@@ -1406,7 +1409,7 @@ public final class MainActivity extends DiagnosticActivity {
     Set<String> selected = rankCache.get(group);
     if (selected == null) {
       List<String> ids = new ArrayList<>();
-      for (int member : group) ids.add(photos.get(member).archiveKey());
+      for (int member : group) ids.add(photos.get(member).selectionId());
       selected = snapshot.selected(ids);
       rankCache.put(List.copyOf(group), selected);
     }
@@ -1416,7 +1419,7 @@ public final class MainActivity extends DiagnosticActivity {
   private RankingStore.Burst rankingBasis(RankingStore.Snapshot snapshot, List<Integer> members)
       throws IOException {
     List<String> ids = new ArrayList<>();
-    for (int i : members) ids.add(photos.get(i).archiveKey());
+    for (int i : members) ids.add(photos.get(i).selectionId());
     return snapshot.burst(ids);
   }
 
@@ -1451,7 +1454,7 @@ public final class MainActivity extends DiagnosticActivity {
             if (group.size() < 2) continue;
             try {
               List<String> ids = new ArrayList<>();
-              for (int i : group) ids.add(source.get(i).archiveKey());
+              for (int i : group) ids.add(source.get(i).selectionId());
               bursts.add(ids);
             } catch (IOException failure) {
               DiagnosticLog.event("selection.legacy.keyFailed", 0);
@@ -1704,7 +1707,7 @@ public final class MainActivity extends DiagnosticActivity {
       List<PhotoRepository.Photo> chosen = new ArrayList<>();
       for (int member : burstMembers) {
         PhotoRepository.Photo photo = photos.get(member);
-        if (selected.contains(photo.archiveKey())) {
+        if (selected.contains(photo.selectionId())) {
           if (GalleryRemount.pending(photo.uri)) {
             explainGalleryWait(-1, true);
             return;
@@ -1925,7 +1928,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private Set<String> rankingIds(List<Integer> targets) throws IOException {
     Set<String> ids = new HashSet<>();
-    for (int member : targets) ids.add(photos.get(member).archiveKey());
+    for (int member : targets) ids.add(photos.get(member).selectionId());
     return ids;
   }
 
@@ -2576,6 +2579,7 @@ public final class MainActivity extends DiagnosticActivity {
         && left.taken == right.taken
         && left.added == right.added
         && left.created == right.created
+        && Objects.equals(left.records, right.records)
         && Objects.equals(left.movedIdentity, right.movedIdentity)
         && Objects.equals(left.mediaRevision, right.mediaRevision)
         && Objects.equals(left.shareSourceRevision, right.shareSourceRevision);
@@ -3131,7 +3135,7 @@ public final class MainActivity extends DiagnosticActivity {
           Set<String> saved = stars(snapshot, members);
           if (!saved.isEmpty())
             for (int member : members)
-              if (saved.contains(photos.get(member).archiveKey())) {
+              if (saved.contains(photos.get(member).selectionId())) {
                 representative = member;
                 break;
               }
@@ -3175,7 +3179,7 @@ public final class MainActivity extends DiagnosticActivity {
       List<Integer> group = photoBundles.get(members.get(0));
       if (group != null && !p.isVideo()) {
         try {
-          if (stars(snapshot, group).contains(p.archiveKey())) {
+          if (stars(snapshot, group).contains(p.selectionId())) {
             cell.badges.rank = "★";
             cell.setContentDescription(cell.getContentDescription() + "、セレクト済み");
           }
@@ -3216,7 +3220,7 @@ public final class MainActivity extends DiagnosticActivity {
     SingleBestRecovery recovery = new SingleBestRecovery(viewer);
     final String key;
     try {
-      key = photo.archiveKey();
+      key = photo.selectionId();
     } catch (IOException e) {
       Button retry =
           viewer.action("1位", "セレクト", "セレクトを読み込めませんでした。押すと再試行", () -> showPhoto(index, false));
@@ -3659,7 +3663,7 @@ public final class MainActivity extends DiagnosticActivity {
     RankingStore.Snapshot snapshot = rankingStore.snapshot();
     try {
       Map<String, Integer> members = new HashMap<>();
-      for (int member : burstMembers) members.put(photos.get(member).archiveKey(), member);
+      for (int member : burstMembers) members.put(photos.get(member).selectionId(), member);
       RankingStore.Burst basis = snapshot.burst(new ArrayList<>(members.keySet()));
       PhotoRanking displayed = displayRanking(basis);
       rankingMembers.clear();
@@ -4227,7 +4231,7 @@ public final class MainActivity extends DiagnosticActivity {
       List<Integer> group = photoBundles.get(index);
       if (group != null && snapshot.phase() == RankingStore.Phase.READY)
         try {
-          if (!photo.isVideo() && stars(snapshot, group).contains(photo.archiveKey()))
+          if (!photo.isVideo() && stars(snapshot, group).contains(photo.selectionId()))
             best.add(photo.uri.toString());
         } catch (Exception ignored) {
         }
@@ -4295,7 +4299,7 @@ public final class MainActivity extends DiagnosticActivity {
                 for (File file : prepared.files)
                   uris.add(Uri.parse("content://jp.nano.rawgallery.share/" + file.getName()));
                 ArrayList<String> historyKeys = new ArrayList<>();
-                for (PhotoRepository.Photo photo : selection) historyKeys.add(photo.archiveKey());
+                for (PhotoRepository.Photo photo : selection) historyKeys.add(photo.historyId());
                 final String historySession =
                     ShareHistoryReceiver.begin(
                         getApplicationContext(), historyKeys, System.currentTimeMillis());
