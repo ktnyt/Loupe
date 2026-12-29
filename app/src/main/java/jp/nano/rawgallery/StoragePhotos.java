@@ -171,7 +171,7 @@ final class StoragePhotos {
           .computeIfAbsent(group, ignored -> new ArrayList<>(1))
           .add(
               new Member(
-                  photo.archiveKey(),
+                  photo.selectionId(),
                   photo.size,
                   onVolume,
                   onVolume && backup != null ? backup.classify(photo) : null));

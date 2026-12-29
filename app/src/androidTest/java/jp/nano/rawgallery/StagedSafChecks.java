@@ -192,6 +192,74 @@ final class StagedSafChecks {
                         fixture.resolver::openFileDescriptor,
                         () -> {},
                         (uri, columns, args) -> new android.database.MatrixCursor(columns)));
+        var oldKey = previousExternal.archiveKey();
+        var flags =
+            RankingStore.Snapshot.loaded(
+                context, java.util.Map.of("select-v1-" + PhotoKeyDigest.sha256(oldKey), "1"));
+        var path = PhotoIdentityIndex.path(retainedDocumentOnly);
+        var candidates =
+            PhotoRecordRecovery.candidates(
+                journal.getReadableDatabase(), flags, java.util.Set.of(oldKey), () -> false);
+        var candidate = candidates.get(path);
+        require(
+            candidate != null && candidate.selected() && candidate.shared(),
+            "Find both records by the staged move path");
+        var withoutRow = new java.util.HashMap<String, PhotoRepository.Photo>();
+        withoutRow.put(path, retainedDocumentOnly);
+        PhotoIdentityIndex.resolve(context, journal, withoutRow, java.util.Map.of());
+        var detached = withoutRow.get(path);
+        var first =
+            RankingStore.Snapshot.loaded(
+                context,
+                java.util.Map.of("select-v1-" + PhotoKeyDigest.sha256(detached.archiveKey()), "1"));
+        require(
+            PhotoRecordRecovery.candidates(
+                    journal.getReadableDatabase(), first, java.util.Set.of(), () -> false)
+                .containsKey(path),
+            "First star on a document-only photo must trigger proof");
+        require(
+            PhotoRecordRecovery.candidates(
+                    journal.getReadableDatabase(),
+                    RankingStore.Snapshot.loaded(context, java.util.Map.of()),
+                    java.util.Set.of(detached.archiveKey()),
+                    () -> false)
+                .containsKey(path),
+            "First handoff on a document-only photo must trigger proof");
+        require(
+            !oldKey.equals(detached.archiveKey()),
+            "Document-only snapshot uses an independent identity");
+        try (var reader =
+            new PhotoMove(
+                context,
+                ledger,
+                history,
+                new PhotoMoveStore(context),
+                point -> {},
+                fixture.resolver::openInputStream,
+                fixture.resolver::openFileDescriptor,
+                () -> {},
+                (uri, columns, args) -> new android.database.MatrixCursor(columns))) {
+          var verified =
+              PhotoRecordRecovery.verifyCandidate(
+                  context, journal, reader, candidate, detached, flags, null, () -> false);
+          require(
+              verified.link().oldKey().equals(oldKey) && verified.link().useSelection(),
+              "Recover original selection and history from exact bytes");
+          var cleared =
+              flags.changed(
+                  java.util.Map.of(
+                      "select-v1-" + PhotoKeyDigest.sha256(detached.archiveKey()), "0"));
+          var checked =
+              PhotoRecordRecovery.verifyCandidate(
+                  context, journal, reader, candidate, detached, cleared, verified, () -> false);
+          require(!checked.link().useSelection(), "A later explicit deselection must survive");
+          try {
+            PhotoRecordRecovery.verifyCandidate(
+                context, journal, reader, candidate, detached, flags, null, () -> true);
+            throw new AssertionError("Accepted a cancelled proof");
+          } catch (java.io.InterruptedIOException expected) {
+          }
+        }
         var restoredTile = noRow.gridImage(retainedDocumentOnly, 400, () -> false, null);
         require(
             restoredTile.proof() == null && restoredTile.bitmap().getWidth() > 0,
@@ -212,6 +280,25 @@ final class StagedSafChecks {
                 && freshDocumentOnly.modified != retainedDocumentOnly.modified
                 && freshDocumentOnly.mediaRevision == null,
             "SAF-only selection sees equal length and a distinguishable modified time");
+        try (var reader =
+            new PhotoMove(
+                context,
+                ledger,
+                history,
+                new PhotoMoveStore(context),
+                point -> {},
+                fixture.resolver::openInputStream,
+                fixture.resolver::openFileDescriptor,
+                () -> {},
+                (uri, columns, args) -> new android.database.MatrixCursor(columns))) {
+          try {
+            PhotoRecordRecovery.verifyCandidate(
+                context, journal, reader, candidate, freshDocumentOnly, flags, null, () -> false);
+            throw new AssertionError(
+                "An equal-length replacement inherited another photo's records");
+          } catch (IOException expected) {
+          }
+        }
         require(
             repository.readProof(freshDocumentOnly) == null,
             "Refreshed SAF-only metadata can distinguish an equal-length replacement");

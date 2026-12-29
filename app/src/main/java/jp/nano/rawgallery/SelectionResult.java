@@ -45,7 +45,7 @@ final class SelectionResult {
                 Set<String> best = stars.read(ranks, group);
                 Set<Integer> winners = new HashSet<>();
                 for (int member : group)
-                  if (best.contains(galleryPhotos.get(member).archiveKey())) winners.add(member);
+                  if (best.contains(galleryPhotos.get(member).selectionId())) winners.add(member);
                 return winners;
               } catch (IllegalArgumentException | IOException e) {
                 retryRanking = true;
