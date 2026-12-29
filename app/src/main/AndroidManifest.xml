@@ -58,6 +58,7 @@
         </receiver>
         <activity android:name=".CameraImportActivity" android:exported="false" />
         <activity android:name=".DashboardActivity" android:exported="false" />
+        <activity android:name=".StorageUsageActivity" android:exported="false" />
         <service android:name=".NanoBananaService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Old task entries return to browsing without submitting an old request. -->
         <activity-alias android:name=".NanoBananaActivity" android:targetActivity=".MainActivity" android:exported="false" />

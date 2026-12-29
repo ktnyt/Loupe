@@ -27,8 +27,10 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   private final Context context;
 
+  static final String FILE_NAME = "gallery-index.db";
+
   GalleryIndex(Context c) {
-    super(c, "gallery-index.db", null, 6);
+    super(c, FILE_NAME, null, 6);
     context = c.getApplicationContext();
     setWriteAheadLoggingEnabled(true);
   }
@@ -135,6 +137,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
     final List<PhotoRepository.Photo> photos = new ArrayList<>();
     final List<List<Integer>> bundles = new ArrayList<>();
     int burstGapMillis = -1;
+  }
+
+  static Cursor storageRows(SQLiteDatabase db, int after) {
+    return db.rawQuery(
+        "SELECT state.updated,ordinal,bundle,"
+            + COLS
+            + " FROM state LEFT JOIN photos ON ordinal>? WHERE state.id=1 ORDER BY ordinal LIMIT 256",
+        new String[] {Integer.toString(after)});
   }
 
   static Cursor albumRows(SQLiteDatabase db, String folder) {

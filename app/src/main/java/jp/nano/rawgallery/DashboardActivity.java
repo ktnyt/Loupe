@@ -169,6 +169,15 @@ public final class DashboardActivity extends DiagnosticActivity {
                 () -> startActivity(new android.content.Intent(this, E2SyncActivity.class)));
         margin(e2, 16, 0, 16, 8);
       }
+      margin(
+          new SyncSettingsUi.ActionButton(
+              this,
+              "ストレージ",
+              () -> startActivity(new android.content.Intent(this, StorageUsageActivity.class))),
+          16,
+          8,
+          16,
+          0);
       margin(new SyncSettingsUi.ActionButton(this, "診断記録", diagnostics::show), 16, 8, 16, 8);
     } else {
       LinearLayout panel = row();

@@ -74,10 +74,17 @@ final class ArchiveStore extends SQLiteOpenHelper {
   }
 
   java.util.Set<String> verifiedKeys() {
+    return verifiedKeys(getReadableDatabase(), () -> false);
+  }
+
+  static java.util.Set<String> verifiedKeys(
+      SQLiteDatabase db, java.util.function.BooleanSupplier stopped) {
     java.util.Set<String> keys = new java.util.HashSet<>();
-    try (Cursor c =
-        getReadableDatabase().rawQuery("SELECT key FROM photos WHERE state='verified'", null)) {
-      while (c.moveToNext()) keys.add(c.getString(0));
+    try (Cursor c = db.rawQuery("SELECT key FROM photos WHERE state='verified'", null)) {
+      while (c.moveToNext()) {
+        if (stopped.getAsBoolean()) return null;
+        keys.add(c.getString(0));
+      }
     }
     return keys;
   }

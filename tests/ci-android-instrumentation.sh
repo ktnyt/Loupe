@@ -408,6 +408,7 @@ run_instrumentation() {
       sharing/photo-edit) captures=(external-editor.png) ;;
       settings/dashboard-layout)
         captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
+        captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
         ;;
       settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;
     esac
