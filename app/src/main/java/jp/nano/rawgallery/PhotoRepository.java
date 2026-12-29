@@ -173,11 +173,11 @@ public final class PhotoRepository {
     }
 
     String selectionId() throws IOException {
-      return records != null && records.useSelection() ? records.oldKey() : archiveKey();
+      return records == null ? archiveKey() : records.selection(archiveKey());
     }
 
     String historyId() throws IOException {
-      return records == null ? archiveKey() : records.oldKey();
+      return records == null ? archiveKey() : records.history(archiveKey());
     }
 
     String archiveKey() throws IOException {

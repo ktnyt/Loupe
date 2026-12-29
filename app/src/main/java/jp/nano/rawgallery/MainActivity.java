@@ -78,7 +78,7 @@ public final class MainActivity extends DiagnosticActivity {
     try {
       var current = shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
       if (photo.records == null) return current;
-      var previous = shareHistory.getOrDefault(photo.historyId(), Collections.emptyList());
+      var previous = shareHistory.getOrDefault(photo.records.oldKey(), Collections.emptyList());
       return ShareHistoryUi.merge(previous, current);
     } catch (IOException unavailable) {
       return Collections.emptyList();

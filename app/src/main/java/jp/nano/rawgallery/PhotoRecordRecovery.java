@@ -14,7 +14,25 @@ import jp.nano.rawgallery.camera.CameraImportGate;
 final class PhotoRecordRecovery {
   private PhotoRecordRecovery() {}
 
-  record Link(String oldKey, boolean useSelection) {}
+  record Link(String oldKey, boolean useSelection, boolean restored) {
+    String selection(String current) {
+      return useSelection ? oldKey : current;
+    }
+
+    String history(String current) {
+      return restored ? current : oldKey;
+    }
+  }
+
+  static Link link(String current, String other, boolean restored, RankingStore.Snapshot ranks)
+      throws IOException {
+    String detached = restored ? other : current;
+    return new Link(other, restored == ranks.hasFlag(detached), restored);
+  }
+
+  static boolean notifyChange(long before, long after, Map<?, ?> previous, Map<?, ?> next) {
+    return !previous.equals(next) || (before != after && !next.isEmpty());
+  }
 
   record Candidate(String key, String birth, String target, boolean selected, boolean shared) {}
 
@@ -36,11 +54,12 @@ final class PhotoRecordRecovery {
   }
 
   private static final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
-  private static long latest;
+  private static long latest, latestMount;
   private static ScheduledFuture<?> pending;
 
   static synchronized void schedule(Context context, long mount, long updated) {
-    if (pending != null && !pending.isDone() && latest == updated) return;
+    if (pending != null && !pending.isDone() && latest == updated && latestMount == mount) return;
+    latestMount = mount;
     latest = updated;
     if (pending != null) pending.cancel(false);
     worker.setRemoveOnCancelPolicy(true);
@@ -48,7 +67,10 @@ final class PhotoRecordRecovery {
   }
 
   private static synchronized boolean current(long mount, long updated) {
-    return latest == updated && mount >= 0 && mount == GalleryRemount.state.stableGeneration();
+    return latest == updated
+        && latestMount == mount
+        && mount >= 0
+        && mount == GalleryRemount.state.stableGeneration();
   }
 
   private static void enqueue(Context app, long mount, long updated, int attempt) {
@@ -93,7 +115,7 @@ final class PhotoRecordRecovery {
         if (end <= 0) continue;
         String key = rows.getString(1);
         boolean selected = selectedDigests.contains(PhotoKeyDigest.sha256(key));
-        if (!selected && !shared.contains(key)) continue;
+        if (!selected && !shared.contains(key) && !ranks.hasFlag(key)) continue;
         if (!seen.add(key)) reused.add(key);
         String path = location.substring(0, end);
         var candidate =
@@ -131,6 +153,10 @@ final class PhotoRecordRecovery {
       long moveRevision = store.revision();
       var shared = history.snapshot().keySet();
       var sources = candidates(store.getReadableDatabase(), ranks, shared, stopped);
+      // A remembered pair is only a candidate. A returning MediaStore row must still
+      // pass the same receipt and full-content proof before using the other key.
+      var pairs = app.getSharedPreferences("verified-photo-record-pairs", Context.MODE_PRIVATE);
+      var remembered = pairs.getAll();
       var visible = new HashSet<String>();
       var possible = new HashMap<String, PhotoRepository.Photo>();
       var ambiguous = new HashSet<String>();
@@ -155,35 +181,59 @@ final class PhotoRecordRecovery {
         }
       }
       var links = new HashMap<String, Verified>();
+      var remember = pairs.edit();
+      var detachedKeys = new HashMap<String, String>();
       int selected = 0, histories = 0, rejected = 0;
       for (var entry : possible.entrySet()) {
         PhotoMove.check(stopped);
         var old = sources.get(entry.getKey());
         var photo = entry.getValue();
         String key = photo.archiveKey();
-        if (visible.contains(old.key)
+        boolean restored = key.equals(old.key);
+        if ((!restored && visible.contains(old.key))
             || ambiguous.contains(key)
             || ambiguous.contains(entry.getKey())) continue;
         try {
+          String pairId = PhotoKeyDigest.sha256(old.birth + "\n" + old.key);
+          String detached = key;
+          if (restored) {
+            if (!(remembered.get(pairId) instanceof String saved)
+                || !saved.matches("[0-9a-f]{64}")
+                || visible.contains(saved)) continue;
+            detached = saved;
+            if (!shared.contains(detached) && !ranks.hasFlag(detached)) continue;
+          }
           var prior = active.mount == mount ? active.links.get(key) : null;
           var verified = verifyCandidate(app, store, mover, old, photo, ranks, prior, stopped);
           links.put(key, verified);
-          boolean useSelection = verified.link.useSelection();
-          if (old.selected && useSelection) selected++;
-          if (old.shared) histories++;
+          detachedKeys.put(key, detached);
+          if (!restored && !key.equals(remembered.get(pairId))) remember.putString(pairId, key);
         } catch (IOException | RuntimeException invalid) {
           PhotoMove.check(stopped);
           rejected++;
         }
       }
       PhotoMove.check(stopped);
-      if (moveRevision != store.revision() || new RankingStore(app).snapshot() != ranks)
-        throw new InterruptedIOException();
+      if (moveRevision != store.revision()) throw new InterruptedIOException();
+      // A selection during a long verification only affects the final choice of key.
+      var latestRanks = new RankingStore(app).awaitReady();
+      for (var entry : links.entrySet()) {
+        var key = entry.getKey();
+        var verified = entry.getValue();
+        boolean restored = verified.link.oldKey.equals(key);
+        var other = restored ? detachedKeys.get(key) : verified.link.oldKey;
+        var link = link(key, other, restored, latestRanks);
+        entry.setValue(new Verified(verified.snapshot, link, verified.sha, verified.witness));
+        if (link.useSelection && latestRanks.selected(other)) selected++;
+        if (shared.contains(other)) histories++;
+      }
+      PhotoMove.check(stopped);
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
         var previous = active;
         active = new Overlay(mount, Map.copyOf(links));
-        if (!previous.links.equals(links)) EarlyDisplay.changed();
+        remember.apply();
+        if (notifyChange(previous.mount, mount, previous.links, links)) EarlyDisplay.changed();
       }
       DiagnosticLog.event(
           "records.recovered",
@@ -226,7 +276,7 @@ final class PhotoRecordRecovery {
     PhotoMove.check(stopped);
     return new Verified(
         photo.snapshotCacheKey(),
-        new Link(old.key, !ranks.hasFlag(photo.archiveKey())),
+        link(photo.archiveKey(), old.key, false, ranks),
         target.sha(),
         proof);
   }

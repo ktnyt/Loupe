@@ -6,6 +6,31 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class PhotoRecordRecoveryTest {
+  @Test
+  void bothDirectionsKeepExplicitClearsAndReselection() throws Exception {
+    var original = "original";
+    var detached = "folder";
+    var oldFlag = "select-v1-" + PhotoKeyDigest.sha256(original);
+    var newFlag = "select-v1-" + PhotoKeyDigest.sha256(detached);
+    var ranks = RankingStore.Snapshot.loaded(this, Map.of(oldFlag, "1"));
+    for (String value : List.of("0", "1")) {
+      ranks = ranks.changed(Map.of(oldFlag, value));
+      assertEquals(
+          original, PhotoRecordRecovery.link(detached, original, false, ranks).selection(detached));
+      ranks = ranks.changed(Map.of(newFlag, value));
+      var reverse = PhotoRecordRecovery.link(original, detached, true, ranks);
+      assertEquals(detached, reverse.selection(original));
+      assertEquals(original, reverse.history(original));
+      assertEquals(
+          detached, PhotoRecordRecovery.link(detached, original, false, ranks).selection(detached));
+      assertEquals(value.equals("1"), ranks.selected(reverse.selection(original)));
+      ranks = RankingStore.Snapshot.loaded(this, Map.of(oldFlag, value));
+    }
+    var links = Map.of(original, detached);
+    assertTrue(PhotoRecordRecovery.notifyChange(4, 5, links, links));
+    assertFalse(PhotoRecordRecovery.notifyChange(5, 5, links, links));
+  }
+
   private static ShareHistoryUi.Item item(String app, long time) {
     return new ShareHistoryUi.Item(new ShareHistoryStore.Entry(app, app, time), null);
   }
