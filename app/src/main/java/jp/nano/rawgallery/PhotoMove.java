@@ -3352,8 +3352,6 @@ final class PhotoMove implements AutoCloseable {
   record DisplayTarget(Uri uri, long bytes, String sha, String revision) {}
 
   DisplayTarget displayTarget(PhotoRepository.Photo photo) throws IOException {
-    if (ledger.stagedCounts().pending() != 0 || ledger.hasStagedPublication())
-      throw new InterruptedIOException("転送待ち");
     PhotoRepository.requireReadableLibraryUri(photo.uri);
     String path = PhotoRepository.cameraSyncDocumentPath(photo.uri);
     boolean document = path != null;
@@ -3375,6 +3373,7 @@ final class PhotoMove implements AutoCloseable {
     if (matches.size() != 1) throw targetChanged();
     var receipt = matches.get(0);
     Uri canonical = Uri.parse(receipt.target());
+    if (ledger.protectsStagedPhoto(receipt.target())) throw new InterruptedIOException("転送待ち");
     if (!volume.equals(receipt.pin().volume())
         || !volume.equals(PhotoStorage.volumeOf(canonical))
         || receipt.bytes() != photo.size

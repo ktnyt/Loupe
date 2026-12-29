@@ -19,6 +19,7 @@ public final class PreviewPreparationJob extends JobService {
       new DiagnosticExecutor("PreviewPreparation.worker", 1);
   private static volatile int visible;
   private PreparationTrace attempt;
+  private static volatile boolean inventory;
   private static final AtomicInteger active = new AtomicInteger();
 
   static void enter() {
@@ -107,6 +108,14 @@ public final class PreviewPreparationJob extends JobService {
     SharedPreferences p = c.getSharedPreferences("preview-preparation", 0);
     boolean power = charging(c), busy = transferring(c);
     synchronized (active) {
+      if (inventory)
+        return new DashboardObservation(
+            JobState.observed(JobState.Kind.RUNNING, 0, false, 0, 0, 0),
+            browsing(),
+            power,
+            busy,
+            -1,
+            0);
       return new DashboardObservation(
           snapshot(c), browsing(), power, busy, p.getInt("added", -1), p.getLong("elapsedMs", 0));
     }
@@ -177,6 +186,7 @@ public final class PreviewPreparationJob extends JobService {
       if (!cancel.get()) jobFinished(params, true);
       return;
     }
+    inventory = true;
     active.incrementAndGet();
     try (GalleryIndex index = new GalleryIndex(this)) {
       try {
@@ -184,6 +194,8 @@ public final class PreviewPreparationJob extends JobService {
         List<PhotoRepository.Photo> photos = index.load(null, "すべて").photos;
         trace.indexRows = photos.size();
         trace.phase(PreparationTrace.Stage.INVENTORY);
+        BitSet prepared = new BitSet(photos.size());
+        BitSet unavailable = new BitSet(photos.size());
 
         for (PhotoRepository.Photo p : photos) {
           trace.sample();
@@ -193,7 +205,16 @@ public final class PreviewPreparationJob extends JobService {
               return;
             }
             trace.total++;
-            if (repository.prepared(p)) trace.ready++;
+            try {
+              if (repository.prepared(p)) {
+                prepared.set(trace.inventoryChecked);
+                trace.ready++;
+              }
+            } catch (java.io.IOException | SecurityException e) {
+              DiagnosticLog.exception("preparation.item", "failed", e);
+              unavailable.set(trace.inventoryChecked);
+              trace.failed++;
+            }
           }
           trace.inventoryChecked++;
         }
@@ -202,7 +223,8 @@ public final class PreviewPreparationJob extends JobService {
         baseline = trace.ready;
         started = SystemClock.elapsedRealtime();
         trace.stage(PreparationTrace.Stage.STATUS);
-        save(countsKnown, trace.ready, trace.total, 0, JobState.Kind.RUNNING, "準備中");
+        save(countsKnown, trace.ready, trace.total, trace.failed, JobState.Kind.RUNNING, "準備中");
+        inventory = false;
         trace.phase(PreparationTrace.Stage.READINESS);
         for (PhotoRepository.Photo p : photos) {
           trace.stage(PreparationTrace.Stage.READINESS);
@@ -211,9 +233,9 @@ public final class PreviewPreparationJob extends JobService {
             retry = true;
             break;
           }
-          trace.preparationVisited++;
-          if (!local(p)) continue;
-          boolean wasReady = repository.prepared(p);
+          int position = trace.preparationVisited++;
+          if (!local(p) || unavailable.get(position)) continue;
+          boolean wasReady = prepared.get(position);
           if (wasReady && PreviewPlaceholders.get(this).has(p)) continue;
           if (getFilesDir().getUsableSpace() < 1024L * 1024 * 1024) {
             lowSpace = true;
@@ -298,6 +320,7 @@ public final class PreviewPreparationJob extends JobService {
       }
       retry = true;
     } finally {
+      inventory = false;
       active.decrementAndGet();
     }
     trace.stage(PreparationTrace.Stage.FINISH);

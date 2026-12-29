@@ -139,7 +139,7 @@ final class DashboardObservation {
     if (transferring) return "取り込み・転送中のため一時停止";
     if (browsing) return "閲覧中のため一時停止";
     return switch (kind) {
-      case RUNNING -> "準備中";
+      case RUNNING -> known ? "準備中" : "対象の写真を確認中";
       case WAITING -> "待機中";
       case PAUSED -> "一時停止中";
       case AUTH_REQUIRED -> "ログインが必要です";

@@ -476,9 +476,12 @@ final class StagedReadSafetyChecks {
         } catch (java.io.InterruptedIOException expected) {
         }
       }
+      var other = fixture.source("sd-usb:", "OTHER.DNG", rawFixture(test));
+      StagedLedgerChecks.stage(
+          context, ledger, fixture.secondary, fixture.path, other, rawFixture(test), "RAW");
       var tile = repository.gridImage(retained, 400, () -> false, null);
       require(
-          tile.proof() == null && tile.bitmap().getWidth() > 0,
+          !tile.reusable() && tile.proof() == null && tile.bitmap().getWidth() > 0,
           "Show verified pixels without granting a move proof");
       tile.bitmap().recycle();
       var full = repository.recoverDisplay(retained, 4000, () -> false, failure);

@@ -15,7 +15,7 @@ Issue #16の設計をもとに、#39で独立した`DashboardActivity`として�
 | プレビュー・仮画像共通の準備ジョブ状態 | `PreviewPreparationJob.snapshot` / `JobState` | 両工程を含むジョブの結果と時刻。プレビュー単独の成功/失敗に割り当てない。保存RUNNINGで実行主体がなければUNKNOWN。旧データもUNKNOWN |
 | プレビュー対象数 | `preview-preparation`のtotal | 直近の索引から列挙したローカル写真数。全ストレージの現在総数とは限らない |
 | プレビュー準備済み | 同ready | 開始時の`PhotoRepository.prepared`によるファイル対の存在確認と、その後のprepare成功加算。デコード検証済み件数やThumbHash完了数ではない |
-| 準備の失敗数 | 同failed | その試行のプレビュー・ThumbHash生成例外。readyと重なることがあるため、残りをtotal-ready-failedで計算しない |
+| 準備の失敗数 | 同failed | その試行の準備済み判定・プレビュー・ThumbHash生成例外。readyと重なることがあるため、残りをtotal-ready-failedで計算しない |
 | 件数の信頼性 | `JobState.countsKnown` | 列挙完了と保存キー・値域を検証した場合のみ利用。未計測は—。既知の実測0は0と表示 |
 | 最終観測時刻 | `JobState.updatedAt` | 状態保存の実時刻。取得時刻・推定完了時刻に置き換えない。0は— |
 | 実行条件 | 充電状態、表示中の画面、取り込み・転送の状態 | 充電中に端末全体の準備を進める。「処理の状況」だけが開いている間も実行できる。ほかの画面の表示中、取り込み・転送中は次の停止判定で処理を中断する |

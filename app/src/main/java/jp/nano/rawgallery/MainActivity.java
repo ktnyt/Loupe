@@ -1139,9 +1139,9 @@ public final class MainActivity extends DiagnosticActivity {
                       if (scrollingThumbnail) finishScrollingThumbnail(load);
                       if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
                         load.complete = true;
-                        load.bitmapShown = true;
+                        load.bitmapShown = tile == null || tile.reusable();
                         load.relocationProvisional = false;
-                        if (scrollingThumbnail) {
+                        if (scrollingThumbnail && load.bitmapShown) {
                           if (proof != null) thumbnailProofs.put(bitmap, proof);
                           cacheThumbnail(key, cacheEpoch, bitmap);
                           PreviewPlaceholders.get(this).remember(photo, bitmap);

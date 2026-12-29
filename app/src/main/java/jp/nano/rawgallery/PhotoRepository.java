@@ -1122,7 +1122,7 @@ public final class PhotoRepository {
       proof = readProof(photo);
     } catch (PhotoMove.Failure unavailable) {
       return new ImportedThumbnail(
-          recoverDisplay(photo, size, cancelled, unavailable).bitmap(), null);
+          recoverDisplay(photo, size, cancelled, unavailable).bitmap(), null, false);
     }
     return new ImportedThumbnail(thumbnailForDisplay(photo, size, cancelled, signal, proof), proof);
   }
@@ -1134,7 +1134,11 @@ public final class PhotoRepository {
     return DisplayRecovery.read(context, stagedReader, photo, edge, cancelled, failure);
   }
 
-  record ImportedThumbnail(Bitmap bitmap, PhotoMove.StagedRead proof) {}
+  record ImportedThumbnail(Bitmap bitmap, PhotoMove.StagedRead proof, boolean reusable) {
+    ImportedThumbnail(Bitmap bitmap, PhotoMove.StagedRead proof) {
+      this(bitmap, proof, true);
+    }
+  }
 
   /** An in-process queue hint. Every hit still goes through the current row or staged proof. */
   boolean hasRecentImportPreview(Photo p) {
