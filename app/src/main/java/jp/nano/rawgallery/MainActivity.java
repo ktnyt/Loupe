@@ -1674,6 +1674,7 @@ public final class MainActivity extends DiagnosticActivity {
     RankingStore.Snapshot snapshot = displayedRanks;
     try {
       Set<String> ids = rankingIds(targets);
+      for (int member : targets) PhotoRecordRecovery.observe(photos.get(member));
       boolean choose = !stars(snapshot, burstMembers).containsAll(ids);
       boolean batch = selecting;
       if (batch) {
@@ -1685,7 +1686,7 @@ public final class MainActivity extends DiagnosticActivity {
           .whenCompleteAsync(
               (result, error) -> {
                 if (rankingAccepted(result, error))
-                  PhotoRecordRecovery.changed(getApplicationContext(), ids);
+                  PhotoRecordRecovery.changed(getApplicationContext());
                 if (batch) savingStars = false;
                 if (isDestroyed() || isFinishing() || owner != rankingStore) return;
                 if (selecting) updateSelection();
@@ -3284,7 +3285,10 @@ public final class MainActivity extends DiagnosticActivity {
               .whenCompleteAsync(
                   (result, error) -> {
                     boolean saved = rankingAccepted(result, error);
-                    if (saved) PhotoRecordRecovery.changed(getApplicationContext(), List.of(key));
+                    if (saved) {
+                      PhotoRecordRecovery.observe(photo);
+                      PhotoRecordRecovery.changed(getApplicationContext());
+                    }
                     DiagnosticLog.event(
                         saved ? "ranking.single.saved" : "ranking.single.failed", request);
                     if (isDestroyed() || isFinishing() || store != rankingStore) return;
@@ -4302,7 +4306,10 @@ public final class MainActivity extends DiagnosticActivity {
                 for (File file : prepared.files)
                   uris.add(Uri.parse("content://jp.nano.rawgallery.share/" + file.getName()));
                 ArrayList<String> historyKeys = new ArrayList<>();
-                for (PhotoRepository.Photo photo : selection) historyKeys.add(photo.historyId());
+                for (PhotoRepository.Photo photo : selection) {
+                  PhotoRecordRecovery.observe(photo);
+                  historyKeys.add(photo.historyId());
+                }
                 final String historySession =
                     ShareHistoryReceiver.begin(
                         getApplicationContext(), historyKeys, System.currentTimeMillis());

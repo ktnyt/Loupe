@@ -56,12 +56,26 @@ final class PhotoRecordRecovery {
   private static final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
   private static long latest, latestMount;
   private static ScheduledFuture<?> pending, edited;
-  private static volatile Set<String> detached = Set.of();
+
+  private record Observed(long mount, PhotoRepository.Photo photo) {}
+
+  private static final Map<String, Observed> observations = new ConcurrentHashMap<>();
+
+  // An index publication can overtake the Sharesheet callback or the star write.
+  // Keep the operated document, never just its filename, until its own bytes are checked.
+  static void observe(PhotoRepository.Photo photo) {
+    if (photo.records != null
+        || photo.movedIdentity == null
+        || PhotoRepository.cameraSyncDocumentPath(photo.uri) == null
+        || GalleryRemount.volume(photo.uri) == null) return;
+    long mount = GalleryRemount.state.stableGeneration();
+    if (mount >= 0) observations.put(PhotoIdentityIndex.path(photo), new Observed(mount, photo));
+  }
 
   // Do not block a star tap or the Sharesheet callback on media I/O. Requests for
   // a burst of edits share one check, queued after any in-flight verification.
-  static synchronized void changed(Context context, Collection<String> ids) {
-    if (latest == 0 || (ids != null && !ids.stream().anyMatch(detached::contains))) return;
+  static synchronized void changed(Context context) {
+    if (latest == 0 || observations.isEmpty()) return;
     if (edited != null && !edited.isDone()) return;
     var app = context.getApplicationContext();
     edited =
@@ -118,25 +132,16 @@ final class PhotoRecordRecovery {
   static Map<String, Candidate> candidates(
       SQLiteDatabase db, RankingStore.Snapshot ranks, Set<String> shared, BooleanSupplier stopped)
       throws IOException {
-    return candidates(db, ranks, shared, stopped, new HashSet<>());
-  }
 
-  private static Map<String, Candidate> candidates(
-      SQLiteDatabase db,
-      RankingStore.Snapshot ranks,
-      Set<String> shared,
-      BooleanSupplier stopped,
-      Set<String> watch)
-      throws IOException {
     Set<String> recordedDocuments = new HashSet<>();
     try (var docs =
         db.rawQuery(
-            "SELECT location,archive_key FROM local_photos WHERE media_version LIKE 'staged-document%'",
+            "SELECT location,archive_key FROM local_photos WHERE media_version LIKE 'staged-document%' OR (media_version='' AND move_uri IS NULL)",
             null)) {
       while (docs.moveToNext()) {
         PhotoMove.check(stopped);
         var key = docs.getString(1);
-        watch.add(key);
+
         int end = docs.getString(0).indexOf('\n');
         if (end > 0 && (shared.contains(key) || ranks.hasFlag(key)))
           recordedDocuments.add(docs.getString(0).substring(0, end));
@@ -197,9 +202,8 @@ final class PhotoRecordRecovery {
         var mover = new PhotoMove(app)) {
       long moveRevision = store.revision();
       var shared = history.snapshot().keySet();
-      var watch = new HashSet<String>();
-      var sources = candidates(store.getReadableDatabase(), ranks, shared, stopped, watch);
-      detached = Set.copyOf(watch);
+      observations.values().removeIf(o -> o.mount != mount);
+      var sources = candidates(store.getReadableDatabase(), ranks, shared, stopped);
       // A remembered pair is only a candidate. A returning MediaStore row must still
       // pass the same receipt and full-content proof before using the other key.
       var pairs = app.getSharedPreferences("verified-photo-record-pairs", Context.MODE_PRIVATE);
@@ -244,17 +248,26 @@ final class PhotoRecordRecovery {
           String pairId = PhotoKeyDigest.sha256(old.birth + "\n" + old.key);
           String detached = key;
           if (restored) {
-            if (!(remembered.get(pairId) instanceof String saved)
-                || !saved.matches("[0-9a-f]{64}")
-                || visible.contains(saved)) continue;
-            detached = saved;
+            var observed = observations.get(entry.getKey());
+            if (observed != null
+                && observed.mount == mount
+                && !observed.photo.archiveKey().equals(key)) {
+              detached = observed.photo.archiveKey();
+              if (visible.contains(detached)
+                  || (!shared.contains(detached) && !ranks.hasFlag(detached))) continue;
+              verifyCandidate(app, store, mover, old, observed.photo, ranks, null, stopped);
+            } else if (remembered.get(pairId) instanceof String saved
+                && saved.matches("[0-9a-f]{64}")
+                && !visible.contains(saved)) {
+              detached = saved;
+            } else continue;
             if (!shared.contains(detached) && !ranks.hasFlag(detached)) continue;
           }
           var prior = active.mount == mount ? active.links.get(key) : null;
           var verified = verifyCandidate(app, store, mover, old, photo, ranks, prior, stopped);
           links.put(key, verified);
           detachedKeys.put(key, detached);
-          if (!restored && !key.equals(remembered.get(pairId))) remember.putString(pairId, key);
+          if (!detached.equals(remembered.get(pairId))) remember.putString(pairId, detached);
         } catch (IOException | RuntimeException invalid) {
           PhotoMove.check(stopped);
           rejected++;
@@ -280,6 +293,10 @@ final class PhotoRecordRecovery {
         var previous = active;
         active = new Overlay(mount, Map.copyOf(links));
         remember.apply();
+        observations
+            .entrySet()
+            .removeIf(
+                e -> detachedKeys.containsValue(e.getValue().photo.movedIdentity.archiveKey()));
         if (notifyChange(previous.mount, mount, previous.links, links)) EarlyDisplay.changed();
       }
       DiagnosticLog.event(

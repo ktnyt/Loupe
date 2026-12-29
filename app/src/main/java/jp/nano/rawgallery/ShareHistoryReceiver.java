@@ -258,7 +258,7 @@ public final class ShareHistoryReceiver extends BroadcastReceiver {
           context.getSharedPreferences(PREFS, 0).edit().putLong("revision", System.nanoTime());
       if (!hasPending) status.putBoolean("write_failed", false);
       status.apply();
-      PhotoRecordRecovery.changed(context, null);
+      PhotoRecordRecovery.changed(context);
       DiagnosticLog.event(
           "share.history.saved",
           request,
