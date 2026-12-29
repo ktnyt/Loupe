@@ -35,6 +35,7 @@ final class DiagnosticCrashHandler implements Thread.UncaughtExceptionHandler {
           "PhotoStorageInventoryActivity",
           "CameraImportActivity",
           "DashboardActivity",
+          "StorageUsageActivity",
           "NanoBananaSettingsActivity",
           "E2SyncActivity",
           // Retain labels from crashes captured before the upgrade.

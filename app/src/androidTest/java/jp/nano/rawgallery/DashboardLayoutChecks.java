@@ -1,15 +1,18 @@
 package jp.nano.rawgallery;
 
+import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.text.format.Formatter;
 import android.util.DisplayMetrics;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.lang.reflect.*;
+import java.util.List;
 
 /**
  * Synthetic display captures. Overrides only this process's resources, restores them in finally.
@@ -57,17 +60,7 @@ final class DashboardLayoutChecks {
           onMain(
               t,
               () -> {
-                Configuration configuration = new Configuration(original);
-                configuration.fontScale = scale;
-                configuration.screenWidthDp = width;
-                DisplayMetrics metrics = new DisplayMetrics();
-                metrics.setTo(originalMetrics);
-                metrics.scaledDensity = metrics.density * scale;
-                a.getResources().updateConfiguration(configuration, metrics);
-                View root = (View) get(a, "root");
-                ViewGroup.LayoutParams params = root.getLayoutParams();
-                params.width = GalleryUi.dp(a, width);
-                root.setLayoutParams(params);
+                configure(a, (View) get(a, "root"), original, originalMetrics, width, scale);
                 ((TextView) get(a, "heading"))
                     .setTextSize(
                         android.util.TypedValue.COMPLEX_UNIT_PX,
@@ -123,10 +116,21 @@ final class DashboardLayoutChecks {
             captures++;
           }
         }
+      onMain(
+          t,
+          () -> {
+            a.getResources().updateConfiguration(original, originalMetrics);
+            set(a, "detail", -1);
+            invoke(a, "screen");
+          });
+      if (!StorageUsage.read(t.getTargetContext(), () -> false).device().known())
+        throw new AssertionError("internal storage capacity unavailable");
+      captures += storageCaptures(t, a, output, original, originalMetrics, 400, 1f);
+      captures += storageCaptures(t, a, output, original, originalMetrics, 320, 1.3f);
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -140,6 +144,168 @@ final class DashboardLayoutChecks {
       p.edit().clear().commit();
       t.getTargetContext().deleteSharedPreferences(file);
     }
+  }
+
+  private static void configure(
+      Activity a,
+      View root,
+      Configuration original,
+      DisplayMetrics originalMetrics,
+      int width,
+      float scale) {
+    Configuration configuration = new Configuration(original);
+    configuration.fontScale = scale;
+    configuration.screenWidthDp = width;
+    DisplayMetrics metrics = new DisplayMetrics();
+    metrics.setTo(originalMetrics);
+    metrics.scaledDensity = metrics.density * scale;
+    a.getResources().updateConfiguration(configuration, metrics);
+    ViewGroup.LayoutParams params = root.getLayoutParams();
+    params.width = GalleryUi.dp(a, width);
+    root.setLayoutParams(params);
+  }
+
+  private static int storageCaptures(
+      Instrumentation t,
+      DashboardActivity dashboard,
+      File output,
+      Configuration original,
+      DisplayMetrics metrics,
+      int width,
+      float scale)
+      throws Exception {
+    var monitor = t.addMonitor(StorageUsageActivity.class.getName(), null, false);
+    StorageUsageActivity opened = null;
+    try {
+      onMain(
+          t,
+          () -> {
+            Button entry =
+                AlbumTagEntryChecks.button(dashboard.getWindow().getDecorView(), "ストレージ");
+            if (entry == null || !entry.performClick()) throw new AssertionError("storage entry");
+          });
+      opened = (StorageUsageActivity) t.waitForMonitorWithTimeout(monitor, 6000);
+      if (opened == null) throw new AssertionError("storage screen did not open");
+      StorageUsageActivity screen = opened;
+      AlbumTagEntryChecks.waitFor(t, "storage window focus", screen::hasWindowFocus);
+      ViewGroup content = screen.findViewById(android.R.id.content);
+      ScrollView scroll = (ScrollView) ((ViewGroup) content.getChildAt(0)).getChildAt(0);
+      onMain(
+          t,
+          () -> {
+            // The heading, status and reload action are inflated before the first refresh.
+            float previousDensity = screen.getResources().getDisplayMetrics().scaledDensity;
+            configure(screen, content.getChildAt(0), original, metrics, width, scale);
+            ViewGroup column = (ViewGroup) scroll.getChildAt(0);
+            for (int i = 0; i < column.getChildCount(); i++) {
+              if (column.getChildAt(i) instanceof TextView text)
+                text.setTextSize(text.getTextSize() / previousDensity);
+            }
+            screen.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          });
+      for (boolean connected : new boolean[] {true, false}) {
+        StorageUsage sample = storageSample(connected);
+        onMain(
+            t,
+            () -> {
+              scroll.scrollTo(0, 0);
+              screen.source = stopped -> sample;
+              if (connected) screen.refresh();
+              else {
+                Button reload = AlbumTagEntryChecks.button(content, "再読み込み");
+                if (reload == null || !reload.performClick())
+                  throw new AssertionError("storage reload");
+              }
+            });
+        String state = connected ? "connected" : "disconnected";
+        AlbumTagEntryChecks.waitFor(
+            t,
+            "storage render " + state,
+            () -> {
+              View marker = SyncControlChecks.find(content, connected ? "2026年12月" : "未接続");
+              return screen.hasWindowFocus() && marker != null && marker.isLaidOut();
+            });
+        onMain(t, () -> checkStorage(content, sample));
+        String name = width + "-" + scale + "-storage-" + state;
+        capture(t, output, name + ".png");
+        onMain(t, () -> scroll.scrollTo(0, scroll.getChildAt(0).getHeight()));
+        t.waitForIdleSync();
+        capture(t, output, name + "-bottom.png");
+      }
+      return 4;
+    } finally {
+      t.removeMonitor(monitor);
+      StorageUsageActivity screen = opened;
+      onMain(
+          t,
+          () -> {
+            if (screen != null) {
+              screen.getResources().updateConfiguration(original, metrics);
+              screen.finish();
+            }
+          });
+      if (screen != null)
+        AlbumTagEntryChecks.waitFor(t, "return to dashboard", dashboard::hasWindowFocus);
+    }
+  }
+
+  private static void checkStorage(View content, StorageUsage sample) {
+    checkBounds(content);
+    StringBuilder visible = new StringBuilder();
+    collectText(content, visible);
+    String labels = visible.toString();
+    for (String expected :
+        new String[] {
+          "ストレージ",
+          "保存先　SDカード",
+          "内部ストレージ",
+          "保存先の写真",
+          "端末のプレビュー",
+          Formatter.formatFileSize(content.getContext(), sample.previews()),
+          "解放できる容量",
+          "未確認",
+          "空き " + Formatter.formatFileSize(content.getContext(), sample.device().free())
+        }) if (!labels.contains(expected)) throw new AssertionError("missing " + expected);
+    if (sample.card() == null) {
+      if (!labels.contains("未接続")
+          || labels.contains("2026年12月")
+          || SyncControlChecks.find(content, "セレクト") != null)
+        throw new AssertionError("stale storage breakdown after disconnect");
+    } else {
+      for (String expected :
+          new String[] {
+            "セレクト",
+            "12枚　",
+            "未セレクト",
+            "1,272枚　",
+            "撮影月別",
+            "2026年12月",
+            "クラウドへの保管記録",
+            Formatter.formatFileSize(
+                content.getContext(), sample.photos().backedUpUnselectedBytes()),
+            "空き " + Formatter.formatFileSize(content.getContext(), sample.card().free())
+          }) if (!labels.contains(expected)) throw new AssertionError("missing " + expected);
+      if (labels.contains("未接続")) throw new AssertionError("connected storage marked disconnected");
+    }
+  }
+
+  private static StorageUsage storageSample(boolean connected) {
+    long gib = 1L << 30;
+    return new StorageUsage(
+        "SDカード",
+        new StorageUsage.Space(128 * gib, 24 * gib),
+        connected ? new StorageUsage.Space(512 * gib, 190 * gib) : null,
+        3 * gib,
+        connected
+            ? new StoragePhotos.Summary(
+                1284,
+                40 * gib,
+                12,
+                gib,
+                List.of(new StoragePhotos.Group("2026年12月", 1284, 40 * gib)),
+                5 * gib)
+            : null,
+        false);
   }
 
   static DashboardObservation sample(SharedPreferences p, String name) {
