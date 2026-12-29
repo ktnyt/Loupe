@@ -104,6 +104,23 @@ final class DashboardLayoutChecks {
                 });
             capture(t, output, width + "-" + scale + "-" + kind + ".png");
             captures++;
+            if (kind.equals("running")) {
+              var scroll = (ScrollView) get(a, "scroll");
+              onMain(t, () -> scroll.scrollTo(0, scroll.getChildAt(0).getHeight()));
+              t.waitForIdleSync();
+              onMain(
+                  t,
+                  () -> {
+                    var diagnostic = AlbumTagEntryChecks.button(scroll, "診断記録");
+                    var bounds = new android.graphics.Rect();
+                    if (diagnostic == null
+                        || !diagnostic.getGlobalVisibleRect(bounds)
+                        || bounds.height() != diagnostic.getHeight()
+                        || bounds.width() != diagnostic.getWidth())
+                      throw new AssertionError(
+                          "diagnostic button not fully visible after scrolling");
+                  });
+            }
           }
           for (int detail = 0; detail < 2; detail++) {
             final int index = detail;

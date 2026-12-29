@@ -122,7 +122,7 @@ final class GalleryProgress {
 
     String title() {
       if (active()) return stage.label;
-      if (state == State.COMPLETE && stage == Stage.RECOVERY) return "セレクトと共有履歴の照合結果";
+      if (state == State.COMPLETE && stage == Stage.RECOVERY) return "セレクトと共有履歴の直近の照合結果";
       String name = stage == Stage.RECOVERY ? "セレクトと共有履歴の照合" : "写真一覧の更新";
       return name
           + switch (state) {
