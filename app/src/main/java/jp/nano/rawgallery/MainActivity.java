@@ -1684,6 +1684,8 @@ public final class MainActivity extends DiagnosticActivity {
           .submitSelection(snapshot, ids, choose)
           .whenCompleteAsync(
               (result, error) -> {
+                if (rankingAccepted(result, error))
+                  PhotoRecordRecovery.changed(getApplicationContext(), ids);
                 if (batch) savingStars = false;
                 if (isDestroyed() || isFinishing() || owner != rankingStore) return;
                 if (selecting) updateSelection();
@@ -3282,6 +3284,7 @@ public final class MainActivity extends DiagnosticActivity {
               .whenCompleteAsync(
                   (result, error) -> {
                     boolean saved = rankingAccepted(result, error);
+                    if (saved) PhotoRecordRecovery.changed(getApplicationContext(), List.of(key));
                     DiagnosticLog.event(
                         saved ? "ranking.single.saved" : "ranking.single.failed", request);
                     if (isDestroyed() || isFinishing() || store != rankingStore) return;

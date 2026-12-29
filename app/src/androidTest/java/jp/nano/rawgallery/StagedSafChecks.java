@@ -208,6 +208,23 @@ final class StagedSafChecks {
         withoutRow.put(path, retainedDocumentOnly);
         PhotoIdentityIndex.resolve(context, journal, withoutRow, java.util.Map.of());
         var detached = withoutRow.get(path);
+        var first =
+            RankingStore.Snapshot.loaded(
+                context,
+                java.util.Map.of("select-v1-" + PhotoKeyDigest.sha256(detached.archiveKey()), "1"));
+        require(
+            PhotoRecordRecovery.candidates(
+                    journal.getReadableDatabase(), first, java.util.Set.of(), () -> false)
+                .containsKey(path),
+            "First star on a document-only photo must trigger proof");
+        require(
+            PhotoRecordRecovery.candidates(
+                    journal.getReadableDatabase(),
+                    RankingStore.Snapshot.loaded(context, java.util.Map.of()),
+                    java.util.Set.of(detached.archiveKey()),
+                    () -> false)
+                .containsKey(path),
+            "First handoff on a document-only photo must trigger proof");
         require(
             !oldKey.equals(detached.archiveKey()),
             "Document-only snapshot uses an independent identity");
