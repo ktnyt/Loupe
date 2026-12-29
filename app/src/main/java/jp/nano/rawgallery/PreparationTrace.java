@@ -31,7 +31,8 @@ final class PreparationTrace {
   volatile Stage stage = Stage.QUEUED;
   private long workerStartedNs;
   int indexRows, inventoryChecked, preparationVisited, previewsReturned, placeholdersReturned;
-  int total, ready, failed;
+  int total, ready;
+  final PreparationFailures failures = new PreparationFailures();
   private int pruneChecked;
   private long lastSampleNs, stageStartedNs, previewNs, placeholderNs;
   private boolean previewEntered, placeholderEntered;
@@ -114,7 +115,7 @@ final class PreparationTrace {
             placeholdersReturned,
             total,
             ready,
-            failed,
+            failures.total(),
             previewNs + (stage == Stage.PREVIEW ? elapsed : 0),
             placeholderNs + (stage == Stage.PLACEHOLDER ? elapsed : 0)));
   }

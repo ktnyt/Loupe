@@ -449,6 +449,29 @@ final class DiagnosticExportChecks {
     OperationBreadcrumbChecks.run(context);
     checkFolderPicker(context);
     checkIndexScanMetrics();
+    var recovery =
+        event("records.recovered", 1)
+            .put("candidates", 2)
+            .put("verified", 1)
+            .put("selected", 1)
+            .put("shared", 1)
+            .put("rejected", 1)
+            .put("legacy_verified", 1)
+            .put("unknown", SECRET);
+    for (var stage : RecordEvidence.Stage.values())
+      recovery.put(stage.field(), stage == RecordEvidence.Stage.DIGEST ? 1 : 0);
+    String records = recovery + "\n" + recovery.put("reject_digest", PATH) + "\n";
+    String exported =
+        unzip(
+                DiagnosticExport.archive(
+                    Map.of("events.jsonl", records.getBytes(StandardCharsets.UTF_8))))
+            .get("events.jsonl");
+    require(
+        exported.split("\n").length == 1
+            && !exported.contains(SECRET)
+            && !exported.contains(PATH)
+            && new JSONObject(exported).getInt("reject_digest") == 1);
+    checkPreparationFailures(context);
 
     File folder = new File(context.getFilesDir(), "diagnostics");
     require(folder.isDirectory() || folder.mkdirs());
@@ -594,6 +617,17 @@ final class DiagnosticExportChecks {
     checkRankingPersistence(context);
     E2ExportDiagnosticChecks.run(test);
     checkFailedRecording(context);
+    var calendar = new java.util.GregorianCalendar();
+    calendar.clear();
+    calendar.set(2026, java.util.Calendar.DECEMBER, 29, 14, 5, 9);
+    String name = DiagnosticDestination.archiveName(calendar.getTime());
+    require("Loupe-diagnostics-20261229-140509.zip".equals(name));
+    require(name.equals(DiagnosticDestination.availableName(name, Set.of())));
+    require(
+        "Loupe-diagnostics-20261229-140509 (2).zip"
+            .equals(
+                DiagnosticDestination.availableName(
+                    name, Set.of(name, "Loupe-diagnostics-20261229-140509 (1).zip"))));
     checkOutput("write", false);
     checkOutput("close", false);
     checkOutput("close", true);
@@ -601,6 +635,66 @@ final class DiagnosticExportChecks {
     return "PASS non-debuggable diagnostics, failed open, stop tail, E2 phases, legacy and expanded"
         + " crash redaction, ZIP output failures, failed recorder identity, and system-only"
         + " picker, index scan timing, ranking persistence failures, and synthetic E2 export";
+  }
+
+  private static void checkPreparationFailures(Context context) throws Exception {
+    File root =
+        Files.createTempDirectory(context.getCacheDir().toPath(), "preparation-counts").toFile();
+    String name = root.getName();
+    SharedPreferences prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE);
+    Context isolated =
+        new ContextWrapper(context) {
+          @Override
+          public File getFilesDir() {
+            return root;
+          }
+
+          @Override
+          public SharedPreferences getSharedPreferences(String key, int mode) {
+            return "preview-preparation".equals(key)
+                ? prefs
+                : super.getSharedPreferences(key, mode);
+          }
+        };
+    try {
+      var failures = new PreparationFailures();
+      var missing = new PhotoMove.Failure(SECRET, PhotoMoveState.FailureReason.SOURCE_IDENTITY);
+      for (int i = 0; i < 1614; i++) failures.add(PreparationFailures.Stage.INVENTORY, missing);
+      failures.add(PreparationFailures.Stage.PREVIEW, new java.io.FileNotFoundException(PATH));
+      failures.add(PreparationFailures.Stage.PLACEHOLDER, new SecurityException(SECRET));
+      require(failures.total() == 1616);
+      JSONObject stored =
+          new JSONObject(failures.encoded()).put(SECRET, 100).put("PREVIEW.IO", PATH);
+      require(
+          JobState.write(prefs.edit(), "preparation", JobState.Kind.PARTIAL, 1234)
+              .putBoolean("preparationCountsKnown", true)
+              .putInt("ready", 1)
+              .putInt("total", 1616)
+              .putInt("failed", failures.total())
+              .putString(PreparationFailures.KEY, stored.toString())
+              .commit());
+      var files = unzip(DiagnosticExport.capture(isolated));
+      require(!files.containsKey("events.jsonl") && !files.containsKey(PreparationRetention.FILE));
+      String report = files.get(DiagnosticReportContext.FILE);
+      require(!report.contains(SECRET) && !report.contains(PATH));
+      JSONObject summary = new JSONObject(report).getJSONObject("preview_preparation");
+      require(summary.getInt("failed") == 1616 && summary.getInt("ready") == 1);
+      JSONObject counts = summary.getJSONObject("failure_counts");
+      require(counts.length() == 3);
+      require(counts.getInt("INVENTORY.PHOTO_MOVE.SOURCE_IDENTITY") == 1614);
+      require(counts.getInt("PREVIEW.FILE_NOT_FOUND") == 1);
+      require(counts.getInt("PLACEHOLDER.SECURITY") == 1);
+      require(prefs.edit().remove(PreparationFailures.KEY).commit());
+      require(!PreviewPreparationJob.diagnostics(isolated).has("failure_counts"));
+      require(prefs.edit().putString(PreparationFailures.KEY, "{}").commit());
+      require(!PreviewPreparationJob.diagnostics(isolated).has("failure_counts"));
+      require(prefs.edit().putBoolean("preparationCountsKnown", false).commit());
+      require(PreviewPreparationJob.diagnostics(isolated) == null);
+    } finally {
+      context.deleteSharedPreferences(name);
+      Files.deleteIfExists(new File(root, "diagnostics").toPath());
+      Files.delete(root.toPath());
+    }
   }
 
   private static void checkIndexScanMetrics() throws Exception {
@@ -645,7 +739,7 @@ final class DiagnosticExportChecks {
 
           @Override
           public SharedPreferences getSharedPreferences(String name, int mode) {
-            require("diagnostics".equals(name));
+            require("diagnostics".equals(name) || "preview-preparation".equals(name));
             return context.getSharedPreferences(prefsName, mode);
           }
         };

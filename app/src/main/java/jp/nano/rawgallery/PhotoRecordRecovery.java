@@ -34,7 +34,12 @@ final class PhotoRecordRecovery {
     return !previous.equals(next) || (before != after && !next.isEmpty());
   }
 
-  record Candidate(String key, String birth, String target, boolean selected, boolean shared) {}
+  record Candidate(
+      String key, String birth, String target, boolean selected, boolean shared, String path) {
+    boolean legacy() {
+      return !birth.startsWith("staged-birth\n");
+    }
+  }
 
   record Verified(String snapshot, Link link, String sha, StagedFileWitness witness) {}
 
@@ -173,7 +178,7 @@ final class PhotoRecordRecovery {
     var selectedDigests = ranks.selectionDigests();
     try (var rows =
         db.rawQuery(
-            "SELECT location,archive_key,media_version,move_uri FROM local_photos WHERE move_uri IS NOT NULL AND media_version LIKE 'staged-birth%'",
+            "SELECT location,archive_key,media_version,move_uri FROM local_photos WHERE move_uri IS NOT NULL AND (media_version LIKE 'staged-birth%' OR instr(media_version,move_uri||char(10))=1)",
             null)) {
       while (rows.moveToNext()) {
         PhotoMove.check(stopped);
@@ -190,7 +195,7 @@ final class PhotoRecordRecovery {
         if (!seen.add(key)) reused.add(key);
         var candidate =
             new Candidate(
-                key, rows.getString(2), rows.getString(3), selected, shared.contains(key));
+                key, rows.getString(2), rows.getString(3), selected, shared.contains(key), path);
         if (result.put(path, candidate) != null) duplicate.add(path);
       }
     }
@@ -254,6 +259,7 @@ final class PhotoRecordRecovery {
       var links = new HashMap<String, Verified>();
       var remember = pairs.edit();
       var detachedKeys = new HashMap<String, String>();
+      var trace = new RecordEvidence.Trace();
       int selected = 0, histories = 0, rejected = 0;
       for (var entry : possible.entrySet()) {
         PhotoMove.check(stopped);
@@ -265,6 +271,7 @@ final class PhotoRecordRecovery {
             || ambiguous.contains(key)
             || ambiguous.contains(entry.getKey())) continue;
         try {
+          trace.stage = RecordEvidence.Stage.OTHER;
           String pairId = PhotoKeyDigest.sha256(old.birth + "\n" + old.key);
           String detached = key;
           if (restored) {
@@ -275,7 +282,7 @@ final class PhotoRecordRecovery {
               detached = observed.photo.archiveKey();
               if (visible.contains(detached)
                   || (!shared.contains(detached) && !ranks.hasFlag(detached))) continue;
-              verifyCandidate(app, store, mover, old, observed.photo, ranks, null, stopped);
+              verifyCandidate(app, store, mover, old, observed.photo, ranks, null, stopped, trace);
             } else if (remembered.get(pairId) instanceof String saved
                 && saved.matches("[0-9a-f]{64}")
                 && !visible.contains(saved)) {
@@ -284,12 +291,15 @@ final class PhotoRecordRecovery {
             if (!shared.contains(detached) && !ranks.hasFlag(detached)) continue;
           }
           var prior = proofs.mount == mount ? proofs.links.get(key) : null;
-          var verified = verifyCandidate(app, store, mover, old, photo, ranks, prior, stopped);
+          var verified =
+              verifyCandidate(app, store, mover, old, photo, ranks, prior, stopped, trace);
+          if (old.legacy()) trace.legacy++;
           links.put(key, verified);
           detachedKeys.put(key, detached);
           if (!detached.equals(remembered.get(pairId))) remember.putString(pairId, detached);
         } catch (IOException | RuntimeException invalid) {
           PhotoMove.check(stopped);
+          trace.failed(invalid);
           rejected++;
         }
       }
@@ -318,19 +328,7 @@ final class PhotoRecordRecovery {
             .removeIf(e -> verifiedKeys.contains(e.getValue().photo.movedIdentity.archiveKey()));
         if (changed) EarlyDisplay.changed();
       }
-      DiagnosticLog.event(
-          "records.recovered",
-          DiagnosticLog.parent(),
-          "candidates",
-          sources.size(),
-          "verified",
-          links.size(),
-          "selected",
-          selected,
-          "shared",
-          histories,
-          "rejected",
-          rejected);
+      trace.log(sources.size(), links.size(), selected, histories, rejected);
     }
   }
 
@@ -344,18 +342,27 @@ final class PhotoRecordRecovery {
       Verified prior,
       BooleanSupplier stopped)
       throws IOException {
+    return verifyCandidate(
+        app, store, mover, old, photo, ranks, prior, stopped, new RecordEvidence.Trace());
+  }
+
+  static Verified verifyCandidate(
+      Context app,
+      PhotoMoveStore store,
+      PhotoMove mover,
+      Candidate old,
+      PhotoRepository.Photo photo,
+      RankingStore.Snapshot ranks,
+      Verified prior,
+      BooleanSupplier stopped,
+      RecordEvidence.Trace trace)
+      throws IOException {
     PhotoMove.check(stopped);
-    String path = PhotoRepository.cameraSyncDocumentPath(photo.uri);
-    String volume = GalleryRemount.volume(photo.uri);
-    if (volume == null) throw new IOException("Missing removable volume");
-    if (path == null) path = photo.folder + photo.name;
-    var aliases = store.stagedDestinations(null, volume + ":" + path);
-    if (aliases.size() != 1 || !matches(old, aliases.get(0)))
-      throw new IOException("Ambiguous move");
-    var target = mover.displayTarget(photo);
-    if (!target.sha().equals(aliases.get(0).sha())) throw new IOException("Changed receipt");
-    var proof = verify(app, target, prior, stopped);
-    if (!target.equals(mover.displayTarget(photo))) throw new IOException("Changed target");
+    var target = mover.recordTarget(store, photo, old, trace);
+    var proof = verify(app, target, prior, stopped, trace);
+    trace.require(
+        target.equals(mover.recordTarget(store, photo, old, trace)), RecordEvidence.Stage.RECHECK);
+    trace.stage = RecordEvidence.Stage.RECHECK;
     PhotoMove.check(stopped);
     return new Verified(
         photo.snapshotCacheKey(),
@@ -365,16 +372,24 @@ final class PhotoRecordRecovery {
   }
 
   private static StagedFileWitness verify(
-      Context app, PhotoMove.DisplayTarget target, Verified prior, BooleanSupplier stopped)
+      Context app,
+      PhotoMove.DisplayTarget target,
+      Verified prior,
+      BooleanSupplier stopped,
+      RecordEvidence.Trace trace)
       throws IOException {
+    trace.stage = RecordEvidence.Stage.OPEN;
     var resolver = app.getContentResolver();
     try (var fd = resolver.openFileDescriptor(target.uri(), "r")) {
+      trace.stage = RecordEvidence.Stage.WITNESS;
       var witness = StagedFileWitness.read(fd, target.bytes());
       if (prior == null || !prior.sha.equals(target.sha()) || !witness.equals(prior.witness)) {
+        trace.stage = RecordEvidence.Stage.READ;
         try (var input = new ParcelFileDescriptor.AutoCloseInputStream(fd.dup())) {
           PhotoMove.verifyStagedBytes(input, target.bytes(), target.sha(), stopped);
         }
       }
+      trace.stage = RecordEvidence.Stage.RECHECK;
       witness.requireSame(fd);
       try (var reopened = resolver.openFileDescriptor(target.uri(), "r")) {
         witness.requireSame(reopened);
