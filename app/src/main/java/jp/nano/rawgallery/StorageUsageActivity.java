@@ -164,6 +164,7 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     note(summary, "原本の照合が必要です。この画面で写真が削除されることはありません。");
     if (photos != null && !photos.months().isEmpty()) {
       var months = panel("撮影月別");
+      note(months, "撮影日がない写真は一覧の日付を使います。");
       for (var group : photos.months())
         row(months, group.month(), amount(group.count(), group.bytes()));
     }

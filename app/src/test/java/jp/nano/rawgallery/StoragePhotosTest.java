@@ -30,14 +30,15 @@ class StoragePhotosTest {
             TOKYO,
             ranks,
             p -> {
-              assertTrue(p == saved || p == unsaved);
-              return p == saved;
+              assertNotSame(other, p);
+              return p == saved || p == chosen;
             });
     totals.add(1, chosen, true);
+    totals.add(2, unsaved, true);
     totals.add(1, saved, true);
     totals.add(1, other, false);
     totals.add(2, photo("clip.mp4", 101, chosen.taken), true);
-    totals.add(2, unsaved, true);
+    assertThrows(InterruptedIOException.class, () -> totals.summary(() -> true));
     assertEquals(
         new StoragePhotos.Summary(
             3,

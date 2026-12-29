@@ -51,19 +51,27 @@ final class StoragePhotos {
           new Totals(ZoneId.systemDefault(), ranks, backup == null ? null : backup::matches);
       check(stopped);
       // Keep the entire burst for legacy rankings, even when members span storage volumes.
-      try (var rows = GalleryIndex.storageRows(db)) {
-        if (!rows.moveToFirst() || rows.isNull(0)) return UNKNOWN;
-        long published = rows.getLong(0);
-        if (rows.isNull(1)) return totals.summary();
-        do {
-          check(stopped);
-          if (published != rows.getLong(0) || rows.isNull(2)) return UNKNOWN;
-          var photo = GalleryIndex.photo(rows, 3);
-          totals.add(rows.getInt(2), photo, volume.equals(volumeOf(photo.uri)));
-        } while (rows.moveToNext());
+      int after = -1;
+      long published = -1;
+      while (true) {
+        check(stopped);
+        try (var rows = GalleryIndex.storageRows(db, after)) {
+          if (!rows.moveToFirst() || rows.isNull(0)) return UNKNOWN;
+          if (after < 0) published = rows.getLong(0);
+          if (published != rows.getLong(0)) return UNKNOWN;
+          if (rows.isNull(1)) break;
+          do {
+            check(stopped);
+            if (rows.isNull(2) || rows.getInt(1) <= after || rows.getLong(0) != published)
+              return UNKNOWN;
+            after = rows.getInt(1);
+            var photo = GalleryIndex.photo(rows, 3);
+            totals.add(rows.getInt(2), photo, volume.equals(volumeOf(photo.uri)));
+          } while (rows.moveToNext());
+        }
       }
       check(stopped);
-      var summary = totals.summary();
+      var summary = totals.summary(stopped);
       check(stopped);
       return summary;
     }
@@ -111,13 +119,12 @@ final class StoragePhotos {
     private final RankingStore.Snapshot ranks;
     private final BackupMatch backup;
     private final Count all = new Count();
-    private final Count selected = new Count();
-    private final Count backedUpUnselected = new Count();
     private final Map<YearMonth, Count> months =
         new TreeMap<>(Comparator.nullsLast(Comparator.reverseOrder()));
-    private final List<String> members = new ArrayList<>();
-    private final List<PhotoRepository.Photo> local = new ArrayList<>();
-    private int bundle;
+
+    private record Member(String key, long size, boolean local, boolean receipt) {}
+
+    private final Map<Integer, List<Member>> groups = new HashMap<>();
 
     Totals(ZoneId zone, RankingStore.Snapshot ranks, BackupMatch backup) {
       this.zone = zone;
@@ -127,31 +134,43 @@ final class StoragePhotos {
 
     void add(int group, PhotoRepository.Photo photo, boolean onVolume) throws IOException {
       if (!RawFormats.accepts(photo.name)) return;
-      if (bundle != group) finishBurst();
-      bundle = group;
-      members.add(photo.archiveKey());
+      groups
+          .computeIfAbsent(group, ignored -> new ArrayList<>(1))
+          .add(
+              new Member(
+                  photo.archiveKey(),
+                  photo.size,
+                  onVolume,
+                  onVolume && backup != null && backup.matches(photo)));
       if (!onVolume) return;
-      local.add(photo);
       all.add(photo.size);
       long time = photo.sortTime();
       YearMonth month = time > 0 ? YearMonth.from(Instant.ofEpochMilli(time).atZone(zone)) : null;
       months.computeIfAbsent(month, ignored -> new Count()).add(photo.size);
     }
 
-    private void finishBurst() throws IOException {
-      if (!local.isEmpty()) {
-        Set<String> chosen = ranks.selected(members);
-        for (var photo : local) {
-          if (chosen.contains(photo.archiveKey())) selected.add(photo.size);
-          else if (backup != null && backup.matches(photo)) backedUpUnselected.add(photo.size);
-        }
-      }
-      members.clear();
-      local.clear();
+    Summary summary() throws IOException {
+      return summary(() -> false);
     }
 
-    Summary summary() throws IOException {
-      finishBurst();
+    Summary summary(BooleanSupplier stopped) throws IOException {
+      Count selected = new Count(), backedUpUnselected = new Count();
+      for (var group : groups.values()) {
+        check(stopped);
+        List<String> ids = new ArrayList<>(group.size());
+        boolean local = false;
+        for (var member : group) {
+          ids.add(member.key);
+          local |= member.local;
+        }
+        if (!local) continue;
+        Set<String> chosen = ranks.selected(ids);
+        for (var member : group) {
+          if (!member.local) continue;
+          if (chosen.contains(member.key)) selected.add(member.size);
+          else if (member.receipt) backedUpUnselected.add(member.size);
+        }
+      }
       List<Group> result = new ArrayList<>();
       months.forEach(
           (date, count) -> {

@@ -33,7 +33,8 @@ record StorageBackup(String volume, String bucket, Set<String> keys) {
     var share = photo.shareSourceRevision;
     if (revision == null && share == null) return false;
     var uri = revision == null ? photo.uri : revision.canonical();
-    if (!"media".equals(uri.getAuthority())) return false;
+    if (!"media".equals(uri.getAuthority()) || !volume.equals(PhotoStorage.volumeOf(uri)))
+      return false;
     long generation = revision == null ? share.modified() : revision.modified();
     String version = revision == null ? share.epoch() : revision.epoch();
     if (generation <= 0 || version == null || version.isEmpty() || photo.size <= 0) return false;
@@ -43,7 +44,7 @@ record StorageBackup(String volume, String bucket, Set<String> keys) {
             ContentUris.withAppendedId(
                 MediaStore.Files.getContentUri("external"), ContentUris.parseId(uri)),
             photo.name,
-            photo.folder,
+            photo.albumFolder(),
             photo.size,
             photo.modified,
             photo.taken);

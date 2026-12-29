@@ -139,12 +139,12 @@ final class GalleryIndex extends SQLiteOpenHelper {
     int burstGapMillis = -1;
   }
 
-  static Cursor storageRows(SQLiteDatabase db) {
+  static Cursor storageRows(SQLiteDatabase db, int after) {
     return db.rawQuery(
         "SELECT state.updated,ordinal,bundle,"
             + COLS
-            + " FROM state LEFT JOIN photos ON 1=1 WHERE state.id=1 ORDER BY bundle,ordinal",
-        null);
+            + " FROM state LEFT JOIN photos ON ordinal>? WHERE state.id=1 ORDER BY ordinal LIMIT 256",
+        new String[] {Integer.toString(after)});
   }
 
   static Cursor albumRows(SQLiteDatabase db, String folder) {
