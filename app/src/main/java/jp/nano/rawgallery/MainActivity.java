@@ -931,6 +931,8 @@ public final class MainActivity extends DiagnosticActivity {
 
   private record VisibleRequest(int position, long request) {}
 
+  private boolean retryGridAfterMount, retryCoversAfterMount;
+
   private static final class ImageLoad {
     volatile boolean cancelled, complete;
     boolean bitmapShown, relocationProvisional;
@@ -1044,6 +1046,7 @@ public final class MainActivity extends DiagnosticActivity {
       }
       cancelImageLoad(old);
     }
+    long mountAtLoad = scrollingThumbnail ? GalleryRemount.state.stableGeneration() : -1;
     ImageLoad load = new ImageLoad(request, photo, key);
     image.setTag(load);
     if (image instanceof DiagnosticImageView diagnosticImage) {
@@ -1187,6 +1190,17 @@ public final class MainActivity extends DiagnosticActivity {
                       load.relocationProvisional = false;
                       if (relocatedThumbnails.containsKey(key)) relocatedThumbnails.remove(key);
                       image.setImageDrawable(null);
+                    }
+                    if (scrollingThumbnail && GalleryRemount.volume(photo.uri) != null) {
+                      long stable = GalleryRemount.state.stableGeneration();
+                      if (stable < 0) {
+                        if (albumHome) retryCoversAfterMount = true;
+                        else retryGridAfterMount = true;
+                      } else if (stable != mountAtLoad) {
+                        // The remount already published while this request was running.
+                        scrollingThumbnailInto(image, photo, size, complete);
+                        return;
+                      }
                     }
                     image.setStateDescription("読み込めませんでした");
                     image.setContentDescription(photo.name + "、プレビューを読み込めませんでした");
@@ -2324,6 +2338,10 @@ public final class MainActivity extends DiagnosticActivity {
       Map<String, Bitmap> relocations,
       RemountState.Inventory mounts) {
     boolean changed = !sameAlbums(shownAlbums, albums) || !Objects.equals(albumMounts, mounts);
+    if (retryCoversAfterMount && !GalleryRemount.state.pending()) {
+      retryCoversAfterMount = false;
+      changed = true;
+    }
     albumMounts = mounts;
     if (albums.isEmpty()) {
       if (!android.text.TextUtils.equals("写真がありません", listStatus.getContentDescription()))
@@ -2710,6 +2728,8 @@ public final class MainActivity extends DiagnosticActivity {
                     gallery();
                     return;
                   }
+                  boolean retryPreviews = retryGridAfterMount && !GalleryRemount.state.pending();
+                  if (retryPreviews) retryGridAfterMount = false;
                   if (changed) {
                     rebuildDisplayed();
                     updateRankEmpty(displayedRanks);
@@ -2720,12 +2740,15 @@ public final class MainActivity extends DiagnosticActivity {
                         || position == null
                         || priorRanks != displayedRanks
                         || !priorDisplay.equals(displayed)
+                        || retryPreviews
                         || !refreshPhotoCells(priorPhotos)) {
                       adapter.notifyDataSetChanged();
                       if (position == null) positions.restore(grid, photos, displayed);
                       else position.restore(grid, photos, displayed);
                     }
                     if (selecting) updateSelection();
+                  } else if (retryPreviews) {
+                    adapter.notifyDataSetChanged();
                   }
                   if (!selecting && !countText().contentEquals(subtitle.getText())) updateCount();
                   if (awaitingPhotoStatus) {

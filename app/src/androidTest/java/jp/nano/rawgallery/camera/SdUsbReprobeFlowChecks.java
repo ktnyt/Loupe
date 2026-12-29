@@ -28,6 +28,27 @@ public final class SdUsbReprobeFlowChecks {
   public static void run(Instrumentation test, Activity activity) {
     test.runOnMainSync(
         () -> {
+          for (boolean automatic : new boolean[] {true, false}) {
+            try (var flow = new Harness(activity)) {
+              flow.setPermitted();
+              flow.platform.pendingTransfer = true;
+              flow.controller.requestOnOpen(
+                  automatic, () -> true, true, ignored -> {}, () -> {}, () -> {});
+              flow.runWorker();
+              require(
+                  flow.claims() == 0 && !CameraImportGate.isPreparationReserved(),
+                  "Opening import must not reset a reader with staged transfers");
+            }
+          }
+          try (var transfer = CameraImportGate.tryAcquireBackgroundTransfer();
+              var flow = new Harness(activity)) {
+            require(transfer != null, "Acquire staged transfer");
+            flow.setUnpermitted();
+            flow.controller.requestOnOpen(false, () -> true, true, ignored -> {}, null, () -> {});
+            require(
+                !transfer.shouldYield() && !flow.permissionRequested() && !flow.controller.busy(),
+                "Opening import must not interrupt a staged transfer for permission");
+          }
           var state = new android.os.Bundle();
           try (var original = new Harness(activity)) {
             original.setUnpermitted();
@@ -124,7 +145,10 @@ public final class SdUsbReprobeFlowChecks {
       test.runOnMainSync(
           () -> {
             flow.start();
-            flow.request();
+            flow.platform.pendingTransfer = true;
+            require(
+                flow.controller.request(true, true, true, value -> flow.restored = value),
+                "Explicit retry remains available");
             flow.controller.pause();
             flow.platform.snapshot = mounted(SOURCE, true);
             flow.platform.permission.accept(true);
@@ -363,6 +387,13 @@ public final class SdUsbReprobeFlowChecks {
       implements SdUsbReprobeController.Platform, SdUsbReprobe.Session {
     Snapshot snapshot = mounted(SOURCE, false);
     final Snapshot restored = mounted(CHANGED_SOURCE, true);
+    boolean pendingTransfer;
+
+    @Override
+    public boolean transferPending() {
+      return pendingTransfer;
+    }
+
     boolean observeRemoval;
     Consumer<Boolean> permission;
     java.util.function.Function<Consumer<Boolean>, Closeable> realPermission;

@@ -10,6 +10,23 @@ import org.junit.jupiter.api.Test;
 
 class StagedTransferGateTest {
   @Test
+  void passiveOpenCannotInterruptBackgroundIo() {
+    try (var transfer = CameraImportGate.tryAcquireBackgroundTransfer()) {
+      assertNotNull(transfer);
+      assertNull(CameraImportGate.tryReservePreparation(false));
+      assertFalse(transfer.shouldYield());
+    }
+    try (var probe = CameraImportGate.tryReserveBackgroundPreparation()) {
+      assertNotNull(probe);
+      assertNull(CameraImportGate.tryReservePreparation(false));
+      assertFalse(probe.shouldYield());
+    }
+    try (var idle = CameraImportGate.tryReservePreparation(false)) {
+      assertNotNull(idle);
+    }
+  }
+
+  @Test
   void acceptedIntakeWaitsForCopyDescriptorsToClose() throws Exception {
     var worker = Executors.newSingleThreadExecutor();
     try (var transfer = CameraImportGate.tryAcquireBackgroundTransfer()) {

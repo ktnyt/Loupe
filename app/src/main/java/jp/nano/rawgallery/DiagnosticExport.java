@@ -351,6 +351,16 @@ final class DiagnosticExport {
               Set.of(
                   "IOException",
                   "InterruptedIOException",
+                  "FileNotFoundException",
+                  "OutOfMemoryError",
+                  "SQLiteFullException",
+                  "SQLiteDatabaseLockedException",
+                  "SQLiteDiskIOException",
+                  "SQLiteConstraintException",
+                  "RejectedExecutionException",
+                  "ConcurrentModificationException",
+                  "IndexOutOfBoundsException",
+                  "OperationCanceledException",
                   "SecurityException",
                   "IllegalStateException",
                   "IllegalArgumentException",
@@ -611,12 +621,28 @@ final class DiagnosticExport {
           }
           if (event.equals("task.enqueue")
               || event.equals("task.start")
-              || event.equals("task.end")) {
+              || event.equals("task.end")
+              || event.equals("task.fail")) {
             Object pool = data.opt("pool");
             boolean imagePool =
                 "MainActivity.images".equals(pool)
                     || "MainActivity.importedTiles".equals(pool)
                     || "MainActivity.burstFrames".equals(pool);
+            if ("task.fail".equals(event)
+                && pool instanceof String name
+                && Set.of(
+                        "MainActivity.scans",
+                        "MainActivity.history",
+                        "GalleryIndex.worker",
+                        "Placeholder.read",
+                        "Placeholder.write",
+                        "E2SyncJob.worker",
+                        "PhotoStorage.inventory",
+                        "E2AutoSync.transfer",
+                        "share.capacity",
+                        "E2Panel.worker",
+                        "Dashboard.read")
+                    .contains(name)) output.put("pool", name);
             if ("MainActivity.actions".equals(pool)
                 || imagePool
                 || "PreviewPreparation.worker".equals(pool)) output.put("pool", pool);

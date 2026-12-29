@@ -28,7 +28,9 @@ final class RemountState {
     return true;
   }
 
-  static final long LIMIT_MS = 12_000;
+  // A reader reset can leave both slots offline beyond a normal eject interval.
+  static final long REPROBE_LIMIT_MS = 30_000;
+  private static final long EJECT_LIMIT_MS = 12_000;
   private long generation;
   private long deadline;
   private boolean sawLoss;
@@ -38,7 +40,7 @@ final class RemountState {
   synchronized void begin(Set<String> volumes, long now) {
     expected.clear();
     expected.addAll(volumes);
-    deadline = now + LIMIT_MS;
+    deadline = now + REPROBE_LIMIT_MS;
     sawLoss = false;
     dirty = true;
     generation++;
@@ -48,7 +50,7 @@ final class RemountState {
     generation++;
     dirty = true;
     if (change != Change.READABLE) {
-      if (deadline == 0 && change == Change.EJECTING) deadline = now + LIMIT_MS;
+      if (deadline == 0 && change == Change.EJECTING) deadline = now + EJECT_LIMIT_MS;
       if (deadline != 0) {
         sawLoss = true;
         if (volume != null) expected.add(volume);

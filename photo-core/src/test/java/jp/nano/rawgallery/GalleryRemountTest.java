@@ -18,6 +18,26 @@ class GalleryRemountTest {
   }
 
   @Test
+  void delayedUsbReturnCannotReplaceTheGalleryWithInternalPhotos() {
+    state.begin(both, 0);
+    state.change("a", RemountState.Change.EJECTING, 300);
+    state.change("b", RemountState.Change.EJECTING, 400);
+    assertTrue(state.waiting(internal, 15_000));
+    assertFalse(state.valid(state.generation(), internal, internal, Set.of(), 15_000));
+    state.change("a", RemountState.Change.READABLE, 17_000);
+    state.change("b", RemountState.Change.READABLE, 17_001);
+    assertTrue(state.valid(state.generation(), full, full, both, 17_002));
+    assertEquals(both, state.recovering(17_002));
+  }
+
+  @Test
+  void ordinaryEjectKeepsItsShortDeadline() {
+    state.change("a", RemountState.Change.EJECTING, 0);
+    assertTrue(state.waiting(internal, 11_999));
+    assertFalse(state.waiting(internal, 12_000));
+  }
+
+  @Test
   void onlyListsReadAfterPublicationMatchTheCurrentMount() {
     long prior = state.stableGeneration();
     state.begin(both, 100);
@@ -73,9 +93,9 @@ class GalleryRemountTest {
     state.detached(-1, 0);
     assertTrue(state.waiting(one, 500));
     state.detached(1, -1);
-    assertTrue(state.waiting(one, 11_999));
-    assertFalse(state.waiting(one, 12_000));
-    assertTrue(state.valid(state.generation(), full, full, both, 12_001));
+    assertTrue(state.waiting(one, 29_999));
+    assertFalse(state.waiting(one, 30_000));
+    assertTrue(state.valid(state.generation(), full, full, both, 30_001));
   }
 
   @Test
@@ -83,11 +103,11 @@ class GalleryRemountTest {
     state.begin(both, 0);
     state.change("a", RemountState.Change.EJECTING, 100);
     state.change("a", RemountState.Change.EJECTING, 11_000);
-    assertTrue(state.waiting(one, 11_999));
-    assertTrue(state.valid(state.generation(), one, one, Set.of("b"), 12_000));
-    state.begin(both, 13_000);
+    assertTrue(state.waiting(one, 29_999));
+    assertTrue(state.valid(state.generation(), one, one, Set.of("b"), 30_000));
+    state.begin(both, 31_000);
     state.detached(1, 0);
-    assertTrue(state.valid(state.generation(), internal, internal, Set.of(), 13_010));
+    assertTrue(state.valid(state.generation(), internal, internal, Set.of(), 31_010));
   }
 
   @Test
@@ -113,8 +133,8 @@ class GalleryRemountTest {
     assertEquals("1234-abcd", VolumeUuid.key("1234ABCD"));
     state.begin(both, 0);
     state.change("a", RemountState.Change.EJECTING, 1);
-    assertEquals(both, state.recovering(11_999));
-    assertTrue(state.recovering(12_000).isEmpty());
-    assertFalse(state.valid(state.generation(), full, full, Set.of("b"), 11_999));
+    assertEquals(both, state.recovering(29_999));
+    assertTrue(state.recovering(30_000).isEmpty());
+    assertFalse(state.valid(state.generation(), full, full, Set.of("b"), 29_999));
   }
 }

@@ -33,8 +33,12 @@ object CameraImportGate {
         }
 
     @JvmStatic
-    fun tryReservePreparation(): Reservation? =
+    fun tryReservePreparation(): Reservation? = tryReservePreparation(true)
+
+    @JvmStatic
+    fun tryReservePreparation(interruptBackground: Boolean): Reservation? =
         synchronized(monitor) {
+            if (!interruptBackground && (staged != null || backgroundPreparation != null)) return@synchronized null
             if (preparation != null || transfers.isNotEmpty()) return@synchronized null
             if (staged == null && backgroundPreparation == null && lock.isLocked) return@synchronized null
             Reservation(interruptedStagedReader = backgroundPreparation != null).also {
