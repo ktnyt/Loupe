@@ -195,7 +195,8 @@ public final class PreviewPreparationJob extends JobService {
     }
     inventory = true;
     active.incrementAndGet();
-    try (GalleryIndex index = new GalleryIndex(this)) {
+    try (var live = GalleryProgress.startPreview();
+        GalleryIndex index = new GalleryIndex(this)) {
       try {
         PhotoRepository repository = new PhotoRepository(this, true);
         List<PhotoRepository.Photo> photos = index.load(null, "すべて").photos;
@@ -224,6 +225,7 @@ public final class PreviewPreparationJob extends JobService {
             }
           }
           trace.inventoryChecked++;
+          live.update(GalleryProgress.Stage.INVENTORY, trace.inventoryChecked, photos.size());
         }
         countsKnown = true;
         // A partial index or disconnected card cannot establish that an original was deleted.
@@ -240,6 +242,7 @@ public final class PreviewPreparationJob extends JobService {
             retry = true;
             break;
           }
+          live.update(GalleryProgress.Stage.PREPARING, trace.preparationVisited, photos.size());
           int position = trace.preparationVisited++;
           if (!local(p) || unavailable.get(position)) continue;
           boolean wasReady = prepared.get(position);

@@ -491,6 +491,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
     var sdRebuild = SdImportLatency.rebuildStarted();
     long request = DiagnosticLog.id();
     DiagnosticLog.event("index.start", request, "force", force);
+    GalleryProgress.Run progress = null;
     try (GalleryIndex index = new GalleryIndex(c)) {
       int burstGapMillis = BurstGapSettings.readMillis(SettingsRepository.open(c));
       long scanStarted = android.os.SystemClock.elapsedRealtime();
@@ -545,6 +546,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           return false;
         }
       }
+      progress = GalleryProgress.startScan();
       var scanRecorder = DiagnosticLog.currentRecorder();
       DiagnosticLog.event("index.scan_start", request);
       if (sdRebuild != null) sdRebuild.scanStarted();
@@ -554,7 +556,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
                   "すべて",
                   scanRecorder,
                   request,
-                  () -> generation != GalleryRemount.state.generation());
+                  () -> generation != GalleryRemount.state.generation(),
+                  progress);
       if (scan == null) throw new StorageChanged();
       List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());
@@ -567,6 +570,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           scanStarted)) throw new StorageChanged();
       if (!RemovableGalleryAlbums.recovered(index.getReadableDatabase(), scan, access, recovering))
         throw new StorageChanged();
+      progress.update(GalleryProgress.Stage.METADATA, 0, photos.size());
       DiagnosticLog.event("index.metadata_start", request);
       Map<String, ArchiveStore.RawMetadata> metadata;
       Set<Uri> noPreviews = new HashSet<>();
@@ -583,7 +587,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
         for (int first = 0; first < photos.size(); first += METADATA_BATCH_SIZE) {
           if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           int end = Math.min(first + METADATA_BATCH_SIZE, photos.size());
-          for (PhotoRepository.Photo p : photos.subList(first, end)) {
+          for (int i = first; i < end; i++) {
+            progress.update(GalleryProgress.Stage.METADATA, i, photos.size());
+            PhotoRepository.Photo p = photos.get(i);
             if (cancelled.getAsBoolean()) return false;
             String key = p.archiveKey();
             ArchiveStore.RawMetadata meta = metadata.get(key);
@@ -651,6 +657,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
             if (frame == null) failures++;
             else if (frame.number() > 0) numbered++;
           }
+          progress.update(GalleryProgress.Stage.METADATA, end, photos.size());
           metadata.putAll(committed);
           batch.clear();
         }
@@ -712,6 +719,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           GalleryRemount.inventory(c),
           GalleryRemount.keys(scan.completedRemovableVolumes()),
           scanStarted)) throw new StorageChanged();
+      progress.update(GalleryProgress.Stage.PUBLISH, 0, photos.size());
       DiagnosticLog.event("index.publish_start", request, "groups", groups.size());
       SQLiteDatabase db = index.getWritableDatabase();
       long publishedAt;
@@ -771,6 +779,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
               insert.bindLong(22, p.shareSourceRevision.modified());
             }
             insert.executeInsert();
+            progress.update(GalleryProgress.Stage.PUBLISH, i + 1, photos.size());
           }
         }
         for (Map.Entry<String, int[]> entry : albums.entrySet()) {
@@ -808,11 +817,16 @@ final class GalleryIndex extends SQLiteOpenHelper {
         EarlyDisplay.changed();
       if (sdRebuild != null) sdRebuild.committed(photos.size());
       DiagnosticLog.event("index.published", request, "count", photos.size());
+      progress.complete(photos.size());
       return true;
     } catch (StorageChanged retry) {
       DiagnosticLog.event("index.storage_changed", request);
       throw retry;
+    } catch (Exception failure) {
+      if (progress != null) progress.fail();
+      throw failure;
     } finally {
+      if (progress != null) progress.close();
       if (sdRebuild != null) sdRebuild.finished();
       DiagnosticLog.event("index.end", request);
     }

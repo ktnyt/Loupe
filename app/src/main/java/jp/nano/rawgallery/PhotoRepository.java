@@ -373,10 +373,20 @@ public final class PhotoRepository {
   Scan scanWithVolumes(
       String filter, DiagnosticLog.Recorder recorder, long request, BooleanSupplier obsolete)
       throws IOException {
+    return scanWithVolumes(filter, recorder, request, obsolete, null);
+  }
+
+  Scan scanWithVolumes(
+      String filter,
+      DiagnosticLog.Recorder recorder,
+      long request,
+      BooleanSupplier obsolete,
+      GalleryProgress.Run progress)
+      throws IOException {
     StorageDiagnostics storage = StorageDiagnostics.begin(context, recorder, request);
     int photoCount = -1;
     try {
-      Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete);
+      Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete, progress);
       if (storage != null && scan != null) photoCount = scan.photos().size();
       return scan;
     } finally {
@@ -389,17 +399,20 @@ public final class PhotoRepository {
       DiagnosticLog.Recorder recorder,
       long request,
       StorageDiagnostics storage,
-      BooleanSupplier obsolete)
+      BooleanSupplier obsolete,
+      GalleryProgress.Run progress)
       throws IOException {
     if (obsolete.getAsBoolean()) return null;
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
     Set<String> completedRemovableVolumes = new HashSet<>();
     Set<String> completedRemovableTrees = new HashSet<>();
+    ScanRows mediaRows = new ScanRows(progress, GalleryProgress.Stage.MEDIA);
+    mediaRows.begin();
     long mediaStarted = startScanTime(recorder);
     try {
       var primaryQuery = storage == null ? null : storage.mediaQuery(PhotoStorage.PRIMARY);
       try {
-        Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY, primaryQuery);
+        Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY, primaryQuery, mediaRows);
         if (primary != null) result.putAll(primary);
       } catch (SecurityException denied) {
         // Explicit document grants can still be read.
@@ -424,7 +437,7 @@ public final class PhotoRepository {
         var read =
             readRemovableMedia(
                 () -> mediaState(volume),
-                observation -> scanMedia(volume, observation),
+                observation -> scanMedia(volume, observation, mediaRows),
                 () -> storage == null ? null : storage.mediaQuery(volume));
         if (read == null) continue;
         result.putAll(read.photos());
@@ -450,6 +463,7 @@ public final class PhotoRepository {
       }
     }
     Map<String, Photo> media = new HashMap<>(result);
+    ScanRows folderRows = new ScanRows(progress, GalleryProgress.Stage.FOLDERS);
     long safStarted = startScanTime(recorder);
     try {
       for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions())
@@ -468,7 +482,7 @@ public final class PhotoRepository {
             Map<String, Photo> documents = new HashMap<>();
             var outcome = StorageDiagnostics.Outcome.incomplete;
             try {
-              if (scanTree(tree, root, documents, result, 0, obsolete)) {
+              if (scanTree(tree, root, documents, result, 0, obsolete, folderRows)) {
                 if (SdSourceRegistrations.mountedVolume(context, tree) != null) {
                   result.putAll(documents);
                   completedRemovableTrees.add(tree.toString());
@@ -490,7 +504,7 @@ public final class PhotoRepository {
             }
           } else {
             try {
-              scanTree(tree, root, result, Map.of(), 0, obsolete);
+              scanTree(tree, root, result, Map.of(), 0, obsolete, folderRows);
             } catch (SecurityException denied) {
               throw new IOException("フォルダの読み取り許可が失効しています", denied);
             }
@@ -500,6 +514,7 @@ public final class PhotoRepository {
       recordScanTime(recorder, request, "index.scan_saf", safStarted);
     }
     if (obsolete.getAsBoolean()) return null;
+    if (progress != null) progress.update(GalleryProgress.Stage.RECONCILE, -1, -1);
     if (hiddenMoveLocation != null) result.remove(hiddenMoveLocation);
     if (hiddenStagedLocation != null) result.remove(hiddenStagedLocation);
     try (PhotoMoveStore store = new PhotoMoveStore(context)) {
@@ -569,7 +584,29 @@ public final class PhotoRepository {
         : new MediaState(version, MediaStore.getGeneration(context, volume));
   }
 
-  private Map<String, Photo> scanMedia(String volume, StorageDiagnostics.MediaQuery observation) {
+  // Count cursor rows across volumes and recursive listings without querying the provider for
+  // totals.
+  private static final class ScanRows {
+    private final GalleryProgress.Run progress;
+    private final GalleryProgress.Stage stage;
+    private int visited;
+
+    ScanRows(GalleryProgress.Run progress, GalleryProgress.Stage stage) {
+      this.progress = progress;
+      this.stage = stage;
+    }
+
+    void begin() {
+      if (progress != null) progress.update(stage, visited, -1);
+    }
+
+    void visit() {
+      if (progress != null) progress.update(stage, ++visited, -1);
+    }
+  }
+
+  private Map<String, Photo> scanMedia(
+      String volume, StorageDiagnostics.MediaQuery observation, ScanRows rows) {
     Map<String, Photo> result = new LinkedHashMap<>();
     String[] cols = {
       MediaStore.Files.FileColumns._ID,
@@ -590,6 +627,7 @@ public final class PhotoRepository {
         return null;
       }
       while (c.moveToNext()) {
+        rows.visit();
         if (observation != null) observation.visited++;
         String folder = c.getString(2), name = c.getString(1), rowVolume = c.getString(7);
         if (!volume.equals(rowVolume)) {
@@ -686,9 +724,11 @@ public final class PhotoRepository {
       Map<String, Photo> result,
       Map<String, Photo> base,
       int depth,
-      BooleanSupplier obsolete)
+      BooleanSupplier obsolete,
+      ScanRows rows)
       throws IOException {
     if (obsolete.getAsBoolean()) return false;
+    if (depth == 0) rows.begin();
     if (depth > 16) throw new IOException("フォルダの階層が深すぎます");
     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
     String[] cols = {
@@ -703,9 +743,10 @@ public final class PhotoRepository {
       boolean complete = completeDocumentListing(c);
       while (c.moveToNext()) {
         if (obsolete.getAsBoolean()) return false;
+        rows.visit();
         String child = c.getString(0), name = c.getString(1), mime = c.getString(2);
         if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-          if (!scanTree(tree, child, result, base, depth + 1, obsolete)) complete = false;
+          if (!scanTree(tree, child, result, base, depth + 1, obsolete, rows)) complete = false;
           continue;
         }
         if (pendingCameraSyncDocument(tree.getAuthority(), child)) continue;

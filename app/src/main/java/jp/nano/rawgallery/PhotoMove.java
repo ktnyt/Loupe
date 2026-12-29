@@ -42,6 +42,7 @@ import java.util.stream.Collectors;
 import jp.nano.rawgallery.PhotoMoveState.FailureReason;
 import jp.nano.rawgallery.PhotoMoveState.TargetDiagnostic;
 import jp.nano.rawgallery.PhotoStorageInventory.Reason;
+import jp.nano.rawgallery.RecordEvidence.Detail;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -3414,7 +3415,7 @@ final class PhotoMove implements AutoCloseable {
       if (!android.provider.DocumentsContract.isTreeUri(photo.uri)
           || !PhotoRepository.currentDocumentMatches(context, photo)) throw targetChanged();
     } else if (ContentUris.parseId(photo.uri) != ContentUris.parseId(canonical))
-      throw targetChanged();
+      throw mediaConflict(trace, Detail.MEDIA_ID);
     trace.stage = RecordEvidence.Stage.MEDIA_QUERY;
     Media row = find(canonical, FailureReason.TARGET_PIN);
     trace.stage = RecordEvidence.Stage.MEDIA_CONFLICT;
@@ -3432,17 +3433,37 @@ final class PhotoMove implements AutoCloseable {
           RecordEvidence.Stage.PIN);
     }
     // A granted tree can still expose a RAW that is no longer indexed by MediaStore.
-    if (row == null && !document) throw targetChanged();
-    if (row != null
-        && (!eligible(row)
-            || !volume.equals(row.volume())
-            || !(row.path() + row.name()).equals(path)
-            || row.bytes() != photo.size)) throw targetChanged();
+    if (row == null && !document) throw mediaConflict(trace, Detail.MEDIA_MISSING);
+    if (row != null) {
+      var issue = sourceIssue(row);
+      if (issue != null) {
+        var detail =
+            switch (issue) {
+              case OWNER_UNKNOWN -> Detail.MEDIA_OWNER_UNKNOWN;
+              case OTHER_OWNER -> Detail.MEDIA_OTHER_OWNER;
+              case PENDING -> Detail.MEDIA_PENDING;
+              case TRASHED -> Detail.MEDIA_TRASHED;
+              case SIZE_UNKNOWN -> Detail.MEDIA_SIZE_UNKNOWN;
+              case UNSUPPORTED_FOLDER -> Detail.MEDIA_FOLDER;
+              case UNSUPPORTED_FORMAT -> Detail.MEDIA_FORMAT;
+              default -> throw targetChanged();
+            };
+        throw mediaConflict(trace, detail);
+      }
+      if (!volume.equals(row.volume())) throw mediaConflict(trace, Detail.MEDIA_VOLUME);
+      if (!(row.path() + row.name()).equals(path)) throw mediaConflict(trace, Detail.MEDIA_PATH);
+      if (row.bytes() != photo.size) throw mediaConflict(trace, Detail.MEDIA_SIZE);
+    }
     return new DisplayTarget(
         document ? photo.uri : MediaStore.setRequireOriginal(canonical),
         expectedBytes,
         expectedSha,
         row == null ? null : row.version());
+  }
+
+  private static Failure mediaConflict(RecordEvidence.Trace trace, Detail reason) {
+    trace.detail(reason);
+    return targetChanged();
   }
 
   private boolean isPublishingDocument(

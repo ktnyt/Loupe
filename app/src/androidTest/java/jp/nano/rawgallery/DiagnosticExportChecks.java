@@ -460,17 +460,23 @@ final class DiagnosticExportChecks {
             .put("unknown", SECRET);
     for (var stage : RecordEvidence.Stage.values())
       recovery.put(stage.field(), stage == RecordEvidence.Stage.DIGEST ? 1 : 0);
-    String records = recovery + "\n" + recovery.put("reject_digest", PATH) + "\n";
+    String records = recovery + "\n";
+    recovery.put("reject_digest", 0).put("reject_media_conflict", 1);
+    for (var detail : RecordEvidence.Detail.values())
+      recovery.put(detail.field(), detail == RecordEvidence.Detail.MEDIA_OTHER_OWNER ? 1 : 0);
+    records += recovery + "\n" + recovery.put("detail_media_path", PATH) + "\n";
     String exported =
         unzip(
                 DiagnosticExport.archive(
                     Map.of("events.jsonl", records.getBytes(StandardCharsets.UTF_8))))
             .get("events.jsonl");
     require(
-        exported.split("\n").length == 1
+        exported.split("\n").length == 2
             && !exported.contains(SECRET)
             && !exported.contains(PATH)
-            && new JSONObject(exported).getInt("reject_digest") == 1);
+            && new JSONObject(exported.split("\n")[0]).getInt("reject_digest") == 1
+            && new JSONObject(exported.split("\n")[1]).getInt("reject_media_conflict") == 1
+            && new JSONObject(exported.split("\n")[1]).getInt("detail_media_other_owner") == 1);
     checkPreparationFailures(context);
 
     File folder = new File(context.getFilesDir(), "diagnostics");

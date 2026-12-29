@@ -140,7 +140,14 @@ final class PhotoRecordRecovery {
                   () -> !current(mount, updated) || CameraImportGate.busyForDisplayRecovery();
               try {
                 PhotoMove.check(stopped);
-                recover(app, mount, updated, stopped);
+                try (var run = GalleryProgress.startRecovery()) {
+                  try {
+                    recover(app, mount, updated, stopped, run);
+                  } catch (IOException | RuntimeException unavailable) {
+                    if (!(unavailable instanceof InterruptedIOException)) run.fail();
+                    throw unavailable;
+                  }
+                }
               } catch (InterruptedIOException paused) {
                 synchronized (PhotoRecordRecovery.class) {
                   if (current(mount, updated) && attempt < 30)
@@ -218,8 +225,10 @@ final class PhotoRecordRecovery {
                 Uri.parse(receipt.target()), pin.epoch(), pin.generationAdded()));
   }
 
-  private static void recover(Context app, long mount, long updated, BooleanSupplier stopped)
+  private static void recover(
+      Context app, long mount, long updated, BooleanSupplier stopped, GalleryProgress.Run run)
       throws IOException {
+    run.update(GalleryProgress.Stage.RECOVERY, 0, -1);
     var ranks = new RankingStore(app).awaitReady();
     try (var store = new PhotoMoveStore(app);
         var history = new ShareHistoryStore(app);
@@ -302,6 +311,8 @@ final class PhotoRecordRecovery {
           trace.failed(invalid);
           rejected++;
         }
+        // Some visible candidates already have their original key and need no verification.
+        run.update(GalleryProgress.Stage.RECOVERY, links.size() + rejected, -1);
       }
       PhotoMove.check(stopped);
       if (moveRevision != store.revision()) throw new InterruptedIOException();
@@ -329,6 +340,7 @@ final class PhotoRecordRecovery {
         if (changed) EarlyDisplay.changed();
       }
       trace.log(sources.size(), links.size(), selected, histories, rejected);
+      run.recovered(links.size(), rejected);
     }
   }
 

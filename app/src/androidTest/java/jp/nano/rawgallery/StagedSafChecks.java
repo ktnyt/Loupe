@@ -245,6 +245,26 @@ final class StagedSafChecks {
           require(
               verified.link().oldKey().equals(oldKey) && verified.link().useSelection(),
               "Recover original selection and history from exact bytes");
+          var indexed =
+              new PhotoRepository.Photo(
+                  PhotoMove.galleryUri(relocated),
+                  retained.name,
+                  fixture.path,
+                  retained.size,
+                  retained.modified,
+                  retained.taken);
+          var missingRow = new RecordEvidence.Trace();
+          try {
+            PhotoRecordRecovery.verifyCandidate(
+                context, journal, reader, candidate, indexed, flags, null, () -> false, missingRow);
+            throw new AssertionError("MediaStore identity accepted without its row");
+          } catch (IOException expected) {
+            missingRow.failed(expected);
+            require(
+                missingRow.counts[RecordEvidence.Stage.MEDIA_CONFLICT.ordinal()] == 1
+                    && missingRow.details[RecordEvidence.Detail.MEDIA_MISSING.ordinal()] == 1,
+                "Distinguish a missing MediaStore row from a document-only proof");
+          }
           var db = journal.getWritableDatabase();
           var alias = journal.stagedDestinations(relocated.toString(), null).get(0);
           var revision = PhotoMoveRevision.decodePublished(alias.pin().version());
@@ -277,6 +297,27 @@ final class StagedSafChecks {
             db.execSQL(
                 "UPDATE staged_aliases SET bytes=NULL,sha=NULL,target_path=NULL WHERE target_uri=?",
                 new Object[] {relocated.toString()});
+            var modernMissing = new RecordEvidence.Trace();
+            try {
+              PhotoRecordRecovery.verifyCandidate(
+                  context,
+                  journal,
+                  reader,
+                  candidate,
+                  detached,
+                  flags,
+                  null,
+                  () -> false,
+                  modernMissing);
+              throw new AssertionError("Modern identity accepted without a path receipt");
+            } catch (IOException expected) {
+              modernMissing.failed(expected);
+              require(
+                  modernMissing.counts[RecordEvidence.Stage.MOVE_MISSING.ordinal()] == 1
+                      && modernMissing.details[RecordEvidence.Detail.MOVE_MISSING_MODERN.ordinal()]
+                          == 1,
+                  "Distinguish a missing modern path receipt");
+            }
             var legacy =
                 PhotoRecordRecovery.candidates(db, flags, java.util.Set.of(oldKey), () -> false)
                     .get(path);
@@ -299,12 +340,27 @@ final class StagedSafChecks {
               db.execSQL(
                   "UPDATE staged_aliases SET bytes=1 WHERE target_uri=?",
                   new Object[] {relocated.toString()});
+              var legacyMissing = new RecordEvidence.Trace();
               try {
                 PhotoRecordRecovery.verifyCandidate(
-                    context, journal, live, legacy, detached, flags, recovered, () -> false);
+                    context,
+                    journal,
+                    live,
+                    legacy,
+                    detached,
+                    flags,
+                    recovered,
+                    () -> false,
+                    legacyMissing);
                 throw new AssertionError("Partial receipt accepted");
               } catch (java.io.IOException expected) {
-                // Incomplete modern receipts must not fall back to the import ledger.
+                legacyMissing.failed(expected);
+                require(
+                    legacyMissing.counts[RecordEvidence.Stage.MOVE_MISSING.ordinal()] == 1
+                        && legacyMissing
+                                .details[RecordEvidence.Detail.MOVE_MISSING_LEGACY.ordinal()]
+                            == 1,
+                    "Incomplete receipts cannot prove a legacy identity");
               }
             }
           } finally {

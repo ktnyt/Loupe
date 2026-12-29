@@ -82,11 +82,14 @@ final class DashboardChecks {
                   new Intent(t.getTargetContext(), DashboardActivity.class)
                       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       DashboardActivity screen = a;
+      var liveScan = new GalleryProgress.Run(GalleryProgress.Stage.MEDIA);
+      liveScan.update(GalleryProgress.Stage.FOLDERS, 1234, -1);
       AtomicInteger reads = new AtomicInteger();
       onMain(
           t,
           () -> {
             screen.onPause();
+            screen.scanSource = () -> liveScan;
             screen.source =
                 () -> {
                   reads.incrementAndGet();
@@ -101,9 +104,55 @@ final class DashboardChecks {
           t,
           () -> {
             require(current(screen).ready == 12, "injected rendered observation");
+            var box = (ViewGroup) ((View) get(screen, "content")).findViewWithTag("progress-scan");
+            require(
+                box.isShown()
+                    && ((android.widget.TextView) box.getChildAt(1))
+                        .getText()
+                        .toString()
+                        .equals("1,234件を確認"),
+                "live folder count without fabricated total");
+            liveScan.update(GalleryProgress.Stage.METADATA, 7, 100);
           });
-      Thread.sleep(5100);
+      Thread.sleep(1100);
+      onMain(
+          t,
+          () -> {
+            var box = (ViewGroup) ((View) get(screen, "content")).findViewWithTag("progress-scan");
+            require(
+                ((android.widget.TextView) box.getChildAt(1))
+                    .getText()
+                    .toString()
+                    .equals("7 / 100件を確認"),
+                "new stage visible without a dashboard reload");
+            liveScan.complete(100);
+            liveScan.close();
+            require(
+                liveScan.snapshot().state() == GalleryProgress.State.COMPLETE,
+                "completed scan survives close");
+            screen.scanSource = () -> null;
+            var recovery = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
+            recovery.recovered(3, 4);
+            require(
+                recovery.snapshot().detail().equals("照合一致 3件\n確認できず 4件"),
+                "separate matches and rejections");
+            var interrupted = new GalleryProgress.Run(GalleryProgress.Stage.MEDIA);
+            interrupted.close();
+            interrupted.complete(1);
+            require(
+                interrupted.snapshot().state() == GalleryProgress.State.INTERRUPTED,
+                "interrupted scan never reports success");
+          });
+      Thread.sleep(4000);
       require(reads.get() == 2, "five second refresh");
+      var preview = new GalleryProgress.Run(GalleryProgress.Stage.INVENTORY);
+      onMain(t, () -> screen.previewSource = () -> preview);
+      Thread.sleep(850);
+      require(reads.get() >= 3, "refresh on preview start before next saved snapshot timer");
+      int activeReads = reads.get();
+      preview.close();
+      Thread.sleep(850);
+      require(reads.get() > activeReads, "refresh on preview stop");
       onMain(t, screen::onPause);
       int stopped = reads.get();
       Thread.sleep(5200);
