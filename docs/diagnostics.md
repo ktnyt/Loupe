@@ -133,9 +133,9 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 worker開始時刻 `worker_started_ns` も入るため、タスクの行がローテーションで消えても待機時間と実行時間を求められる。
 workerの開始前に停止通知を受けた場合は `worker_started_ns=0` とする。
 
-- `preparation.phase` は索引読込、対象枚数確認、派生キャッシュ整理、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
+- `preparation.phase` は索引読込、対象枚数確認、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
 - `preparation.sample` は処理が進んだときに最大30秒に1回、`preparation.exit` はworkerを抜けるときに集計を記録する。
-  `inventory_checked` は確認済み索引行数、`total` は準備対象数、`prune_checked` は整理時に走査済みのファイル数、
+  `inventory_checked` は確認済み索引行数、`total` は準備対象数、`prune_checked` は過去の整理処理で走査したファイル数（現在は走査しない）、
   `preparation_visited` は2回目の走査で取り上げた索引行数。プレビューとThumbHashは処理から正常に戻った回数と累積時間をそれぞれ残す。
   整理数は削除数と、処理回数は新規書込み数と区別する。
 - `preparation.stop` はAndroidから停止の通知が来た時点の処理箇所と `JobParameters.getStopReason()` の数値を残す。

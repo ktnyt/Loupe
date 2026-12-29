@@ -62,6 +62,10 @@ final class E2TransferStatus implements AutoCloseable {
     return transfer;
   }
 
+  static synchronized boolean anyRunning() {
+    return !active.isEmpty();
+  }
+
   static synchronized Snapshot snapshot(Kind kind, String bucket) {
     for (E2TransferStatus item : active) {
       if (item.kind == kind && item.bucket.equals(bucket)) return item.snapshot();

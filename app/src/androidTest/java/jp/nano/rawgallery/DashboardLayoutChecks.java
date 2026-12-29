@@ -42,6 +42,7 @@ final class DashboardLayoutChecks {
         "running",
         "lost",
         "waiting",
+        "transfer",
         "paused",
         "partial",
         "complete",
@@ -94,7 +95,13 @@ final class DashboardLayoutChecks {
                 });
             t.waitForIdleSync();
             Thread.sleep(120);
-            onMain(t, () -> checkBounds((View) get(a, "content")));
+            onMain(
+                t,
+                () -> {
+                  View content = (View) get(a, "content");
+                  checkBounds(content);
+                  checkStatus(content, kind);
+                });
             capture(t, output, width + "-" + scale + "-" + kind + ".png");
             captures++;
           }
@@ -119,7 +126,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 12 list states + 2 details at 320/400dp and font 1/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -145,7 +152,7 @@ final class DashboardLayoutChecks {
     JobState.Kind kind =
         name.equals("running") || name.equals("lost")
             ? JobState.Kind.RUNNING
-            : name.equals("waiting")
+            : name.equals("waiting") || name.equals("transfer")
                 ? JobState.Kind.WAITING
                 : name.equals("paused")
                     ? JobState.Kind.PAUSED
@@ -154,7 +161,11 @@ final class DashboardLayoutChecks {
                         : name.contains("failed") ? JobState.Kind.FAILED : JobState.Kind.COMPLETE;
     JobState.write(p.edit(), "p", kind, 1792978920000L)
         .putBoolean("pCountsKnown", !name.equals("unmeasured-failed"))
-        .putInt("ready", name.equals("zero") ? 0 : name.equals("running") ? 902 : 1284)
+        .putInt(
+            "ready",
+            name.equals("zero")
+                ? 0
+                : kind == JobState.Kind.WAITING || name.equals("running") ? 902 : 1284)
         .putInt("total", name.equals("zero") ? 0 : 1284)
         .putInt(
             "failed",
@@ -166,8 +177,57 @@ final class DashboardLayoutChecks {
                 : 0)
         .commit();
     DashboardObservation value =
-        new DashboardObservation(JobState.read(p, "p", !name.equals("lost"), true), true);
+        new DashboardObservation(
+            JobState.read(p, "p", !name.equals("lost"), true),
+            false,
+            !name.equals("waiting"),
+            name.equals("transfer"),
+            name.equals("zero") || name.equals("unmeasured-failed") ? -1 : 12,
+            120_000);
     return name.equals("read-fail-prior") ? value.unreadable() : value;
+  }
+
+  private static void checkStatus(View content, String kind) {
+    String expected =
+        switch (kind) {
+          case "running" -> "準備中";
+          case "waiting" -> "充電待ち";
+          case "transfer" -> "取り込み・転送中のため一時停止";
+          case "complete" -> "準備完了";
+          default -> null;
+        };
+    if (expected == null) return;
+    View status = content.findViewWithTag("preparation-status");
+    android.graphics.Rect bounds = new android.graphics.Rect();
+    if (status == null
+        || !status.getGlobalVisibleRect(bounds)
+        || bounds.width() != status.getWidth()
+        || bounds.height() != status.getHeight())
+      throw new AssertionError("preparation status outside the captured viewport: " + kind);
+    StringBuilder visible = new StringBuilder();
+    collectText(status, visible);
+    String spoken = String.valueOf(status.getContentDescription());
+    if (!visible.toString().contains(expected) || !spoken.contains(expected))
+      throw new AssertionError("missing visual or accessible status: " + kind);
+    if (kind.equals("running")
+        && (!visible.toString().contains("今回 +12枚")
+            || !visible.toString().contains("6.0枚/分")
+            || !visible.toString().contains("最終更新")))
+      throw new AssertionError("missing current progress, rate or update time");
+  }
+
+  private static void collectText(View v, StringBuilder visible) {
+    if (v.getVisibility() != View.VISIBLE) return;
+    if (v instanceof TextView text) {
+      visible.append(text.getText()).append('\n');
+      android.text.Layout layout = text.getLayout();
+      if (layout == null || layout.getHeight() > text.getHeight())
+        throw new AssertionError("clipped status text");
+      for (int line = 0; line < layout.getLineCount(); line++)
+        if (layout.getEllipsisCount(line) != 0) throw new AssertionError("ellipsized status text");
+    } else if (v instanceof ViewGroup group) {
+      for (int i = 0; i < group.getChildCount(); i++) collectText(group.getChildAt(i), visible);
+    }
   }
 
   private static void checkBounds(View v) {

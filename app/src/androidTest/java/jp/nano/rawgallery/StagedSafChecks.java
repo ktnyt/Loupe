@@ -176,6 +176,27 @@ final class StagedSafChecks {
         require(
             repository.readProof(previousExternal) != null, "Old external SAF version is staged");
         var retainedDocumentOnly = documentOnlySnapshot(context, previousExternal);
+        // Simulate the original MediaStore row disappearing while the directory grant survives.
+        var noRow =
+            new PhotoRepository(
+                context,
+                false,
+                () ->
+                    new PhotoMove(
+                        context,
+                        ledger,
+                        history,
+                        new PhotoMoveStore(context),
+                        point -> {},
+                        fixture.resolver::openInputStream,
+                        fixture.resolver::openFileDescriptor,
+                        () -> {},
+                        (uri, columns, args) -> new android.database.MatrixCursor(columns)));
+        var restoredTile = noRow.gridImage(retainedDocumentOnly, 400, () -> false, null);
+        require(
+            restoredTile.proof() == null && restoredTile.bitmap().getWidth() > 0,
+            "An exact SAF original can recover pixels after loss of its MediaStore row");
+        restoredTile.bitmap().recycle();
         require(
             fixture.resolver.delete(relocated, null, null) == 1,
             "Replace the external staged test file at its original path");
@@ -198,6 +219,12 @@ final class StagedSafChecks {
           require(false, "Retained SAF-only selection cannot follow the equal-length replacement");
         } catch (IOException expected) {
           // There is no retained MediaStore row or new MediaStore revision in this selection.
+        }
+        try {
+          noRow.gridImage(retainedDocumentOnly, 400, () -> false, null);
+          require(false, "A replacement must not recover the retained tile");
+        } catch (IOException expected) {
+          // A fresh directory lookup is required for the replacement.
         }
         StagedReadSafetyChecks.assertFreshBytesAndShare(context, freshDocumentOnly, sameSize);
         require(

@@ -144,6 +144,13 @@ object CameraImportGate {
     }
 
     @JvmStatic
+    fun busyForDisplayRecovery(): Boolean =
+        synchronized(monitor) {
+            preparation != null || transfers.isNotEmpty() || staged != null ||
+                backgroundPreparation != null || lock.isLocked
+        }
+
+    @JvmStatic
     fun hasAcceptedTransfer(): Boolean = synchronized(monitor) { transfers.isNotEmpty() || preparation != null }
 
     class BackgroundTransfer internal constructor() : AutoCloseable {

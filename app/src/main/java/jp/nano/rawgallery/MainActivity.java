@@ -1110,16 +1110,13 @@ public final class MainActivity extends DiagnosticActivity {
             return;
           }
           try {
-            PhotoMove.StagedRead proof =
-                prepared != null
-                    ? prepared.proof()
-                    : scrollingThumbnail ? repository.readProof(photo) : null;
+            var tile =
+                prepared != null || !scrollingThumbnail
+                    ? prepared
+                    : repository.gridImage(photo, size, cancelled, load.providerCancellation);
+            PhotoMove.StagedRead proof = tile == null ? null : tile.proof();
             Bitmap bitmap;
-            if (prepared != null) bitmap = prepared.bitmap();
-            else if (scrollingThumbnail)
-              bitmap =
-                  repository.thumbnailForDisplay(
-                      photo, size, cancelled, load.providerCancellation, proof);
+            if (tile != null) bitmap = tile.bitmap();
             else if (selectedFrame) bitmap = repository.viewerImage(photo, cancelled).bitmap();
             else if (burst) bitmap = burstThumbnail(photo, size, cancelled);
             else if (size <= 600 || photo.isVideo())
@@ -1142,9 +1139,9 @@ public final class MainActivity extends DiagnosticActivity {
                       if (scrollingThumbnail) finishScrollingThumbnail(load);
                       if (!isDestroyed() && !cancelled.getAsBoolean() && image.getTag() == load) {
                         load.complete = true;
-                        load.bitmapShown = true;
+                        load.bitmapShown = tile == null || tile.reusable();
                         load.relocationProvisional = false;
-                        if (scrollingThumbnail) {
+                        if (scrollingThumbnail && load.bitmapShown) {
                           if (proof != null) thumbnailProofs.put(bitmap, proof);
                           cacheThumbnail(key, cacheEpoch, bitmap);
                           PreviewPlaceholders.get(this).remember(photo, bitmap);

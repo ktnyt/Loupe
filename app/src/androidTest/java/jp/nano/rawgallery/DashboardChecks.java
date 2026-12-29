@@ -17,6 +17,17 @@ final class DashboardChecks {
     SharedPreferences p = t.getTargetContext().getSharedPreferences(file, 0);
     DashboardActivity a = null;
     try {
+      var job = PreviewPreparationJob.job(t.getTargetContext());
+      require(
+          job.isRequireCharging() && job.isRequireStorageNotLow() && job.isPersisted(),
+          "persisted preparation job requires charging and adequate storage");
+      for (boolean charging : new boolean[] {false, true})
+        for (boolean browsing : new boolean[] {false, true})
+          for (boolean transferring : new boolean[] {false, true})
+            require(
+                PreviewPreparationJob.allowed(charging, browsing, transferring)
+                    == (charging && !browsing && !transferring),
+                "charging=" + charging + " browsing=" + browsing + " transfer=" + transferring);
       DashboardObservation empty =
           new DashboardObservation(JobState.read(p, "p", false, true), true);
       require(empty.count(0).equals("—") && empty.time().equals("—"), "unknown isn't zero");
@@ -42,7 +53,12 @@ final class DashboardChecks {
       require(
           lost.kind == JobState.Kind.UNKNOWN && lost.old() && lost.ready == 12 && lost.failed == 3,
           "lost runner retains overlapping counts");
-      DashboardObservation live = new DashboardObservation(JobState.read(p, "p", true, true), true);
+      DashboardObservation live =
+          new DashboardObservation(
+              JobState.read(p, "p", true, true), false, true, false, 12, 120_000);
+      require(
+          DashboardObservation.restore(live.save()).jobDescription().equals(live.jobDescription()),
+          "restore current preparation conditions and rate");
       DashboardObservation failure = live.unreadable();
       require(
           failure.kind == JobState.Kind.RUNNING
@@ -195,7 +211,7 @@ final class DashboardChecks {
               require(
                   ((ScrollView) get(recreated, "scroll")).getScrollY() == expectedY[0],
                   "recreated back position"));
-      return "PASS dashboard: unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 2 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
+      return "PASS dashboard: charging, browsing and transfer gates; unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 2 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
     } finally {
       if (a != null) {
         DashboardActivity screen = a;

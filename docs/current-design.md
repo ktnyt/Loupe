@@ -267,4 +267,4 @@ JobState.snapshot相当の読取では旧データ・不明コード・時刻欠
 
 ## 処理状況ダッシュボード
 
-「処理の状況」を開くと、`DashboardActivity` が保存済みの観測値を表示する。未計測値は「—」とし、工程ごとの結果、共通の準備ジョブ、前面での実行抑制を区別する。診断の記録・ZIP保存もここから操作できる。 [観測契約](background-dashboard.md) [診断記録](diagnostics.md) [初期実装 #39](https://github.com/ktnyt/Loupe/issues/39)
+「処理の状況」を開くと、`DashboardActivity` が保存済みの観測値を表示する。未計測値は「—」とし、共通ジョブの状態、準備済み枚数、追加枚数と平均速度、最終更新時刻を確認できる。充電中はこの画面を開いていても準備が進む。診断の記録・ZIP保存もここから操作できる。 [観測契約](background-dashboard.md) [診断記録](diagnostics.md) [初期実装 #39](https://github.com/ktnyt/Loupe/issues/39)
