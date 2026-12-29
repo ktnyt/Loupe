@@ -17,7 +17,7 @@ class StoragePhotosTest {
   }
 
   @Test
-  void summarizesOnlyLocalStillsAndChecksBackupsOnlyForUnselectedPhotos() throws Exception {
+  void summarizesLocalStillsAndCountsBackedUpBytesOnlyForUnselectedPhotos() throws Exception {
     var chosen = photo("a.jpg", 7, Instant.parse("2025-12-31T15:00:00Z").toEpochMilli());
     var saved = photo("b.orf", 11, chosen.taken - 1);
     var unsaved = photo("c.ori", 13, chosen.taken + 1);
