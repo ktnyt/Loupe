@@ -326,6 +326,8 @@ final class DashboardLayoutChecks {
             "解放できる容量",
             "未確認",
             "うちサイズ不明 2枚",
+            "1,284枚　判明分 約",
+            "2枚　未計測",
             "判定できず",
             "一致なし",
             "セレクト",
@@ -357,7 +359,8 @@ final class DashboardLayoutChecks {
                 new StoragePhotos.Amount(1272, 39 * gib, 2),
                 List.of(
                     new StoragePhotos.Group(
-                        "2026年12月", new StoragePhotos.Amount(1284, 40 * gib, 2))),
+                        "2026年12月", new StoragePhotos.Amount(1282, 40 * gib, 0)),
+                    new StoragePhotos.Group("2026年11月", new StoragePhotos.Amount(2, 0, 2))),
                 new StoragePhotos.Receipts(
                     new StoragePhotos.Amount(212, 6 * gib, 0),
                     new StoragePhotos.Amount(200, 5 * gib, 0),

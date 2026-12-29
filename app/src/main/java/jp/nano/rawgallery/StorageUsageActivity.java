@@ -211,7 +211,8 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     }
     String value = count(amount.count());
     if (amount.unknown() == 0) value += "　" + size(amount.bytes());
-    else if (amount.unknown() < amount.count()) value += "　" + size(amount.bytes()) + "以上";
+    else if (amount.unknown() == amount.count() || amount.bytes() < 0) value += "　未計測";
+    else value += "　判明分 約" + size(amount.bytes());
     row(card, label, value);
     if (amount.unknown() > 0) note(card, "うちサイズ不明 " + count(amount.unknown()));
   }
