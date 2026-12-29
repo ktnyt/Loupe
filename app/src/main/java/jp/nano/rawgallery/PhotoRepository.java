@@ -407,6 +407,7 @@ public final class PhotoRepository {
     Set<String> completedRemovableVolumes = new HashSet<>();
     Set<String> completedRemovableTrees = new HashSet<>();
     ScanRows mediaRows = new ScanRows(progress, GalleryProgress.Stage.MEDIA);
+    mediaRows.begin();
     long mediaStarted = startScanTime(recorder);
     try {
       var primaryQuery = storage == null ? null : storage.mediaQuery(PhotoStorage.PRIMARY);
@@ -513,6 +514,7 @@ public final class PhotoRepository {
       recordScanTime(recorder, request, "index.scan_saf", safStarted);
     }
     if (obsolete.getAsBoolean()) return null;
+    if (progress != null) progress.update(GalleryProgress.Stage.RECONCILE, -1, -1);
     if (hiddenMoveLocation != null) result.remove(hiddenMoveLocation);
     if (hiddenStagedLocation != null) result.remove(hiddenStagedLocation);
     try (PhotoMoveStore store = new PhotoMoveStore(context)) {
@@ -592,7 +594,10 @@ public final class PhotoRepository {
     ScanRows(GalleryProgress.Run progress, GalleryProgress.Stage stage) {
       this.progress = progress;
       this.stage = stage;
-      if (progress != null) progress.update(stage, 0, -1);
+    }
+
+    void begin() {
+      if (progress != null) progress.update(stage, visited, -1);
     }
 
     void visit() {
@@ -723,6 +728,7 @@ public final class PhotoRepository {
       ScanRows rows)
       throws IOException {
     if (obsolete.getAsBoolean()) return false;
+    if (depth == 0) rows.begin();
     if (depth > 16) throw new IOException("フォルダの階層が深すぎます");
     Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
     String[] cols = {

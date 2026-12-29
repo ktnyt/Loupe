@@ -12,6 +12,7 @@ final class GalleryProgress {
   enum Stage {
     MEDIA("端末の写真と動画を確認中"),
     FOLDERS("フォルダをスキャン中"),
+    RECONCILE("一覧と保存記録を照合中"),
     METADATA("撮影情報を確認中"),
     PUBLISH("一覧に反映中"),
     RECOVERY("セレクトと共有履歴を照合中"),

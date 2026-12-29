@@ -145,6 +145,14 @@ final class DashboardChecks {
           });
       Thread.sleep(4000);
       require(reads.get() == 2, "five second refresh");
+      var preview = new GalleryProgress.Run(GalleryProgress.Stage.INVENTORY);
+      onMain(t, () -> screen.previewSource = () -> preview);
+      Thread.sleep(850);
+      require(reads.get() >= 3, "refresh on preview start before next saved snapshot timer");
+      int activeReads = reads.get();
+      preview.close();
+      Thread.sleep(850);
+      require(reads.get() > activeReads, "refresh on preview stop");
       onMain(t, screen::onPause);
       int stopped = reads.get();
       Thread.sleep(5200);

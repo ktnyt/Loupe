@@ -28,6 +28,19 @@ public final class DashboardActivity extends DiagnosticActivity {
 
   java.util.function.Supplier<GalleryProgress.Run> scanSource = () -> GalleryProgress.scan;
   java.util.function.Supplier<GalleryProgress.Run> recoverySource = () -> GalleryProgress.recovery;
+  java.util.function.Supplier<GalleryProgress.Run> previewSource = () -> GalleryProgress.preview;
+  private GalleryProgress.Run observedPreview;
+  private boolean preparing;
+
+  private boolean previewChanged() {
+    var run = previewSource.get();
+    boolean running = run != null && run.snapshot().active();
+    boolean changed = run != observedPreview || running != preparing;
+    observedPreview = run;
+    preparing = running;
+    return changed;
+  }
+
   Source source = () -> PreviewPreparationJob.observation(this);
   private final ExecutorService worker = new DiagnosticExecutor("Dashboard.read", 1);
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -39,6 +52,11 @@ public final class DashboardActivity extends DiagnosticActivity {
       new Runnable() {
         public void run() {
           if (!foreground) return;
+          if (previewChanged()) {
+            epoch++;
+            handler.removeCallbacks(refresh);
+            read();
+          }
           for (var bind : progressBindings) bind.run();
           handler.postDelayed(this, 500);
         }
@@ -99,6 +117,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     super.onResume();
     foreground = true;
     handler.removeCallbacks(tick);
+    previewChanged();
     tick.run();
     epoch++;
     read();
@@ -138,6 +157,7 @@ public final class DashboardActivity extends DiagnosticActivity {
 
   private void read() {
     if (!foreground) return;
+    handler.removeCallbacks(refresh);
     final int token = epoch;
     worker.execute(
         () -> {
@@ -152,18 +172,16 @@ public final class DashboardActivity extends DiagnosticActivity {
           handler.post(
               () -> {
                 if (!foreground || epoch != token) return;
+                if (previewChanged()) {
+                  read();
+                  return;
+                }
                 String previous = observation.stateKey();
                 observation = result == null ? observation.unreadable() : result;
                 for (Runnable bind : bindings) bind.run();
                 if (!previous.equals(observation.stateKey()))
                   announcement.setContentDescription(observation.jobDescription());
-                handler.postDelayed(
-                    refresh,
-                    observation.kind == JobState.Kind.RUNNING
-                            && GalleryProgress.preview != null
-                            && GalleryProgress.preview.snapshot().active()
-                        ? 1000
-                        : 5000);
+                handler.postDelayed(refresh, preparing ? 1000 : 5000);
               });
         });
   }
@@ -224,7 +242,7 @@ public final class DashboardActivity extends DiagnosticActivity {
       progressCard("scan", () -> scanSource.get(), false);
       progressCard("recovery", () -> recoverySource.get(), false);
       label("表示の準備", 4);
-      progressCard("preview", () -> GalleryProgress.preview, true);
+      progressCard("preview", () -> previewSource.get(), true);
       job();
       card(0);
       card(1);
