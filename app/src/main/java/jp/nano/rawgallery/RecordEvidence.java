@@ -160,7 +160,14 @@ final class RecordEvidence {
     // Version 5 stored the exact destination and pinned revision but no digest or path.
     // Recover the digest only from the single matching, already committed import.
     trace.stage = Stage.LEDGER_MISSING;
-    String[] refs = {receipt.target(), old.target(), receipt.target(), old.target()};
+    String[] refs = {
+      receipt.target(),
+      old.target(),
+      PhotoMove.aggregate(target),
+      ContentUris.withAppendedId(
+              MediaStore.Files.getContentUri("external"), ContentUris.parseId(target))
+          .toString()
+    };
     var entries = ledger.moveContents(null, refs);
     trace.require(!entries.isEmpty(), Stage.LEDGER_MISSING);
     trace.require(entries.size() == 1, Stage.LEDGER_MULTIPLE);

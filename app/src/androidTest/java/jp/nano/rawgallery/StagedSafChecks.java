@@ -281,21 +281,31 @@ final class StagedSafChecks {
                 PhotoRecordRecovery.candidates(db, flags, java.util.Set.of(oldKey), () -> false)
                     .get(path);
             require(legacy != null && legacy.legacy(), "Find legacy identity");
-            var recovered =
-                PhotoRecordRecovery.verifyCandidate(
-                    context, journal, reader, legacy, detached, flags, null, () -> false);
-            require(
-                recovered.link().oldKey().equals(oldKey) && recovered.link().useSelection(),
-                "Verify legacy receipt against imported bytes");
-            db.execSQL(
-                "UPDATE staged_aliases SET bytes=1 WHERE target_uri=?",
-                new Object[] {relocated.toString()});
             try {
               PhotoRecordRecovery.verifyCandidate(
-                  context, journal, reader, legacy, detached, flags, recovered, () -> false);
-              throw new AssertionError("Partial receipt accepted");
+                  context, journal, reader, legacy, detached, flags, null, () -> false);
+              throw new AssertionError("Ledger alone cannot bind a reused URI");
             } catch (java.io.IOException expected) {
-              // Incomplete modern receipts must not fall back to the import ledger.
+              // A ledger entry without a live pinned row cannot identify the original.
+            }
+            try (var live =
+                new PhotoMove(context, ledger, history, new PhotoMoveStore(context), point -> {})) {
+              var recovered =
+                  PhotoRecordRecovery.verifyCandidate(
+                      context, journal, live, legacy, detached, flags, null, () -> false);
+              require(
+                  recovered.link().oldKey().equals(oldKey) && recovered.link().useSelection(),
+                  "Verify legacy receipt against imported bytes");
+              db.execSQL(
+                  "UPDATE staged_aliases SET bytes=1 WHERE target_uri=?",
+                  new Object[] {relocated.toString()});
+              try {
+                PhotoRecordRecovery.verifyCandidate(
+                    context, journal, live, legacy, detached, flags, recovered, () -> false);
+                throw new AssertionError("Partial receipt accepted");
+              } catch (java.io.IOException expected) {
+                // Incomplete modern receipts must not fall back to the import ledger.
+              }
             }
           } finally {
             db.endTransaction();

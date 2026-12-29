@@ -3418,6 +3418,19 @@ final class PhotoMove implements AutoCloseable {
     trace.stage = RecordEvidence.Stage.MEDIA_QUERY;
     Media row = find(canonical, FailureReason.TARGET_PIN);
     trace.stage = RecordEvidence.Stage.MEDIA_CONFLICT;
+    if (proof != null && receipt.sha() == null) {
+      // The ledger may be rebound to a reused URI. Require the original live publication.
+      var pin = receipt.pin();
+      trace.require(
+          row != null
+              && row.hasGenerationIdentity()
+              && pin.epoch() != null
+              && pin.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume))
+              && pin.generationAdded() == row.generationAdded()
+              && pin.generationModified() == row.generationModified()
+              && row.version().equals(pin.version()),
+          RecordEvidence.Stage.PIN);
+    }
     // A granted tree can still expose a RAW that is no longer indexed by MediaStore.
     if (row == null && !document) throw targetChanged();
     if (row != null
@@ -3734,7 +3747,7 @@ final class PhotoMove implements AutoCloseable {
     return args;
   }
 
-  private static String aggregate(Uri uri) {
+  static String aggregate(Uri uri) {
     return ContentUris.withAppendedId(ALL, ContentUris.parseId(uri)).toString();
   }
 
