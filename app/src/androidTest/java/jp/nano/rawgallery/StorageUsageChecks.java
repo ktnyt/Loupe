@@ -62,7 +62,7 @@ final class StorageUsageChecks {
             });
       }
       var photos = StoragePhotos.read(fixture, volume, () -> false);
-      if (photos.count() != 2 || photos.bytes() != 120 || photos.backedUpUnselectedBytes() != -1)
+      if (photos.all().count() != 2 || photos.all().bytes() != 120 || photos.receipts() != null)
         throw new AssertionError(
             "selected volume must include both local still sources only: " + photos);
       String folder = "Pictures/CameraSync/RAW/";

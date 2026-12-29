@@ -229,10 +229,14 @@ final class DashboardLayoutChecks {
         String name = width + "-" + scale + "-storage-" + state;
         storageFrame(t, scroll, false);
         capture(t, output, name + ".png");
+        if (connected) {
+          storageFrame(t, scroll, false, true);
+          capture(t, output, name + "-middle.png");
+        }
         storageFrame(t, scroll, true);
         capture(t, output, name + "-bottom.png");
       }
-      return 4;
+      return 5;
     } finally {
       t.removeMonitor(monitor);
       StorageUsageActivity screen = opened;
@@ -251,11 +255,20 @@ final class DashboardLayoutChecks {
 
   private static void storageFrame(Instrumentation t, ScrollView scroll, boolean bottom)
       throws Exception {
+    storageFrame(t, scroll, bottom, false);
+  }
+
+  private static void storageFrame(
+      Instrumentation t, ScrollView scroll, boolean bottom, boolean middle) throws Exception {
     var committed = new java.util.concurrent.CountDownLatch(1);
     onMain(
         t,
         () -> {
-          scroll.scrollTo(0, bottom ? scroll.getChildAt(0).getHeight() : 0);
+          scroll.scrollTo(
+              0,
+              middle
+                  ? Math.max(0, scroll.getChildAt(0).getHeight() - scroll.getHeight()) / 2
+                  : bottom ? scroll.getChildAt(0).getHeight() : 0);
           if (scroll.isHardwareAccelerated()) {
             scroll.getViewTreeObserver().registerFrameCommitCallback(committed::countDown);
           } else {
@@ -270,7 +283,7 @@ final class DashboardLayoutChecks {
         t,
         () -> {
           int end = Math.max(0, scroll.getChildAt(0).getHeight() - scroll.getHeight());
-          if (scroll.getScrollY() != (bottom ? end : 0))
+          if (scroll.getScrollY() != (middle ? end / 2 : bottom ? end : 0))
             throw new AssertionError("storage scroll position");
           if (bottom) {
             var reload = AlbumTagEntryChecks.button(scroll, "再読み込み");
@@ -300,8 +313,6 @@ final class DashboardLayoutChecks {
           "保存先の写真",
           "端末のプレビュー",
           Formatter.formatFileSize(content.getContext(), sample.previews()),
-          "解放できる容量",
-          "未確認",
           "空き " + Formatter.formatFileSize(content.getContext(), sample.device().free())
         }) if (!labels.contains(expected)) throw new AssertionError("missing " + expected);
     if (sample.card() == null) {
@@ -312,6 +323,11 @@ final class DashboardLayoutChecks {
     } else {
       for (String expected :
           new String[] {
+            "解放できる容量",
+            "未確認",
+            "うちサイズ不明 2枚",
+            "判定できず",
+            "一致なし",
             "セレクト",
             "12枚　",
             "未セレクト",
@@ -320,7 +336,7 @@ final class DashboardLayoutChecks {
             "2026年12月",
             "クラウドへの保管記録",
             Formatter.formatFileSize(
-                content.getContext(), sample.photos().backedUpUnselectedBytes()),
+                content.getContext(), sample.photos().receipts().unselected().bytes()),
             "空き " + Formatter.formatFileSize(content.getContext(), sample.card().free())
           }) if (!labels.contains(expected)) throw new AssertionError("missing " + expected);
       if (labels.contains("未接続")) throw new AssertionError("connected storage marked disconnected");
@@ -336,12 +352,19 @@ final class DashboardLayoutChecks {
         3 * gib,
         connected
             ? new StoragePhotos.Summary(
-                1284,
-                40 * gib,
-                12,
-                gib,
-                List.of(new StoragePhotos.Group("2026年12月", 1284, 40 * gib)),
-                5 * gib)
+                new StoragePhotos.Amount(1284, 40 * gib, 2),
+                new StoragePhotos.Amount(12, gib, 0),
+                new StoragePhotos.Amount(1272, 39 * gib, 2),
+                List.of(
+                    new StoragePhotos.Group(
+                        "2026年12月", new StoragePhotos.Amount(1284, 40 * gib, 2))),
+                new StoragePhotos.Receipts(
+                    new StoragePhotos.Amount(212, 6 * gib, 0),
+                    new StoragePhotos.Amount(200, 5 * gib, 0),
+                    1050,
+                    22),
+                3,
+                2)
             : null,
         false);
   }
