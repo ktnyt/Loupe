@@ -282,6 +282,17 @@ final class SdLatencyExportFixture {
 
     @Override
     public Cursor query(Uri uri, String[] columns, String where, String[] args, String order) {
+      if (folder
+          && DocumentsContract.buildChildDocumentsUriUsingTree(
+                  TREE, DocumentsContract.getTreeDocumentId(TREE))
+              .equals(uri)) {
+        require(
+            !created
+                && columns.length == 1
+                && DocumentsContract.Document.COLUMN_DISPLAY_NAME.equals(columns[0]),
+            "list only names in the owned folder before creating the export");
+        return new MatrixCursor(columns);
+      }
       require(
           folder ? FOLDER.equals(uri) || PUBLISHED.equals(uri) : DOWNLOAD.equals(uri),
           "query own export item");
