@@ -26,10 +26,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     DashboardObservation read();
   }
 
-  Source source =
-      () ->
-          new DashboardObservation(
-              PreviewPreparationJob.snapshot(this), PreviewPreparationJob.browsing());
+  Source source = () -> PreviewPreparationJob.observation(this);
   private final ExecutorService worker = new DiagnosticExecutor("Dashboard.read", 1);
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final DiagnosticControls diagnostics = new DiagnosticControls(this);
@@ -161,7 +158,6 @@ public final class DashboardActivity extends DiagnosticActivity {
     if (detail < 0) {
       label("表示の準備", 4);
       job();
-      condition();
       card(0);
       card(1);
       if (!E2Settings.configuredBucket(this).isEmpty()) {
@@ -189,7 +185,6 @@ public final class DashboardActivity extends DiagnosticActivity {
       View gap = new View(this);
       content.addView(gap, new LinearLayout.LayoutParams(1, dp(12)));
       job();
-      condition();
       fixed("", ABOUT[detail]);
       fixed("技術名", TECH[detail]);
       fixed("数値について", COUNTS[detail]);
@@ -315,80 +310,41 @@ public final class DashboardActivity extends DiagnosticActivity {
   }
 
   private void job() {
-    Flow box = new Flow();
-    box.setPadding(dp(14), dp(8), dp(14), dp(8));
-    box.setMinimumHeight(dp(48));
-    box.setBackground(dashed());
-    box.addView(text("共通の準備ジョブ", 12, GalleryUi.MUTED));
-    Mark state = new Mark(StatusView.Symbol.UNKNOWN);
-    box.addView(state, new ViewGroup.LayoutParams(dp(24), dp(24)));
-    Mark reason = new Mark(StatusView.Symbol.UNKNOWN);
-    box.addView(reason, new ViewGroup.LayoutParams(dp(24), dp(24)));
-    LinearLayout badge = row();
-    badge.setPadding(dp(4), dp(2), dp(8), dp(2));
-    badge.setMinimumHeight(dp(28));
-    badge.addView(
-        new Mark(StatusView.Symbol.FAILED), new LinearLayout.LayoutParams(dp(20), dp(20)));
-    TextView failed = text("", 13, GalleryUi.TEXT);
-    badge.addView(failed);
-    box.addView(badge);
-    TextView time = text("—", 12, GalleryUi.MUTED);
-    time.setTag("trailing");
-    box.addView(time);
+    LinearLayout box = column();
+    box.setTag("preparation-status");
+    box.setPadding(dp(16), dp(12), dp(16), dp(12));
+    box.setMinimumHeight(dp(56));
+    box.setBackground(GalleryUi.shape(this, GalleryUi.PANEL, 14));
     box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     box.setFocusable(true);
-    for (int i = 0; i < box.getChildCount(); i++)
-      box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    TextView state = text("", 18, GalleryUi.TEXT);
+    state.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    TextView counts = text("", 15, GalleryUi.TEXT);
+    TextView speed = text("", 14, GalleryUi.TEXT);
+    TextView time = text("", 12, GalleryUi.MUTED);
+    for (TextView line : new TextView[] {state, counts, speed, time}) {
+      line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      line.setPadding(0, dp(2), 0, dp(2));
+      box.addView(line);
+    }
     bindings.add(
         () -> {
-          state.symbol = StatusView.symbol(observation.kind);
-          state.noObservation = observation.readFailed;
-          state.invalidate();
-          reason.setVisibility(
-              !observation.readFailed && observation.kind == JobState.Kind.PAUSED
-                  ? View.VISIBLE
-                  : View.GONE);
-          badge.setVisibility(
-              observation.known && observation.failed > 0 ? View.VISIBLE : View.GONE);
-          GradientDrawable capsule =
-              GalleryUi.shape(this, observation.old() ? Color.TRANSPARENT : 0xff1f1f22, 14);
-          capsule.setStroke(
-              dp(observation.old() ? 1 : 1.5f), observation.old() ? 0xff3a3a3f : 0xffff8a7a);
-          badge.setBackground(capsule);
-          setValue(failed, observation.count(observation.failed), observation.old());
-          setValue(time, observation.time(), observation.old() && observation.at > 0);
+          state.setText(observation.status());
+          counts.setText(
+              observation.known
+                  ? "準備済み "
+                      + observation.count(observation.ready)
+                      + " / "
+                      + observation.count(observation.total)
+                      + "枚"
+                      + (observation.failed > 0
+                          ? "　失敗 " + observation.count(observation.failed) + "件"
+                          : "")
+                  : "枚数は未計測です");
+          speed.setText(observation.progress());
+          speed.setVisibility(observation.added < 0 ? View.GONE : View.VISIBLE);
+          time.setText(observation.timestamp());
           box.setContentDescription(observation.jobDescription());
-        });
-    margin(box, 16, 0, 16, 8);
-  }
-
-  private void condition() {
-    LinearLayout box = row();
-    box.setPadding(dp(14), dp(8), dp(14), dp(8));
-    box.setMinimumHeight(dp(48));
-    box.setBackground(dashed());
-    TextView label = text("前面での抑制", 12, GalleryUi.MUTED);
-    label.setPadding(0, 0, dp(10), 0);
-    box.addView(label);
-    Mark eye = new Mark(StatusView.Symbol.VIEWING);
-    box.addView(eye, new LinearLayout.LayoutParams(dp(24), dp(24)));
-    box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-    for (int i = 0; i < box.getChildCount(); i++)
-      box.getChildAt(i).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    bindings.add(
-        () -> {
-          eye.symbol =
-              observation.readFailed
-                  ? StatusView.Symbol.UNKNOWN
-                  : observation.browsing ? StatusView.Symbol.VIEWING : StatusView.Symbol.UNKNOWN;
-          eye.invalidate();
-          box.setContentDescription(
-              "前面での抑制。"
-                  + (observation.readFailed
-                      ? "現在の条件を取得できませんでした。"
-                      : observation.browsing
-                          ? "アプリが前面にあるため、新しい準備は抑えています。停止が完了したかは分かりません。"
-                          : "前面による抑制条件はありません。"));
         });
     margin(box, 16, 0, 16, 8);
   }
@@ -467,12 +423,6 @@ public final class DashboardActivity extends DiagnosticActivity {
           dp(16 * getResources().getConfiguration().fontScale));
     text.setCompoundDrawables(icon, null, null, null);
     text.setCompoundDrawablePadding(dp(3));
-  }
-
-  private GradientDrawable dashed() {
-    GradientDrawable d = GalleryUi.shape(this, Color.TRANSPARENT, 12);
-    d.setStroke(dp(1), 0xff3a3a3f, dp(3), dp(3));
-    return d;
   }
 
   private TextView text(String value, int size, int color) {

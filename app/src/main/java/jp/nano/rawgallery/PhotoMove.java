@@ -3347,6 +3347,59 @@ final class PhotoMove implements AutoCloseable {
     return retained == null ? null : targetRead(photo, document, retained);
   }
 
+  // Recovery is display-only. Never re-pin a journal row or use this evidence to move,
+  // edit, share or delete an original.
+  record DisplayTarget(Uri uri, long bytes, String sha, String revision) {}
+
+  DisplayTarget displayTarget(PhotoRepository.Photo photo) throws IOException {
+    if (ledger.stagedCounts().pending() != 0 || ledger.hasStagedPublication())
+      throw new InterruptedIOException("転送待ち");
+    PhotoRepository.requireReadableLibraryUri(photo.uri);
+    String path = PhotoRepository.cameraSyncDocumentPath(photo.uri);
+    boolean document = path != null;
+    if (photo.isArchived()
+        || photo.isVideo()
+        || photo.size <= 0
+        || (!document && !"media".equals(photo.uri.getAuthority()))) throw targetChanged();
+    String volume =
+        document
+            ? android.provider.DocumentsContract.getDocumentId(photo.uri)
+                .split(":", 2)[0]
+                .toLowerCase(Locale.ROOT)
+            : PhotoStorage.volumeOf(photo.uri);
+    if (PhotoStorage.PRIMARY.equals(volume) || "primary".equals(volume)) throw targetChanged();
+    if (!document) path = photo.folder + photo.name;
+    if (!path.startsWith("Pictures/CameraSync/") || !path.endsWith("/" + photo.name))
+      throw targetChanged();
+    var matches = store.stagedDestinations(null, volume + ":" + path);
+    if (matches.size() != 1) throw targetChanged();
+    var receipt = matches.get(0);
+    Uri canonical = Uri.parse(receipt.target());
+    if (!volume.equals(receipt.pin().volume())
+        || !volume.equals(PhotoStorage.volumeOf(canonical))
+        || receipt.bytes() != photo.size
+        || receipt.sha() == null
+        || !receipt.sha().matches("[0-9a-f]{64}")) throw targetChanged();
+    if (document) {
+      if (!android.provider.DocumentsContract.isTreeUri(photo.uri)
+          || !PhotoRepository.currentDocumentMatches(context, photo)) throw targetChanged();
+    } else if (ContentUris.parseId(photo.uri) != ContentUris.parseId(canonical))
+      throw targetChanged();
+    Media row = find(canonical, FailureReason.TARGET_PIN);
+    // A granted tree can still expose a RAW that is no longer indexed by MediaStore.
+    if (row == null && !document) throw targetChanged();
+    if (row != null
+        && (!eligible(row)
+            || !volume.equals(row.volume())
+            || !(row.path() + row.name()).equals(path)
+            || row.bytes() != photo.size)) throw targetChanged();
+    return new DisplayTarget(
+        document ? photo.uri : MediaStore.setRequireOriginal(canonical),
+        receipt.bytes(),
+        receipt.sha(),
+        row == null ? null : row.version());
+  }
+
   private boolean isPublishingDocument(
       PhotoRepository.Photo photo,
       String path,

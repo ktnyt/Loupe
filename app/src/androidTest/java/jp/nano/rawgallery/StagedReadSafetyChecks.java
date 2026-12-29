@@ -60,6 +60,9 @@ final class StagedReadSafetyChecks {
     try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
       readsFreshMediaStoreRevision(fixture);
     }
+    try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
+      recoversVerifiedDisplayOnly(test, fixture);
+    }
     for (boolean raw : List.of(false, true)) {
       try (var fixture = new PhotoStorageChecks.Fixture(base, volume)) {
         rejectsOverwriteBeforeColdPreview(test, fixture, raw);
@@ -434,6 +437,80 @@ final class StagedReadSafetyChecks {
     }
   }
 
+  private static void recoversVerifiedDisplayOnly(
+      Instrumentation test, PhotoStorageChecks.Fixture fixture) throws Exception {
+    var context = fixture.isolatedContext();
+    var out = new java.io.ByteArrayOutputStream();
+    out.write(rawFixture(test));
+    out.write(PhotoStorageChecks.jpeg(0xff59813c));
+    byte[] bytes = out.toByteArray();
+    try (var ledger = fixture.ledger();
+        var history = fixture.history();
+        var journal = new PhotoMoveStore(context, true);
+        var mover = new PhotoMove(context, ledger, history, journal, point -> {})) {
+      var source = fixture.source("sd-usb:", "DISPLAY.DNG", bytes);
+      StagedLedgerChecks.stage(
+          context, ledger, fixture.secondary, fixture.path, source, bytes, "RAW");
+      var item = ledger.stagedTransfers().get(0);
+      mover.prepareStaged(item, () -> true);
+      require(mover.run(() -> false, batch -> {}).done() == 1, "Complete RAW display fixture");
+      ledger.acknowledgeStaged(item);
+      journal.finish();
+      Uri target = Uri.parse(ledger.known(source).uri);
+      var retained = fixture.photo(target);
+      var repository =
+          new PhotoRepository(context, false, () -> fixture.move(ledger, history, point -> {}));
+      bumpMediaGeneration(fixture, target, retained.name);
+      PhotoMove.Failure failure;
+      try {
+        repository.readProof(retained);
+        throw new AssertionError("Changed row should fail its retained proof");
+      } catch (PhotoMove.Failure changed) {
+        failure = changed;
+      }
+      try (var admission = jp.nano.rawgallery.camera.CameraImportGate.tryAdmit()) {
+        require(admission != null, "Reserve import before optional display verification");
+        try {
+          repository.recoverDisplay(retained, 400, () -> false, failure);
+          throw new AssertionError("Import must take priority");
+        } catch (java.io.InterruptedIOException expected) {
+        }
+      }
+      var tile = repository.gridImage(retained, 400, () -> false, null);
+      require(
+          tile.proof() == null && tile.bitmap().getWidth() > 0,
+          "Show verified pixels without granting a move proof");
+      tile.bitmap().recycle();
+      var full = repository.recoverDisplay(retained, 4000, () -> false, failure);
+      require(
+          full.bitmap().getWidth() > 0 && !full.preview().file.exists(),
+          "Decode verified full RAW preview without persistent derivatives");
+      full.bitmap().recycle();
+      require(
+          Arrays.equals(bytes, fixture.read(target)),
+          "Display recovery must not modify the original");
+      try {
+        repository.readProof(retained);
+        throw new AssertionError("Recovery cannot rewrite the old pin");
+      } catch (PhotoMove.Failure expected) {
+      }
+      byte[] wrong = bytes.clone();
+      wrong[0] ^= 1;
+      try (var fd =
+          fixture.resolver.openFileDescriptor(MediaStore.setRequireOriginal(target), "rw")) {
+        writeExact(fd, wrong, wrong.length);
+        try {
+          repository.recoverDisplay(retained, 400, () -> false, failure);
+          throw new AssertionError("Reject a same-size changed RAW");
+        } catch (PhotoMove.Failure mismatch) {
+          require(
+              PhotoMoveState.FailureReason.SHA_MISMATCH.code().equals(mismatch.reason),
+              "Reject changed content before decode");
+        }
+      }
+    }
+  }
+
   private static void readsFreshMediaStoreRevision(PhotoStorageChecks.Fixture fixture)
       throws Exception {
     var context = fixture.isolatedContext();
@@ -559,7 +636,9 @@ final class StagedReadSafetyChecks {
   private static void bumpMediaGeneration(
       PhotoStorageChecks.Fixture fixture, Uri target, String originalName) {
     ContentValues values = new ContentValues();
-    values.put(MediaStore.MediaColumns.DISPLAY_NAME, "GENERATIONS-FIXTURE.JPG");
+    values.put(
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        originalName.endsWith(".DNG") ? "GENERATIONS-FIXTURE.DNG" : "GENERATIONS-FIXTURE.JPG");
     require(
         fixture.resolver.update(target, values, null, null) == 1,
         "Rename staged fixture to advance MediaStore generation");

@@ -74,7 +74,21 @@ final class ViewerPhotoLoad {
     }
     if (trace != null) trace.started(ViewerTrace.ORIGINAL);
     try {
-      PhotoRepository.Photo original = OriginalCache.obtain(context, photo, repository);
+      PhotoRepository.Photo original;
+      try {
+        original = OriginalCache.obtain(context, photo, repository);
+      } catch (PhotoMove.Failure stale) {
+        var recovered = repository.recoverDisplay(photo, 4000, cancelled, stale);
+        if (trace != null) trace.decoded(ViewerTrace.ORIGINAL, recovered.bitmap());
+        postImage(
+            main,
+            current,
+            recovered.bitmap(),
+            image -> display.original(recovered.preview(), image),
+            trace,
+            ViewerTrace.ORIGINAL);
+        return;
+      }
       repository.withFullPreviewForViewer(
           original,
           cancelled,

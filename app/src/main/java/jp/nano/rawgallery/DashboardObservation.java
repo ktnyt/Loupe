@@ -14,6 +14,20 @@ final class DashboardObservation {
   final long at;
 
   DashboardObservation(JobState state, boolean browsing) {
+    this(state, browsing, true, false, -1, 0);
+  }
+
+  final boolean charging, transferring;
+  final int added;
+  final long elapsedMs;
+
+  DashboardObservation(
+      JobState state,
+      boolean browsing,
+      boolean charging,
+      boolean transferring,
+      int added,
+      long elapsedMs) {
     this(
         state.kind,
         state.countsKnown,
@@ -22,7 +36,11 @@ final class DashboardObservation {
         state.failed,
         state.updatedAt,
         browsing,
-        false);
+        false,
+        charging,
+        transferring,
+        added,
+        elapsedMs);
   }
 
   private DashboardObservation(
@@ -33,7 +51,11 @@ final class DashboardObservation {
       int failed,
       long at,
       boolean browsing,
-      boolean readFailed) {
+      boolean readFailed,
+      boolean charging,
+      boolean transferring,
+      int added,
+      long elapsedMs) {
     this.kind = kind;
     this.known = known;
     this.ready = ready;
@@ -42,14 +64,31 @@ final class DashboardObservation {
     this.at = at;
     this.browsing = browsing;
     this.readFailed = readFailed;
+    this.charging = charging;
+    this.transferring = transferring;
+    this.added = known && added >= 0 && added <= ready ? added : -1;
+    this.elapsedMs = elapsedMs;
   }
 
   static DashboardObservation empty() {
-    return new DashboardObservation(JobState.Kind.UNKNOWN, false, 0, 0, 0, 0, false, false);
+    return new DashboardObservation(
+        JobState.Kind.UNKNOWN, false, 0, 0, 0, 0, false, false, true, false, -1, 0);
   }
 
   DashboardObservation unreadable() {
-    return new DashboardObservation(kind, known, ready, total, failed, at, browsing, true);
+    return new DashboardObservation(
+        kind,
+        known,
+        ready,
+        total,
+        failed,
+        at,
+        browsing,
+        true,
+        charging,
+        transferring,
+        added,
+        elapsedMs);
   }
 
   boolean old() {
@@ -88,49 +127,62 @@ final class DashboardObservation {
   }
 
   String stateKey() {
-    return kind + ":" + readFailed + ":" + browsing;
+    return kind + ":" + status();
+  }
+
+  String status() {
+    if (readFailed) return "更新できませんでした";
+    if (kind == JobState.Kind.COMPLETE) return "準備完了";
+    if (kind == JobState.Kind.PARTIAL) return "一部失敗";
+    if (kind == JobState.Kind.FAILED) return "失敗";
+    if (!charging) return "充電待ち";
+    if (transferring) return "取り込み・転送中のため一時停止";
+    if (browsing) return "閲覧中のため一時停止";
+    return switch (kind) {
+      case RUNNING -> "準備中";
+      case WAITING -> "待機中";
+      case PAUSED -> "一時停止中";
+      case AUTH_REQUIRED -> "ログインが必要です";
+      default -> "状況不明";
+    };
+  }
+
+  private String runLabel() {
+    return kind == JobState.Kind.RUNNING && !readFailed ? "今回" : "前回";
+  }
+
+  private String rate() {
+    if (elapsedMs < 1000 || added <= 0) return "";
+    double perMinute = added * 60000.0 / elapsedMs;
+    return perMinute < 0.05 ? "0.1枚未満" : String.format(Locale.JAPAN, "%.1f枚", perMinute);
+  }
+
+  String progress() {
+    if (added < 0) return "";
+    String rate = rate();
+    return runLabel()
+        + " +"
+        + count(added)
+        + "枚"
+        + (rate.isEmpty() ? "" : "　" + rate.replace("枚", "枚/分"));
+  }
+
+  String timestamp() {
+    return at > 0 ? (old() ? "前回の記録 " : "最終更新 ") + time() : "更新時刻は未記録";
   }
 
   String jobDescription() {
-    String state;
-    if (readFailed)
-      state = "状況を読み込めませんでした。処理の失敗ではありません。" + (at > 0 ? "前回の観測値があります。" : "前回の観測はありません。");
-    else
-      switch (kind) {
-        case RUNNING:
-          state = "取得時点では実行中。その後も続いているかは分かりません。";
-          break;
-        case WAITING:
-          state = "記録では待機中。";
-          break;
-        case PAUSED:
-          state = "記録では一時停止中。理由は記録されていません。";
-          break;
-        case COMPLETE:
-          state = "記録では完了。";
-          break;
-        case PARTIAL:
-          state = "記録では一部を準備できませんでした。";
-          break;
-        case FAILED:
-          state = "記録では失敗。";
-          break;
-        case AUTH_REQUIRED:
-          state = "記録ではログインが必要です。";
-          break;
-        default:
-          state = "状態は不明です。" + (at > 0 ? "取得時に実行していませんでした。前回の観測値があります。" : "");
-      }
-    return "共通の準備ジョブ。表示用プレビューと仮画像の共通の結果です。"
-        + state
-        + (at > 0 ? (old() ? "前回の観測時刻、" : "件数と状態の最終観測時刻、") + time() + "。" : "時刻の記録はありません。")
-        + (known
-            ? "失敗"
-                + count(failed)
-                + "件"
-                + (old() ? "、前回の観測値" : "")
-                + "。プレビューと仮画像の合計で、準備済みと重なることがあります。"
-            : "件数の記録はありません。");
+    String result = "共通の準備ジョブ。" + status() + "。";
+    if (readFailed) result += "処理の失敗ではありません。";
+    if (known) {
+      result += "表示用プレビューは対象" + count(total) + "枚のうち" + count(ready) + "枚を準備済み。";
+      if (failed > 0) result += "仮画像を含む失敗" + count(failed) + "件。準備済みと重なることがあります。";
+    } else result += "件数の記録はありません。";
+    if (added >= 0) {
+      result += runLabel() + "、追加" + count(added) + "枚。";
+      if (!rate().isEmpty()) result += "1分あたり" + rate() + "。";
+    }
+    return result + timestamp() + "。";
   }
 
   Bundle save() {
@@ -143,6 +195,10 @@ final class DashboardObservation {
     b.putLong("at", at);
     b.putBoolean("browsing", browsing);
     b.putBoolean("readFailed", readFailed);
+    b.putBoolean("charging", charging);
+    b.putBoolean("transferring", transferring);
+    b.putInt("added", added);
+    b.putLong("elapsedMs", elapsedMs);
     return b;
   }
 
@@ -157,7 +213,11 @@ final class DashboardObservation {
           b.getInt("failed"),
           b.getLong("at"),
           b.getBoolean("browsing"),
-          b.getBoolean("readFailed"));
+          b.getBoolean("readFailed"),
+          b.getBoolean("charging", true),
+          b.getBoolean("transferring"),
+          b.getInt("added", -1),
+          b.getLong("elapsedMs"));
     } catch (IllegalArgumentException e) {
       return empty();
     }

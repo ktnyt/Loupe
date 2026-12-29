@@ -3,6 +3,7 @@ package jp.nano.rawgallery;
 import android.app.Instrumentation;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
@@ -30,7 +31,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.json.JSONObject;
 
-/** Runs the actual job on a dedicated emulator, using one synthetic derived cache file. */
+/** Runs the actual job on a dedicated emulator, using a synthetic indexed preview. */
 final class PreparationDiagnosticsChecks {
   static String run(Instrumentation test, String expectedRecorder) throws Exception {
     require("ranchu".equals(Build.HARDWARE) && Build.VERSION.SDK_INT >= 31, "API 31+ emulator");
@@ -47,7 +48,7 @@ final class PreparationDiagnosticsChecks {
           DiagnosticLog.currentRecorder() == recording.recorder(),
           "preparation recorder detached during the job");
     }
-    return "PASS preparation diagnostics: exported phases, OS timeout during prune, retained worker exit and recorder state";
+    return "PASS preparation diagnostics: exported phases, OS timeout during inventory, retained worker exit and recorder state";
   }
 
   private static void runJob(Instrumentation test, Context context, Context logging)
@@ -58,9 +59,22 @@ final class PreparationDiagnosticsChecks {
     field.setAccessible(true);
     File cache = new File(context.getFilesDir(), "prepared-previews");
     require(cache.isDirectory() || cache.mkdir(), "derived cache directory");
-    File orphan = Files.createTempFile(cache.toPath(), "fixture-", ".webp").toFile();
+    // The preparation worker checks an indexed, cached preview under the publication lock.
+    // Keep this fixture independent of whether the index is complete enough to prune orphans.
+    File source = File.createTempFile("preparation-", ".jpg", context.getCacheDir());
+    var photo =
+        new PhotoRepository.Photo(android.net.Uri.fromFile(source), source.getName(), "", 0, 0, 0);
+    String key = PhotoRepository.previewKey(photo);
+    File image = new File(cache, key + ".webp");
+    File metadata = new File(cache, key + ".webp.json");
     scheduler.cancel(7013);
-    try {
+    try (GalleryIndex index = new GalleryIndex(context)) {
+      require(image.createNewFile() && metadata.createNewFile(), "fresh derived fixture");
+      ContentValues values = new ContentValues();
+      values.put("uri", photo.uri.toString());
+      values.put("name", photo.name);
+      values.put("folder", photo.folder);
+      index.getWritableDatabase().insertOrThrow("photos", null, values);
       long marker = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
       DiagnosticLog.event("input.back", marker);
       JSONObject boundary = await(logging, null, "input.back", marker, null);
@@ -68,17 +82,23 @@ final class PreparationDiagnosticsChecks {
       long request;
       JSONObject stop;
       synchronized (field.get(null)) {
+        require(
+            context.getSystemService(android.os.BatteryManager.class).isCharging(),
+            "preparation diagnostics needs a charging emulator");
         PreviewPreparationJob.schedule(context);
+        require(
+            scheduler.getPendingJob(7013).isRequireCharging(), "scheduled job requires charging");
         String start = shell(test, "cmd jobscheduler run -f" + target);
         require(start.contains("Running job"), "start 7013: " + start);
-        JSONObject prune = await(logging, current, "preparation.phase", 0, "PRUNE");
-        request = prune.getLong("request");
+        JSONObject inventory = await(logging, current, "preparation.phase", 0, "INVENTORY");
+        request = inventory.getLong("request");
         long deadline = SystemClock.elapsedRealtime() + 5_000;
-        while (!pruneWaiting() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
-        require(pruneWaiting(), "worker is waiting at the prune lock");
+        while (!inventoryWaiting() && SystemClock.elapsedRealtime() < deadline)
+          SystemClock.sleep(20);
+        require(inventoryWaiting(), "worker is waiting at the prepared preview lock");
         String timeout = shell(test, "cmd jobscheduler timeout" + target);
         require(!timeout.contains("Error") && !timeout.contains("Exception"), timeout);
-        stop = await(logging, current, "preparation.stop", request, "PRUNE");
+        stop = await(logging, current, "preparation.stop", request, "INVENTORY");
         require(stop.getInt("stop_reason") == JobParameters.STOP_REASON_TIMEOUT, "OS timeout");
         require(
             find(logging, current, row("preparation.exit", request, null)) == null,
@@ -86,7 +106,7 @@ final class PreparationDiagnosticsChecks {
       }
       JSONObject exit = await(logging, current, "preparation.exit", request, null);
       require(exit.getLong("ns") >= stop.getLong("ns"), "worker exits after OS timeout");
-      require(orphan.isFile(), "cancellation preserves the derived fixture");
+      require(image.isFile() && metadata.isFile(), "cancellation preserves the derived fixture");
       JSONObject enqueued =
           find(
               logging,
@@ -111,7 +131,14 @@ final class PreparationDiagnosticsChecks {
       awaitRetainedExit(logging, request, stop, exit);
     } finally {
       scheduler.cancel(7013);
-      Files.deleteIfExists(orphan.toPath());
+      try (GalleryIndex cleanup = new GalleryIndex(context)) {
+        cleanup
+            .getWritableDatabase()
+            .delete("photos", "uri=?", new String[] {photo.uri.toString()});
+      }
+      Files.deleteIfExists(metadata.toPath());
+      Files.deleteIfExists(image.toPath());
+      Files.deleteIfExists(source.toPath());
     }
   }
 
@@ -468,7 +495,7 @@ final class PreparationDiagnosticsChecks {
     throw new AssertionError("missing durable preparation stop and worker exit");
   }
 
-  private static boolean pruneWaiting() {
+  private static boolean inventoryWaiting() {
     return Thread.getAllStackTraces().entrySet().stream()
         .anyMatch(
             thread ->
@@ -477,7 +504,7 @@ final class PreparationDiagnosticsChecks {
                         .anyMatch(
                             frame ->
                                 PhotoRepository.class.getName().equals(frame.getClassName())
-                                    && "prunePrepared".equals(frame.getMethodName())));
+                                    && "prepared".equals(frame.getMethodName())));
   }
 
   private static String shell(Instrumentation test, String command) throws Exception {

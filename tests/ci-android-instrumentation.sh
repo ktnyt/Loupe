@@ -402,18 +402,21 @@ run_instrumentation() {
     return 1
   fi
   if [[ ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
-    local capture_path=
+    local -a captures=()
     case "${segment:-}/$label" in
-      'sharing/album-library (libraryFixture=true)') capture_path=library-settings.png ;;
-      sharing/photo-edit) capture_path=external-editor.png ;;
-      settings/dashboard-layout) capture_path=dashboard-checks/320-1.3-complete.png ;;
-      settings/diagnostic-failures) capture_path=diagnostics-source-busy.png ;;
+      'sharing/album-library (libraryFixture=true)') captures=(library-settings.png) ;;
+      sharing/photo-edit) captures=(external-editor.png) ;;
+      settings/dashboard-layout)
+        captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
+        ;;
+      settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;
     esac
-    if [[ -n "$capture_path" ]]; then
-      local screenshot="$RUNNER_TEMP/gallery-ui-${capture_path##*/}"
+    local capture_path screenshot
+    for capture_path in "${captures[@]}"; do
+      screenshot="$RUNNER_TEMP/gallery-ui-${capture_path##*/}"
       "$adb" -s "$serial" exec-out run-as jp.nano.rawgallery cat "cache/$capture_path" > "$screenshot" || return 1
       [[ -s "$screenshot" ]] || return 1
-    fi
+    done
   fi
   if [[ "$label" == viewer-load && "${segment:-}" == ranking && ${LOUPE_CI_ARTIFACTS:-false} == true ]]; then
     viewer_capture normal

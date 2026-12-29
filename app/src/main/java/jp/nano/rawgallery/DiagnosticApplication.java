@@ -46,6 +46,7 @@ public final class DiagnosticApplication extends Application {
     DiagnosticProcessExit.registerBuild(this, DiagnosticBuild.current(BuildConfig.VERSION_CODE));
     DiagnosticLog.init(this);
     installStorageMonitoring(this);
+    PreviewPreparationJob.upgradePending(this);
     GenerationIndicator.install(this);
     registerActivityLifecycleCallbacks(
         new ActivityLifecycleCallbacks() {
@@ -58,11 +59,12 @@ public final class DiagnosticApplication extends Application {
           }
 
           public void onActivityStarted(Activity a) {
-            PreviewPreparationJob.enter();
+            if (!(a instanceof DashboardActivity)) PreviewPreparationJob.enter();
           }
 
           public void onActivityStopped(Activity a) {
-            PreviewPreparationJob.leave(DiagnosticApplication.this);
+            if (!(a instanceof DashboardActivity))
+              PreviewPreparationJob.leave(DiagnosticApplication.this);
           }
 
           public void onActivityCreated(Activity a, Bundle b) {}

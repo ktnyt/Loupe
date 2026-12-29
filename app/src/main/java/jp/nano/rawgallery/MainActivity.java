@@ -1110,16 +1110,13 @@ public final class MainActivity extends DiagnosticActivity {
             return;
           }
           try {
-            PhotoMove.StagedRead proof =
-                prepared != null
-                    ? prepared.proof()
-                    : scrollingThumbnail ? repository.readProof(photo) : null;
+            var tile =
+                prepared != null || !scrollingThumbnail
+                    ? prepared
+                    : repository.gridImage(photo, size, cancelled, load.providerCancellation);
+            PhotoMove.StagedRead proof = tile == null ? null : tile.proof();
             Bitmap bitmap;
-            if (prepared != null) bitmap = prepared.bitmap();
-            else if (scrollingThumbnail)
-              bitmap =
-                  repository.thumbnailForDisplay(
-                      photo, size, cancelled, load.providerCancellation, proof);
+            if (tile != null) bitmap = tile.bitmap();
             else if (selectedFrame) bitmap = repository.viewerImage(photo, cancelled).bitmap();
             else if (burst) bitmap = burstThumbnail(photo, size, cancelled);
             else if (size <= 600 || photo.isVideo())
