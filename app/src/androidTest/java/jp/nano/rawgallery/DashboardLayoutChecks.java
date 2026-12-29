@@ -81,6 +81,12 @@ final class DashboardLayoutChecks {
             onMain(
                 t,
                 () -> {
+                  var scan = new GalleryProgress.Run(GalleryProgress.Stage.FOLDERS);
+                  scan.update(GalleryProgress.Stage.FOLDERS, 19857, -1);
+                  a.scanSource = () -> kind.equals("running") ? scan : null;
+                  var history = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
+                  history.recovered(12, 3);
+                  a.recoverySource = () -> kind.equals("complete") ? history : null;
                   set(a, "observation", value);
                   set(a, "detail", -1);
                   invoke(a, "screen");

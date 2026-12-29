@@ -26,12 +26,23 @@ public final class DashboardActivity extends DiagnosticActivity {
     DashboardObservation read();
   }
 
+  java.util.function.Supplier<GalleryProgress.Run> scanSource = () -> GalleryProgress.scan;
+  java.util.function.Supplier<GalleryProgress.Run> recoverySource = () -> GalleryProgress.recovery;
   Source source = () -> PreviewPreparationJob.observation(this);
   private final ExecutorService worker = new DiagnosticExecutor("Dashboard.read", 1);
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final DiagnosticControls diagnostics = new DiagnosticControls(this);
   private final ArrayList<Runnable> bindings = new ArrayList<>();
   private final Runnable refresh = this::read;
+  private final ArrayList<Runnable> progressBindings = new ArrayList<>();
+  private final Runnable tick =
+      new Runnable() {
+        public void run() {
+          if (!foreground) return;
+          for (var bind : progressBindings) bind.run();
+          handler.postDelayed(this, 500);
+        }
+      };
   private DashboardObservation observation = DashboardObservation.empty();
   private LinearLayout root, content;
   private ScrollView scroll;
@@ -87,6 +98,8 @@ public final class DashboardActivity extends DiagnosticActivity {
   protected void onResume() {
     super.onResume();
     foreground = true;
+    handler.removeCallbacks(tick);
+    tick.run();
     epoch++;
     read();
   }
@@ -94,6 +107,7 @@ public final class DashboardActivity extends DiagnosticActivity {
   @Override
   protected void onPause() {
     foreground = false;
+    handler.removeCallbacks(tick);
     epoch++;
     handler.removeCallbacks(refresh);
     super.onPause();
@@ -143,20 +157,74 @@ public final class DashboardActivity extends DiagnosticActivity {
                 for (Runnable bind : bindings) bind.run();
                 if (!previous.equals(observation.stateKey()))
                   announcement.setContentDescription(observation.jobDescription());
-                handler.postDelayed(refresh, 5000);
+                handler.postDelayed(
+                    refresh,
+                    observation.kind == JobState.Kind.RUNNING
+                            && GalleryProgress.preview != null
+                            && GalleryProgress.preview.snapshot().active()
+                        ? 1000
+                        : 5000);
               });
         });
   }
 
+  private void progressCard(
+      String tag, java.util.function.Supplier<GalleryProgress.Run> source, boolean activeOnly) {
+    LinearLayout box = column();
+    box.setTag("progress-" + tag);
+    box.setBackground(GalleryUi.shape(this, GalleryUi.PANEL, 14));
+    box.setPadding(dp(16), dp(12), dp(16), dp(12));
+    box.setScreenReaderFocusable(true);
+    TextView title = text("", 16, GalleryUi.ACCENT),
+        count = text("", 15, GalleryUi.TEXT),
+        time = text("", 13, GalleryUi.MUTED);
+    title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    count.setPadding(0, dp(3), 0, 0);
+    time.setPadding(0, dp(3), 0, 0);
+    box.addView(title);
+    box.addView(count);
+    box.addView(time);
+    margin(box, 16, 0, 16, 8);
+    Runnable bind =
+        new Runnable() {
+          GalleryProgress.Snapshot previous;
+
+          public void run() {
+            var run = source.get();
+            var current = run == null ? null : run.snapshot();
+            if (current == null || activeOnly && !current.active()) {
+              box.setVisibility(View.GONE);
+              previous = null;
+              return;
+            }
+            if (current.equals(previous)) return;
+            previous = current;
+            box.setVisibility(View.VISIBLE);
+            if (!current.title().contentEquals(title.getText())) title.setText(current.title());
+            String line = current.detail();
+            count.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!line.contentEquals(count.getText())) count.setText(line);
+            time.setText(current.time());
+          }
+        };
+    progressBindings.add(bind);
+    bind.run();
+  }
+
   private void screen() {
     bindings.clear();
+    progressBindings.clear();
     content = column();
     content.setPadding(0, 0, 0, dp(20));
     scroll.removeAllViews();
     scroll.addView(content);
     heading.setText(detail < 0 ? "処理の状況" : NAMES[detail]);
     if (detail < 0) {
+      progressCard("scan", () -> scanSource.get(), false);
+      progressCard("recovery", () -> recoverySource.get(), false);
       label("表示の準備", 4);
+      progressCard("preview", () -> GalleryProgress.preview, true);
       job();
       card(0);
       card(1);

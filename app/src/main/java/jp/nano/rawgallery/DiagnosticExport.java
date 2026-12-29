@@ -612,6 +612,9 @@ final class DiagnosticExport {
               valid &= scrollNumber(data, output, "legacy_verified", 0, Integer.MAX_VALUE);
               for (var stage : RecordEvidence.Stage.values())
                 valid &= scrollNumber(data, output, stage.field(), 0, Integer.MAX_VALUE);
+              for (var detail : RecordEvidence.Detail.values())
+                if (data.has(detail.field()))
+                  valid &= scrollNumber(data, output, detail.field(), 0, Integer.MAX_VALUE);
             }
             if (!valid) continue;
             output.put(

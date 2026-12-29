@@ -38,7 +38,35 @@ final class RecordEvidence {
     }
   }
 
+  // Optional breakdown of the first failed check. Keep the v370 stage totals intact.
+  enum Detail {
+    MOVE_MISSING_LEGACY,
+    MOVE_MISSING_MODERN,
+    MEDIA_ID,
+    MEDIA_MISSING,
+    MEDIA_OWNER_UNKNOWN,
+    MEDIA_OTHER_OWNER,
+    MEDIA_PENDING,
+    MEDIA_TRASHED,
+    MEDIA_SIZE_UNKNOWN,
+    MEDIA_FOLDER,
+    MEDIA_FORMAT,
+    MEDIA_VOLUME,
+    MEDIA_PATH,
+    MEDIA_SIZE;
+
+    String field() {
+      return "detail_" + name().toLowerCase(Locale.ROOT);
+    }
+  }
+
   static final class Trace {
+    final int[] details = new int[Detail.values().length];
+
+    void detail(Detail reason) {
+      details[reason.ordinal()]++;
+    }
+
     Stage stage = Stage.OTHER;
     int legacy;
     final int[] counts = new int[Stage.values().length];
@@ -78,6 +106,10 @@ final class RecordEvidence {
         fields.add(s.field());
         fields.add(counts[s.ordinal()]);
       }
+      for (var detail : Detail.values()) {
+        fields.add(detail.field());
+        fields.add(details[detail.ordinal()]);
+      }
       DiagnosticLog.event("records.recovered", DiagnosticLog.parent(), fields.toArray());
     }
   }
@@ -114,6 +146,8 @@ final class RecordEvidence {
               MediaStore.Images.Media.getContentUri(volume), ContentUris.parseId(file));
       aliases = store.legacyRecordDestinations(file.toString(), image.toString());
     }
+    if (aliases.isEmpty())
+      trace.detail(old.legacy() ? Detail.MOVE_MISSING_LEGACY : Detail.MOVE_MISSING_MODERN);
     trace.require(!aliases.isEmpty(), Stage.MOVE_MISSING);
     trace.require(aliases.size() == 1, Stage.MOVE_MULTIPLE);
     var receipt = aliases.get(0);
