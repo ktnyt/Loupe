@@ -123,7 +123,7 @@ public final class PhotoRepository {
       this.movedIdentity = movedIdentity;
       this.mediaRevision = mediaRevision;
       this.shareSourceRevision = shareSourceRevision;
-      this.records = movedIdentity == null ? null : PhotoRecordRecovery.lookup(this);
+      this.records = PhotoRecordRecovery.lookup(this);
     }
 
     String snapshotCacheKey() {

@@ -3362,6 +3362,58 @@ final class PhotoMove implements AutoCloseable {
     return displayTarget(photo, null, new RecordEvidence.Trace());
   }
 
+  static Uri reindexedUri(String volume, long id, String name) {
+    return name.toLowerCase(Locale.ROOT).endsWith(".ori")
+        ? OriMediaStore.uri(volume, id)
+        : ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id);
+  }
+
+  DisplayTarget reindexedTarget(
+      PhotoMoveStore evidence,
+      PhotoRepository.Photo photo,
+      ReindexedRecords.Source old,
+      RecordEvidence.Trace trace)
+      throws IOException {
+    PhotoRepository.requireReadableLibraryUri(photo.uri);
+    String sha = ReindexedRecords.digest(old, photo, evidence, ledger, trace);
+    if (PhotoRepository.cameraSyncDocumentPath(photo.uri) != null) {
+      trace.require(
+          android.provider.DocumentsContract.isTreeUri(photo.uri)
+              && PhotoRepository.currentDocumentMatches(context, photo),
+          RecordEvidence.Stage.DOCUMENT);
+      return new DisplayTarget(photo.uri, photo.size, sha, photo.snapshotCacheKey());
+    }
+    trace.require(
+        "media".equals(photo.uri.getAuthority())
+            && ContentUris.parseId(photo.uri) != ContentUris.parseId(old.uri()),
+        RecordEvidence.Stage.MEDIA_CONFLICT);
+    String volume = PhotoStorage.volumeOf(photo.uri);
+    Uri canonical = reindexedUri(volume, ContentUris.parseId(photo.uri), photo.name);
+    trace.require(!ledger.protectsStagedPhoto(canonical.toString()), RecordEvidence.Stage.BUSY);
+    Media row = find(canonical, FailureReason.TARGET_PIN);
+    trace.require(
+        row != null
+            && !row.pending()
+            && !row.trashed()
+            && row.hasGenerationIdentity()
+            && volume.equals(row.volume())
+            && photo.folder.equals(row.path())
+            && photo.name.equals(row.name())
+            && row.bytes() == photo.size
+            && row.modified() == photo.modified,
+        RecordEvidence.Stage.MEDIA_CONFLICT);
+    var revision = photo.mediaRevision;
+    if (revision != null)
+      trace.require(
+          revision.canonical().equals(canonical)
+              && revision.added() == row.generationAdded()
+              && revision.modified() == row.generationModified()
+              && revision.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume)),
+          RecordEvidence.Stage.PIN);
+    return new DisplayTarget(
+        MediaStore.setRequireOriginal(canonical), photo.size, sha, row.version());
+  }
+
   DisplayTarget recordTarget(
       PhotoMoveStore evidenceStore,
       PhotoRepository.Photo photo,

@@ -67,8 +67,13 @@ final class PhotoRecordRecovery {
 
   static Link lookup(PhotoRepository.Photo photo) {
     var state = active;
-    if (photo.movedIdentity == null || state.links.isEmpty()) return null;
-    var verified = state.links.get(photo.movedIdentity.archiveKey());
+    if (state.links.isEmpty()) return null;
+    Verified verified;
+    try {
+      verified = state.links.get(photo.archiveKey());
+    } catch (IOException unavailable) {
+      return null;
+    }
     return verified != null
             && state.mount == GalleryRemount.state.stableGeneration()
             && verified.snapshot.equals(photo.snapshotCacheKey())
@@ -100,18 +105,42 @@ final class PhotoRecordRecovery {
   // Do not block a star tap or the Sharesheet callback on media I/O. Requests for
   // a burst of edits share one check, queued after any in-flight verification.
   static synchronized void changed(Context context) {
-    if (latest == 0 || observations.isEmpty()) return;
+    if (latest == 0) return;
     if (edited != null && !edited.isDone()) return;
     var app = context.getApplicationContext();
     edited =
         worker.schedule(
             () -> {
               synchronized (PhotoRecordRecovery.class) {
-                if (current(latestMount, latest)) schedule(app, latestMount, latest);
+                if (!current(latestMount, latest)) return;
+                edited = null;
+                if (!observations.isEmpty()) schedule(app, latestMount, latest);
+                // A selection may have committed just after a verification captured its snapshot.
+                // Re-evaluate key choice on this serial worker without rereading the originals.
+                if (active.mount == latestMount && !active.links.isEmpty()) {
+                  try {
+                    var ranks = new RankingStore(app).snapshot();
+                    var updated = refreshSelections(active.links, ranks);
+                    if (publishVerified(active.mount, updated)) EarlyDisplay.changed();
+                  } catch (IOException unavailable) {
+                    schedule(app, latestMount, latest);
+                  }
+                }
               }
             },
             1,
             TimeUnit.SECONDS);
+  }
+
+  static Map<String, Verified> refreshSelections(
+      Map<String, Verified> links, RankingStore.Snapshot ranks) throws IOException {
+    var refreshed = new HashMap<>(links);
+    for (var entry : refreshed.entrySet()) {
+      var v = entry.getValue();
+      var next = link(entry.getKey(), v.link.oldKey, v.link.restored, ranks);
+      if (!next.equals(v.link)) entry.setValue(new Verified(v.snapshot, next, v.sha, v.witness));
+    }
+    return refreshed;
   }
 
   static synchronized void schedule(Context context, long mount, long updated) {
@@ -238,6 +267,7 @@ final class PhotoRecordRecovery {
       var shared = history.snapshot().keySet();
       observations.values().removeIf(o -> o.mount != mount);
       var sources = candidates(store.getReadableDatabase(), ranks, shared, stopped);
+      var reindexed = ReindexedRecords.load(store.getReadableDatabase(), ranks, shared, stopped);
       // A remembered pair is only a candidate. A returning MediaStore row must still
       // pass the same receipt and full-content proof before using the other key.
       var pairs = app.getSharedPreferences("verified-photo-record-pairs", Context.MODE_PRIVATE);
@@ -247,7 +277,7 @@ final class PhotoRecordRecovery {
       var ambiguous = new HashSet<String>();
       var db = gallery.getReadableDatabase();
       int after = -1;
-      while (!sources.isEmpty()) {
+      while (!sources.isEmpty() || !reindexed.isEmpty()) {
         PhotoMove.check(stopped);
         try (var rows = GalleryIndex.storageRows(db, after)) {
           if (!rows.moveToFirst() || rows.getLong(0) != updated) return;
@@ -259,9 +289,10 @@ final class PhotoRecordRecovery {
             var photo = GalleryIndex.photo(rows, 3);
             String key = photo.archiveKey();
             if (!visible.add(key)) ambiguous.add(key);
-            if (photo.isVideo() || photo.isArchived() || photo.movedIdentity == null) continue;
+            if (photo.isVideo() || photo.isArchived()) continue;
             String path = PhotoIdentityIndex.path(photo);
-            if (sources.containsKey(path) && possible.put(path, photo) != null) ambiguous.add(path);
+            if ((sources.containsKey(path) || reindexed.containsKey(path))
+                && possible.put(path, photo) != null) ambiguous.add(path);
           } while (rows.moveToNext());
         }
       }
@@ -275,6 +306,7 @@ final class PhotoRecordRecovery {
         var old = sources.get(entry.getKey());
         var photo = entry.getValue();
         String key = photo.archiveKey();
+        if (old == null || photo.movedIdentity == null) continue;
         boolean restored = key.equals(old.key);
         if ((!restored && visible.contains(old.key))
             || ambiguous.contains(key)
@@ -315,6 +347,52 @@ final class PhotoRecordRecovery {
         run.update(GalleryProgress.Stage.RECOVERY, links.size() + rejected, -1);
       }
       PhotoMove.check(stopped);
+      var unique = new HashMap<String, ReindexedRecords.Source>();
+      var multiple = new HashSet<String>();
+      for (var entry : possible.entrySet()) {
+        var source =
+            ReindexedRecords.choose(reindexed.get(entry.getKey()), visible, entry.getValue());
+        if (source != null && unique.put(source.key(), source) != null) multiple.add(source.key());
+      }
+      var reserved = new HashSet<String>();
+      for (var v : links.values()) reserved.add(v.link.oldKey);
+      int checked = 0;
+      for (var entry : possible.entrySet()) {
+        PhotoMove.check(stopped);
+        var photo = entry.getValue();
+        String key = photo.archiveKey();
+        var source = ReindexedRecords.choose(reindexed.get(entry.getKey()), visible, photo);
+        if (source == null
+            || multiple.contains(source.key())
+            || reserved.contains(source.key())
+            || ambiguous.contains(entry.getKey())
+            || ambiguous.contains(key)
+            || links.containsKey(key)) continue;
+        try {
+          trace.stage = RecordEvidence.Stage.OTHER;
+          var target = mover.reindexedTarget(store, photo, source, trace);
+          var prior = proofs.mount == mount ? proofs.links.get(key) : null;
+          var witness = verify(app, target, prior, stopped, trace);
+          trace.require(
+              target.equals(mover.reindexedTarget(store, photo, source, trace)),
+              RecordEvidence.Stage.RECHECK);
+          links.put(
+              key,
+              new Verified(
+                  photo.snapshotCacheKey(),
+                  link(key, source.key(), false, ranks),
+                  target.sha(),
+                  witness));
+          detachedKeys.put(key, key);
+        } catch (IOException | RuntimeException invalid) {
+          PhotoMove.check(stopped);
+          trace.failed(invalid);
+          rejected++;
+        }
+        checked++;
+        run.update(GalleryProgress.Stage.RECOVERY, links.size() + rejected, -1);
+      }
+      PhotoMove.check(stopped);
       if (moveRevision != store.revision()) throw new InterruptedIOException();
       // A selection during a long verification only affects the final choice of key.
       var latestRanks = new RankingStore(app).awaitReady();
@@ -339,7 +417,7 @@ final class PhotoRecordRecovery {
             .removeIf(e -> verifiedKeys.contains(e.getValue().photo.movedIdentity.archiveKey()));
         if (changed) EarlyDisplay.changed();
       }
-      trace.log(sources.size(), links.size(), selected, histories, rejected);
+      trace.log(sources.size() + checked, links.size(), selected, histories, rejected);
       run.recovered(links.size(), rejected);
     }
   }
