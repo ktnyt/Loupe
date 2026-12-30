@@ -101,6 +101,7 @@ final class PhotoReviewChecks {
       samples.valid = false;
       AlbumTagEntryChecks.waitFor(
           t, "changed history clears candidates", () -> screen.list.getCount() == 0);
+      checkComparison(t, screen, output);
     } finally {
       t.removeMonitor(monitor);
       if (opened != null) {
@@ -108,6 +109,125 @@ final class PhotoReviewChecks {
         AlbumTagEntryChecks.waitFor(t, "return to storage", storage::hasWindowFocus);
       }
     }
+  }
+
+  private static Bitmap fixture(Instrumentation t, String name) throws java.io.IOException {
+    try (var stream = t.getContext().getAssets().open("bird-review/" + name + ".jpg")) {
+      return android.graphics.BitmapFactory.decodeStream(stream);
+    }
+  }
+
+  private static float[] detect(ReviewBirdDetector detector, Bitmap original) {
+    int w = 384, h = original.getHeight() * w / original.getWidth();
+    Bitmap image = Bitmap.createScaledBitmap(original, w, h, true);
+    int[] pixels = new int[w * h];
+    image.getPixels(pixels, 0, w, 0, 0, w, h);
+    image.recycle();
+    return detector.detect(pixels, w, h);
+  }
+
+  private static void checkComparison(Instrumentation t, PhotoReviewActivity screen, File output)
+      throws Exception {
+    var bird = fixture(t, "bird");
+    var empty = fixture(t, "empty");
+    try (var detector = new ReviewBirdDetector(t.getTargetContext())) {
+      var box = detect(detector, bird);
+      if (box == null || box.length != 5 || !(box[0] < .60f && box[2] > .60f))
+        throw new AssertionError("expected one kingfisher " + java.util.Arrays.toString(box));
+      float[] absent = detect(detector, empty);
+      if (absent != null && absent.length > 0)
+        throw new AssertionError("unexpected bird in control");
+      var samples =
+          new Samples() {
+            @Override
+            public List<Photo> eligible(BooleanSupplier stopped) {
+              return List.of(photo("bird-01"), photo("bird-02"), photo("dark"));
+            }
+
+            @Override
+            public boolean adjacent(Photo a, Photo b) {
+              return a.name.startsWith("bird") && b.name.startsWith("bird");
+            }
+
+            @Override
+            public float[] bird(int[] pixels, int w, int h) {
+              return detector.detect(pixels, w, h);
+            }
+
+            @Override
+            public Bitmap read(Photo p, int edge) {
+              if (!p.name.startsWith("bird")) return super.read(p, edge);
+              int w = Math.min(edge, 720);
+              return Bitmap.createScaledBitmap(bird, w, w * 2 / 3, true);
+            }
+          };
+      View root = screen.getWindow().getDecorView();
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            screen.source = samples;
+            click(root, "もう一度確認");
+          });
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "comparison and single result",
+          () ->
+              screen.list.getCount() == 2
+                  && SyncControlChecks.find(root, screen.getString(R.string.review_groups, 3, 1, 1))
+                      != null
+                  && screen.list.getChildCount() == 2
+                  && ExpressiveUiChecks.find(screen.list.getChildAt(0), ImageView.class)
+                          .getDrawable()
+                      != null);
+      ConsistencyLayoutChecks.frame(t, screen.list);
+      DashboardLayoutChecks.capture(t, output, "photo-review-groups.png");
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            View filter =
+                SyncControlChecks.find(root, screen.getString(R.string.review_flagged, 1));
+            if (filter == null
+                || !filter.performClick()
+                || screen.list.getCount() != 1
+                || !filter.performClick()) throw new AssertionError("filter");
+          });
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "comparison visible",
+          () -> screen.list.getChildCount() == 2 && SyncControlChecks.find(root, "似た構図") != null);
+      TagDetailChecks.ui(t, () -> screen.list.performItemClick(screen.list.getChildAt(0), 0, 0));
+      View first = awaitFrame(t, "bird-01.jpg");
+      ConsistencyLayoutChecks.frame(t, first);
+      DashboardLayoutChecks.capture(t, output, "photo-review-compare.png");
+      TagDetailChecks.ui(t, () -> click(first, "次の写真"));
+      View second = awaitFrame(t, "bird-02.jpg");
+      TagDetailChecks.ui(t, () -> click(second, "前の写真"));
+      View returned = awaitFrame(t, "bird-01.jpg");
+      TagDetailChecks.ui(t, () -> click(returned, "閉じる"));
+      AlbumTagEntryChecks.waitFor(t, "back to comparison list", screen::hasWindowFocus);
+    } finally {
+      bird.recycle();
+      empty.recycle();
+    }
+  }
+
+  private static View awaitFrame(Instrumentation t, String name) throws Exception {
+    View[] found = {null};
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "comparison " + name,
+        () -> {
+          for (View v : WindowInspector.getGlobalWindowViews()) {
+            if (!v.hasWindowFocus() || SyncControlChecks.find(v, name) == null) continue;
+            var zoom = ViewerScreenChecks.image(v);
+            if (zoom != null && zoom.photoBounds() != null) {
+              found[0] = v;
+              return true;
+            }
+          }
+          return false;
+        });
+    return found[0];
   }
 
   private static void checkWaiting(
@@ -214,7 +334,7 @@ final class PhotoReviewChecks {
       throw new AssertionError("photo review action: " + label);
   }
 
-  private static final class Samples implements PhotoReviewActivity.Source {
+  private static class Samples implements PhotoReviewActivity.Source {
     volatile boolean valid = true, available = true, hold = true;
     volatile String blocker;
     volatile int scans;
@@ -247,7 +367,7 @@ final class PhotoReviewChecks {
           photo("changed"));
     }
 
-    private Photo photo(String name) {
+    Photo photo(String name) {
       return new Photo(
           Uri.parse("content://synthetic/" + name),
           name + ".jpg",

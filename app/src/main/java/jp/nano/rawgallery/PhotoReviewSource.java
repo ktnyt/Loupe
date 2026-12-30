@@ -15,6 +15,12 @@ final class PhotoReviewSource {
   private final Context context;
   private Set<PhotoContentIndex.Revision> live = Set.of();
   private String volume;
+  private final Map<PhotoRepository.Photo, PhotoRepository.Photo> next = new IdentityHashMap<>();
+
+  boolean adjacent(PhotoRepository.Photo before, PhotoRepository.Photo after) {
+    return next.get(before) == after;
+  }
+
   private volatile BooleanSupplier unchanged = () -> false;
 
   boolean unchanged() {
@@ -41,6 +47,7 @@ final class PhotoReviewSource {
     check(stopped);
     stage = "セレクトと共有履歴を照合中";
     live = Set.of();
+    next.clear();
     try {
       BooleanSupplier interrupted = () -> stopped.getAsBoolean() || busy(context);
       check(interrupted);
@@ -110,7 +117,18 @@ final class PhotoReviewSource {
       var filtered = new ArrayList<PhotoRepository.Photo>();
       for (var group : groups.values()) {
         check(interrupted);
-        filtered.addAll(unprotected(group, ranks, shared, protectedSizes));
+        var allowed = unprotected(group, ranks, shared, protectedSizes);
+        // Preserve gaps from excluded frames. The gallery displays newest first, while
+        // detecting a departure needs the capture sequence in chronological order.
+        if (group.size() > 1) {
+          var order =
+              Comparator.comparingLong((PhotoRepository.Photo photo) -> photo.taken)
+                  .thenComparing(photo -> photo.name);
+          group.sort(order);
+          allowed.sort(order);
+          for (int i = 1; i < group.size(); i++) next.put(group.get(i - 1), group.get(i));
+        }
+        filtered.addAll(allowed);
       }
       for (var photo : filtered) {
         check(interrupted);

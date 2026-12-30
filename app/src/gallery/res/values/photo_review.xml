@@ -4,4 +4,8 @@
     <string name="photo_review_candidates" translatable="false">確認した%1$,d枚のうち候補は%2$,d枚</string>
     <string name="photo_review_partial" translatable="false">中断するまでの候補 %1$,d枚</string>
     <string name="photo_review_unavailable" translatable="false">未確認 %1$,d枚。保存先の接続とプレビューの準備状況を確かめてください。</string>
+    <string name="review_position" translatable="false">見比べる　%1$d / %2$d枚</string>
+    <string name="review_groups" translatable="false">%1$,d枚を確認　比較 %2$,d組・単独の候補 %3$,d枚</string>
+    <string name="review_group_name" translatable="false">%1$d枚を比較　%2$s</string>
+    <string name="review_flagged" translatable="false">気になる点があるものだけ（%1$,d件）</string>
 </resources>
