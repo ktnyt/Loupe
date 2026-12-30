@@ -209,6 +209,7 @@ final class PhotoReviewChecks {
       View first = awaitFrame(t, "bird-01.jpg");
       ConsistencyLayoutChecks.frame(t, first);
       DashboardLayoutChecks.capture(t, output, "photo-review-compare.png");
+      checkNarrowComparison(t, first, output);
       TagDetailChecks.ui(t, () -> click(first, "次の写真"));
       View second = awaitFrame(t, "bird-02.jpg");
       TagDetailChecks.ui(t, () -> click(second, "前の写真"));
@@ -219,6 +220,46 @@ final class PhotoReviewChecks {
       bird.recycle();
       empty.recycle();
     }
+  }
+
+  private static void checkNarrowComparison(Instrumentation t, View root, File output)
+      throws Exception {
+    var next = AlbumTagEntryChecks.button(root, "次の写真");
+    var previous = AlbumTagEntryChecks.button(root, "前の写真");
+    // Allow 20dp at each side of a 320dp screen for the dialog margin.
+    var column = (android.view.ViewGroup) ViewerScreenChecks.image(root).getParent();
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          var params = column.getLayoutParams();
+          params.width = GalleryUi.dp(root.getContext(), 280);
+          column.setLayoutParams(params);
+          enlargeText(column);
+          next.requestRectangleOnScreen(
+              new android.graphics.Rect(0, 0, next.getWidth(), next.getHeight()), true);
+        });
+    ConsistencyLayoutChecks.frame(t, root);
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          for (var button : List.of(previous, next)) {
+            var bounds = new android.graphics.Rect();
+            if (!button.getGlobalVisibleRect(bounds)
+                || bounds.width() != button.getWidth()
+                || bounds.height() < GalleryUi.dp(root.getContext(), 48)
+                || button.getLayout().getEllipsisCount(button.getLineCount() - 1) != 0)
+              throw new AssertionError(
+                  "narrow comparison button " + button.getText() + " " + bounds);
+          }
+        });
+    DashboardLayoutChecks.capture(t, output, "photo-review-compare-narrow.png");
+  }
+
+  private static void enlargeText(View view) {
+    if (view instanceof android.widget.TextView text)
+      text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, text.getTextSize() * 1.3f);
+    if (view instanceof android.view.ViewGroup group)
+      for (int i = 0; i < group.getChildCount(); i++) enlargeText(group.getChildAt(i));
   }
 
   private static View awaitFrame(Instrumentation t, String name) throws Exception {

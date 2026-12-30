@@ -410,7 +410,7 @@ run_instrumentation() {
         captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-connected-middle.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
-        captures+=(dashboard-checks/photo-review-{waiting,results,zoom,groups,compare}.png)
+        captures+=(dashboard-checks/photo-review-{waiting,results,zoom,groups,compare,compare-narrow}.png)
         ;;
       settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;
     esac
