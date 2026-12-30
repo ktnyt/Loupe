@@ -894,6 +894,24 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         != 0;
   }
 
+  /** Read both gallery representations of queued files without one query per photo. */
+  public synchronized Set<String> stagedPhotoLocations() {
+    var locations = new HashSet<String>();
+    try (var rows =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT source_uri,source_path FROM staged_transfers "
+                    + "UNION ALL SELECT dest_uri,NULL FROM contents JOIN staged_transfers USING(source_sha) "
+                    + "UNION ALL SELECT target_uri,NULL FROM pending WHERE staged_volume IS NOT NULL",
+                null)) {
+      while (rows.moveToNext()) {
+        if (!rows.isNull(0)) locations.add(rows.getString(0));
+        if (!rows.isNull(1)) locations.add(rows.getString(1));
+      }
+    }
+    return Set.copyOf(locations);
+  }
+
   public synchronized boolean protectsStagedPhoto(String uri) {
     String[] arguments = {uri, uri, uri};
     try (Cursor row =

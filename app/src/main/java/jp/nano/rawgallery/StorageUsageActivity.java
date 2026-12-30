@@ -52,6 +52,13 @@ public final class StorageUsageActivity extends DiagnosticActivity {
     title(content, "ストレージ", 22);
     status = text(content, "", 13, GalleryUi.MUTED);
     status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    var review =
+        GalleryUi.button(
+            this,
+            "写真を見直す",
+            () -> startActivity(new android.content.Intent(this, PhotoReviewActivity.class)));
+    review.setMinimumHeight(dp(48));
+    content.addView(review, new LinearLayout.LayoutParams(-1, -2));
     body = column();
     content.addView(body);
     var reload = new SyncSettingsUi.ActionButton(this, "再読み込み", this::refresh);

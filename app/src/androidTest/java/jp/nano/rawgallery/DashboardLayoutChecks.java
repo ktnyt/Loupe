@@ -154,7 +154,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review results and zoom. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -227,6 +227,7 @@ final class DashboardLayoutChecks {
             }
             screen.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
           });
+      int captures = 0;
       for (boolean connected : new boolean[] {true, false}) {
         StorageUsage sample = storageSample(connected);
         onMain(
@@ -259,8 +260,14 @@ final class DashboardLayoutChecks {
         }
         storageFrame(t, scroll, true);
         capture(t, output, name + "-bottom.png");
+        captures += connected ? 3 : 2;
+        if (connected && width == 400) {
+          storageFrame(t, scroll, false);
+          PhotoReviewChecks.run(t, screen, output);
+          captures += 2;
+        }
       }
-      return 5;
+      return captures;
     } finally {
       t.removeMonitor(monitor);
       StorageUsageActivity screen = opened;
@@ -497,7 +504,7 @@ final class DashboardLayoutChecks {
     }
   }
 
-  private static void capture(Instrumentation t, File dir, String name) throws Exception {
+  static void capture(Instrumentation t, File dir, String name) throws Exception {
     Bitmap image = t.getUiAutomation().takeScreenshot();
     if (image == null) throw new AssertionError("capture unavailable");
     try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {

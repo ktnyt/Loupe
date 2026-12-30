@@ -1,0 +1,7 @@
+<resources>
+    <string name="photo_review_progress" translatable="false">確認中　%1$,d / %2$,d枚　候補 %3$,d枚</string>
+    <string name="photo_review_count" translatable="false">%1$,d枚を確認しました</string>
+    <string name="photo_review_candidates" translatable="false">確認した%1$,d枚のうち候補は%2$,d枚</string>
+    <string name="photo_review_partial" translatable="false">中断するまでの候補 %1$,d枚</string>
+    <string name="photo_review_unavailable" translatable="false">未確認 %1$,d枚。保存先の接続とプレビューの準備状況を確かめてください。</string>
+</resources>
