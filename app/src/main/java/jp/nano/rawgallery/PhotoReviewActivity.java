@@ -1,7 +1,11 @@
 package jp.nano.rawgallery;
 
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
@@ -85,6 +89,23 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   private static final String CHANGED = "履歴が変わりました。もう一度確認してください。";
   private volatile int displayGeneration;
+  private final ContentObserver mediaChanges =
+      new ContentObserver(new Handler(Looper.getMainLooper())) {
+        @Override
+        public void onChange(boolean selfChange) {
+          if (task != null || rows.getCount() > 0) discard("保存先の写真が変わりました。もう一度確認してください。");
+        }
+      };
+
+  @Override
+  protected void onStart() {
+    super.onStart();
+    String volume = PhotoStorage.selected(this);
+    getContentResolver()
+        .registerContentObserver(MediaStore.Files.getContentUri(volume), true, mediaChanges);
+    getContentResolver()
+        .registerContentObserver(MediaStore.Images.Media.getContentUri(volume), true, mediaChanges);
+  }
 
   // Check for background handoffs and imports even after the last batch has been displayed.
   private final Runnable checkDisplay =
@@ -251,7 +272,10 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           }
           Bitmap result;
           try {
-            result = input.read(candidate.photo(), edge);
+            result =
+                edge == CompactPreview.EDGE && !input.current(candidate.photo())
+                    ? null
+                    : input.read(candidate.photo(), edge);
           } catch (IOException | RuntimeException missing) {
             result = null;
           }
@@ -376,6 +400,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   @Override
   protected void onStop() {
+    getContentResolver().unregisterContentObserver(mediaChanges);
     if (dialog != null) dialog.dismiss();
     if (task != null || rows.getCount() > 0) {
       rows.reset();

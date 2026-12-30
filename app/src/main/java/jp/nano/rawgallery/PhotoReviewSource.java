@@ -144,7 +144,7 @@ final class PhotoReviewSource {
         share.modified());
   }
 
-  // Only finalists pay for a SAF metadata query. MediaStore rows were checked in batches above.
+  // Recheck only finalists and zoom requests. The scan may outlive the batch snapshot.
   boolean current(PhotoRepository.Photo photo) throws IOException {
     if (!unchanged()
         || busy(context)
@@ -154,6 +154,13 @@ final class PhotoReviewSource {
         || !verified(photo)) return false;
     try {
       PhotoRepository.requireReadableLibraryUri(photo.uri);
+      var expected = revision(photo);
+      if (expected != null
+          && !PhotoContentIndex.currentRevisions(
+                  context,
+                  List.of(expected),
+                  () -> busy(context) || Thread.currentThread().isInterrupted())
+              .contains(expected)) return false;
       return !photo.isCameraSyncDocument()
           || PhotoRepository.currentDocumentMatches(context, photo);
     } catch (IOException | RuntimeException unreadable) {
