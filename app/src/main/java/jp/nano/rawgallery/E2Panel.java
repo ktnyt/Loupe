@@ -705,7 +705,12 @@ final class E2Panel {
       boolean ok = false;
       try {
         bytes = file.size();
-        photos.export(file, destination);
+        E2TransferStatus.beginLocalRestore();
+        try {
+          photos.export(file, destination);
+        } finally {
+          E2TransferStatus.endLocalRestore();
+        }
         ok = true;
       } catch (Exception failure) {
         try {

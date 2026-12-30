@@ -376,6 +376,14 @@ final class E2Cleanup {
     }
   }
 
+  record Progress(int processed, int total) {}
+
+  private static volatile Progress progress;
+
+  static Progress progress() {
+    return progress;
+  }
+
   static void sweep(
       Context c,
       E2Photos photos,
@@ -387,6 +395,9 @@ final class E2Cleanup {
       if (!canStart(c, bucket, stopped) || days(c) != plan.retention()) return;
       E2RecoveryCatalog.confirmLatest(photos.settings.archive(bucket), published);
       int removed = 0;
+      int processed = 0;
+      int total = plan.eligible().size();
+      progress = new Progress(0, total);
       for (Eligible item : plan.eligible()) {
         if (!allowed(c, bucket, stopped)) break;
         JSONObject entry = published.records().get(item.receipt().getString("key"));
@@ -395,6 +406,7 @@ final class E2Cleanup {
         // Release reads back this exact published version before the local deletion.
         item.receipt().put("version", entry.getString("version"));
         if (release(c, photos, item, bucket, plan.retention(), stopped)) removed++;
+        progress = new Progress(++processed, total);
       }
       updateStatus(c, "端末オリジナルを整理 · " + removed + "枚");
     } catch (Exception failure) {
@@ -406,6 +418,8 @@ final class E2Cleanup {
             E2Archive.isLowSpace(failure)
                 ? E2Archive.LOW_SPACE_MESSAGE
                 : "容量整理を中断しました。保存先や権限を確認してください");
+    } finally {
+      progress = null;
     }
   }
 

@@ -26,13 +26,7 @@ final class PhotoReviewChecks {
       PhotoReviewActivity screen = opened;
       var samples = new Samples();
       AlbumTagEntryChecks.waitFor(t, "photo review window focus", screen::hasWindowFocus);
-      TagDetailChecks.ui(
-          t,
-          () -> {
-            if (screen.list.getCount() != 0) throw new AssertionError("expected idle review");
-            screen.source = samples;
-            click(screen.getWindow().getDecorView(), "確認を始める");
-          });
+      checkWaiting(t, screen, samples, output);
       AlbumTagEntryChecks.waitFor(
           t,
           "three photo review reasons and loaded previews",
@@ -116,6 +110,67 @@ final class PhotoReviewChecks {
     }
   }
 
+  private static void checkWaiting(
+      Instrumentation t, PhotoReviewActivity screen, Samples samples, File output)
+      throws Exception {
+    View root = screen.getWindow().getDecorView();
+    String importing = "写真を取り込み中です。残り12件";
+    var estimate = new PhotoReviewBlocker.Estimate();
+    estimate.sample("外部ストレージに転送中", 29, 100, 0);
+    String moving = estimate.sample("外部ストレージに転送中", 30, 100, 1500);
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          if (screen.list.getCount() != 0) throw new AssertionError("expected idle review");
+          screen.source = samples;
+          samples.blocker = importing;
+          click(root, "確認を始める");
+        });
+    waitForReason(t, root, importing);
+    samples.blocker = moving;
+    waitForReason(t, root, moving);
+    ConsistencyLayoutChecks.frame(t, root);
+    DashboardLayoutChecks.capture(t, output, "photo-review-waiting.png");
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          click(root, "中止");
+          samples.blocker = null;
+        });
+    // Let the pending one-second recheck run before asserting cancellation.
+    long afterRecheck = android.os.SystemClock.uptimeMillis() + 1500;
+    AlbumTagEntryChecks.waitFor(
+        t, "cancelled review recheck", () -> android.os.SystemClock.uptimeMillis() >= afterRecheck);
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          if (samples.scans != 0 || screen.list.getCount() != 0)
+            throw new AssertionError("review ran while waiting or after cancellation");
+          samples.blocker = importing;
+          click(root, "もう一度確認");
+        });
+    waitForReason(t, root, importing);
+    samples.blocker = "クラウド保管済みの写真を端末で整理中 2 / 10件";
+    TagDetailChecks.ui(t, () -> screen.mediaChanges.onChange(false));
+    waitForReason(t, root, samples.blocker);
+    samples.blocker = null;
+    AlbumTagEntryChecks.waitFor(t, "first scan after cleanup", () -> samples.scans > 0);
+    TagDetailChecks.ui(t, () -> screen.mediaChanges.onChange(false));
+    samples.hold = false;
+    AlbumTagEntryChecks.waitFor(
+        t, "restart after delayed cleanup notification", () -> samples.scans >= 2);
+  }
+
+  private static void waitForReason(Instrumentation t, View root, String reason) throws Exception {
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "waiting for " + reason,
+        () -> {
+          View detail = SyncControlChecks.find(root, reason);
+          return detail != null && detail.isShown();
+        });
+  }
+
   private static void checkPreparedPreview(Instrumentation test) throws Exception {
     var context = test.getTargetContext();
     var local = new PhotoReviewScan.Local(context);
@@ -160,7 +215,9 @@ final class PhotoReviewChecks {
   }
 
   private static final class Samples implements PhotoReviewActivity.Source {
-    volatile boolean valid = true, available = true;
+    volatile boolean valid = true, available = true, hold = true;
+    volatile String blocker;
+    volatile int scans;
 
     @Override
     public boolean unchanged() {
@@ -169,11 +226,18 @@ final class PhotoReviewChecks {
 
     @Override
     public boolean busy() {
-      return false;
+      return blocker != null;
+    }
+
+    @Override
+    public String blocker() {
+      return blocker;
     }
 
     @Override
     public List<Photo> eligible(BooleanSupplier stopped) {
+      scans++;
+      while (hold && !stopped.getAsBoolean()) android.os.SystemClock.sleep(10);
       return List.of(
           photo("dark"),
           photo("bright"),
