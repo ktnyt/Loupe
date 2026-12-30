@@ -186,10 +186,20 @@ final class PhotoReviewChecks {
           () -> {
             View filter =
                 SyncControlChecks.find(root, screen.getString(R.string.review_flagged, 1));
-            if (filter == null
-                || !filter.performClick()
+            if (!(filter instanceof android.widget.CheckBox checkbox)
+                || !checkbox.isShown()
+                || checkbox.isChecked())
+              throw new AssertionError("missing unchecked concern filter");
+            // CompoundButton toggles before dispatching the optional click listener.
+            checkbox.performClick();
+            if (!checkbox.isChecked()
                 || screen.list.getCount() != 1
-                || !filter.performClick()) throw new AssertionError("filter");
+                || !(screen.list.getItemAtPosition(0) instanceof PhotoReviewScan.Candidate item)
+                || !item.photo().name.equals("dark.jpg"))
+              throw new AssertionError("expected only dark.jpg");
+            checkbox.performClick();
+            if (checkbox.isChecked() || screen.list.getCount() != 2)
+              throw new AssertionError("expected group and dark.jpg");
           });
       AlbumTagEntryChecks.waitFor(
           t,
