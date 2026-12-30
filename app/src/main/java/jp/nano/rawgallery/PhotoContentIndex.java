@@ -25,7 +25,10 @@ final class PhotoContentIndex {
   private static volatile long migrationMount = -1;
 
   static synchronized boolean requestMigration(Context context) {
-    if (latest == 0 || !current(latestMount, latest)) return false;
+    if (latest == 0
+        || !current(latestMount, latest)
+        || migrationMount >= 0
+        || ExactRecordMigration.state(context).getBoolean("complete", false)) return false;
     migrationMount = latestMount;
     enqueue(context.getApplicationContext(), latestMount, latest, 0);
     return true;
@@ -485,7 +488,9 @@ final class PhotoContentIndex {
         PhotoMove.check(stopped);
         synchronized (PhotoContentIndex.class) {
           if (!current(mount, updated) || migrationMount != mount) return;
-          migration.persist(catalog, links, owners, new RankingStore(app).awaitReady());
+          migration.persist(catalog, history, links, owners, new RankingStore(app).awaitReady());
+          if (!ExactRecordMigration.state(app).edit().putBoolean("complete", true).commit())
+            throw new IOException("Could not finish record migration");
           migrationMount = -1;
         }
       }

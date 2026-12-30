@@ -5,6 +5,23 @@ import java.util.*;
 
 final class PhotoContentsChecks {
   static void run(Context app) throws Exception {
+    String dbName = "test-handoffs-" + UUID.randomUUID() + ".db";
+    try (var history = new ShareHistoryStore(app, dbName)) {
+      history
+          .getWritableDatabase()
+          .execSQL(
+              "INSERT INTO history VALUES ('old','a','one',1),('old','b','two',2),('new','a','three',3)");
+      ExactRecordMigration.copyHistory(history, "old", "new");
+      ExactRecordMigration.copyHistory(history, "old", "new");
+      var recent = history.history("new");
+      if (recent.size() != 2
+          || recent.get(0).handedOffAt != 3
+          || recent.get(1).handedOffAt != 2
+          || history.history("old").size() != 2)
+        throw new AssertionError("preserve handoffs independently of selection conflict");
+    } finally {
+      app.deleteDatabase(dbName);
+    }
     String db = "test-content-" + UUID.randomUUID() + ".db";
     String sha = "a".repeat(64), old = "b".repeat(64), current = "c".repeat(64);
     var id = new PhotoContents.Identity(sha, 50, old, old, current);

@@ -15,6 +15,22 @@ public final class ExactRecordMigration extends BroadcastReceiver {
     }
   }
 
+  static SharedPreferences state(Context context) {
+    return context.getSharedPreferences("exact-record-migration", Context.MODE_PRIVATE);
+  }
+
+  // A selection conflict must not hide handoffs. Keep the source and the latest
+  // handoff per app, without linking the conflicting selection to this content.
+  static void copyHistory(ShareHistoryStore history, String from, String to) {
+    history
+        .getWritableDatabase()
+        .execSQL(
+            "INSERT OR REPLACE INTO history(photo,package,label,handed_off) "
+                + "SELECT ?,h.package,h.label,h.handed_off FROM history h WHERE h.photo=? "
+                + "AND NOT EXISTS (SELECT 1 FROM history t WHERE t.photo=? AND t.package=h.package AND t.handed_off>=h.handed_off)",
+            new Object[] {to, from, to});
+  }
+
   static final class Matches {
     final Map<String, Set<String>> byLocation = new HashMap<>();
     final Set<String> visible = new HashSet<>();
@@ -56,6 +72,7 @@ public final class ExactRecordMigration extends BroadcastReceiver {
 
     void persist(
         PhotoContents catalog,
+        ShareHistoryStore history,
         Map<String, PhotoContents.Identity> links,
         Map<String, String> owners,
         RankingStore.Snapshot ranks)
@@ -83,7 +100,10 @@ public final class ExactRecordMigration extends BroadcastReceiver {
             blocked.add(entry.getKey());
         }
       }
-      blocked.forEach(add::remove);
+      for (String key : blocked) {
+        var id = records.get(add.remove(key));
+        if (id != null && shared.contains(key)) copyHistory(history, key, id.history());
+      }
       catalog.remember(add);
       var stored = catalog.aliases();
       if (!stored.entrySet().containsAll(add.entrySet()))
