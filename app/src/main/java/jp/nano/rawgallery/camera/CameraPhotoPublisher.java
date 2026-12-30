@@ -174,6 +174,7 @@ public final class CameraPhotoPublisher {
         cancelled,
         beforeCommit,
         replacement,
+        false,
         false);
   }
 
@@ -181,8 +182,8 @@ public final class CameraPhotoPublisher {
 
   Uri publishWithPreview(
       CameraImportFile source,
-      File staged,
-      String originalSha,
+      CameraImportCopy.Prepared prepared,
+      boolean unchanged,
       String kind,
       String folder,
       String group,
@@ -192,15 +193,16 @@ public final class CameraPhotoPublisher {
       throws IOException {
     return publish(
         source,
-        staged,
-        originalSha,
+        prepared.file,
+        prepared.sourceSha256,
         kind,
         folder,
         group,
         cancelled,
         beforeCommit,
         replacement,
-        true);
+        true,
+        unchanged);
   }
 
   private Uri publish(
@@ -213,11 +215,14 @@ public final class CameraPhotoPublisher {
       BooleanSupplier cancelled,
       CameraCommitCheck beforeCommit,
       CameraImportLedger.Content replacement,
-      boolean prepareEarlyPreview)
+      boolean prepareEarlyPreview,
+      boolean unchanged)
       throws IOException {
     CameraImportStorage.checkCancellation(cancelled);
     PhotoStorage.requireSpace(context, volume, staged.length());
-    String savedSha = CameraImportCopy.sha256(staged, cancelled);
+    // prepare() has already verified the staged bytes against the full incoming stream.
+    // The pending row must still match this digest before READY, and again after publication.
+    String savedSha = unchanged ? originalSha : CameraImportCopy.sha256(staged, cancelled);
     long stagedBytes = staged.length();
     if (MediaTypes.INSTANCE.isOri(source.name)
         && !CameraImportStorage.sameContent(stagedBytes, savedSha, source.bytes, originalSha))

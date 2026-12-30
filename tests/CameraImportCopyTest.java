@@ -1,10 +1,13 @@
 package jp.nano.rawgallery.camera;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class CameraImportCopyTest {
   public static void main(String[] args) throws Exception {
@@ -12,6 +15,7 @@ public final class CameraImportCopyTest {
     try {
       metadataValidation();
       sameMetadataDifferentContents(cache);
+      storedCandidatesAreHashedInOnePass();
       shortAndOversizeAreRejected(cache);
       receivedVersusStagedMismatchIsRejected(cache);
       cancellationAndFailuresCleanUp(cache);
@@ -96,6 +100,43 @@ public final class CameraImportCopyTest {
         Arrays.equals(first, originalFirst) && Arrays.equals(second, originalSecond),
         "copy preparation leaves caller-owned originals unchanged");
     check(cache.listFiles().length == 0, "closing prepared copy deletes owned staging file");
+  }
+
+  private static void storedCandidatesAreHashedInOnePass() throws Exception {
+    byte[] bytes = new byte[131073];
+    bytes[bytes.length - 1] = 42;
+    var read = new AtomicLong();
+    var retained = new ByteArrayOutputStream();
+    String digest =
+        CameraImportCopy.hashStream(
+            new ByteArrayInputStream(bytes), bytes.length, retained, () -> false, read::addAndGet);
+    check(read.get() == bytes.length, "one full candidate read");
+    check(Arrays.equals(bytes, retained.toByteArray()), "repair comparison retains the original");
+    check(
+        digest.equals(CameraImportCopy.sha256(new ByteArrayInputStream(bytes), () -> false)),
+        "streamed digest covers every byte");
+    bytes[bytes.length - 1]++;
+    check(
+        !digest.equals(
+            CameraImportCopy.hashStream(
+                new ByteArrayInputStream(bytes), bytes.length, null, () -> false, n -> {})),
+        "same-size candidate with a different last byte cannot match");
+    for (long size : new long[] {bytes.length - 1, bytes.length + 1}) {
+      expectIOException(
+          () ->
+              CameraImportCopy.hashStream(
+                  new ByteArrayInputStream(bytes), size, null, () -> false, n -> {}));
+    }
+    read.set(0);
+    expectIOException(
+        () ->
+            CameraImportCopy.hashStream(
+                new ByteArrayInputStream(bytes),
+                bytes.length,
+                null,
+                () -> read.get() > 0,
+                read::addAndGet));
+    check(read.get() > 0 && read.get() < bytes.length, "cancellation stops before the next chunk");
   }
 
   private static void shortAndOversizeAreRejected(File cache) throws Exception {

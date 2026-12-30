@@ -128,6 +128,28 @@ final class ReindexedRecords {
       ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id).toString()
     };
     var entries = ledger.moveContents(null, refs);
+    if (entries.isEmpty()
+        && !old.version().startsWith("staged-birth\n")
+        && !ledger.protectsStagedPhoto(file.toString())
+        && !ledger.protectsStagedPhoto(image.toString())
+        && store.stagedDestinations(null, volume + ":" + path.substring(1)).isEmpty()) {
+      var receipts = trace.archive.getOrDefault(file.toString(), List.of());
+      if (receipts.size() == 1 && receipts.get(0).verified()) {
+        var saved = receipts.get(0).record();
+        if (saved != null
+            && saved.verifiedAt() > 0
+            && saved.uri().equals(file.toString())
+            && saved.size() == photo.size
+            && saved.modified() == photo.modified
+            && saved.name().equals(photo.name)
+            && (saved.folder() + saved.name()).equals(path.substring(1))
+            && saved.added() > 0
+            && old.version()
+                .startsWith(
+                    file + "\n" + photo.size + ":" + photo.modified + ":" + saved.added() + ":"))
+          return saved.sha();
+      }
+    }
     trace.require(
         entries.size() == 1,
         entries.isEmpty()
@@ -158,7 +180,12 @@ final class ReindexedRecords {
       // A later import may reuse the numeric ID of the vanished MediaStore row.
       long added = Long.parseLong(old.version().split("\n")[1].split(":")[2]);
       trace.require(
-          item.createdAt() > 0 && added > 0 && item.createdAt() / 1000 <= added / 1000,
+          item.createdAt() > 0
+              && added > 0
+              && (item.createdAt() / 1000 <= added / 1000
+                  || (old.move() == null
+                      && item.createdAt() / 1000 == photo.modified
+                      && photo.modified == added / 1000 + 1)),
           RecordEvidence.Stage.LEDGER_CONFLICT);
     }
     var aliases = store.stagedDestinations(null, volume + ":" + path.substring(1));

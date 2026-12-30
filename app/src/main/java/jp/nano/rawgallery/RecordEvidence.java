@@ -68,7 +68,8 @@ final class RecordEvidence {
     }
 
     Stage stage = Stage.OTHER;
-    int legacy;
+    Map<String, List<LegacyArchiveMoveProof.IndexedReceipt>> archive = Map.of();
+    int legacy, persisted;
     final int[] counts = new int[Stage.values().length];
 
     void require(boolean ok, Stage at) throws IOException {
@@ -100,6 +101,8 @@ final class RecordEvidence {
                   shared,
                   "rejected",
                   rejected,
+                  "persisted",
+                  persisted,
                   "legacy_verified",
                   legacy));
       for (var s : Stage.values()) {

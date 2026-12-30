@@ -356,6 +356,7 @@ final class PhotoRecordRecovery {
       }
       var reserved = new HashSet<String>();
       for (var v : links.values()) reserved.add(v.link.oldKey);
+      trace.archive = new LegacyArchiveMoveProof.Records(app).read(stopped).records();
       int checked = 0;
       for (var entry : possible.entrySet()) {
         PhotoMove.check(stopped);
@@ -407,6 +408,46 @@ final class PhotoRecordRecovery {
         if (shared.contains(other)) histories++;
       }
       PhotoMove.check(stopped);
+      // Commit a complete verified set before advertising success. Keep old preferences
+      // and handoff rows intact; only the content-addressed references are new.
+      var seeded = new HashMap<String, PhotoContents.Identity>();
+      var cache = new HashMap<String, PhotoContents.FileKey>();
+      var conflicts = new HashSet<String>();
+      for (var entry : links.entrySet()) {
+        String key = entry.getKey();
+        var v = entry.getValue();
+        var link = v.link();
+        var identity =
+            new PhotoContents.Identity(
+                v.sha(),
+                v.witness().size(),
+                link.selection(key),
+                link.history(key),
+                link.restored() ? link.oldKey() : key);
+        if (seeded.put(v.sha(), identity) != null) conflicts.add(v.sha());
+        cache.put(
+            v.snapshot(), new PhotoContents.FileKey(v.sha(), PhotoContents.token(v.witness())));
+      }
+      conflicts.forEach(seeded::remove);
+      cache.values().removeIf(f -> conflicts.contains(f.sha()));
+      PhotoMove.check(stopped);
+      try (var catalog = new PhotoContents(app)) {
+        var existing = catalog.records();
+        seeded
+            .values()
+            .removeIf(id -> existing.containsKey(id.sha()) && !id.equals(existing.get(id.sha())));
+        cache.values().removeIf(f -> !seeded.containsKey(f.sha()));
+        catalog.save(seeded.values(), cache);
+        var saved = catalog.records();
+        var storedFiles = catalog.files();
+        int durable = 0;
+        for (var entry : cache.entrySet()) {
+          var file = entry.getValue();
+          if (file.equals(storedFiles.get(entry.getKey()))
+              && seeded.get(file.sha()).equals(saved.get(file.sha()))) durable++;
+        }
+        trace.persisted = durable;
+      }
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
         boolean changed = publishVerified(mount, links);

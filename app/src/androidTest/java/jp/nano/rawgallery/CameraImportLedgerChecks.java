@@ -880,6 +880,17 @@ final class CameraImportLedgerChecks {
           ledger.contentCount() == 2,
           "same source receipt tuple with changed contents produces a separate content row");
 
+      // Rebuild a lost receipt from the saved bytes even when the new transport renames the file.
+      ledger.forgetMissing(sha256(jpeg));
+      var rebuilt = importPhoto(importer, renamed, jpeg, folder, false, true);
+      require(
+          !rebuilt.imported
+              && rebuilt.contentChecked
+              && first.uri.equals(rebuilt.uri)
+              && ledger.known(renamed).storedSha.equals(sha256(jpeg))
+              && ledger.contentCount() == 2,
+          "Full legacy comparison reuses only the exact saved photo after receipt loss");
+
       // A cross-route bind carries the existing capture group to the route where the RAW arrives.
       byte[] pairJpeg = jpegWithComment(0x17L, "PAIR0001");
       CameraImportFile pairUsb =
