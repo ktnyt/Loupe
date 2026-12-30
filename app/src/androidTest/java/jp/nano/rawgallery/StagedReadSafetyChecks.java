@@ -573,7 +573,8 @@ final class StagedReadSafetyChecks {
       Context context, PhotoMoveStore store, PhotoRepository.Photo retained) throws IOException {
     var pin = retained.mediaRevision;
     String archiveKey = ArchiveStore.key(retained), sourceKey = retained.tagSource();
-    var chosen = MainActivity.selectionKeys(List.of(retained.uri.toString()), List.of(retained));
+    var chosen =
+        GallerySelection.selectionKeys(List.of(retained.uri.toString()), List.of(retained));
     var sameBirth =
         new MediaRevision(pin.canonical(), pin.epoch(), pin.added(), pin.modified() + 1);
     var samePhoto =
@@ -582,7 +583,7 @@ final class StagedReadSafetyChecks {
     require(
         archiveKey.equals(ArchiveStore.key(samePhoto))
             && sourceKey.equals(samePhoto.tagSource())
-            && MainActivity.restoreSelection(chosen, null, List.of(samePhoto))
+            && GallerySelection.restoreSelection(chosen, null, List.of(samePhoto))
                 .contains(retained.uri.toString()),
         "An edit of the same physical row retains the moved logical identity");
 
@@ -599,7 +600,7 @@ final class StagedReadSafetyChecks {
       require(
           !archiveKey.equals(ArchiveStore.key(fresh))
               && !sourceKey.equals(fresh.tagSource())
-              && MainActivity.restoreSelection(chosen, null, List.of(fresh)).isEmpty(),
+              && GallerySelection.restoreSelection(chosen, null, List.of(fresh)).isEmpty(),
           "An old selection cannot select a recycled staged row with the same legacy fields");
       require(
           resolveObservedIdentity(context, store, recycled).tagSource().equals(fresh.tagSource()),
