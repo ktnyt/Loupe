@@ -105,18 +105,42 @@ final class PhotoRecordRecovery {
   // Do not block a star tap or the Sharesheet callback on media I/O. Requests for
   // a burst of edits share one check, queued after any in-flight verification.
   static synchronized void changed(Context context) {
-    if (latest == 0 || observations.isEmpty()) return;
+    if (latest == 0) return;
     if (edited != null && !edited.isDone()) return;
     var app = context.getApplicationContext();
     edited =
         worker.schedule(
             () -> {
               synchronized (PhotoRecordRecovery.class) {
-                if (current(latestMount, latest)) schedule(app, latestMount, latest);
+                if (!current(latestMount, latest)) return;
+                edited = null;
+                if (!observations.isEmpty()) schedule(app, latestMount, latest);
+                // A selection may have committed just after a verification captured its snapshot.
+                // Re-evaluate key choice on this serial worker without rereading the originals.
+                if (active.mount == latestMount && !active.links.isEmpty()) {
+                  try {
+                    var ranks = new RankingStore(app).snapshot();
+                    var updated = refreshSelections(active.links, ranks);
+                    if (publishVerified(active.mount, updated)) EarlyDisplay.changed();
+                  } catch (IOException unavailable) {
+                    schedule(app, latestMount, latest);
+                  }
+                }
               }
             },
             1,
             TimeUnit.SECONDS);
+  }
+
+  static Map<String, Verified> refreshSelections(
+      Map<String, Verified> links, RankingStore.Snapshot ranks) throws IOException {
+    var refreshed = new HashMap<>(links);
+    for (var entry : refreshed.entrySet()) {
+      var v = entry.getValue();
+      var next = link(entry.getKey(), v.link.oldKey, v.link.restored, ranks);
+      if (!next.equals(v.link)) entry.setValue(new Verified(v.snapshot, next, v.sha, v.witness));
+    }
+    return refreshed;
   }
 
   static synchronized void schedule(Context context, long mount, long updated) {

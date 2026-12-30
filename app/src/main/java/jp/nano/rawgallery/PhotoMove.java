@@ -3362,6 +3362,12 @@ final class PhotoMove implements AutoCloseable {
     return displayTarget(photo, null, new RecordEvidence.Trace());
   }
 
+  static Uri reindexedUri(String volume, long id, String name) {
+    return name.toLowerCase(Locale.ROOT).endsWith(".ori")
+        ? OriMediaStore.uri(volume, id)
+        : ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id);
+  }
+
   DisplayTarget reindexedTarget(
       PhotoMoveStore evidence,
       PhotoRepository.Photo photo,
@@ -3382,9 +3388,7 @@ final class PhotoMove implements AutoCloseable {
             && ContentUris.parseId(photo.uri) != ContentUris.parseId(old.uri()),
         RecordEvidence.Stage.MEDIA_CONFLICT);
     String volume = PhotoStorage.volumeOf(photo.uri);
-    Uri canonical =
-        ContentUris.withAppendedId(
-            MediaStore.Images.Media.getContentUri(volume), ContentUris.parseId(photo.uri));
+    Uri canonical = reindexedUri(volume, ContentUris.parseId(photo.uri), photo.name);
     trace.require(!ledger.protectsStagedPhoto(canonical.toString()), RecordEvidence.Stage.BUSY);
     Media row = find(canonical, FailureReason.TARGET_PIN);
     trace.require(

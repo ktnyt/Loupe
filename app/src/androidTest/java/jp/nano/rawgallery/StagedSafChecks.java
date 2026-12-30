@@ -284,6 +284,17 @@ final class StagedSafChecks {
           require(
               verified.link().oldKey().equals(oldKey) && verified.link().useSelection(),
               "Recover original selection and history from exact bytes");
+          require(
+              PhotoMove.reindexedUri(target, 17, "capture.ORI")
+                  .equals(android.provider.MediaStore.Files.getContentUri(target, 17)),
+              "Reindexed ORI uses Files");
+          var liveKey = detached.archiveKey();
+          var refreshed =
+              PhotoRecordRecovery.refreshSelections(java.util.Map.of(liveKey, verified), first);
+          require(
+              refreshed.get(liveKey).link().selection(liveKey).equals(liveKey)
+                  && refreshed.get(liveKey).link().oldKey().equals(oldKey),
+              "A current selection committed after verification wins without dropping history");
           var indexed =
               new PhotoRepository.Photo(
                   PhotoMove.galleryUri(relocated),
