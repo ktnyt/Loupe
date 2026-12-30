@@ -86,6 +86,21 @@ final class PhotoReviewChecks {
       TagDetailChecks.ui(t, () -> click(dialog[0], "閉じる"));
       AlbumTagEntryChecks.waitFor(
           t, "return to results", () -> screen.hasWindowFocus() && screen.list.getCount() == 3);
+      samples.available = false;
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            var list = screen.list;
+            if (!list.performItemClick(list.getChildAt(0), 0, list.getItemIdAtPosition(0)))
+              throw new AssertionError("recheck candidate");
+          });
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "unavailable zoom clears results",
+          () -> screen.hasWindowFocus() && screen.list.getCount() == 0);
+      samples.available = true;
+      TagDetailChecks.ui(t, () -> click(screen.getWindow().getDecorView(), "もう一度確認"));
+      AlbumTagEntryChecks.waitFor(t, "scan after invalidation", () -> screen.list.getCount() == 3);
       samples.valid = false;
       AlbumTagEntryChecks.waitFor(
           t, "changed history clears candidates", () -> screen.list.getCount() == 0);
@@ -142,7 +157,7 @@ final class PhotoReviewChecks {
   }
 
   private static final class Samples implements PhotoReviewActivity.Source {
-    volatile boolean valid = true;
+    volatile boolean valid = true, available = true;
 
     @Override
     public boolean unchanged() {
@@ -177,7 +192,7 @@ final class PhotoReviewChecks {
 
     @Override
     public boolean current(Photo photo) {
-      return !photo.name.equals("changed.jpg");
+      return available && !photo.name.equals("changed.jpg");
     }
 
     @Override

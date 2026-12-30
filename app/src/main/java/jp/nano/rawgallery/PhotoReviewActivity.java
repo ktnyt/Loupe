@@ -244,7 +244,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
         CompactPreview.EDGE,
         () -> dialog == shown,
         image -> {
-          if (image == null) loading.setText("プレビューを表示できません");
+          if (image == null) discard("写真を確認できません。もう一度確認してください。");
           else {
             zoom.setBitmap(image);
             loading.setVisibility(View.GONE);
