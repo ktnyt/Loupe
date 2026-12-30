@@ -53,7 +53,7 @@ public final class MainActivity extends DiagnosticActivity {
   private final Map<Bitmap, PhotoMove.StagedRead> thumbnailProofs = new WeakHashMap<>();
   private Map<String, Bitmap> relocatedThumbnails = Map.of();
   private final ExecutorService historyReads = new DiagnosticExecutor("MainActivity.history", 1);
-  private final ShareHistoryState shareHistory = new ShareHistoryState();
+  final ShareHistoryState shareHistory = new ShareHistoryState();
   private boolean historyForeground, historyAnimating;
   private Runnable refreshShareBadges = () -> {}, refreshShareInfo = () -> {};
   private Runnable refreshSingleBest = () -> {};

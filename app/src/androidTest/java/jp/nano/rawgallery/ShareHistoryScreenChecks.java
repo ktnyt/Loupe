@@ -118,9 +118,9 @@ final class ShareHistoryScreenChecks {
             set(activity, "burstMembers", null);
             set(activity, "filter", "すべて");
             set(activity, "albumFolder", "/synthetic/共有履歴");
-            set(activity, "shareHistory", history);
-            set(activity, "historyLoaded", true);
-            set(activity, "historyReadFailed", false);
+            if (!activity.shareHistory.beginRead())
+              throw new AssertionError("Unexpected history read");
+            activity.shareHistory.finishRead(history);
             @SuppressWarnings("unchecked")
             LruCache<String, Bitmap> thumbs = (LruCache<String, Bitmap>) get(activity, "thumbs");
             // Supply the generated cloud photo's preview without opening its archive URI.
@@ -239,7 +239,7 @@ final class ShareHistoryScreenChecks {
       ((ExecutorService) get(activity, "historyReads")).submit(() -> {}).get(15, TimeUnit.SECONDS);
       test.waitForIdleSync();
       boolean[] reading = {true};
-      ui(test, () -> reading[0] = (boolean) get(activity, "historyReading"));
+      ui(test, () -> reading[0] = activity.shareHistory.reading());
       if (!reading[0]) return;
     }
     throw new AssertionError("Startup history did not settle before fixture");

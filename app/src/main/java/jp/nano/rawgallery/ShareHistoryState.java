@@ -18,6 +18,10 @@ final class ShareHistoryState {
     return failed;
   }
 
+  boolean reading() {
+    return reading;
+  }
+
   boolean beginRead() {
     if (reading) {
       reload = true;
