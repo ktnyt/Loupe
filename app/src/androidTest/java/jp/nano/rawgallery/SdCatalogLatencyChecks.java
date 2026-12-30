@@ -128,6 +128,8 @@ final class SdCatalogLatencyChecks {
                 && changed.getJSONObject(2).getString("outcome").equals("PUBLISHED")
                 && changed.getJSONObject(2).getInt("commit_count") == 0,
             "new signature did not scan and commit a new SQLite state");
+      } finally {
+        PhotoContentIndex.drain();
       }
       SdImportLatency.end(attempt, SdImportLatency.End.COMPLETE, 0);
     }

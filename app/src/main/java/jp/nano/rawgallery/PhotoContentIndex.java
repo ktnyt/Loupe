@@ -41,6 +41,16 @@ final class PhotoContentIndex {
     return publishVerified(-1, Map.of());
   }
 
+  // A caller that owns a short-lived catalog must wait for in-flight readers
+  // before closing the provider and removing the backing databases.
+  static void drain() throws Exception {
+    synchronized (PhotoContentIndex.class) {
+      invalidatePublication();
+      if (edited != null) edited.cancel(false);
+    }
+    worker.submit(() -> {}).get(30, TimeUnit.SECONDS);
+  }
+
   static PhotoContents.Identity lookup(PhotoRepository.Photo photo) {
     var state = active;
     if (state.links.isEmpty() || state.mount != GalleryRemount.state.stableGeneration())
@@ -338,10 +348,15 @@ final class PhotoContentIndex {
       var owners = catalog.aliases();
       var addedAliases = new HashMap<String, String>();
       var sizes = new HashSet<Long>();
+      var conflicts = new HashSet<String>();
       for (var id : old.values()) {
-        owners.putIfAbsent(id.selection(), id.sha());
-        owners.putIfAbsent(id.history(), id.sha());
-        owners.putIfAbsent(id.previous(), id.sha());
+        for (String key : List.of(id.selection(), id.history(), id.previous())) {
+          String prior = owners.putIfAbsent(key, id.sha());
+          if (prior != null && !prior.equals(id.sha())) {
+            conflicts.add(prior);
+            conflicts.add(id.sha());
+          }
+        }
       }
       for (var binding : owners.entrySet()) {
         var id = old.get(binding.getValue());
@@ -407,7 +422,7 @@ final class PhotoContentIndex {
             }
           } else reused++;
           var id = bind(digest, photo.size, known);
-          if (id == null) {
+          if (id == null || conflicts.contains(digest)) {
             changes.remove(snapshot);
             rejected++;
             continue;
