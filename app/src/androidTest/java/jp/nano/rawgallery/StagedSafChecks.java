@@ -249,6 +249,27 @@ final class StagedSafChecks {
             ledger.uniqueRecordReceipt(committed, source.name)
                 && !ledger.uniqueRecordReceipt(committed, "other-" + source.name),
             "A reused destination must not authorize a different camera filename");
+        try (var isolated = android.database.sqlite.SQLiteDatabase.create(null)) {
+          PhotoIdentityIndex.create(isolated);
+          String sql = "INSERT INTO local_photos VALUES(?,?,?,'',0,NULL)";
+          isolated.execSQL(
+              sql,
+              new Object[] {
+                saved.location(), PhotoMove.galleryUri(relocated) + "\n1:2:3:4", oldKey
+              });
+          require(
+              ReindexedRecords.load(isolated, flags, java.util.Set.of(), () -> false)
+                      .get(path)
+                      .size()
+                  == 1,
+              "Find legacy Files binding");
+          isolated.execSQL(sql, new Object[] {saved.location(), saved.version(), "b".repeat(64)});
+          require(
+              ReindexedRecords.load(isolated, flags, java.util.Set.of(), () -> false)
+                  .get(path)
+                  .isEmpty(),
+              "Reject conflicting unselected Images birth at the same ID");
+        }
         var withoutRow = new java.util.HashMap<String, PhotoRepository.Photo>();
         withoutRow.put(path, retainedDocumentOnly);
         PhotoIdentityIndex.resolve(context, journal, withoutRow, java.util.Map.of());

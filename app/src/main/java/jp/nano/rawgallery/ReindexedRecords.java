@@ -48,7 +48,7 @@ final class ReindexedRecords {
     for (var list : result.values())
       for (var source : list) {
         if (source.version().startsWith("content://media/"))
-          legacy.put(source.uri().toString(), source);
+          legacy.put(mediaReference(source.version()), source);
       }
     if (!legacy.isEmpty()) {
       try (var rows =
@@ -56,9 +56,7 @@ final class ReindexedRecords {
         while (rows.moveToNext()) {
           PhotoMove.check(stopped);
           String version = rows.getString(2);
-          int end = version.indexOf('\n');
-          if (end < 0) continue;
-          String uri = version.substring(0, end);
+          String uri = mediaReference(version);
           var expected = legacy.get(uri);
           if (expected != null
               && (!expected.key().equals(rows.getString(0))
@@ -66,9 +64,17 @@ final class ReindexedRecords {
                   || !expected.version().equals(version))) conflicts.add(uri);
         }
       }
-      for (var list : result.values()) list.removeIf(s -> conflicts.contains(s.uri().toString()));
+      for (var list : result.values())
+        list.removeIf(s -> conflicts.contains(mediaReference(s.version())));
     }
     return result;
+  }
+
+  private static String mediaReference(String version) {
+    int start = version.startsWith("staged-birth\n") ? "staged-birth\n".length() : 0;
+    int end = version.indexOf('\n', start);
+    if (end < 0) return "";
+    return version.substring(start, end).replace("/images/media/", "/file/");
   }
 
   static Source choose(List<Source> sources, Set<String> visible, PhotoRepository.Photo photo) {
