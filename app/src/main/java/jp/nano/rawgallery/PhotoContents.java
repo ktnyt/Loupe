@@ -20,7 +20,7 @@ final class PhotoContents extends SQLiteOpenHelper {
   }
 
   PhotoContents(Context context, String name) {
-    super(context, name, null, 1);
+    super(context, name, null, 2);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -31,11 +31,42 @@ final class PhotoContents extends SQLiteOpenHelper {
     db.execSQL(
         "CREATE TABLE files(snapshot TEXT PRIMARY KEY NOT NULL, sha TEXT NOT NULL, witness TEXT NOT NULL)");
     db.execSQL("CREATE INDEX file_content ON files(sha)");
+    createAliases(db);
+  }
+
+  private static void createAliases(SQLiteDatabase db) {
+    db.execSQL("CREATE TABLE verified_aliases(alias TEXT PRIMARY KEY NOT NULL, sha TEXT NOT NULL)");
+  }
+
+  Map<String, String> aliases() {
+    var result = new HashMap<String, String>();
+    try (var rows =
+        getReadableDatabase().rawQuery("SELECT alias,sha FROM verified_aliases", null)) {
+      while (rows.moveToNext()) result.put(rows.getString(0), rows.getString(1));
+    }
+    return result;
+  }
+
+  void remember(Map<String, String> additions) {
+    if (additions.isEmpty()) return;
+    var db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      for (var entry : additions.entrySet()) {
+        db.execSQL(
+            "INSERT OR IGNORE INTO verified_aliases SELECT ?,sha FROM identities WHERE sha=?",
+            new Object[] {entry.getKey(), entry.getValue()});
+      }
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
   }
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int before, int after) {
-    throw new IllegalStateException("Unknown content catalog version");
+    if (before == 1 && after == 2) createAliases(db);
+    else throw new IllegalStateException("Unknown content catalog version");
   }
 
   static String token(StagedFileWitness w) {
