@@ -29,6 +29,10 @@ final class PhotoReviewScan {
       photos = new PhotoReviewSource(this.context);
     }
 
+    public boolean unchanged() {
+      return photos.unchanged();
+    }
+
     public boolean busy() {
       return PhotoReviewSource.busy(context);
     }
@@ -63,7 +67,7 @@ final class PhotoReviewScan {
     int visited = 0, unavailable = 0;
     long last = 0;
     for (Photo photo : photos) {
-      if (stopped.getAsBoolean()) return false;
+      if (stopped.getAsBoolean() || !source.unchanged()) return false;
       try {
         if (!inspect(photo, batch)) unavailable++;
       } catch (IOException | RuntimeException unreadable) {
@@ -78,7 +82,7 @@ final class PhotoReviewScan {
         last = now;
       }
     }
-    if (stopped.getAsBoolean()) return false;
+    if (stopped.getAsBoolean() || !source.unchanged()) return false;
     publish.accept(new Progress(visited, photos.size(), unavailable, List.copyOf(batch), true));
     return true;
   }

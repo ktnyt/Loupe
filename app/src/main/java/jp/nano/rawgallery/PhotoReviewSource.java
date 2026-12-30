@@ -16,6 +16,11 @@ final class PhotoReviewSource {
   private final Context context;
   private Set<PhotoContentIndex.Revision> live = Set.of();
   private String volume;
+  private volatile BooleanSupplier unchanged = () -> false;
+
+  boolean unchanged() {
+    return unchanged.getAsBoolean();
+  }
 
   PhotoReviewSource(Context context) {
     this.context = context;
@@ -38,11 +43,17 @@ final class PhotoReviewSource {
       volume = PhotoStorage.selected(context);
       var file = context.getDatabasePath(GalleryIndex.FILE_NAME);
       if (!file.isFile()) throw unavailable();
-      var ranks = new RankingStore(context).awaitReady();
+      var store = new RankingStore(context);
+      var ranks = store.awaitReady();
       ranks.requireReady();
-      if (context
-          .getSharedPreferences(ShareHistoryReceiver.PREFS, 0)
-          .getBoolean("write_failed", false)) throw unavailable();
+      var status = context.getSharedPreferences(ShareHistoryReceiver.PREFS, 0);
+      long historyRevision = status.getLong("revision", 0);
+      unchanged =
+          () ->
+              store.snapshot() == ranks
+                  && status.getLong("revision", 0) == historyRevision
+                  && !status.getBoolean("write_failed", false);
+      if (!unchanged()) throw unavailable();
       Set<String> shared;
       try (var history = new ShareHistoryStore(context)) {
         shared = history.snapshot().keySet();
@@ -135,7 +146,8 @@ final class PhotoReviewSource {
 
   // Only finalists pay for a SAF metadata query. MediaStore rows were checked in batches above.
   boolean current(PhotoRepository.Photo photo) throws IOException {
-    if (busy(context)
+    if (!unchanged()
+        || busy(context)
         || !photo.recordsCurrent()
         || !PhotoStorage.selected(context).equals(volume)
         || GalleryRemount.pending(photo.uri)

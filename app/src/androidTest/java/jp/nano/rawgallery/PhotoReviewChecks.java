@@ -24,12 +24,13 @@ final class PhotoReviewChecks {
       opened = (PhotoReviewActivity) t.waitForMonitorWithTimeout(monitor, 6000);
       if (opened == null) throw new AssertionError("photo review did not open");
       PhotoReviewActivity screen = opened;
+      var samples = new Samples();
       AlbumTagEntryChecks.waitFor(t, "photo review window focus", screen::hasWindowFocus);
       TagDetailChecks.ui(
           t,
           () -> {
             if (screen.list.getCount() != 0) throw new AssertionError("expected idle review");
-            screen.source = new Samples();
+            screen.source = samples;
             click(screen.getWindow().getDecorView(), "確認を始める");
           });
       AlbumTagEntryChecks.waitFor(
@@ -46,7 +47,10 @@ final class PhotoReviewChecks {
                   || !image.isLaidOut()
                   || !(image.getDrawable() instanceof BitmapDrawable)) return false;
             }
-            return SyncControlChecks.find(screen.getWindow().getDecorView(), "見直し候補　3枚") != null
+            return SyncControlChecks.find(
+                        screen.getWindow().getDecorView(),
+                        screen.getString(R.string.photo_review_candidates, 3))
+                    != null
                 && SyncControlChecks.find(list, "暗すぎる") != null
                 && SyncControlChecks.find(list, "明るすぎる") != null
                 && SyncControlChecks.find(list, "ブレ・ピンボケの疑い") != null;
@@ -82,6 +86,9 @@ final class PhotoReviewChecks {
       TagDetailChecks.ui(t, () -> click(dialog[0], "閉じる"));
       AlbumTagEntryChecks.waitFor(
           t, "return to results", () -> screen.hasWindowFocus() && screen.list.getCount() == 3);
+      samples.valid = false;
+      AlbumTagEntryChecks.waitFor(
+          t, "changed history clears candidates", () -> screen.list.getCount() == 0);
     } finally {
       t.removeMonitor(monitor);
       if (opened != null) {
@@ -135,6 +142,13 @@ final class PhotoReviewChecks {
   }
 
   private static final class Samples implements PhotoReviewActivity.Source {
+    volatile boolean valid = true;
+
+    @Override
+    public boolean unchanged() {
+      return valid;
+    }
+
     @Override
     public boolean busy() {
       return false;

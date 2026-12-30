@@ -20,6 +20,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   interface Source {
     boolean busy();
 
+    boolean unchanged();
+
     boolean current(Photo photo) throws IOException;
 
     List<Photo> eligible(BooleanSupplier stopped) throws IOException;
@@ -81,6 +83,31 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     setContentView(root);
   }
 
+  private static final String CHANGED = "履歴が変わりました。もう一度確認してください。";
+  private volatile int displayGeneration;
+
+  // Check for background handoffs and imports even after the last batch has been displayed.
+  private final Runnable checkDisplay =
+      new Runnable() {
+        @Override
+        public void run() {
+          if (rows.getCount() > 0 && canDisplay()) list.postDelayed(this, 1000);
+        }
+      };
+
+  private boolean canDisplay() {
+    if (source.busy()) discard(BUSY);
+    else if (!source.unchanged()) discard(CHANGED);
+    else return true;
+    return false;
+  }
+
+  private void discard(String message) {
+    if (dialog != null) dialog.dismiss();
+    rows.reset();
+    finishScan(message);
+  }
+
   private void start() {
     int token = ++generation;
     rows.reset();
@@ -110,7 +137,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                                     if (token == generation) showProgress(update);
                                   }))) return;
                 }
-                failure = BUSY;
+                failure = input.busy() ? BUSY : CHANGED;
               } catch (IOException | RuntimeException unavailable) {
                 if (generation != token) return;
                 if (unavailable instanceof java.io.InterruptedIOException) failure = BUSY;
@@ -118,13 +145,16 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
               String message = failure;
               runOnUiThread(
                   () -> {
-                    if (token == generation) finishScan(message);
+                    if (token == generation) discard(message);
                   });
             });
   }
 
   private void showProgress(PhotoReviewScan.Progress update) {
+    if (!canDisplay()) return;
+    boolean wasEmpty = rows.getCount() == 0;
     rows.add(update.additions());
+    if (wasEmpty && rows.getCount() > 0) list.postDelayed(checkDisplay, 1000);
     int reviewed = update.visited() - update.unavailable();
     if (update.done()) {
       String result =
@@ -167,6 +197,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   }
 
   private void open(Candidate candidate) {
+    if (!canDisplay()) return;
     var frame = new FrameLayout(this);
     var zoom = new ZoomImageView(this);
     var loading = new TextView(this);
@@ -206,9 +237,18 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       BooleanSupplier current,
       java.util.function.Consumer<Bitmap> display) {
     Source input = source;
+    int token = displayGeneration;
     images.execute(
         () -> {
-          if (!current.getAsBoolean()) return;
+          android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+          if (token != displayGeneration || !current.getAsBoolean()) return;
+          if (input.busy() || !input.unchanged()) {
+            runOnUiThread(
+                () -> {
+                  if (token == displayGeneration) discard(input.unchanged() ? BUSY : CHANGED);
+                });
+            return;
+          }
           Bitmap result;
           try {
             result = input.read(candidate.photo(), edge);
@@ -218,7 +258,10 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           Bitmap image = result;
           runOnUiThread(
               () -> {
-                if (!isDestroyed() && current.getAsBoolean()) display.accept(image);
+                if (!isDestroyed()
+                    && token == displayGeneration
+                    && current.getAsBoolean()
+                    && canDisplay()) display.accept(image);
                 else if (image != null) image.recycle();
               });
         });
@@ -236,6 +279,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     private final List<Candidate> items = new ArrayList<>();
 
     void reset() {
+      displayGeneration++;
+      list.removeCallbacks(checkDisplay);
       items.clear();
       images.getQueue().clear();
       notifyDataSetChanged();
