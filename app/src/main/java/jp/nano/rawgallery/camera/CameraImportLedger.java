@@ -1141,6 +1141,29 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     }
   }
 
+  /**
+   * A reused destination ID is insufficient. Cross-check the original camera filename across all
+   * imports of this stored size, independently of their current destinations.
+   */
+  public synchronized boolean uniqueRecordReceipt(MoveContent expected, String name) {
+    boolean matched = false;
+    try (var rows =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT c.source_sha,c.stored_sha,r.relative_path FROM contents c JOIN receipts r ON r.source_sha=c.source_sha AND r.source_bytes=c.source_bytes WHERE c.stored_bytes=?",
+                new String[] {Long.toString(expected.storedBytes())})) {
+      while (rows.moveToNext()) {
+        String relative = rows.getString(2);
+        String source = relative.substring(relative.lastIndexOf('/') + 1);
+        if (!OriMediaStore.publishedNameMatches(source, name)) continue;
+        if (!expected.sourceSha().equals(rows.getString(0))
+            || !expected.storedSha().equals(rows.getString(1))) return false;
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
   public synchronized boolean hasReceipt(MoveContent content) {
     try (var row =
         getReadableDatabase()

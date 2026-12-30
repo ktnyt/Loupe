@@ -243,6 +243,12 @@ final class StagedSafChecks {
                     exact, retainedDocumentOnly, journal, ledger, new RecordEvidence.Trace())
                 .equals(ledger.known(source).storedSha),
             "Match the old pin and committed digest independently of the current media ID");
+        var committed =
+            ledger.moveContents(null, new String[] {relocated.toString(), "", "", ""}).get(0);
+        require(
+            ledger.uniqueRecordReceipt(committed, source.name)
+                && !ledger.uniqueRecordReceipt(committed, "other-" + source.name),
+            "A reused destination must not authorize a different camera filename");
         var withoutRow = new java.util.HashMap<String, PhotoRepository.Photo>();
         withoutRow.put(path, retainedDocumentOnly);
         PhotoIdentityIndex.resolve(context, journal, withoutRow, java.util.Map.of());

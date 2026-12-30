@@ -41,6 +41,33 @@ final class ReindexedRecords {
             .add(new Source(key, location, version, rows.getString(3), Uri.parse(ref)));
       }
     }
+    // An ID can be reused by another file after a MediaStore rebuild. Check even
+    // unselected rows before trusting a legacy URI that has no generation pin.
+    var legacy = new HashMap<String, Source>();
+    var conflicts = new HashSet<String>();
+    for (var list : result.values())
+      for (var source : list) {
+        if (source.version().startsWith("content://media/"))
+          legacy.put(source.uri().toString(), source);
+      }
+    if (!legacy.isEmpty()) {
+      try (var rows =
+          db.rawQuery("SELECT archive_key,location,media_version FROM local_photos", null)) {
+        while (rows.moveToNext()) {
+          PhotoMove.check(stopped);
+          String version = rows.getString(2);
+          int end = version.indexOf('\n');
+          if (end < 0) continue;
+          String uri = version.substring(0, end);
+          var expected = legacy.get(uri);
+          if (expected != null
+              && (!expected.key().equals(rows.getString(0))
+                  || !expected.location().equals(rows.getString(1))
+                  || !expected.version().equals(version))) conflicts.add(uri);
+        }
+      }
+      for (var list : result.values()) list.removeIf(s -> conflicts.contains(s.uri().toString()));
+    }
     return result;
   }
 
@@ -114,6 +141,14 @@ final class ReindexedRecords {
           old.version().startsWith(file + "\n" + photo.size + ":" + photo.modified + ":")
               && old.version().matches("[^\\n]+\\n\\d+:\\d+:-?\\d+:-?\\d+"),
           RecordEvidence.Stage.PIN);
+      if (old.move() == null)
+        trace.require(
+            old.key()
+                .equals(
+                    PhotoKeyDigest.sha256(
+                        path.substring(1) + ":" + photo.size + ":" + photo.modified)),
+            RecordEvidence.Stage.BINDING);
+      trace.require(ledger.uniqueRecordReceipt(item, photo.name), RecordEvidence.Stage.RECEIPT);
       // A later import may reuse the numeric ID of the vanished MediaStore row.
       long added = Long.parseLong(old.version().split("\n")[1].split(":")[2]);
       trace.require(
