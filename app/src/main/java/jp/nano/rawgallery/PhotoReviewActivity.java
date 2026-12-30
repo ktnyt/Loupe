@@ -51,7 +51,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   private Future<?> task;
   private volatile AlertDialog dialog;
   private boolean waiting;
-  private long started;
+  private long started, settleUntil;
   private PhotoReviewTime timing;
   private String hintsText = "";
 
@@ -112,8 +112,14 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                 runOnUiThread(
                     () -> {
                       if (token != generation) return;
-                      if (reason == null || reason.isEmpty()) start();
-                      else {
+                      if (reason == null || reason.isEmpty()) {
+                        long delay = settleUntil - now();
+                        if (delay <= 0) start();
+                        else {
+                          detail.setText("保存先の写真が更新されました。更新が1秒間なければ一覧を照合し直します。");
+                          list.postDelayed(poll, delay);
+                        }
+                      } else {
                         detail.setText(reason);
                         list.postDelayed(poll, 1000);
                       }
@@ -174,9 +180,11 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override
         public void onChange(boolean selfChange) {
-          if (waiting) return;
-          if (task != null && source.busy()) waitForWork();
-          else if (task != null || rows.getCount() > 0) discard("保存先の写真が変わりました。もう一度確認してください。");
+          // MediaStore can deliver the change after the writing job has already finished.
+          if (task != null) {
+            settleUntil = now() + 1000;
+            waitForWork();
+          } else if (rows.getCount() > 0) discard("保存先の写真が変わりました。もう一度確認してください。");
         }
       };
 

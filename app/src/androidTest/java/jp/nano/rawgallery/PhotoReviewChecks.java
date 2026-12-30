@@ -154,6 +154,11 @@ final class PhotoReviewChecks {
     TagDetailChecks.ui(t, () -> screen.mediaChanges.onChange(false));
     waitForReason(t, root, samples.blocker);
     samples.blocker = null;
+    AlbumTagEntryChecks.waitFor(t, "first scan after cleanup", () -> samples.scans > 0);
+    TagDetailChecks.ui(t, () -> screen.mediaChanges.onChange(false));
+    samples.hold = false;
+    AlbumTagEntryChecks.waitFor(
+        t, "restart after delayed cleanup notification", () -> samples.scans >= 2);
   }
 
   private static void waitForReason(Instrumentation t, View root, String reason) throws Exception {
@@ -210,7 +215,7 @@ final class PhotoReviewChecks {
   }
 
   private static final class Samples implements PhotoReviewActivity.Source {
-    volatile boolean valid = true, available = true;
+    volatile boolean valid = true, available = true, hold = true;
     volatile String blocker;
     volatile int scans;
 
@@ -232,6 +237,7 @@ final class PhotoReviewChecks {
     @Override
     public List<Photo> eligible(BooleanSupplier stopped) {
       scans++;
+      while (hold && !stopped.getAsBoolean()) android.os.SystemClock.sleep(10);
       return List.of(
           photo("dark"),
           photo("bright"),
