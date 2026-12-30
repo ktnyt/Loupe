@@ -442,8 +442,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     final TextView position = text(content, "", 16, GalleryUi.ACCENT);
     final TextView filename = text(content, "", 13, GalleryUi.MUTED);
     final TextView reason = text(content, "", 16, GalleryUi.TEXT);
-    final Button previous = button("前の写真", () -> move(-1));
-    final Button next = button("次の写真", () -> move(1));
+    final Button previous = button("前へ", () -> move(-1));
+    final Button next = button("次へ", () -> move(1));
     final Button eye = button("目の周辺を拡大", this::toggleEye);
     AlertDialog shown;
     int index;
@@ -452,6 +452,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
     Comparison(Candidate group) {
       this.group = group;
+      previous.setContentDescription("前の写真");
+      next.setContentDescription("次の写真");
       index = group.highlight();
     }
 

@@ -247,6 +247,7 @@ final class PhotoReviewChecks {
             if (!button.getGlobalVisibleRect(bounds)
                 || bounds.width() != button.getWidth()
                 || bounds.height() < GalleryUi.dp(root.getContext(), 48)
+                || button.getLineCount() != 1
                 || button.getLayout().getEllipsisCount(button.getLineCount() - 1) != 0)
               throw new AssertionError(
                   "narrow comparison button " + button.getText() + " " + bounds);
