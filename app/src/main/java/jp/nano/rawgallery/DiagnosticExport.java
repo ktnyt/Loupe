@@ -609,6 +609,9 @@ final class DiagnosticExport {
               }
             }
             if ("records.recovered".equals(event) && data.has("legacy_verified")) {
+              for (var field : List.of("different_references", "conflicting_references"))
+                if (data.has(field))
+                  valid &= scrollNumber(data, output, field, 0, Integer.MAX_VALUE);
               if (data.has("persisted"))
                 valid &= scrollNumber(data, output, "persisted", 0, Integer.MAX_VALUE);
               valid &= scrollNumber(data, output, "legacy_verified", 0, Integer.MAX_VALUE);

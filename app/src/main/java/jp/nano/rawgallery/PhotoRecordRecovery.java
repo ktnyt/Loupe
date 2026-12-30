@@ -410,43 +410,26 @@ final class PhotoRecordRecovery {
       PhotoMove.check(stopped);
       // Commit a complete verified set before advertising success. Keep old preferences
       // and handoff rows intact; only the content-addressed references are new.
-      var seeded = new HashMap<String, PhotoContents.Identity>();
+      var confirmed = new HashMap<String, PhotoContents.Identity>();
       var cache = new HashMap<String, PhotoContents.FileKey>();
-      var conflicts = new HashSet<String>();
       for (var entry : links.entrySet()) {
         String key = entry.getKey();
         var v = entry.getValue();
         var link = v.link();
-        var identity =
+        var id =
             new PhotoContents.Identity(
                 v.sha(),
                 v.witness().size(),
                 link.selection(key),
                 link.history(key),
                 link.restored() ? link.oldKey() : key);
-        if (seeded.put(v.sha(), identity) != null) conflicts.add(v.sha());
+        confirmed.put(v.snapshot(), id);
         cache.put(
             v.snapshot(), new PhotoContents.FileKey(v.sha(), PhotoContents.token(v.witness())));
       }
-      conflicts.forEach(seeded::remove);
-      cache.values().removeIf(f -> conflicts.contains(f.sha()));
       PhotoMove.check(stopped);
       try (var catalog = new PhotoContents(app)) {
-        var existing = catalog.records();
-        seeded
-            .values()
-            .removeIf(id -> existing.containsKey(id.sha()) && !id.equals(existing.get(id.sha())));
-        cache.values().removeIf(f -> !seeded.containsKey(f.sha()));
-        catalog.save(seeded.values(), cache);
-        var saved = catalog.records();
-        var storedFiles = catalog.files();
-        int durable = 0;
-        for (var entry : cache.entrySet()) {
-          var file = entry.getValue();
-          if (file.equals(storedFiles.get(entry.getKey()))
-              && seeded.get(file.sha()).equals(saved.get(file.sha()))) durable++;
-        }
-        trace.persisted = durable;
+        trace.persisted = persist(catalog, confirmed, cache, trace);
       }
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
@@ -461,6 +444,73 @@ final class PhotoRecordRecovery {
       trace.log(sources.size() + checked, links.size(), selected, histories, rejected);
       run.recovered(links.size(), rejected);
     }
+  }
+
+  private static List<String> keys(PhotoContents.Identity id) {
+    return List.of(id.selection(), id.history(), id.previous());
+  }
+
+  // Distinct registrations of the same verified bytes may have independent edits.
+  // Retain every proved key without reassigning a key already owned by another digest.
+  static int persist(
+      PhotoContents catalog,
+      Map<String, PhotoContents.Identity> confirmed,
+      Map<String, PhotoContents.FileKey> files,
+      RecordEvidence.Trace trace)
+      throws IOException {
+    var db = catalog.getWritableDatabase();
+    db.beginTransaction();
+    try {
+      var known = catalog.records();
+      var claims = catalog.aliases();
+      var clashes = new HashSet<String>();
+      for (var id : known.values()) for (String key : keys(id)) claims.putIfAbsent(key, id.sha());
+      for (var id : confirmed.values()) {
+        if (known.containsKey(id.sha()) && !known.get(id.sha()).equals(id)) trace.different++;
+        for (String key : keys(id)) {
+          String prior = claims.putIfAbsent(key, id.sha());
+          if (prior != null && !prior.equals(id.sha())) clashes.add(key);
+        }
+      }
+      var added = new HashMap<String, PhotoContents.Identity>();
+      var verified = new HashMap<String, PhotoContents.FileKey>();
+      var aliases = new HashMap<String, String>();
+      for (var entry : confirmed.entrySet()) {
+        var id = entry.getValue();
+        var saved = known.get(id.sha());
+        var file = files.get(entry.getKey());
+        if (file == null
+            || !file.sha().equals(id.sha())
+            || !Collections.disjoint(keys(id), clashes)
+            || (saved != null && saved.bytes() != id.bytes())) {
+          trace.conflicting++;
+          continue;
+        }
+        if (saved == null) added.putIfAbsent(id.sha(), id);
+        for (var key : keys(id)) aliases.put(key, id.sha());
+        verified.put(entry.getKey(), file);
+      }
+      catalog.save(added.values(), verified);
+      catalog.remember(aliases);
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
+    var saved = catalog.records();
+    var storedFiles = catalog.files();
+    var storedAliases = catalog.aliases();
+    int durable = 0;
+    for (var entry : confirmed.entrySet()) {
+      var id = entry.getValue();
+      var file = files.get(entry.getKey());
+      if (file != null
+          && file.sha().equals(id.sha())
+          && file.equals(storedFiles.get(entry.getKey()))
+          && saved.containsKey(id.sha())
+          && saved.get(id.sha()).bytes() == id.bytes()
+          && keys(id).stream().allMatch(k -> id.sha().equals(storedAliases.get(k)))) durable++;
+    }
+    return durable;
   }
 
   static Verified verifyCandidate(
