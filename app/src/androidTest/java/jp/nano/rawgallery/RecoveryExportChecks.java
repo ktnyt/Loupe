@@ -78,8 +78,8 @@ final class RecoveryExportChecks {
       try (var db = create(fixture, "photo-moves.db")) {
         PhotoIdentityIndex.create(db);
         db.execSQL(
-            "INSERT INTO local_photos VALUES(?, '', ?, 'private', 0, NULL)",
-            new Object[] {location, KEY});
+            "INSERT INTO local_photos VALUES(?, ?, ?, 'private', 0, NULL)",
+            new Object[] {location, "staged-birth\n" + URI + "\n1400:abc\n7", KEY});
         db.execSQL(
             "CREATE TABLE staged_aliases(source_location,target_uri,target_path,bytes,sha,target_pin)");
         db.execSQL(
@@ -90,7 +90,7 @@ final class RecoveryExportChecks {
               "external_primary:DCIM/星.jpg",
               5,
               KEY,
-              "{\"volume\":\"external_primary\",\"epoch\":\"abc\",\"added\":7,\"private\":9}"
+              "{\"volume\":\"external_primary\",\"epoch\":\"1400:abc\",\"added\":7,\"private\":9}"
             });
       }
       try (var db = create(fixture, "camera-content-history.db")) {

@@ -81,6 +81,13 @@ class RecoveryTest(unittest.TestCase):
                 self.assertEqual(report["selections"]["ambiguous"], 1)
                 self.tables[table].pop()
 
+    def test_aliases_for_same_move(self):
+        aliases = self.tables["aliases"]
+        aliases.append(dict(aliases[0], source_location="alternate"))
+        self.assertEqual(json.loads(self.invoke().stdout)["history"]["with_expected_sha"], 1)
+        aliases[1]["sha"] = "b" * 64 if SHA != "b" * 64 else "a" * 64
+        self.assertEqual(json.loads(self.invoke().stdout)["history"]["with_expected_sha"], 0)
+
     def test_untrusted_receipts(self):
         for table, field, value in (
                 ("aliases", "target_pin", None), ("aliases", "target_path", None),

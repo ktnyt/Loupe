@@ -138,7 +138,7 @@ final class RecoveryExport {
     if (version.isEmpty()) return true;
     String[] parts = version.split("\n", -1);
     if (parts.length == 4 && parts[0].equals("staged-birth"))
-      return media(parts[1]) && parts[2].matches("[a-zA-Z0-9._-]+") && parts[3].matches("[0-9]+");
+      return media(parts[1]) && parts[2].matches("[a-zA-Z0-9._:-]+") && parts[3].matches("[0-9]+");
     int start = parts[0].equals("staged-document") ? 1 : 0;
     return parts.length == start + 2
         && localUri(parts[start])
@@ -205,7 +205,7 @@ final class RecoveryExport {
     JSONObject source = new JSONObject(encoded);
     String volume = source.getString("volume"), epoch = source.getString("epoch");
     if ((!PhotoStorage.PRIMARY.equals(volume) && VolumeUuid.normalize(volume) == null)
-        || !epoch.matches("[a-zA-Z0-9._-]+")) return null;
+        || !epoch.matches("[a-zA-Z0-9._:-]+")) return null;
     var pin = new JSONObject().put("volume", volume).put("epoch", epoch);
     for (String key : new String[] {"added", "modified", "fileModified"}) {
       if (!source.isNull(key)) pin.put(key, source.getLong(key));

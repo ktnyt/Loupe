@@ -92,7 +92,14 @@ def analyze(snapshot):
             owners[row["location"].partition("\n")[0]].add(key)
     by_path = defaultdict(list)
     by_target = defaultdict(list)
+    receipts = set()
     for row in rows(snapshot, "aliases"):
+        # A single move may have several source URIs from different SAF grants.
+        identity = tuple(row.get(k) for k in ("target_uri", "target_path", "bytes", "sha"))
+        identity += (json.dumps(row.get("target_pin"), sort_keys=True),)
+        if identity in receipts:
+            continue
+        receipts.add(identity)
         by_path[row.get("target_path")].append(row)
         by_target[media_id(row["target_uri"])].append(row)
     ledger = defaultdict(list)
