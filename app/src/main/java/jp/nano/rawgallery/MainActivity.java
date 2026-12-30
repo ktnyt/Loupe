@@ -192,6 +192,12 @@ public final class MainActivity extends DiagnosticActivity {
 
   private boolean selecting, bestOnly = true, rankingFromSelection;
   private final Set<String> selectedPhotos = new LinkedHashSet<>();
+  private final VisiblePhotoSelection visibleSelection =
+      new VisiblePhotoSelection(
+          selectedPhotos,
+          i -> photos.get(i).uri.toString(),
+          i -> photos.get(i).isVideo(),
+          i -> GalleryRemount.pending(photos.get(i).uri));
   private SelectionResult presentedSelection;
   private int rankFilter;
   private final Map<Integer, List<Integer>> photoBundles = new HashMap<>();
@@ -1565,12 +1571,6 @@ public final class MainActivity extends DiagnosticActivity {
     }
   }
 
-  private boolean tileSelected(List<Integer> members) {
-    for (int member : members)
-      if (!selectedPhotos.contains(photos.get(member).uri.toString())) return false;
-    return !members.isEmpty();
-  }
-
   private boolean remounting(int pos) {
     for (int member : displayed.get(pos)) {
       if (GalleryRemount.pending(photos.get(member).uri)) {
@@ -1583,30 +1583,12 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void toggleSelection(int pos) {
     showShareSelectionNotice(false);
-    List<Integer> members = displayed.get(pos);
-    if (photos.get(members.get(0)).isVideo()) {
+    if (!visibleSelection.toggleTile(displayed.get(pos))) {
       feedback(StatusView.Symbol.PAUSED, "動画は写真の選択対象外です", null, "");
       return;
     }
-    boolean remove = tileSelected(members);
-    for (int member : members) {
-      String key = photos.get(member).uri.toString();
-      if (remove) selectedPhotos.remove(key);
-      else selectedPhotos.add(key);
-    }
     adapter.notifyDataSetChanged();
     updateSelection();
-  }
-
-  private boolean allVisibleSelected() {
-    if (displayed.isEmpty()) return false;
-    boolean hasPhotos = false;
-    for (List<Integer> members : displayed) {
-      if (photos.get(members.get(0)).isVideo()) continue;
-      hasPhotos = true;
-      if (!tileSelected(members)) return false;
-    }
-    return hasPhotos;
   }
 
   private int activeFilter() {
@@ -1759,15 +1741,7 @@ public final class MainActivity extends DiagnosticActivity {
 
   private void toggleVisibleSelection() {
     showShareSelectionNotice(false);
-    boolean remove = allVisibleSelected();
-    for (List<Integer> members : displayed)
-      for (int member : members) {
-        if (photos.get(member).isVideo() || GalleryRemount.pending(photos.get(member).uri))
-          continue;
-        String key = photos.get(member).uri.toString();
-        if (remove) selectedPhotos.remove(key);
-        else selectedPhotos.add(key);
-      }
+    visibleSelection.toggleAll(displayed);
     adapter.notifyDataSetChanged();
     updateSelection();
   }
@@ -1879,9 +1853,10 @@ public final class MainActivity extends DiagnosticActivity {
                 ? "。" + capacity.available.description()
                 : ""));
     selectionShare.setStateDescription(selectionShare.isEnabled() ? null : "使えません");
-    String allLabel = allVisibleSelected() ? "表示分を解除" : "表示分を選択";
+    boolean allSelected = visibleSelection.allSelected(displayed);
+    String allLabel = allSelected ? "表示分を解除" : "表示分を選択";
     selectionAll.setText(allLabel);
-    selectionAll.setContentDescription(allVisibleSelected() ? "表示中の写真の選択を解除" : "表示中の写真をすべて選択");
+    selectionAll.setContentDescription(allSelected ? "表示中の写真の選択を解除" : "表示中の写真をすべて選択");
     selectionAll.setTooltipText(allLabel);
   }
 
@@ -3018,7 +2993,7 @@ public final class MainActivity extends DiagnosticActivity {
       cell.badges.selectionMode = selecting;
       cell.badges.photoSelection = true;
       cell.badges.burstSelection = selecting && burstMembers != null;
-      cell.badges.selected = selecting && tileSelected(members);
+      cell.badges.selected = selecting && visibleSelection.tileSelected(members);
       cell.badges.partial = false;
       if (selecting && !cell.badges.selected)
         for (int member : members)
