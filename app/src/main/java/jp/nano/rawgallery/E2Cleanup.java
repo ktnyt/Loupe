@@ -525,44 +525,57 @@ final class E2Cleanup {
     }
   }
 
+  private static volatile boolean reconciling;
+
+  static boolean reconciling() {
+    return reconciling;
+  }
+
   static void reconcile(Context c, ArchiveStore store, String bucket, BooleanSupplier stopped)
       throws Exception {
     if (!Environment.isExternalStorageManager() || !E2Settings.hasPhotoAccess(c)) return;
-    for (JSONObject record : store.inStates(RELEASING)) {
-      if (stopped.getAsBoolean()) return;
-      if (!bucket.equals(record.optString("bucket"))) continue;
-      String volume = record.getString("cleanupVolume");
-      if (!MediaStore.getExternalVolumeNames(c).contains(volume)
-          || !record.getString("cleanupDb").equals(MediaStore.getVersion(c, volume))) continue;
-      Uri uri = Uri.parse(record.getString("uri"));
-      if (!uri.toString().matches("content://media/external/file/[0-9]+")) continue;
-      try (Cursor item =
-          c.getContentResolver()
-              .query(
-                  uri,
-                  new String[] {
-                    MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.SIZE
-                  },
-                  null,
-                  null,
-                  null)) {
-        if (item == null) continue;
-        boolean same =
-            item.moveToFirst()
-                && record.optLong("cleanupGeneration") == item.getLong(0)
-                && record.getLong("size") == item.getLong(1);
-        store.put(record, same ? "verified" : RELEASED);
-        if (!same)
-          new PhotoRepository(c)
-              .removePreparedPreview(
-                  new PhotoRepository.Photo(
-                      uri,
-                      record.getString("name"),
-                      record.getString("folder"),
-                      record.getLong("size"),
-                      record.getLong("modified"),
-                      record.optLong("taken")));
+    var records = store.inStates(RELEASING);
+    if (records.isEmpty()) return;
+    reconciling = true;
+    try {
+      for (JSONObject record : records) {
+        if (stopped.getAsBoolean()) return;
+        if (!bucket.equals(record.optString("bucket"))) continue;
+        String volume = record.getString("cleanupVolume");
+        if (!MediaStore.getExternalVolumeNames(c).contains(volume)
+            || !record.getString("cleanupDb").equals(MediaStore.getVersion(c, volume))) continue;
+        Uri uri = Uri.parse(record.getString("uri"));
+        if (!uri.toString().matches("content://media/external/file/[0-9]+")) continue;
+        try (Cursor item =
+            c.getContentResolver()
+                .query(
+                    uri,
+                    new String[] {
+                      MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.SIZE
+                    },
+                    null,
+                    null,
+                    null)) {
+          if (item == null) continue;
+          boolean same =
+              item.moveToFirst()
+                  && record.optLong("cleanupGeneration") == item.getLong(0)
+                  && record.getLong("size") == item.getLong(1);
+          store.put(record, same ? "verified" : RELEASED);
+          if (!same)
+            new PhotoRepository(c)
+                .removePreparedPreview(
+                    new PhotoRepository.Photo(
+                        uri,
+                        record.getString("name"),
+                        record.getString("folder"),
+                        record.getLong("size"),
+                        record.getLong("modified"),
+                        record.optLong("taken")));
+        }
       }
+    } finally {
+      reconciling = false;
     }
   }
 
