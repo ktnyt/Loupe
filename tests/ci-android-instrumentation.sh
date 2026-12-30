@@ -407,7 +407,7 @@ run_instrumentation() {
       'sharing/album-library (libraryFixture=true)') captures=(library-settings.png) ;;
       sharing/photo-edit) captures=(external-editor.png) ;;
       settings/dashboard-layout)
-        captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
+        captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete,recovery}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-connected-middle.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
         ;;

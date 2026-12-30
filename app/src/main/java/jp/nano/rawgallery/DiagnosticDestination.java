@@ -63,9 +63,17 @@ final class DiagnosticDestination {
   }
 
   static String downloads(Context context, byte[] archive) throws IOException {
+    return downloads(context, archiveName(new Date()), out -> out.write(archive));
+  }
+
+  interface Writer {
+    void write(OutputStream stream) throws IOException;
+  }
+
+  static String downloads(Context context, String name, Writer writer) throws IOException {
     var resolver = context.getContentResolver();
     ContentValues values = new ContentValues();
-    values.put(MediaStore.MediaColumns.DISPLAY_NAME, archiveName(new Date()));
+    values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
     values.put(MediaStore.MediaColumns.MIME_TYPE, "application/zip");
     values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
     values.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -75,7 +83,7 @@ final class DiagnosticDestination {
     if (created == null) throw new IOException("Diagnostic download not created");
     String location =
         writeNew(
-            archive,
+            writer,
             new NewOutput<>() {
               @Override
               public OutputStream open() throws IOException {
@@ -215,10 +223,14 @@ final class DiagnosticDestination {
   }
 
   static <T> T writeNew(byte[] archive, NewOutput<T> output) throws IOException {
+    return writeNew(stream -> stream.write(archive), output);
+  }
+
+  private static <T> T writeNew(Writer writer, NewOutput<T> output) throws IOException {
     try {
       try (OutputStream stream = output.open()) {
         if (stream == null) throw new IOException("Diagnostic output unavailable");
-        stream.write(archive);
+        writer.write(stream);
       }
       return output.publish();
     } catch (IOException | RuntimeException failure) {
