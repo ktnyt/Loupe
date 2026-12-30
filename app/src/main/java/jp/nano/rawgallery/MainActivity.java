@@ -53,13 +53,8 @@ public final class MainActivity extends DiagnosticActivity {
   private final Map<Bitmap, PhotoMove.StagedRead> thumbnailProofs = new WeakHashMap<>();
   private Map<String, Bitmap> relocatedThumbnails = Map.of();
   private final ExecutorService historyReads = new DiagnosticExecutor("MainActivity.history", 1);
-  private Map<String, List<ShareHistoryUi.Item>> shareHistory = Collections.emptyMap();
-  private boolean historyLoaded,
-      historyReadFailed,
-      historyReading,
-      historyReload,
-      historyForeground,
-      historyAnimating;
+  final ShareHistoryState shareHistory = new ShareHistoryState();
+  private boolean historyForeground, historyAnimating;
   private Runnable refreshShareBadges = () -> {}, refreshShareInfo = () -> {};
   private Runnable refreshSingleBest = () -> {};
   private Runnable refreshExpandedChoice = () -> {};
@@ -74,27 +69,8 @@ public final class MainActivity extends DiagnosticActivity {
             && shareHistoryFailure != null) shareHistoryFailure.dismiss();
       };
 
-  private List<ShareHistoryUi.Item> historyFor(PhotoRepository.Photo photo) {
-    try {
-      var current = shareHistory.getOrDefault(photo.historyId(), Collections.emptyList());
-      if (photo.records == null || !photo.recordsCurrent()) return current;
-      for (String key : photo.records.aliases()) {
-        if (!key.equals(photo.records.history()) && shareHistory.containsKey(key))
-          current = ShareHistoryUi.merge(shareHistory.get(key), current);
-      }
-      return current;
-    } catch (IOException unavailable) {
-      return Collections.emptyList();
-    }
-  }
-
   private void loadShareHistory() {
-    if (isDestroyed()) return;
-    if (historyReading) {
-      historyReload = true;
-      return;
-    }
-    historyReading = true;
+    if (isDestroyed() || !shareHistory.beginRead()) return;
     historyReads.execute(
         () -> {
           Map<String, List<ShareHistoryUi.Item>> loaded = null;
@@ -105,32 +81,16 @@ public final class MainActivity extends DiagnosticActivity {
           Map<String, List<ShareHistoryUi.Item>> result = loaded;
           main.post(
               () -> {
-                historyReading = false;
                 if (isDestroyed()) return;
-                historyReadFailed = result == null;
-                historyAnimating = historyLoaded && result != null;
-                boolean added = false;
-                if (historyAnimating)
-                  for (String key : result.keySet())
-                    if (ShareHistoryUi.added(
-                        shareHistory.getOrDefault(key, Collections.emptyList()), result.get(key))) {
-                      added = true;
-                      break;
-                    }
-                if (result != null) {
-                  shareHistory = result;
-                  historyLoaded = true;
-                }
-                if (added && historyForeground)
+                var update = shareHistory.finishRead(result);
+                historyAnimating = update.animate();
+                if (update.added() && historyForeground)
                   Toast.makeText(this, "共有の記録を更新しました", Toast.LENGTH_LONG).show();
                 if (grid != null && grid.isAttachedToWindow()) grid.invalidateViews();
                 refreshShareBadges.run();
                 refreshShareInfo.run();
                 historyAnimating = false;
-                if (historyReload) {
-                  historyReload = false;
-                  loadShareHistory();
-                }
+                if (shareHistory.takeReload()) loadShareHistory();
               });
         });
   }
@@ -3072,7 +3032,7 @@ public final class MainActivity extends DiagnosticActivity {
         cell.setContentDescription(
             cell.getContentDescription()
                 + (cell.badges.selected ? "、選択済み" : cell.badges.partial ? "、一部選択" : "、未選択"));
-      cell.badges.shared(p.uri.toString(), historyFor(p));
+      cell.badges.shared(p.uri.toString(), shareHistory.itemsFor(p));
       cell.setContentDescription(
           cell.getContentDescription() + ShareHistoryUi.description(cell.badges.shared));
       cell.badges.camera = "";
@@ -3347,9 +3307,9 @@ public final class MainActivity extends DiagnosticActivity {
     String photoDescription = image.getContentDescription().toString();
     refreshShareBadges =
         () -> {
-          viewer.shared.items(historyFor(photo), historyAnimating);
+          viewer.shared.items(shareHistory.itemsFor(photo), historyAnimating);
           image.setContentDescription(
-              photoDescription + ShareHistoryUi.description(historyFor(photo)));
+              photoDescription + ShareHistoryUi.description(shareHistory.itemsFor(photo)));
         };
     refreshShareBadges.run();
     image.setPageListener(
@@ -3393,7 +3353,11 @@ public final class MainActivity extends DiagnosticActivity {
                 String metadata = model.getText() + "\n" + dimensions.getText() + "\n" + storage[0];
                 information.addView(
                     ShareHistoryUi.information(
-                        this, metadata, historyFor(photo), historyLoaded, historyReadFailed),
+                        this,
+                        metadata,
+                        shareHistory.itemsFor(photo),
+                        shareHistory.loaded(),
+                        shareHistory.failed()),
                     new LinearLayout.LayoutParams(-1, -2));
               };
           refreshShareInfo.run();
@@ -3436,7 +3400,7 @@ public final class MainActivity extends DiagnosticActivity {
                 refreshShareInfo = () -> {};
               });
           dialog.show();
-          if (!historyLoaded || historyReadFailed) loadShareHistory();
+          if (!shareHistory.loaded() || shareHistory.failed()) loadShareHistory();
         });
     if (fromRanking) {
       viewer.choose(
