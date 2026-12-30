@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.*;
 import java.util.function.BooleanSupplier;
-import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportLedger;
 
 /** Worker-local snapshot for review suggestions. No original file is opened during enumeration. */
@@ -27,22 +26,27 @@ final class PhotoReviewSource {
   }
 
   static boolean busy(Context context) {
-    return CameraImportGate.busyForDisplayRecovery()
-        || PhotoMoveStatus.current().running()
-        || StagedPhotoTransfer.state(context).transferring()
-        || E2SyncJob.running()
-        || E2TransferStatus.anyRunning();
+    return PhotoReviewBlocker.busy(context);
   }
+
+  static final class Problem extends IOException {
+    Problem(String message) {
+      super(message);
+    }
+  }
+
+  volatile String stage = "セレクトと共有履歴を照合中";
 
   List<PhotoRepository.Photo> eligible(BooleanSupplier stopped) throws IOException {
     check(stopped);
+    stage = "セレクトと共有履歴を照合中";
     live = Set.of();
     try {
       BooleanSupplier interrupted = () -> stopped.getAsBoolean() || busy(context);
       check(interrupted);
       volume = PhotoStorage.selected(context);
       var file = context.getDatabasePath(GalleryIndex.FILE_NAME);
-      if (!file.isFile()) throw unavailable();
+      if (!file.isFile()) throw new Problem("写真の一覧がまだありません。アルバムを開いてからもう一度確認してください。");
       var store = new RankingStore(context);
       var ranks = store.awaitReady();
       ranks.requireReady();
@@ -53,7 +57,7 @@ final class PhotoReviewSource {
               store.snapshot() == ranks
                   && status.getLong("revision", 0) == historyRevision
                   && !status.getBoolean("write_failed", false);
-      if (!unchanged()) throw unavailable();
+      if (!unchanged()) throw new Problem("共有履歴を確認できません。端末の空き容量を確かめてから、もう一度確認してください。");
       Set<String> shared;
       try (var history = new ShareHistoryStore(context)) {
         shared = history.snapshot().keySet();
@@ -61,15 +65,19 @@ final class PhotoReviewSource {
       check(interrupted);
       // A paused move can outlive its service. The gallery can still contain its old paths.
       try (var moves = new PhotoMoveStore(context)) {
-        if (moves.batch() != null || moves.stagedId() != null) throw unavailable();
+        if (moves.batch() != null || moves.stagedId() != null)
+          throw new Problem("未完了の移動があります。保存先を接続して移動を完了してください。再開までの時間は未定です。");
       }
       var ledger = CameraImportLedger.get(context);
-      if (ledger.hasStagedPublication()) throw unavailable();
+      if (ledger.hasStagedPublication())
+        throw new Problem("転送した写真が一覧に未反映です。取り込み画面で転送状況を確認してください。反映までの時間は未定です。");
       var pending = ledger.stagedPhotoLocations();
+      stage = "写真の一覧を読み込み中";
       var groups = new LinkedHashMap<Integer, List<PhotoRepository.Photo>>();
       try (var db =
           SQLiteDatabase.openDatabase(
               file.getPath(), null, SQLiteDatabase.OPEN_READONLY, ignored -> {})) {
+        int count = 0;
         int after = -1;
         long published = -1;
         while (true) {
@@ -84,6 +92,7 @@ final class PhotoReviewSource {
               if (rows.isNull(2) || rows.getInt(1) <= after || rows.getLong(0) != published)
                 throw unavailable();
               after = rows.getInt(1);
+              if (++count % 500 == 0) stage = "写真の一覧を読み込み中　" + count + "件";
               var photo = GalleryIndex.photo(rows, 3);
               if (RawFormats.accepts(photo.name))
                 groups.computeIfAbsent(rows.getInt(2), ignored -> new ArrayList<>(1)).add(photo);
@@ -93,6 +102,7 @@ final class PhotoReviewSource {
       }
       var candidates = new ArrayList<PhotoRepository.Photo>();
       var revisions = new ArrayList<PhotoContentIndex.Revision>();
+      stage = "セレクト済み・共有済みの写真を除外中";
       Set<Long> protectedSizes;
       try (var catalog = new PhotoContents(context)) {
         protectedSizes = protectedSizes(catalog.records(), catalog.aliases(), ranks, shared);
@@ -114,6 +124,7 @@ final class PhotoReviewSource {
         } else if (!photo.isCameraSyncDocument()) continue;
         candidates.add(photo);
       }
+      stage = "保存先の写真と一覧を照合中";
       live = PhotoContentIndex.currentRevisions(context, revisions, interrupted);
       check(interrupted);
       if (!volume.equals(PhotoStorage.selected(context))) throw unavailable();
@@ -245,7 +256,7 @@ final class PhotoReviewSource {
   }
 
   private static IOException unavailable() {
-    return new IOException("写真の一覧と履歴を確認できませんでした。");
+    return new Problem("写真の一覧と履歴を照合できません。アルバムの読み込み後にもう一度確認してください。");
   }
 
   private static void check(BooleanSupplier stopped) throws InterruptedIOException {

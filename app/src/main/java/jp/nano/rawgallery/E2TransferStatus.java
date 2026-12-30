@@ -62,6 +62,22 @@ final class E2TransferStatus implements AutoCloseable {
     return transfer;
   }
 
+  // Network transfers only touch temporary files or read photos. A restore writes
+  // the selected destination after the download and picker have both finished.
+  private static int localRestores;
+
+  static synchronized void beginLocalRestore() {
+    localRestores++;
+  }
+
+  static synchronized void endLocalRestore() {
+    localRestores--;
+  }
+
+  static synchronized boolean restoringLocally() {
+    return localRestores > 0;
+  }
+
   static synchronized boolean anyRunning() {
     return !active.isEmpty();
   }

@@ -24,6 +24,12 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   interface Source {
     boolean busy();
 
+    String blocker();
+
+    default String stage() {
+      return "セレクトと共有履歴を照合中";
+    }
+
     boolean unchanged();
 
     boolean current(Photo photo) throws IOException;
@@ -44,7 +50,82 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   private volatile int generation;
   private Future<?> task;
   private volatile AlertDialog dialog;
-  private static final String BUSY = "取り込み・移動・同期が終わってから確認してください。";
+  private boolean waiting;
+  private long started;
+  private PhotoReviewTime timing;
+  private String hintsText = "";
+
+  private static long now() {
+    return android.os.SystemClock.elapsedRealtime();
+  }
+
+  private final Runnable refresh =
+      new Runnable() {
+        public void run() {
+          if (task == null || waiting) return;
+          if (source.busy()) {
+            waitForWork();
+            return;
+          }
+          showTime();
+          list.postDelayed(this, 1000);
+        }
+      };
+
+  private void showTime() {
+    String text =
+        timing == null
+            ? source.stage() + "（" + (now() - started) / 1000 + "秒経過）\n対象枚数が決まると残り時間を見積もります。"
+            : timing.remaining(now());
+    detail.setText(hintsText.isEmpty() ? text : text + "\n" + hintsText);
+  }
+
+  private void waitForWork() {
+    if (waiting) return;
+    if (task == null) {
+      discard("保存先の更新が始まりました。「もう一度確認」で更新状況を確認できます。");
+      return;
+    }
+    waiting = true;
+    ++generation;
+    task.cancel(true);
+    if (dialog != null) dialog.dismiss();
+    rows.reset();
+    list.removeCallbacks(refresh);
+    progress.setVisibility(View.GONE);
+    status.setText("待機中　処理が終わると自動で確認します");
+    status.announceForAccessibility(status.getText());
+    detail.setText("進行中の処理を確認しています。");
+    poll.run();
+  }
+
+  private final Runnable poll = () -> pollBlocker();
+
+  private void pollBlocker() {
+    int token = generation;
+    Source input = source;
+    task =
+        scans.submit(
+            () -> {
+              try {
+                String reason = input.busy() ? input.blocker() : "";
+                runOnUiThread(
+                    () -> {
+                      if (token != generation) return;
+                      if (reason == null || reason.isEmpty()) start();
+                      else {
+                        detail.setText(reason);
+                        list.postDelayed(poll, 1000);
+                      }
+                    });
+              } catch (RuntimeException error) {
+                runOnUiThread(
+                    () -> {
+                      if (token == generation) discard("転送状況を取得できません。保存先の接続を確認してください。");
+                    });
+              }
+            });
+  }
 
   @Override
   public void onCreate(Bundle saved) {
@@ -93,7 +174,9 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override
         public void onChange(boolean selfChange) {
-          if (task != null || rows.getCount() > 0) discard("保存先の写真が変わりました。もう一度確認してください。");
+          if (waiting) return;
+          if (task != null && source.busy()) waitForWork();
+          else if (task != null || rows.getCount() > 0) discard("保存先の写真が変わりました。もう一度確認してください。");
         }
       };
 
@@ -117,7 +200,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       };
 
   private boolean canDisplay() {
-    if (source.busy()) discard(BUSY);
+    if (source.busy()) waitForWork();
     else if (!source.unchanged()) discard(CHANGED);
     else return true;
     return false;
@@ -130,11 +213,16 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   }
 
   private void start() {
+    waiting = false;
+    timing = null;
+    started = now();
+    hintsText = "";
     int token = ++generation;
     rows.reset();
     action.setText("中止");
     status.setText("確認する写真を準備中…");
-    detail.setText("セレクトと共有履歴を照合しています。");
+    showTime();
+    list.postDelayed(refresh, 1000);
     progress.setVisibility(View.GONE);
     progress.setIndeterminate(true);
     progress.setVisibility(View.VISIBLE);
@@ -143,9 +231,12 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
         scans.submit(
             () -> {
               android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+              boolean[] blocked = {false};
               BooleanSupplier stopped =
                   () ->
-                      generation != token || Thread.currentThread().isInterrupted() || input.busy();
+                      generation != token
+                          || Thread.currentThread().isInterrupted()
+                          || (blocked[0] |= input.busy());
               String failure = "写真や履歴を確認できません。保存先を確かめてください。";
               try {
                 if (!stopped.getAsBoolean()) {
@@ -158,15 +249,20 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                                     if (token == generation) showProgress(update);
                                   }))) return;
                 }
-                failure = input.busy() ? BUSY : CHANGED;
+                failure = CHANGED;
               } catch (IOException | RuntimeException unavailable) {
                 if (generation != token) return;
-                if (unavailable instanceof java.io.InterruptedIOException) failure = BUSY;
+                if (unavailable instanceof PhotoReviewSource.Problem)
+                  failure = unavailable.getMessage();
+                if (unavailable instanceof java.io.InterruptedIOException && !blocked[0])
+                  failure = "写真の照合が中断されました。保存先の接続を確認してください。";
               }
               String message = failure;
               runOnUiThread(
                   () -> {
-                    if (token == generation) discard(message);
+                    if (token != generation) return;
+                    if (blocked[0] || input.busy()) waitForWork();
+                    else discard(message);
                   });
             });
   }
@@ -188,6 +284,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                       : getString(R.string.photo_review_candidates, reviewed, rows.getCount());
       finishScan(result);
     } else {
+      if (timing == null) timing = new PhotoReviewTime();
+      timing.update(now(), update.visited(), update.total());
       progress.setIndeterminate(false);
       progress.setMax(update.total());
       progress.setProgress(update.visited());
@@ -201,11 +299,16 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     if (update.unavailable() > 0)
       hints.add(getString(R.string.photo_review_unavailable, update.unavailable()));
     if (rows.getCount() > 0) hints.add("タップでプレビューを拡大できます。");
-    detail.setText(String.join("\n", hints));
+    hintsText = String.join("\n", hints);
+    if (update.done()) detail.setText(hintsText);
+    else showTime();
   }
 
   private void finishScan(String message) {
     generation++;
+    waiting = false;
+    list.removeCallbacks(refresh);
+    list.removeCallbacks(poll);
     if (task != null) task.cancel(true);
     task = null;
     progress.setVisibility(View.GONE);
@@ -273,7 +376,9 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           if (input.busy() || !input.unchanged()) {
             runOnUiThread(
                 () -> {
-                  if (token == displayGeneration) discard(input.unchanged() ? BUSY : CHANGED);
+                  if (token != displayGeneration) return;
+                  if (input.unchanged()) waitForWork();
+                  else discard(CHANGED);
                 });
             return;
           }

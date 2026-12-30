@@ -22,10 +22,20 @@ final class PhotoReviewScan {
     private final Context context;
     private final PhotoRepository repository;
     private final PhotoReviewSource photos;
+    private final PhotoReviewBlocker blocker;
+
+    public String blocker() {
+      return blocker.describe();
+    }
+
+    public String stage() {
+      return photos.stage;
+    }
 
     Local(Context context) {
       this.context = context.getApplicationContext();
       repository = new PhotoRepository(this.context, true);
+      blocker = new PhotoReviewBlocker(this.context);
       photos = new PhotoReviewSource(this.context);
     }
 
@@ -38,6 +48,7 @@ final class PhotoReviewScan {
     }
 
     public List<Photo> eligible(BooleanSupplier stopped) throws IOException {
+      blocker.reset();
       return photos.eligible(stopped);
     }
 
