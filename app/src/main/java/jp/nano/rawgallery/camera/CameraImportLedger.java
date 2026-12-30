@@ -172,7 +172,6 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
         digests.merge(rev, rows.getString(5), (a, b) -> a.equals(b) ? a : "");
       }
     }
-    digests.values().removeIf(String::isEmpty);
     return digests;
   }
 

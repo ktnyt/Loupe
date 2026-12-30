@@ -12,8 +12,12 @@ final class PhotoContentsChecks {
     try {
       try (var catalog = new PhotoContents(app, db)) {
         catalog.save(List.of(id), Map.of("old", file));
+        catalog.remember(Map.of(old, sha));
+        catalog.remember(Map.of(old, "b".repeat(64)));
       }
       try (var catalog = new PhotoContents(app, db)) {
+        if (!catalog.aliases().equals(Map.of(old, sha)))
+          throw new AssertionError("persist verified alias");
         if (!catalog.records().equals(Map.of(sha, id)) || !file.equals(catalog.files().get("old")))
           throw new AssertionError("content identity durable");
         catalog.save(

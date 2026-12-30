@@ -76,6 +76,7 @@ final class RankingStore {
           (key, value) -> {
             if (key != null
                 && (key.startsWith("select-v1-")
+                    || key.startsWith("selection-order-")
                     || key.startsWith("single-best-v1-")
                     || key.startsWith("v1-"))) {
               // A present null marks an unsupported type. Never retain mutable preference values.
@@ -128,6 +129,32 @@ final class RankingStore {
         if (decodeSingleBest(raw(key))) result.add(digest);
       }
       return result;
+    }
+
+    private long order(String key) throws IOException {
+      String value = raw("selection-order-" + key);
+      if (value == null) return 0;
+      try {
+        return Long.parseLong(value);
+      } catch (NumberFormatException invalid) {
+        throw new IOException("Invalid selection order", invalid);
+      }
+    }
+
+    // A tap can finish before the index is ready. Resolve the newest explicit edit across
+    // verified copies, including clears. For pre-index flags prefer the migrated pointer.
+    String preferred(String primary, Set<String> aliases) throws IOException {
+      String best = primary;
+      long last = hasFlag(primary) ? order(photoDigest(primary)) : -1;
+      for (String key : new TreeSet<>(aliases)) {
+        if (!hasFlag(key)) continue;
+        long seq = order(photoDigest(key));
+        if (seq > last) {
+          best = key;
+          last = seq;
+        }
+      }
+      return best;
     }
 
     boolean hasFlag(String key) throws IOException {
@@ -256,8 +283,12 @@ final class RankingStore {
                     || (value == null && expected.singleBest(id) != current.singleBest(id)))
                   return backend.result(Outcome.CONFLICT, null);
                 // Explicit zero prevents an old burst winner from reappearing on the next scan.
-                if (value == null || decodeSingleBest(value) != selected)
+                if (value == null || decodeSingleBest(value) != selected) {
                   changes.put(key, selected ? "1" : "0");
+                  String next = Long.toString(Math.addExact(current.order("counter"), 1));
+                  changes.put("selection-order-counter", next);
+                  changes.put("selection-order-" + photoDigest(id), next);
+                }
               }
               return backend.commit(changes, null);
             })

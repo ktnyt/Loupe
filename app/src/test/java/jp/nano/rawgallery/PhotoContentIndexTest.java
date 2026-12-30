@@ -36,16 +36,32 @@ class PhotoContentIndexTest {
   }
 
   @Test
-  void renamedCopiesKeepOneBindingAndReplacementsCannotBorrowItsFlag() {
+  void renamedCopiesKeepOneBindingAndReplacementsCannotBorrowItsFlag() throws Exception {
     var known = new HashMap<String, PhotoContents.Identity>();
-    var used = new HashSet<String>();
-    var first = PhotoContentIndex.bind("sha-a", 3, "old", known, used, true);
-    assertEquals(first, PhotoContentIndex.bind("sha-a", 3, "new", known, used, false));
-    assertEquals("old", first.selection());
-    var replacement = PhotoContentIndex.bind("sha-b", 3, "old", known, used, true);
-    assertEquals("sha-b", replacement.selection());
-    assertNull(PhotoContentIndex.bind("sha-a", 9, "old", known, used, false));
+    var first = PhotoContentIndex.bind("sha-a", 3, known);
+    assertSame(first, PhotoContentIndex.bind("sha-a", 3, known));
+    assertEquals("sha-b", PhotoContentIndex.bind("sha-b", 3, known).selection());
+    assertNull(PhotoContentIndex.bind("sha-a", 9, known));
     assertEquals(2, known.size());
+  }
+
+  @Test
+  void earlyEditsAndHistorySurviveEitherCopyOrderAndReload() throws Exception {
+    var id = new PhotoContents.Identity("sha", 7, "sha", "sha", "sha");
+    String a = PhotoKeyDigest.sha256("a"), b = PhotoKeyDigest.sha256("b");
+    for (var order : List.of(List.of("a", "b"), List.of("b", "a"))) {
+      var flags = new HashMap<String, String>();
+      flags.put("select-v1-" + b, "1");
+      var keys = new LinkedHashSet<>(order);
+      assertEquals("b", id.resolved(keys, RankingStore.Snapshot.loaded(this, flags)).selection());
+      flags.put("select-v1-" + a, "0");
+      flags.put("selection-order-" + a, "1");
+      var cleared = id.resolved(keys, RankingStore.Snapshot.loaded(this, flags));
+      assertEquals("a", cleared.selection());
+      assertEquals(Set.of("a", "b", "sha"), cleared.aliases());
+      flags.put("selection-order-" + b, "2");
+      assertEquals("b", id.resolved(keys, RankingStore.Snapshot.loaded(this, flags)).selection());
+    }
   }
 
   @Test

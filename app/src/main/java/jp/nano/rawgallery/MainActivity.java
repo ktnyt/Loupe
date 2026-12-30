@@ -78,8 +78,11 @@ public final class MainActivity extends DiagnosticActivity {
     try {
       var current = shareHistory.getOrDefault(photo.historyId(), Collections.emptyList());
       if (photo.records == null || !photo.recordsCurrent()) return current;
-      var previous = shareHistory.getOrDefault(photo.records.previous(), Collections.emptyList());
-      return ShareHistoryUi.merge(previous, current);
+      for (String key : photo.records.aliases()) {
+        if (!key.equals(photo.records.history()) && shareHistory.containsKey(key))
+          current = ShareHistoryUi.merge(shareHistory.get(key), current);
+      }
+      return current;
     } catch (IOException unavailable) {
       return Collections.emptyList();
     }

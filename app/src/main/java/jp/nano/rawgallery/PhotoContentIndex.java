@@ -47,25 +47,56 @@ final class PhotoContentIndex {
     return state.links.get(photo.snapshotCacheKey());
   }
 
-  static void observe(PhotoRepository.Photo photo) {
+  private static boolean observedEdit;
+
+  static synchronized void observe(PhotoRepository.Photo photo) {
     if (photo.uri == null || photo.records != null || photo.isVideo() || photo.isArchived()) return;
     long mount = GalleryRemount.state.stableGeneration();
-    if (mount >= 0) observations.put(photo.snapshotCacheKey(), new Observed(mount, photo));
+    if (mount >= 0) {
+      observedEdit = true;
+      observations.put(photo.snapshotCacheKey(), new Observed(mount, photo));
+    }
   }
 
   static synchronized void changed(Context context) {
-    if (latest == 0 || observations.isEmpty() || (edited != null && !edited.isDone())) return;
+    if (!observedEdit || latest == 0 || (edited != null && !edited.isDone())) return;
     var app = context.getApplicationContext();
     edited =
         worker.schedule(
             () -> {
               synchronized (PhotoContentIndex.class) {
                 edited = null;
-                if (current(latestMount, latest)) schedule(app, latestMount, latest);
+                observedEdit = false;
+                if (!current(latestMount, latest)) return;
+                if (!observations.isEmpty()) {
+                  schedule(app, latestMount, latest);
+                  return;
+                }
               }
+              refreshSelectionPointers(app);
             },
             350,
             TimeUnit.MILLISECONDS);
+  }
+
+  private static void refreshSelectionPointers(Context app) {
+    // A write to a temporary location key may finish between snapshotting the flags
+    // and publishing the verified aliases. Re-evaluate that choice without media I/O.
+    var before = active;
+    if (before.links.isEmpty()) return;
+    try {
+      var ranks = new RankingStore(app).awaitReady();
+      var next = new HashMap<String, PhotoContents.Identity>();
+      for (var entry : before.links.entrySet()) {
+        var id = entry.getValue();
+        next.put(entry.getKey(), id.resolved(id.aliases(), ranks));
+      }
+      synchronized (PhotoContentIndex.class) {
+        if (active == before && publishVerified(before.mount, next)) EarlyDisplay.changed();
+      }
+    } catch (IOException | RuntimeException unavailable) {
+      DiagnosticLog.exception("index.records", "unavailable", unavailable);
+    }
   }
 
   static synchronized void schedule(Context context, long mount, long updated) {
@@ -120,19 +151,10 @@ final class PhotoContentIndex {
   }
 
   static PhotoContents.Identity bind(
-      String sha,
-      long bytes,
-      String key,
-      Map<String, PhotoContents.Identity> known,
-      Set<String> occupied,
-      boolean keepPointer) {
-    var prior = known.get(sha);
-    if (prior != null) return prior.bytes() == bytes ? prior : null;
-    String pointer = keepPointer && !occupied.contains(key) ? key : sha;
-    if (!occupied.add(pointer)) return null;
-    var id = new PhotoContents.Identity(sha, bytes, pointer, pointer, pointer);
-    known.put(sha, id);
-    return id;
+      String sha, long bytes, Map<String, PhotoContents.Identity> known) {
+    var prior =
+        known.computeIfAbsent(sha, key -> new PhotoContents.Identity(key, bytes, key, key, key));
+    return prior.bytes() == bytes ? prior : null;
   }
 
   private static String published(
@@ -186,18 +208,24 @@ final class PhotoContentIndex {
         var catalog = new PhotoContents(app)) {
       var shared = history.snapshot().keySet();
       var imports = CameraImportLedger.get(app).publishedDigests();
+      try (var moves = new PhotoMoveStore(app)) {
+        moves.addPublishedDigests(imports, stopped);
+      }
       var old = catalog.records();
       var known = new HashMap<>(old);
       var files = catalog.files();
-      var occupied = new HashSet<String>();
+      var owners = catalog.aliases();
+      var addedAliases = new HashMap<String, String>();
       var sizes = new HashSet<Long>();
       for (var id : old.values()) {
-        occupied.add(id.selection());
-        occupied.add(id.history());
-        occupied.add(id.previous());
-        if (shared.contains(id.history())
-            || shared.contains(id.previous())
-            || ranks.hasFlag(id.selection())) sizes.add(id.bytes());
+        owners.putIfAbsent(id.selection(), id.sha());
+        owners.putIfAbsent(id.history(), id.sha());
+        owners.putIfAbsent(id.previous(), id.sha());
+      }
+      for (var binding : owners.entrySet()) {
+        var id = old.get(binding.getValue());
+        if (id != null && (shared.contains(binding.getKey()) || ranks.hasFlag(binding.getKey())))
+          sizes.add(id.bytes());
       }
       observations.values().removeIf(o -> o.mount != mount);
       var candidates = new LinkedHashMap<String, PhotoRepository.Photo>();
@@ -205,7 +233,6 @@ final class PhotoContentIndex {
       for (var o : observations.values())
         if (o.mount == mount) {
           priority.add(o.photo.snapshotCacheKey());
-          candidates.put(o.photo.snapshotCacheKey(), o.photo);
         }
       int after = -1;
       var db = gallery.getReadableDatabase();
@@ -221,9 +248,9 @@ final class PhotoContentIndex {
             var photo = GalleryIndex.photo(rows, 3);
             if (photo.size <= 0 || photo.isVideo() || photo.isArchived()) continue;
             String snapshot = photo.snapshotCacheKey();
-            if (files.containsKey(snapshot)
+            if (priority.contains(snapshot)
+                || files.containsKey(snapshot)
                 || sizes.contains(photo.size)
-                || occupied.contains(photo.archiveKey())
                 || published(photo, imports) != null
                 || shared.contains(photo.archiveKey())
                 || ranks.hasFlag(photo.archiveKey())) candidates.put(snapshot, photo);
@@ -252,14 +279,7 @@ final class PhotoContentIndex {
               changes.put(snapshot, file);
             }
           } else reused++;
-          var id =
-              bind(
-                  digest,
-                  photo.size,
-                  key,
-                  known,
-                  occupied,
-                  priority.contains(snapshot) || shared.contains(key) || ranks.hasFlag(key));
+          var id = bind(digest, photo.size, known);
           if (id == null) {
             changes.remove(snapshot);
             rejected++;
@@ -267,8 +287,7 @@ final class PhotoContentIndex {
           }
           if (old.putIfAbsent(id.sha(), id) == null) additions.add(id);
           links.put(snapshot, id);
-          if (ranks.selected(id.selection())) selected++;
-          if (shared.contains(id.history()) || shared.contains(id.previous())) sharedCount++;
+          if (owners.putIfAbsent(key, digest) == null) addedAliases.put(key, digest);
         } catch (IOException | RuntimeException failure) {
           PhotoMove.check(stopped);
           rejected++;
@@ -277,15 +296,33 @@ final class PhotoContentIndex {
         if (changes.size() >= 32) {
           PhotoMove.check(stopped);
           catalog.save(additions, changes);
+          catalog.remember(addedAliases);
+          addedAliases.clear();
           changes.clear();
           additions.clear();
         }
       }
       PhotoMove.check(stopped);
       if (!additions.isEmpty() || !changes.isEmpty()) catalog.save(additions, changes);
+      catalog.remember(addedAliases);
+      var aliases = new HashMap<String, Set<String>>();
+      owners.forEach((key, sha) -> aliases.computeIfAbsent(sha, k -> new HashSet<>()).add(key));
+      var latestRanks = new RankingStore(app).awaitReady();
+      var resolved = new HashMap<String, PhotoContents.Identity>();
+      for (var entry : links.entrySet()) {
+        var id = entry.getValue();
+        var pointer = resolved.get(id.sha());
+        if (pointer == null) {
+          pointer = id.resolved(aliases.getOrDefault(id.sha(), Set.of()), latestRanks);
+          resolved.put(id.sha(), pointer);
+        }
+        entry.setValue(pointer);
+        if (latestRanks.selected(pointer.selection())) selected++;
+        if (!Collections.disjoint(shared, pointer.aliases())) sharedCount++;
+      }
       synchronized (PhotoContentIndex.class) {
         if (!current(mount, updated)) return;
-        priority.stream().filter(links::containsKey).forEach(observations::remove);
+        priority.forEach(observations::remove);
         if (publishVerified(mount, links)) EarlyDisplay.changed();
       }
       DiagnosticLog.event(
