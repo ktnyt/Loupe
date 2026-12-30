@@ -41,7 +41,13 @@ public final class DashboardActivity extends DiagnosticActivity {
     return changed;
   }
 
-  Source source = () -> PreviewPreparationJob.observation(this);
+  private volatile PreviewPreparationJob.Foreground reservation;
+  Source source =
+      () -> {
+        var session = reservation;
+        if (session != null) session.check(getApplicationContext());
+        return PreviewPreparationJob.observation(this);
+      };
   private final ExecutorService worker = new DiagnosticExecutor("Dashboard.read", 1);
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final DiagnosticControls diagnostics = new DiagnosticControls(this);
@@ -115,6 +121,7 @@ public final class DashboardActivity extends DiagnosticActivity {
   @Override
   protected void onResume() {
     super.onResume();
+    reservation = new PreviewPreparationJob.Foreground();
     foreground = true;
     handler.removeCallbacks(tick);
     previewChanged();
@@ -126,6 +133,8 @@ public final class DashboardActivity extends DiagnosticActivity {
   @Override
   protected void onPause() {
     foreground = false;
+    if (reservation != null) reservation.close();
+    reservation = null;
     handler.removeCallbacks(tick);
     epoch++;
     handler.removeCallbacks(refresh);

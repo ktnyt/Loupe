@@ -21,7 +21,10 @@ final class DashboardChecks {
     try {
       var job = PreviewPreparationJob.job(t.getTargetContext());
       require(
-          job.isRequireCharging() && job.isRequireStorageNotLow() && job.isPersisted(),
+          job.getBackoffPolicy() == android.app.job.JobInfo.BACKOFF_POLICY_LINEAR
+              && job.isRequireCharging()
+              && job.isRequireStorageNotLow()
+              && job.isPersisted(),
           "persisted preparation job requires charging and adequate storage");
       for (boolean charging : new boolean[] {false, true})
         for (boolean browsing : new boolean[] {false, true})

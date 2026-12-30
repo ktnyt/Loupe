@@ -129,6 +129,30 @@ final class PreparationDiagnosticsChecks {
               && exit.getLong("ns") <= ended.getLong("ns"),
           "actual worker boundaries");
       awaitRetainedExit(logging, request, stop, exit);
+      // The timed-out reservation is now in backoff. Resume it without forcing another OS job.
+      var prior = GalleryProgress.preview;
+      var session = new PreviewPreparationJob.Foreground();
+      try {
+        synchronized (field.get(null)) {
+          session.check(context);
+          long deadline = SystemClock.elapsedRealtime() + 5000;
+          while (GalleryProgress.preview == prior && SystemClock.elapsedRealtime() < deadline)
+            SystemClock.sleep(10);
+          require(
+              GalleryProgress.preview != prior && GalleryProgress.preview.snapshot().active(),
+              "pending preparation did not resume in foreground");
+          session.close();
+        }
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        while (GalleryProgress.preview.snapshot().active()
+            && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10);
+        require(
+            GalleryProgress.preview.snapshot().state() == GalleryProgress.State.INTERRUPTED,
+            "foreground preparation must stop when leaving");
+        require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+      } finally {
+        session.close();
+      }
     } finally {
       scheduler.cancel(7013);
       try (GalleryIndex cleanup = new GalleryIndex(context)) {
