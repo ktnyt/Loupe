@@ -444,9 +444,25 @@ final class PhotoContentIndex {
           resolved.put(id.sha(), pointer);
         }
         entry.setValue(pointer);
+      }
+      // A long hash pass must not publish a receipt for a row changed while
+      // a different file was being checked.
+      var atPublication = currentRows(app, candidates.values(), stopped);
+      var iterator = links.entrySet().iterator();
+      while (iterator.hasNext()) {
+        var entry = iterator.next();
+        var photo = candidates.get(entry.getKey());
+        if (photo.mediaRevision != null
+            && !atPublication.contains(Revision.of(photo.mediaRevision, photo.size))) {
+          iterator.remove();
+          rejected++;
+          continue;
+        }
+        var pointer = entry.getValue();
         if (latestRanks.selected(pointer.selection())) selected++;
         if (!Collections.disjoint(shared, pointer.aliases())) sharedCount++;
       }
+      PhotoMove.check(stopped);
       synchronized (PhotoContentIndex.class) {
         if (!current(mount, updated)) return;
         priority.forEach(observations::remove);
