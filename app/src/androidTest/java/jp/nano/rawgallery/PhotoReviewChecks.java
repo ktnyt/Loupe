@@ -49,7 +49,7 @@ final class PhotoReviewChecks {
             }
             return SyncControlChecks.find(
                         screen.getWindow().getDecorView(),
-                        screen.getString(R.string.photo_review_candidates, 3))
+                        screen.getString(R.string.photo_review_candidates, 4, 3))
                     != null
                 && SyncControlChecks.find(list, "暗すぎる") != null
                 && SyncControlChecks.find(list, "明るすぎる") != null
@@ -74,7 +74,10 @@ final class PhotoReviewChecks {
             for (View root : WindowInspector.getGlobalWindowViews()) {
               if (!root.hasWindowFocus()) continue;
               ZoomImageView image = ViewerScreenChecks.image(root);
-              if (image != null && image.isLaidOut() && image.photoBounds() != null) {
+              if (image != null
+                  && image.isLaidOut()
+                  && image.photoBounds() != null
+                  && SyncControlChecks.find(root, "soft.jpg") != null) {
                 dialog[0] = root;
                 return true;
               }

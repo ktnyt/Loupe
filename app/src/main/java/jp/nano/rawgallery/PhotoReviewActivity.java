@@ -182,10 +182,10 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           update.total() == 0
               ? "確認対象の写真はありません"
               : reviewed == 0
-                  ? "確認できるプレビューがありません"
+                  ? "写真を確認できませんでした"
                   : rows.getCount() == 0
                       ? "候補は見つかりませんでした"
-                      : getString(R.string.photo_review_candidates, rows.getCount());
+                      : getString(R.string.photo_review_candidates, reviewed, rows.getCount());
       finishScan(result);
     } else {
       progress.setIndeterminate(false);
@@ -195,12 +195,13 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           getString(
               R.string.photo_review_progress, update.visited(), update.total(), rows.getCount()));
     }
-    detail.setText(
-        getString(
-            R.string.photo_review_count,
-            reviewed,
-            update.unavailable(),
-            rows.getCount() > 0 ? "\nタップでプレビューを拡大できます。" : ""));
+    var hints = new ArrayList<String>();
+    if (update.done() && reviewed > 0 && rows.getCount() == 0)
+      hints.add(getString(R.string.photo_review_count, reviewed));
+    if (update.unavailable() > 0)
+      hints.add(getString(R.string.photo_review_unavailable, update.unavailable()));
+    if (rows.getCount() > 0) hints.add("タップでプレビューを拡大できます。");
+    detail.setText(String.join("\n", hints));
   }
 
   private void finishScan(String message) {
@@ -228,10 +229,16 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     frame.addView(zoom);
     frame.addView(loading);
     frame.setMinimumHeight(Math.min(dp(380), getResources().getDisplayMetrics().heightPixels / 2));
+    var content = column();
+    var filename = text(content, candidate.photo().name, 14, GalleryUi.MUTED);
+    filename.setSingleLine(true);
+    filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+    filename.setPadding(dp(24), dp(4), dp(24), dp(12));
+    content.addView(frame, new LinearLayout.LayoutParams(-1, -2));
     var shown =
         new GalleryUi.Sheet(this)
             .setTitle(label(candidate))
-            .setView(frame)
+            .setView(content)
             .setPositiveButton("閉じる", null)
             .show();
     dialog = shown;
