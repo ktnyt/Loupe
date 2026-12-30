@@ -1093,6 +1093,18 @@ public final class PhotoRepository {
     return PhotoKeyDigest.sha256("raw-preview-v2:" + p.snapshotCacheKey());
   }
 
+  /** Review never generates, repairs or invalidates a preview, even if decoding fails. */
+  Preview reviewPreview(Photo p) throws IOException {
+    String key = previewKey(p);
+    synchronized (PUBLISH_LOCK) {
+      Preview hit =
+          readPreparedPreview(
+              new File(prepared, key + ".webp"), new File(prepared, key + ".webp.json"), null);
+      if (hit == null || hit.width <= 0 || hit.height <= 0) return null;
+      return new Preview(hit.file, hit.model, hit.width, hit.height, hit.orientation);
+    }
+  }
+
   boolean prepared(Photo p) throws IOException {
     String key = previewKey(p);
     File image = new File(prepared, key + ".webp");

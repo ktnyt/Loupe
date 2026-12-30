@@ -100,6 +100,14 @@ flowchart TD
 - 実装: [RawPreview.java](../app/src/main/java/jp/nano/rawgallery/RawPreview.java) `inspect/bytes/candidate`（77・115・261行）、[PhotoRepository.java](../app/src/main/java/jp/nano/rawgallery/PhotoRepository.java) `scan/withSourcePreview/withFullPreview/bitmapBounded`、[ViewerPhotoLoad.java](../app/src/main/java/jp/nano/rawgallery/ViewerPhotoLoad.java) `read`、[MainActivity.java](../app/src/main/java/jp/nano/rawgallery/MainActivity.java) `showPhoto`、`ZoomImageView`。
 - 検証: 抽出方式とエラー経路を読解。実写真の抽出一致、回転、拡大操作は今回未検査。[当時のRAW検証](history/initial-implementation.md#検証したraw)にある8枚の一致は過去の検証結果であり全RAW形式の保証ではない。
 
+### P1.3 保存先の写真を見直す
+
+「処理の状況」→「ストレージ」→「写真を見直す」で「確認を始める」を押すと、選択中の保存先について端末に準備済みのプレビューを調べる。セレクト・共有履歴や転送状態が確認できない写真は候補にしない。取り込み・移動中は解析せず、再度開始したときに対象を照合し直す。
+
+- 画面のほぼ全域が黒か白に偏る場合と、広い範囲で輪郭がぼやける場合だけを候補にする。明暗や鮮明さは縮小画像での目安であり、鳥の有無や目のピントは判定しない。
+- 確認中も候補をタップしてプレビューを拡大できる。原本の取得、写真の削除、セレクトの変更、クラウドへの送信は行わない。表示した結果は画面を離れると破棄する。
+- 同じプロセスで再度確認するときは、変更のないプレビューで候補に該当しなかった判定を最大4万件まで再利用する。候補は再度読み込み、利用できないプレビューと区別する。
+
 ## P2: 連写から好みの写真を決める
 
 - 機能: 連写の中から好きな写真を何枚でもセレクトできる。

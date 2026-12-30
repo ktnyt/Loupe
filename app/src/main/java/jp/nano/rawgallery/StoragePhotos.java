@@ -104,7 +104,7 @@ final class StoragePhotos {
     }
   }
 
-  private static String volumeOf(Uri uri) {
+  static String volumeOf(Uri uri) {
     if (!"content".equals(uri.getScheme())) return null;
     if ("media".equals(uri.getAuthority())) {
       // The index uses the historical "external" alias only for the primary volume.

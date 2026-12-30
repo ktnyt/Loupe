@@ -216,12 +216,16 @@ final class PhotoContentIndex {
   private static Set<Revision> currentRows(
       Context app, Collection<PhotoRepository.Photo> photos, BooleanSupplier stopped)
       throws IOException {
-    var grouped = new HashMap<String, Map<Long, Revision>>();
+    var revisions = new ArrayList<Revision>();
     for (var photo : photos)
-      if (photo.mediaRevision != null) {
-        var r = Revision.of(photo.mediaRevision, photo.size);
-        grouped.computeIfAbsent(r.volume, k -> new HashMap<>()).put(r.row, r);
-      }
+      if (photo.mediaRevision != null) revisions.add(Revision.of(photo.mediaRevision, photo.size));
+    return currentRevisions(app, revisions, stopped);
+  }
+
+  static Set<Revision> currentRevisions(
+      Context app, Collection<Revision> revisions, BooleanSupplier stopped) throws IOException {
+    var grouped = new HashMap<String, Map<Long, Revision>>();
+    for (var r : revisions) grouped.computeIfAbsent(r.volume, k -> new HashMap<>()).put(r.row, r);
     var result = new HashSet<Revision>();
     String[] fields = {
       "volume_name",
