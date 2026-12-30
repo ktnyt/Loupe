@@ -468,6 +468,13 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       position.setAccessibilityHeading(true);
       reason.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
       zoom.setPageListener(this::move);
+      zoom.setZoomListener(
+          enlarged -> {
+            if (!enlarged && closeup && eye.isEnabled()) {
+              closeup = false;
+              updateLabel();
+            }
+          });
       zoom.setBackgroundColor(0xff000000);
       content.addView(
           zoom,

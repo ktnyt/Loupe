@@ -16,6 +16,17 @@ final class PhotoReviewScan {
   record Member(Photo photo, String reason, float eyeX, float eyeY) {}
 
   record Candidate(List<Member> members, int highlight) {
+    Candidate {
+      if (BurstReview.SIMILAR.equals(members.get(highlight).reason())) {
+        for (int i = 0; i < members.size(); i++) {
+          if (!BurstReview.SIMILAR.equals(members.get(i).reason())) {
+            highlight = i;
+            break;
+          }
+        }
+      }
+    }
+
     Member featured() {
       return members.get(highlight);
     }

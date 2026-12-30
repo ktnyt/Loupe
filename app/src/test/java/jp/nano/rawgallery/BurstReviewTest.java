@@ -9,6 +9,13 @@ import jp.nano.rawgallery.BurstReview.Group;
 import org.junit.jupiter.api.Test;
 
 class BurstReviewTest {
+  @Test
+  void featuresTheFlaggedMemberWhenComparisonAloneFindsNoDifference() {
+    var clear = new PhotoReviewScan.Member(null, BurstReview.SIMILAR, -1, -1);
+    var blurred = new PhotoReviewScan.Member(null, "ブレ・ピンボケの疑い・似た構図", -1, -1);
+    assertSame(blurred, new PhotoReviewScan.Candidate(List.of(clear, blurred), 0).featured());
+  }
+
   private static final int W = 160, H = 120;
   private static final float[] BIRD = {.25f, 1f / 6, .75f, 5f / 6, .95f};
 
