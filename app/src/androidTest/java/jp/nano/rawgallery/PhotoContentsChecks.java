@@ -29,30 +29,9 @@ final class PhotoContentsChecks {
         if (!file.equals(catalog.files().get("new")))
           throw new AssertionError("move preserves selection");
         var another = "d".repeat(64);
-        var next = new PhotoContents.Identity(sha, 50, another, another, current);
-        var trace = new RecordEvidence.Trace();
-        if (PhotoRecordRecovery.persist(
-                    catalog,
-                    Map.of("next", next, "old", id),
-                    Map.of("next", file, "old", file),
-                    trace)
-                != 2
-            || trace.different != 1
-            || !catalog.records().get(sha).equals(id)
-            || !sha.equals(catalog.aliases().get(another)))
-          throw new AssertionError("same content different references");
-        var other = "e".repeat(64);
-        if (PhotoRecordRecovery.persist(
-                    catalog,
-                    Map.of(
-                        "conflict",
-                        new PhotoContents.Identity(other, 50, another, another, another)),
-                    Map.of("conflict", new PhotoContents.FileKey(other, "token")),
-                    trace)
-                != 0
-            || trace.conflicting != 1
-            || catalog.files().containsKey("conflict"))
-          throw new AssertionError("cannot steal a verified alias");
+        catalog.remember(Map.of(another, sha));
+        if (!sha.equals(catalog.aliases().get(another)) || !sha.equals(catalog.aliases().get(old)))
+          throw new AssertionError("retain both verified references");
         try {
           catalog.save(List.of(new PhotoContents.Identity("bad", 0, old, old, old)), Map.of());
           throw new AssertionError("invalid hash");
@@ -60,11 +39,6 @@ final class PhotoContentsChecks {
         }
         if (!catalog.records().equals(Map.of(sha, id)))
           throw new AssertionError("invalid hash rollback");
-        catalog.save(
-            List.of(new PhotoContents.Identity(other, 50, other, other, current)), Map.of());
-        if (PhotoRecordRecovery.persist(catalog, Map.of("old", id), Map.of("old", file), trace) != 0
-            || trace.conflicting != 2)
-          throw new AssertionError("reject conflicted legacy keys even if cached");
       }
     } finally {
       app.deleteDatabase(db);

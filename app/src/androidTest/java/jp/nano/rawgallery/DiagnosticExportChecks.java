@@ -449,34 +449,44 @@ final class DiagnosticExportChecks {
     OperationBreadcrumbChecks.run(context);
     checkFolderPicker(context);
     checkIndexScanMetrics();
-    var recovery =
-        event("records.recovered", 1)
-            .put("candidates", 2)
-            .put("verified", 1)
-            .put("selected", 1)
-            .put("shared", 1)
+    var indexed =
+        event("records.indexed", 1)
+            .put("candidates", 7)
+            .put("verified", 6)
+            .put("selected", 5)
+            .put("shared", 4)
             .put("rejected", 1)
-            .put("legacy_verified", 1)
-            .put("unknown", SECRET);
-    for (var stage : RecordEvidence.Stage.values())
-      recovery.put(stage.field(), stage == RecordEvidence.Stage.DIGEST ? 1 : 0);
-    String records = recovery + "\n";
-    recovery.put("reject_digest", 0).put("reject_media_conflict", 1);
-    for (var detail : RecordEvidence.Detail.values())
-      recovery.put(detail.field(), detail == RecordEvidence.Detail.MEDIA_OTHER_OWNER ? 1 : 0);
-    records += recovery + "\n" + recovery.put("detail_media_path", PATH) + "\n";
+            .put("hashed", 3)
+            .put("reused", 2)
+            .put("path", PATH)
+            .put("sha", SECRET)
+            .put("unknown", 42);
+    String records = indexed + "\n";
+    records += indexed.put("hashed", -1) + "\n";
+    records += indexed.put("hashed", 1.5) + "\n";
+    records += indexed.put("hashed", 0).put("shared", SECRET) + "\n";
+    indexed.remove("reused");
+    records += indexed.put("shared", 0) + "\n";
     String exported =
         unzip(
                 DiagnosticExport.archive(
                     Map.of("events.jsonl", records.getBytes(StandardCharsets.UTF_8))))
             .get("events.jsonl");
+    require(exported.split("\n").length == 1);
+    var counts = new JSONObject(exported);
     require(
-        exported.split("\n").length == 2
+        counts.length() == 12
+            && "records.indexed".equals(counts.getString("event"))
+            && counts.getInt("candidates") == 7
+            && counts.getInt("verified") == 6
+            && counts.getInt("selected") == 5
+            && counts.getInt("shared") == 4
+            && counts.getInt("rejected") == 1
+            && counts.getInt("hashed") == 3
+            && counts.getInt("reused") == 2
             && !exported.contains(SECRET)
             && !exported.contains(PATH)
-            && new JSONObject(exported.split("\n")[0]).getInt("reject_digest") == 1
-            && new JSONObject(exported.split("\n")[1]).getInt("reject_media_conflict") == 1
-            && new JSONObject(exported.split("\n")[1]).getInt("detail_media_other_owner") == 1);
+            && !counts.has("unknown"));
     checkPreparationFailures(context);
 
     File folder = new File(context.getFilesDir(), "diagnostics");

@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import jp.nano.rawgallery.camera.CameraImportLedger;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -1257,6 +1258,37 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
     } catch (JSONException invalid) {
       throw new IllegalStateException("Malformed staged alias pin", invalid);
     }
+  }
+
+  // Read the destination pins recorded by the transfer transaction. They identify
+  // one MediaStore revision only. A reindexed document still needs a byte check.
+  void addPublishedDigests(
+      java.util.Map<CameraImportLedger.Published, String> digests,
+      java.util.function.BooleanSupplier stopped)
+      throws IOException {
+    try (var rows =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT "
+                    + STAGED_ALIAS_FIELDS
+                    + " FROM staged_aliases WHERE bytes>0 AND length(sha)=64",
+                null)) {
+      while (rows.moveToNext()) {
+        PhotoMove.check(stopped);
+        var alias = stagedAlias(rows);
+        var pin = alias.pin();
+        if (pin == null || pin.generationModified() == null) continue;
+        var key =
+            new CameraImportLedger.Published(
+                alias.target(),
+                alias.bytes(),
+                pin.epoch(),
+                pin.generationAdded(),
+                pin.generationModified());
+        digests.merge(key, alias.sha(), (a, b) -> a.equals(b) ? a : "");
+      }
+    }
+    digests.values().removeIf(String::isEmpty);
   }
 
   StagedAlias stagedAlias(PhotoRepository.Photo photo) {

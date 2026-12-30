@@ -11,7 +11,26 @@ import java.util.*;
  * Neither this catalog nor its file cache grants permission to move or delete a photo.
  */
 final class PhotoContents extends SQLiteOpenHelper {
-  record Identity(String sha, long bytes, String selection, String history, String previous) {}
+  record Identity(
+      String sha,
+      long bytes,
+      String selection,
+      String history,
+      String previous,
+      Set<String> aliases) {
+    Identity(String sha, long bytes, String selection, String history, String previous) {
+      this(sha, bytes, selection, history, previous, Set.of());
+    }
+
+    Identity resolved(Set<String> keys, RankingStore.Snapshot ranks) throws IOException {
+      var all = new HashSet<>(keys);
+      all.add(selection);
+      all.add(history);
+      all.add(previous);
+      return new Identity(
+          sha, bytes, ranks.preferred(selection, all), history, previous, Set.copyOf(all));
+    }
+  }
 
   record FileKey(String sha, String witness) {}
 

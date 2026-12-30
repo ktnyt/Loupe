@@ -150,6 +150,31 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
             + " BEGIN DELETE FROM sd_saved_revisions WHERE source_sha=OLD.source_sha; END");
   }
 
+  public record Published(String uri, long bytes, String epoch, long added, long modified) {}
+
+  /** Only byte-verified published revisions, never a match by destination or size alone. */
+  public synchronized Map<Published, String> publishedDigests() {
+    var digests = new HashMap<Published, String>();
+    try (var rows =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT dest_uri,stored_bytes,epoch,generation_added,generation_modified,stored_sha FROM sd_saved_revisions"
+                    + " UNION ALL SELECT source_uri,bytes,epoch,generation_added,generation_modified,stored_sha FROM staged_transfers",
+                null)) {
+      while (rows.moveToNext()) {
+        var rev =
+            new Published(
+                rows.getString(0),
+                rows.getLong(1),
+                rows.getString(2),
+                rows.getLong(3),
+                rows.getLong(4));
+        digests.merge(rev, rows.getString(5), (a, b) -> a.equals(b) ? a : "");
+      }
+    }
+    return digests;
+  }
+
   synchronized SdSavedPhotoRevision sdRevision(String sourceSha) {
     try (Cursor row =
         getReadableDatabase()
@@ -1146,39 +1171,6 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
 
     private static String field(String value) {
       return value.length() + ":" + value;
-    }
-  }
-
-  /**
-   * A reused destination ID is insufficient. Cross-check the original camera filename across all
-   * imports of this stored size, independently of their current destinations.
-   */
-  public synchronized boolean uniqueRecordReceipt(MoveContent expected, String name) {
-    boolean matched = false;
-    try (var rows =
-        getReadableDatabase()
-            .rawQuery(
-                "SELECT c.source_sha,c.stored_sha,r.relative_path FROM contents c JOIN receipts r ON r.source_sha=c.source_sha AND r.source_bytes=c.source_bytes WHERE c.stored_bytes=?",
-                new String[] {Long.toString(expected.storedBytes())})) {
-      while (rows.moveToNext()) {
-        String relative = rows.getString(2);
-        String source = relative.substring(relative.lastIndexOf('/') + 1);
-        if (!OriMediaStore.publishedNameMatches(source, name)) continue;
-        if (!expected.sourceSha().equals(rows.getString(0))
-            || !expected.storedSha().equals(rows.getString(1))) return false;
-        matched = true;
-      }
-    }
-    return matched;
-  }
-
-  public synchronized boolean hasReceipt(MoveContent content) {
-    try (var row =
-        getReadableDatabase()
-            .rawQuery(
-                "SELECT 1 FROM receipts WHERE source_sha=? AND source_bytes=? LIMIT 1",
-                new String[] {content.sourceSha(), Long.toString(content.sourceBytes())})) {
-      return row.moveToFirst();
     }
   }
 

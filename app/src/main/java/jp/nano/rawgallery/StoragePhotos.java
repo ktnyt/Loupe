@@ -157,6 +157,7 @@ final class StoragePhotos {
 
     private record Member(String key, long size, boolean local, StorageBackup.Result receipt) {}
 
+    private final Set<String> aliases = new HashSet<>();
     private final Map<Integer, List<Member>> groups = new HashMap<>();
 
     Totals(ZoneId zone, RankingStore.Snapshot ranks, BackupMatch backup) {
@@ -167,6 +168,7 @@ final class StoragePhotos {
 
     void add(int group, PhotoRepository.Photo photo, boolean onVolume) throws IOException {
       if (!RawFormats.accepts(photo.name)) return;
+      if (photo.records != null && photo.recordsCurrent()) aliases.addAll(photo.records.aliases());
       groups
           .computeIfAbsent(group, ignored -> new ArrayList<>(1))
           .add(
@@ -194,7 +196,10 @@ final class StoragePhotos {
       int noMatch = 0, insufficient = 0, elsewhere = 0;
       Set<String> remaining = null;
       try {
-        if (ranks != null) remaining = ranks.selectionDigests();
+        if (ranks != null) {
+          remaining = ranks.selectionDigests();
+          for (String key : aliases) remaining.remove(PhotoKeyDigest.sha256(key));
+        }
       } catch (IOException unavailable) {
         check(stopped);
       }

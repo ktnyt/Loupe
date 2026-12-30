@@ -121,7 +121,7 @@ final class DiagnosticExport {
           "image.draw_superseded",
           "image.fail",
           "image.recovery",
-          "records.recovered",
+          "records.indexed",
           "storage.breakdown",
           "image.failure_applied",
           "image.frame_commit",
@@ -589,11 +589,19 @@ final class DiagnosticExport {
             safe.append(output).append('\n');
             continue;
           }
-          if ("storage.breakdown".equals(event) || "records.recovered".equals(event)) {
+          if ("storage.breakdown".equals(event) || "records.indexed".equals(event)) {
+            boolean indexed = "records.indexed".equals(event);
             boolean valid = true;
             for (String field :
-                "records.recovered".equals(event)
-                    ? List.of("candidates", "verified", "selected", "shared", "rejected")
+                indexed
+                    ? List.of(
+                        "candidates",
+                        "verified",
+                        "selected",
+                        "shared",
+                        "rejected",
+                        "hashed",
+                        "reused")
                     : List.of(
                         "photos",
                         "size_unknown",
@@ -603,23 +611,10 @@ final class DiagnosticExport {
                         "receipt_matches",
                         "receipt_missing",
                         "receipt_unknown")) {
-              if (!scrollNumber(data, output, field, -1, Integer.MAX_VALUE)) {
+              if (!scrollNumber(data, output, field, indexed ? 0 : -1, Integer.MAX_VALUE)) {
                 valid = false;
                 break;
               }
-            }
-            if ("records.recovered".equals(event) && data.has("legacy_verified")) {
-              for (var field : List.of("different_references", "conflicting_references"))
-                if (data.has(field))
-                  valid &= scrollNumber(data, output, field, 0, Integer.MAX_VALUE);
-              if (data.has("persisted"))
-                valid &= scrollNumber(data, output, "persisted", 0, Integer.MAX_VALUE);
-              valid &= scrollNumber(data, output, "legacy_verified", 0, Integer.MAX_VALUE);
-              for (var stage : RecordEvidence.Stage.values())
-                valid &= scrollNumber(data, output, stage.field(), 0, Integer.MAX_VALUE);
-              for (var detail : RecordEvidence.Detail.values())
-                if (data.has(detail.field()))
-                  valid &= scrollNumber(data, output, detail.field(), 0, Integer.MAX_VALUE);
             }
             if (!valid) continue;
             output.put(

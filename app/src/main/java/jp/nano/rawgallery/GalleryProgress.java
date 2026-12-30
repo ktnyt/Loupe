@@ -15,7 +15,7 @@ final class GalleryProgress {
     RECONCILE("一覧と保存記録を照合中"),
     METADATA("撮影情報を確認中"),
     PUBLISH("一覧に反映中"),
-    RECOVERY("セレクトと共有履歴を照合中"),
+    RECOVERY("写真の内容を確認中"),
     INVENTORY("プレビューの有無を確認中"),
     PREPARING("表示用の画像を準備中");
     final String label;
@@ -122,8 +122,8 @@ final class GalleryProgress {
 
     String title() {
       if (active()) return stage.label;
-      if (state == State.COMPLETE && stage == Stage.RECOVERY) return "セレクトと共有履歴の直近の照合結果";
-      String name = stage == Stage.RECOVERY ? "セレクトと共有履歴の照合" : "写真一覧の更新";
+      if (state == State.COMPLETE && stage == Stage.RECOVERY) return "写真の内容確認（直近の結果）";
+      String name = stage == Stage.RECOVERY ? "写真の内容確認" : "写真一覧の更新";
       return name
           + switch (state) {
             case INTERRUPTED -> "を中断";
@@ -134,9 +134,10 @@ final class GalleryProgress {
 
     String detail() {
       if (state == State.COMPLETE && stage == Stage.RECOVERY)
-        return "照合一致 " + number(done) + "件\n確認できず " + number(rejected) + "件";
+        return "確認済み " + number(done) + "枚\n確認できず " + number(rejected) + "枚";
       if (state == State.COMPLETE) return number(done) + "件を一覧に反映";
       if (done < 0) return "";
+      if (stage == Stage.RECOVERY) return number(done) + "枚を確認";
       String count = number(done) + (total > 0 ? " / " + number(total) : "") + "件";
       if (stage == Stage.PUBLISH) return count + "を処理";
       return count + "を確認";
