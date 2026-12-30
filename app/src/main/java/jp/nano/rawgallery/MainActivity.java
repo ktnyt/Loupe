@@ -76,9 +76,9 @@ public final class MainActivity extends DiagnosticActivity {
 
   private List<ShareHistoryUi.Item> historyFor(PhotoRepository.Photo photo) {
     try {
-      var current = shareHistory.getOrDefault(photo.archiveKey(), Collections.emptyList());
+      var current = shareHistory.getOrDefault(photo.historyId(), Collections.emptyList());
       if (photo.records == null || !photo.recordsCurrent()) return current;
-      var previous = shareHistory.getOrDefault(photo.records.oldKey(), Collections.emptyList());
+      var previous = shareHistory.getOrDefault(photo.records.previous(), Collections.emptyList());
       return ShareHistoryUi.merge(previous, current);
     } catch (IOException unavailable) {
       return Collections.emptyList();
@@ -1674,7 +1674,7 @@ public final class MainActivity extends DiagnosticActivity {
     RankingStore.Snapshot snapshot = displayedRanks;
     try {
       Set<String> ids = rankingIds(targets);
-      for (int member : targets) PhotoRecordRecovery.observe(photos.get(member));
+      for (int member : targets) PhotoContentIndex.observe(photos.get(member));
       boolean choose = !stars(snapshot, burstMembers).containsAll(ids);
       boolean batch = selecting;
       if (batch) {
@@ -1686,7 +1686,7 @@ public final class MainActivity extends DiagnosticActivity {
           .whenCompleteAsync(
               (result, error) -> {
                 if (rankingAccepted(result, error))
-                  PhotoRecordRecovery.changed(getApplicationContext());
+                  PhotoContentIndex.changed(getApplicationContext());
                 if (batch) savingStars = false;
                 if (isDestroyed() || isFinishing() || owner != rankingStore) return;
                 if (selecting) updateSelection();
@@ -3292,8 +3292,8 @@ public final class MainActivity extends DiagnosticActivity {
                   (result, error) -> {
                     boolean saved = rankingAccepted(result, error);
                     if (saved) {
-                      PhotoRecordRecovery.observe(photo);
-                      PhotoRecordRecovery.changed(getApplicationContext());
+                      PhotoContentIndex.observe(photo);
+                      PhotoContentIndex.changed(getApplicationContext());
                     }
                     DiagnosticLog.event(
                         saved ? "ranking.single.saved" : "ranking.single.failed", request);
@@ -4331,7 +4331,7 @@ public final class MainActivity extends DiagnosticActivity {
                   uris.add(Uri.parse("content://jp.nano.rawgallery.share/" + file.getName()));
                 ArrayList<String> historyKeys = new ArrayList<>();
                 for (PhotoRepository.Photo photo : selection) {
-                  PhotoRecordRecovery.observe(photo);
+                  PhotoContentIndex.observe(photo);
                   historyKeys.add(photo.historyId());
                 }
                 final String historySession =

@@ -62,7 +62,7 @@ public final class PhotoRepository {
     final PhotoIdentity movedIdentity;
     final MediaRevision mediaRevision;
     final ShareSourceRevision shareSourceRevision;
-    final PhotoRecordRecovery.Link records;
+    final PhotoContents.Identity records;
     private volatile String cachedLegacyArchiveKey;
 
     public Photo(Uri u, String n, String f, long s, long m, long t) {
@@ -123,7 +123,7 @@ public final class PhotoRepository {
       this.movedIdentity = movedIdentity;
       this.mediaRevision = mediaRevision;
       this.shareSourceRevision = shareSourceRevision;
-      this.records = PhotoRecordRecovery.lookup(this);
+      this.records = PhotoContentIndex.lookup(this);
     }
 
     String snapshotCacheKey() {
@@ -173,16 +173,16 @@ public final class PhotoRepository {
     }
 
     boolean recordsCurrent() {
-      return java.util.Objects.equals(records, PhotoRecordRecovery.lookup(this));
+      return java.util.Objects.equals(records, PhotoContentIndex.lookup(this));
     }
 
     String selectionId() throws IOException {
       if (!recordsCurrent()) throw new IOException("写真の記録を再確認しています");
-      return records == null ? archiveKey() : records.selection(archiveKey());
+      return records == null ? archiveKey() : records.selection();
     }
 
     String historyId() throws IOException {
-      return records == null || !recordsCurrent() ? archiveKey() : records.history(archiveKey());
+      return records == null || !recordsCurrent() ? archiveKey() : records.history();
     }
 
     String archiveKey() throws IOException {

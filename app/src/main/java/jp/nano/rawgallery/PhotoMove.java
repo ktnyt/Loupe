@@ -42,7 +42,6 @@ import java.util.stream.Collectors;
 import jp.nano.rawgallery.PhotoMoveState.FailureReason;
 import jp.nano.rawgallery.PhotoMoveState.TargetDiagnostic;
 import jp.nano.rawgallery.PhotoStorageInventory.Reason;
-import jp.nano.rawgallery.RecordEvidence.Detail;
 import jp.nano.rawgallery.camera.CameraImportGate;
 import jp.nano.rawgallery.camera.CameraImportHistoryPlan;
 import jp.nano.rawgallery.camera.CameraImportLedger;
@@ -3359,75 +3358,6 @@ final class PhotoMove implements AutoCloseable {
   record DisplayTarget(Uri uri, long bytes, String sha, String revision) {}
 
   DisplayTarget displayTarget(PhotoRepository.Photo photo) throws IOException {
-    return displayTarget(photo, null, new RecordEvidence.Trace());
-  }
-
-  static Uri reindexedUri(String volume, long id, String name) {
-    return name.toLowerCase(Locale.ROOT).endsWith(".ori")
-        ? OriMediaStore.uri(volume, id)
-        : ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id);
-  }
-
-  DisplayTarget reindexedTarget(
-      PhotoMoveStore evidence,
-      PhotoRepository.Photo photo,
-      ReindexedRecords.Source old,
-      RecordEvidence.Trace trace)
-      throws IOException {
-    PhotoRepository.requireReadableLibraryUri(photo.uri);
-    String sha = ReindexedRecords.digest(old, photo, evidence, ledger, trace);
-    if (PhotoRepository.cameraSyncDocumentPath(photo.uri) != null) {
-      trace.require(
-          android.provider.DocumentsContract.isTreeUri(photo.uri)
-              && PhotoRepository.currentDocumentMatches(context, photo),
-          RecordEvidence.Stage.DOCUMENT);
-      return new DisplayTarget(photo.uri, photo.size, sha, photo.snapshotCacheKey());
-    }
-    trace.require(
-        "media".equals(photo.uri.getAuthority())
-            && ContentUris.parseId(photo.uri) != ContentUris.parseId(old.uri()),
-        RecordEvidence.Stage.MEDIA_CONFLICT);
-    String volume = PhotoStorage.volumeOf(photo.uri);
-    Uri canonical = reindexedUri(volume, ContentUris.parseId(photo.uri), photo.name);
-    trace.require(!ledger.protectsStagedPhoto(canonical.toString()), RecordEvidence.Stage.BUSY);
-    Media row = find(canonical, FailureReason.TARGET_PIN);
-    trace.require(
-        row != null
-            && !row.pending()
-            && !row.trashed()
-            && row.hasGenerationIdentity()
-            && volume.equals(row.volume())
-            && photo.folder.equals(row.path())
-            && photo.name.equals(row.name())
-            && row.bytes() == photo.size
-            && row.modified() == photo.modified,
-        RecordEvidence.Stage.MEDIA_CONFLICT);
-    var revision = photo.mediaRevision;
-    if (revision != null)
-      trace.require(
-          revision.canonical().equals(canonical)
-              && revision.added() == row.generationAdded()
-              && revision.modified() == row.generationModified()
-              && revision.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume)),
-          RecordEvidence.Stage.PIN);
-    return new DisplayTarget(
-        MediaStore.setRequireOriginal(canonical), photo.size, sha, row.version());
-  }
-
-  DisplayTarget recordTarget(
-      PhotoMoveStore evidenceStore,
-      PhotoRepository.Photo photo,
-      PhotoRecordRecovery.Candidate old,
-      RecordEvidence.Trace trace)
-      throws IOException {
-    var proof = RecordEvidence.resolve(evidenceStore, ledger, old, photo, trace);
-    return displayTarget(photo, proof, trace);
-  }
-
-  private DisplayTarget displayTarget(
-      PhotoRepository.Photo photo, RecordEvidence.Proof proof, RecordEvidence.Trace trace)
-      throws IOException {
-    trace.stage = RecordEvidence.Stage.SCOPE;
     PhotoRepository.requireReadableLibraryUri(photo.uri);
     String path = PhotoRepository.cameraSyncDocumentPath(photo.uri);
     boolean document = path != null;
@@ -3445,77 +3375,36 @@ final class PhotoMove implements AutoCloseable {
     if (!document) path = photo.folder + photo.name;
     if (!path.startsWith("Pictures/CameraSync/") || !path.endsWith("/" + photo.name))
       throw targetChanged();
-    var matches =
-        proof == null
-            ? store.stagedDestinations(null, volume + ":" + path)
-            : List.of(proof.receipt());
+    var matches = store.stagedDestinations(null, volume + ":" + path);
     if (matches.size() != 1) throw targetChanged();
     var receipt = matches.get(0);
-    long expectedBytes = proof == null ? receipt.bytes() : proof.bytes();
-    String expectedSha = proof == null ? receipt.sha() : proof.sha();
+    long expectedBytes = receipt.bytes();
+    String expectedSha = receipt.sha();
     Uri canonical = Uri.parse(receipt.target());
-    trace.stage = RecordEvidence.Stage.BUSY;
     if (ledger.protectsStagedPhoto(receipt.target())) throw new InterruptedIOException("転送待ち");
-    trace.stage = RecordEvidence.Stage.RECEIPT;
     if (!volume.equals(receipt.pin().volume())
         || !volume.equals(PhotoStorage.volumeOf(canonical))
         || expectedBytes != photo.size
         || expectedSha == null
         || !expectedSha.matches("[0-9a-f]{64}")) throw targetChanged();
-    trace.stage = document ? RecordEvidence.Stage.DOCUMENT : RecordEvidence.Stage.MEDIA_CONFLICT;
     if (document) {
       if (!android.provider.DocumentsContract.isTreeUri(photo.uri)
           || !PhotoRepository.currentDocumentMatches(context, photo)) throw targetChanged();
     } else if (ContentUris.parseId(photo.uri) != ContentUris.parseId(canonical))
-      throw mediaConflict(trace, Detail.MEDIA_ID);
-    trace.stage = RecordEvidence.Stage.MEDIA_QUERY;
+      throw targetChanged();
     Media row = find(canonical, FailureReason.TARGET_PIN);
-    trace.stage = RecordEvidence.Stage.MEDIA_CONFLICT;
-    if (proof != null && receipt.sha() == null) {
-      // The ledger may be rebound to a reused URI. Require the original live publication.
-      var pin = receipt.pin();
-      trace.require(
-          row != null
-              && row.hasGenerationIdentity()
-              && pin.epoch() != null
-              && pin.epoch().equals(LegacyArchiveMoveProof.epoch(context, volume))
-              && pin.generationAdded() == row.generationAdded()
-              && pin.generationModified() == row.generationModified()
-              && row.version().equals(pin.version()),
-          RecordEvidence.Stage.PIN);
-    }
     // A granted tree can still expose a RAW that is no longer indexed by MediaStore.
-    if (row == null && !document) throw mediaConflict(trace, Detail.MEDIA_MISSING);
-    if (row != null) {
-      var issue = sourceIssue(row);
-      if (issue != null) {
-        var detail =
-            switch (issue) {
-              case OWNER_UNKNOWN -> Detail.MEDIA_OWNER_UNKNOWN;
-              case OTHER_OWNER -> Detail.MEDIA_OTHER_OWNER;
-              case PENDING -> Detail.MEDIA_PENDING;
-              case TRASHED -> Detail.MEDIA_TRASHED;
-              case SIZE_UNKNOWN -> Detail.MEDIA_SIZE_UNKNOWN;
-              case UNSUPPORTED_FOLDER -> Detail.MEDIA_FOLDER;
-              case UNSUPPORTED_FORMAT -> Detail.MEDIA_FORMAT;
-              default -> throw targetChanged();
-            };
-        throw mediaConflict(trace, detail);
-      }
-      if (!volume.equals(row.volume())) throw mediaConflict(trace, Detail.MEDIA_VOLUME);
-      if (!(row.path() + row.name()).equals(path)) throw mediaConflict(trace, Detail.MEDIA_PATH);
-      if (row.bytes() != photo.size) throw mediaConflict(trace, Detail.MEDIA_SIZE);
-    }
+    if (row == null && !document) throw targetChanged();
+    if (row != null
+        && (sourceIssue(row) != null
+            || !volume.equals(row.volume())
+            || !(row.path() + row.name()).equals(path)
+            || row.bytes() != photo.size)) throw targetChanged();
     return new DisplayTarget(
         document ? photo.uri : MediaStore.setRequireOriginal(canonical),
         expectedBytes,
         expectedSha,
         row == null ? null : row.version());
-  }
-
-  private static Failure mediaConflict(RecordEvidence.Trace trace, Detail reason) {
-    trace.detail(reason);
-    return targetChanged();
   }
 
   private boolean isPublishingDocument(
@@ -4033,7 +3922,7 @@ final class PhotoMove implements AutoCloseable {
     return in;
   }
 
-  private static String hash(InputStream in, OutputStream out, long bytes, BooleanSupplier stopped)
+  static String hash(InputStream in, OutputStream out, long bytes, BooleanSupplier stopped)
       throws IOException {
     return hash(in, out, bytes, stopped, null, null);
   }

@@ -33,9 +33,9 @@ record LiveBurst(List<Integer> members, Map<Uri, Uri> locations) {
       }
     }
     if (found == null || mapped.size() != open.size()) return null;
-    // A duplicated archive identity would make selecting one frame affect another.
+    // Two copies of one content identity share a selection flag.
     Set<String> ids = new HashSet<>();
-    for (int index : found) if (!ids.add(next.photos.get(index).archiveKey())) return null;
+    for (int index : found) if (!ids.add(next.photos.get(index).selectionId())) return null;
     return new LiveBurst(List.copyOf(found), mapped);
   }
 }

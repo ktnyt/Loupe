@@ -542,7 +542,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates())) {
           if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           if (sdRebuild != null) sdRebuild.unchanged();
-          PhotoRecordRecovery.schedule(c, generation, previousUpdate);
+          PhotoContentIndex.schedule(c, generation, previousUpdate);
           return false;
         }
       }
@@ -803,7 +803,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
         db.insertWithOnConflict("state", null, state, SQLiteDatabase.CONFLICT_REPLACE);
         if (generation != GalleryRemount.state.generation()
             || !access.equals(GalleryRemount.Access.read(c))) throw new StorageChanged();
-        invalidated = PhotoRecordRecovery.invalidatePublication();
+        invalidated = PhotoContentIndex.invalidatePublication();
         db.setTransactionSuccessful();
       } finally {
         db.endTransaction();
@@ -811,7 +811,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       boolean restored = GalleryRemount.state.pending();
       GalleryRemount.state.published(generation);
       EarlyGallery.published(photos);
-      PhotoRecordRecovery.schedule(c, generation, publishedAt);
+      PhotoContentIndex.schedule(c, generation, publishedAt);
       // A background publisher may be ahead of the activity's queued rescan.
       if ((invalidated || restored) && GalleryRemount.state.stableGeneration() == generation)
         EarlyDisplay.changed();

@@ -132,10 +132,16 @@ final class DashboardChecks {
                 "completed scan survives close");
             screen.scanSource = () -> null;
             var recovery = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
+            recovery.update(GalleryProgress.Stage.RECOVERY, 2, -1);
+            require(
+                recovery.snapshot().title().equals("写真の内容を確認中")
+                    && recovery.snapshot().detail().equals("2枚を確認"),
+                "content check in progress");
             recovery.recovered(3, 4);
             require(
-                recovery.snapshot().detail().equals("照合一致 3件\n確認できず 4件"),
-                "separate matches and rejections");
+                recovery.snapshot().title().equals("写真の内容確認（直近の結果）")
+                    && recovery.snapshot().detail().equals("確認済み 3枚\n確認できず 4枚"),
+                "separate verified and unverified counts");
             var interrupted = new GalleryProgress.Run(GalleryProgress.Stage.MEDIA);
             interrupted.close();
             interrupted.complete(1);
