@@ -4806,6 +4806,18 @@ final class PhotoStorageChecks {
     }
 
     void clean(Cleanup cleanup) {
+      // A rebuild can still be opening the scoped content database on its index worker.
+      // Do not race that reader or remove its database if the barrier fails.
+      try {
+        PhotoContentIndex.drain();
+      } catch (Exception failure) {
+        if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+        cleanup.attempt(
+            () -> {
+              throw new IOException("Isolated content index did not stop", failure);
+            });
+        return;
+      }
       Context base = getBaseContext();
       // These are physical filenames, already scoped. Deleting a database also deletes its
       // sidecars.
