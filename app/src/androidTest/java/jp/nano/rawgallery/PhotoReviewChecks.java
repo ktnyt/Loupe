@@ -115,7 +115,9 @@ final class PhotoReviewChecks {
       throws Exception {
     View root = screen.getWindow().getDecorView();
     String importing = "写真を取り込み中です。残り12件";
-    String moving = "保存先へ転送中　30 / 100枚\n残り約2分";
+    var estimate = new PhotoReviewBlocker.Estimate();
+    estimate.sample("外部ストレージに転送中", 29, 100, 0);
+    String moving = estimate.sample("外部ストレージに転送中", 30, 100, 1500);
     TagDetailChecks.ui(
         t,
         () -> {
@@ -148,6 +150,9 @@ final class PhotoReviewChecks {
           click(root, "もう一度確認");
         });
     waitForReason(t, root, importing);
+    samples.blocker = "クラウド保管済みの写真を端末で整理中 2 / 10件";
+    TagDetailChecks.ui(t, () -> screen.mediaChanges.onChange(false));
+    waitForReason(t, root, samples.blocker);
     samples.blocker = null;
   }
 

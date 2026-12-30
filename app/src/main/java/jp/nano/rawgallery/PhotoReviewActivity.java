@@ -170,7 +170,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   private static final String CHANGED = "履歴が変わりました。もう一度確認してください。";
   private volatile int displayGeneration;
-  private final ContentObserver mediaChanges =
+  final ContentObserver mediaChanges =
       new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override
         public void onChange(boolean selfChange) {
@@ -221,7 +221,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
     rows.reset();
     action.setText("中止");
     status.setText("確認する写真を準備中…");
-    showTime();
+    detail.setText("対象枚数が決まると残り時間を見積もります。");
     list.postDelayed(refresh, 1000);
     progress.setVisibility(View.GONE);
     progress.setIndeterminate(true);

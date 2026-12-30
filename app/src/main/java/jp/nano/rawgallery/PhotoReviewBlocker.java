@@ -18,6 +18,7 @@ final class PhotoReviewBlocker {
     return CameraImportGate.busyForDisplayRecovery()
         || PhotoMoveStatus.current().running()
         || StagedPhotoTransfer.state(context).transferring()
+        || E2Cleanup.progress() != null
         || E2TransferStatus.restoringLocally();
   }
 
@@ -53,6 +54,9 @@ final class PhotoReviewBlocker {
                   : "外部ストレージへの転送を準備中";
       return estimate.sample(label, -1, -1, now);
     }
+    var cleanup = E2Cleanup.progress();
+    if (cleanup != null)
+      return estimate.sample("クラウド保管済みの写真を端末で整理中", cleanup.processed(), cleanup.total(), now);
     if (E2TransferStatus.restoringLocally()) return estimate.sample("クラウドの写真を端末に復元中", -1, -1, now);
     estimate.stage = null;
     return "";
