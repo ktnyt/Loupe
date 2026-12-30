@@ -65,12 +65,20 @@ public final class PreviewPreparationJob extends JobService {
     return charging && !browsing && !transferring;
   }
 
-  private static boolean transferring(Context c) {
-    return CameraImportGate.hasAcceptedTransfer()
-        || CameraImportGate.lock.isLocked()
-        || StagedPhotoTransfer.state(c).transferring()
-        || E2SyncJob.running()
-        || E2TransferStatus.anyRunning();
+  // Automatic uploads read originals. Only local mutations and interactive transfers
+  // need to preempt the charging-only, single-threaded preview worker.
+  private static String transferBlocker(Context c) {
+    if (CameraImportGate.busyForDisplayRecovery()) return "CAMERA_IO";
+    if (StagedPhotoTransfer.state(c).transferring()) return "STAGED_TRANSFER";
+    if (PhotoMoveStatus.current().running()) return "PHOTO_MOVE";
+    if (E2Cleanup.progress() != null || E2Cleanup.reconciling()) return "LOCAL_CLEANUP";
+    if (E2TransferStatus.restoringLocally()) return "LOCAL_RESTORE";
+    if (E2TransferStatus.anyRunning()) return "MANUAL_TRANSFER";
+    return "NONE";
+  }
+
+  static boolean transferring(Context c) {
+    return !"NONE".equals(transferBlocker(c));
   }
 
   private static boolean charging(Context c) {
@@ -125,8 +133,15 @@ public final class PreviewPreparationJob extends JobService {
 
   static org.json.JSONObject diagnostics(Context c) throws org.json.JSONException {
     synchronized (active) {
-      return PreparationFailures.snapshot(
-          c.getSharedPreferences("preview-preparation", 0), active.get() > 0);
+      var summary =
+          PreparationFailures.snapshot(
+              c.getSharedPreferences("preview-preparation", 0), active.get() > 0);
+      if (summary != null) {
+        summary.put("auto_sync_now", E2SyncJob.running());
+        summary.put("transfer_blocker_now", transferBlocker(c));
+        summary.put("browsing_now", browsing());
+      }
+      return summary;
     }
   }
 

@@ -132,6 +132,11 @@ final class PreparationDiagnosticsChecks {
       // The timed-out reservation is now in backoff. Resume it without forcing another OS job.
       var prior = GalleryProgress.preview;
       var session = new PreviewPreparationJob.Foreground();
+      // Simulate the automatic job owning its slot without a network connection or account.
+      var syncField = E2SyncJob.class.getDeclaredField("RUNNING");
+      syncField.setAccessible(true);
+      var sync = (java.util.concurrent.atomic.AtomicBoolean) syncField.get(null);
+      require(sync.compareAndSet(false, true), "unexpected active cloud job");
       try {
         synchronized (field.get(null)) {
           session.check(context);
@@ -150,7 +155,35 @@ final class PreparationDiagnosticsChecks {
             GalleryProgress.preview.snapshot().state() == GalleryProgress.State.INTERRUPTED,
             "foreground preparation must stop when leaving");
         require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+        require(
+            !PreviewPreparationJob.transferring(context), "automatic backup blocked preparation");
+        E2TransferStatus.beginLocalRestore();
+        try {
+          require(PreviewPreparationJob.transferring(context), "restore must pause preparation");
+        } finally {
+          E2TransferStatus.endLocalRestore();
+        }
+        // Replace the inventory sentinel with a real JPEG and prove a preview can be created.
+        Files.delete(image.toPath());
+        Files.delete(metadata.toPath());
+        var bitmap =
+            android.graphics.Bitmap.createBitmap(
+                640, 480, android.graphics.Bitmap.Config.ARGB_8888);
+        try (var out = new FileOutputStream(source)) {
+          bitmap.eraseColor(android.graphics.Color.BLUE);
+          require(
+              bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out),
+              "JPEG fixture");
+        } finally {
+          bitmap.recycle();
+        }
+        var repository = new PhotoRepository(context, true);
+        require(
+            repository.prepare(photo, () -> PreviewPreparationJob.transferring(context))
+                && repository.reviewPreview(photo) != null,
+            "missing preview during automatic backup");
       } finally {
+        sync.set(false);
         session.close();
       }
     } finally {
