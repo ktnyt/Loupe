@@ -138,6 +138,7 @@ public final class PreviewPreparationJob extends JobService {
     }
     if (browsing()) return false;
     scheduled.incrementAndGet();
+    starts.incrementAndGet();
     Foreground owner = foreground;
     if (owner != null) owner.stopPass();
     PreparationTrace trace = new PreparationTrace();
@@ -177,6 +178,7 @@ public final class PreviewPreparationJob extends JobService {
         < 1024L * 1024 * 1024;
   }
 
+  private static final AtomicInteger starts = new AtomicInteger();
   private static final AtomicInteger scheduled = new AtomicInteger();
   private static volatile Foreground foreground;
 
@@ -197,6 +199,7 @@ public final class PreviewPreparationJob extends JobService {
     }
 
     void check(Context context) {
+      int generation = starts.get();
       if (closed
           || done
           || running != null
@@ -216,7 +219,10 @@ public final class PreviewPreparationJob extends JobService {
       WORKER.execute(
           () -> {
             try {
-              if (closed || scheduled.get() > 0 || trace.cancel.get()) return;
+              if (closed
+                  || trace.cancel.get()
+                  || context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null
+                  || !PreviewResume.stillPending(generation, starts.get(), scheduled.get())) return;
               boolean retry = new Pass(context).run(trace);
               done = !retry;
               if (retry) nextCheck = SystemClock.elapsedRealtime() + 30000;
@@ -359,7 +365,11 @@ public final class PreviewPreparationJob extends JobService {
               trace.sample();
               failureStage = PreparationFailures.Stage.PLACEHOLDER;
               trace.stage(PreparationTrace.Stage.PLACEHOLDER);
-              if (!cancel.get() && !paused() && !PreviewPlaceholders.get(context).has(p)) {
+              if (cancel.get() || paused()) {
+                retry = true;
+                break;
+              }
+              if (!PreviewPlaceholders.get(context).has(p)) {
                 android.graphics.Bitmap small = PhotoRepository.bitmap(repository.preview(p), 64);
                 try {
                   if (cancel.get() || paused()) {

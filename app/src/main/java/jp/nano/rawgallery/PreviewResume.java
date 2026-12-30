@@ -5,6 +5,10 @@ import android.os.BatteryManager;
 final class PreviewResume {
   private PreviewResume() {}
 
+  static boolean stillPending(int observedStarts, int currentStarts, int running) {
+    return observedStarts == currentStarts && running == 0;
+  }
+
   static boolean powered(int plugged, int status) {
     return plugged != 0
         && (status == BatteryManager.BATTERY_STATUS_CHARGING

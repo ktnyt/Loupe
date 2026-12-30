@@ -8,6 +8,13 @@ import org.junit.jupiter.api.Test;
 
 class PreviewResumeTest {
   @Test
+  void rejectsHandoffEvenIfSchedulerFinishedBeforeWorkerStarted() {
+    assertTrue(PreviewResume.stillPending(7, 7, 0));
+    assertFalse(PreviewResume.stillPending(7, 7, 1));
+    assertFalse(PreviewResume.stillPending(7, 8, 0));
+  }
+
+  @Test
   void pluggedAloneIsNotEnough() {
     assertFalse(PreviewResume.powered(0, BatteryManager.BATTERY_STATUS_CHARGING));
     assertFalse(PreviewResume.powered(1, BatteryManager.BATTERY_STATUS_NOT_CHARGING));
