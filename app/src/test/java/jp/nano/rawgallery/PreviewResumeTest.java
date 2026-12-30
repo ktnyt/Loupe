@@ -8,6 +8,14 @@ import org.junit.jupiter.api.Test;
 
 class PreviewResumeTest {
   @Test
+  void stopOnLowStorageEvenWhileCharging() {
+    assertTrue(PreviewResume.canPrepare(true, false));
+    assertFalse(PreviewResume.canPrepare(true, true));
+    assertFalse(PreviewResume.canPrepare(false, false));
+    assertTrue(PreviewResume.canPrepare(true, false));
+  }
+
+  @Test
   void rejectsHandoffEvenIfSchedulerFinishedBeforeWorkerStarted() {
     assertTrue(PreviewResume.stillPending(7, 7, 0));
     assertFalse(PreviewResume.stillPending(7, 7, 1));

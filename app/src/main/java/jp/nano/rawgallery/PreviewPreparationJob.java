@@ -172,6 +172,12 @@ public final class PreviewPreparationJob extends JobService {
     return true;
   }
 
+  private static boolean powerAndStorageReady(Context context) {
+    return PreviewResume.canPrepare(
+        charging(context),
+        context.registerReceiver(null, new IntentFilter(Intent.ACTION_DEVICE_STORAGE_LOW)) != null);
+  }
+
   // Preserve existing previews: do not count bytes that require cache eviction.
   private static boolean lowSpace(Context context) {
     return new android.os.StatFs(context.getFilesDir().getPath()).getAvailableBytes()
@@ -207,12 +213,10 @@ public final class PreviewPreparationJob extends JobService {
           || SystemClock.elapsedRealtime() < nextCheck
           || browsing()) return;
       nextCheck = SystemClock.elapsedRealtime() + 5000;
-      if (!charging(context)
+      if (!powerAndStorageReady(context)
           || transferring(context)
           || context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null
-          || lowSpace(context)
-          || context.registerReceiver(null, new IntentFilter(Intent.ACTION_DEVICE_STORAGE_LOW))
-              != null) return;
+          || lowSpace(context)) return;
       PreparationTrace trace = new PreparationTrace();
       running = trace;
       foreground = this;
@@ -246,15 +250,15 @@ public final class PreviewPreparationJob extends JobService {
 
     // JobScheduler also cancels the attempt on unplug. Avoid a battery-service IPC per row/chunk.
     private volatile long nextPowerCheck;
-    private boolean chargingAtCheck;
+    private boolean readyAtCheck;
 
     private boolean paused() {
       long now = SystemClock.elapsedRealtime();
       if (now >= nextPowerCheck) {
-        chargingAtCheck = charging(context);
+        readyAtCheck = powerAndStorageReady(context);
         nextPowerCheck = now + 1000;
       }
-      return !allowed(chargingAtCheck, browsing(), transferring(context));
+      return !allowed(readyAtCheck, browsing(), transferring(context));
     }
 
     // The worker is single-threaded. Measure new previews separately from the inventory.
