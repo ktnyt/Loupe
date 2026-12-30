@@ -22,6 +22,18 @@ final class PhotoContentIndex {
   private static volatile Publication active = new Publication(-1, Map.of());
   private static final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
   private static long latest, latestMount;
+  private static volatile long migrationMount = -1;
+
+  static synchronized boolean requestMigration(Context context) {
+    if (latest == 0
+        || !current(latestMount, latest)
+        || migrationMount >= 0
+        || ExactRecordMigration.state(context).getBoolean("complete", false)) return false;
+    migrationMount = latestMount;
+    enqueue(context.getApplicationContext(), latestMount, latest, 0);
+    return true;
+  }
+
   private static ScheduledFuture<?> pending, edited;
 
   private record Observed(long mount, PhotoRepository.Photo photo) {}
@@ -37,6 +49,7 @@ final class PhotoContentIndex {
 
   static synchronized boolean invalidatePublication() {
     latest = 0;
+    migrationMount = -1;
     if (pending != null) pending.cancel(false);
     return publishVerified(-1, Map.of());
   }
@@ -339,7 +352,12 @@ final class PhotoContentIndex {
         var catalog = new PhotoContents(app)) {
       var shared = history.snapshot().keySet();
       var imports = CameraImportLedger.get(app).publishedDigests();
+      ExactRecordMigration.Matches migration;
       try (var moves = new PhotoMoveStore(app)) {
+        migration =
+            migrationMount == mount
+                ? ExactRecordMigration.load(moves.getReadableDatabase(), ranks, shared, stopped)
+                : null;
         moves.addPublishedDigests(imports, stopped);
       }
       var old = catalog.records();
@@ -384,7 +402,14 @@ final class PhotoContentIndex {
             var photo = GalleryIndex.photo(rows, 3);
             if (photo.size <= 0 || photo.isVideo() || photo.isArchived()) continue;
             String snapshot = photo.snapshotCacheKey();
-            if (priority.contains(snapshot)
+            boolean exact =
+                migration != null
+                    && migration.observe(
+                        photo.modified > 0 ? PhotoIdentityIndex.location(photo) : "",
+                        photo.archiveKey(),
+                        snapshot);
+            if (exact
+                || priority.contains(snapshot)
                 || files.containsKey(snapshot)
                 || sizes.contains(photo.size)
                 || published(photo, imports) != null
@@ -447,6 +472,28 @@ final class PhotoContentIndex {
       PhotoMove.check(stopped);
       if (!additions.isEmpty() || !changes.isEmpty()) catalog.save(additions, changes);
       catalog.remember(addedAliases);
+      if (migration != null) {
+        var now = currentRows(app, candidates.values(), stopped);
+        for (String snapshot : new HashSet<>(migration.targets.values())) {
+          if (!links.containsKey(snapshot)) continue;
+          var photo = candidates.get(snapshot);
+          try {
+            requireCurrent(app, photo, now);
+            if (!links.get(snapshot).sha().equals(owners.get(photo.archiveKey())))
+              links.remove(snapshot);
+          } catch (IOException stale) {
+            links.remove(snapshot);
+          }
+        }
+        PhotoMove.check(stopped);
+        synchronized (PhotoContentIndex.class) {
+          if (!current(mount, updated) || migrationMount != mount) return;
+          migration.persist(catalog, history, links, owners, new RankingStore(app).awaitReady());
+          if (!ExactRecordMigration.state(app).edit().putBoolean("complete", true).commit())
+            throw new IOException("Could not finish record migration");
+          migrationMount = -1;
+        }
+      }
       var aliases = new HashMap<String, Set<String>>();
       owners.forEach((key, sha) -> aliases.computeIfAbsent(sha, k -> new HashSet<>()).add(key));
       var latestRanks = new RankingStore(app).awaitReady();
