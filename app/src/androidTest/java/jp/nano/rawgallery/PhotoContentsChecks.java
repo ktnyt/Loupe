@@ -28,6 +28,10 @@ final class PhotoContentsChecks {
         catalog.save(List.of(id), Map.of("new", file));
         if (!file.equals(catalog.files().get("new")))
           throw new AssertionError("move preserves selection");
+        var another = "d".repeat(64);
+        catalog.remember(Map.of(another, sha));
+        if (!sha.equals(catalog.aliases().get(another)) || !sha.equals(catalog.aliases().get(old)))
+          throw new AssertionError("retain both verified references");
         try {
           catalog.save(List.of(new PhotoContents.Identity("bad", 0, old, old, old)), Map.of());
           throw new AssertionError("invalid hash");
