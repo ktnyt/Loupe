@@ -458,13 +458,17 @@ final class PhotoRecordRecovery {
       Map<String, PhotoContents.FileKey> files,
       RecordEvidence.Trace trace)
       throws IOException {
+    var clashes = new HashSet<String>();
     var db = catalog.getWritableDatabase();
     db.beginTransaction();
     try {
       var known = catalog.records();
       var claims = catalog.aliases();
-      var clashes = new HashSet<String>();
-      for (var id : known.values()) for (String key : keys(id)) claims.putIfAbsent(key, id.sha());
+      for (var id : known.values())
+        for (String key : keys(id)) {
+          String prior = claims.putIfAbsent(key, id.sha());
+          if (prior != null && !prior.equals(id.sha())) clashes.add(key);
+        }
       for (var id : confirmed.values()) {
         if (known.containsKey(id.sha()) && !known.get(id.sha()).equals(id)) trace.different++;
         for (String key : keys(id)) {
@@ -504,6 +508,7 @@ final class PhotoRecordRecovery {
       var id = entry.getValue();
       var file = files.get(entry.getKey());
       if (file != null
+          && Collections.disjoint(keys(id), clashes)
           && file.sha().equals(id.sha())
           && file.equals(storedFiles.get(entry.getKey()))
           && saved.containsKey(id.sha())

@@ -60,6 +60,11 @@ final class PhotoContentsChecks {
         }
         if (!catalog.records().equals(Map.of(sha, id)))
           throw new AssertionError("invalid hash rollback");
+        catalog.save(
+            List.of(new PhotoContents.Identity(other, 50, other, other, current)), Map.of());
+        if (PhotoRecordRecovery.persist(catalog, Map.of("old", id), Map.of("old", file), trace) != 0
+            || trace.conflicting != 2)
+          throw new AssertionError("reject conflicted legacy keys even if cached");
       }
     } finally {
       app.deleteDatabase(db);
