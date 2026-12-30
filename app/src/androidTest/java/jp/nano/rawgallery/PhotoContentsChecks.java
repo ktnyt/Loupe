@@ -19,7 +19,10 @@ final class PhotoContentsChecks {
         catalog.save(
             List.of(new PhotoContents.Identity(sha, 50, current, current, current)),
             Map.of("new", file));
-        if (!catalog.records().equals(Map.of(sha, id)) || !file.equals(catalog.files().get("new")))
+        if (!catalog.records().equals(Map.of(sha, id)) || catalog.files().containsKey("new"))
+          throw new AssertionError("conflicting binding");
+        catalog.save(List.of(id), Map.of("new", file));
+        if (!file.equals(catalog.files().get("new")))
           throw new AssertionError("move preserves selection");
         try {
           catalog.save(List.of(new PhotoContents.Identity("bad", 0, old, old, old)), Map.of());

@@ -86,7 +86,13 @@ final class PhotoContents extends SQLiteOpenHelper {
     var db = getWritableDatabase();
     db.beginTransaction();
     try {
+      var blocked = new HashSet<String>();
+      var existing = records();
       for (var id : added) {
+        if (existing.containsKey(id.sha) && !existing.get(id.sha).equals(id)) {
+          blocked.add(id.sha);
+          continue;
+        }
         if (id.bytes <= 0
             || !id.sha.matches("[0-9a-f]{64}")
             || !id.selection.matches("[0-9a-f]{64}")
@@ -99,6 +105,7 @@ final class PhotoContents extends SQLiteOpenHelper {
       }
       for (var entry : cache.entrySet()) {
         var file = entry.getValue();
+        if (blocked.contains(file.sha)) continue;
         db.execSQL(
             "INSERT OR REPLACE INTO files SELECT ?,sha,? FROM identities WHERE sha=?",
             new Object[] {entry.getKey(), file.witness, file.sha});

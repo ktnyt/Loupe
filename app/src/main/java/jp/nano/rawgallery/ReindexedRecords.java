@@ -128,39 +128,27 @@ final class ReindexedRecords {
       ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id).toString()
     };
     var entries = ledger.moveContents(null, refs);
-    // A second MediaStore registration can use a collision key, while the import
-    // still points at the first registration. Never match by the basename alone.
     if (entries.isEmpty()
-        && old.move() == null
-        && old.version().startsWith(file + "\n")
-        && old.key()
-            .equals(PhotoKeyDigest.sha256("location\n" + old.location() + "\n" + old.version()))) {
-      String originalKey =
-          PhotoKeyDigest.sha256(path.substring(1) + ":" + photo.size + ":" + photo.modified);
-      String prefix = "\n" + photo.size + ":" + photo.modified + ":";
-      String first;
-      try (var rows =
-          store
-              .getReadableDatabase()
-              .rawQuery(
-                  "SELECT media_version FROM local_photos WHERE location=? AND archive_key=? AND move_uri IS NULL",
-                  new String[] {old.location(), originalKey})) {
-        trace.require(rows.moveToFirst(), RecordEvidence.Stage.LEDGER_MISSING);
-        first = rows.getString(0);
-        trace.require(!rows.moveToNext(), RecordEvidence.Stage.LEDGER_MULTIPLE);
+        && !old.version().startsWith("staged-birth\n")
+        && !ledger.protectsStagedPhoto(file.toString())
+        && !ledger.protectsStagedPhoto(image.toString())
+        && store.stagedDestinations(null, volume + ":" + path.substring(1)).isEmpty()) {
+      var receipts = trace.archive.getOrDefault(file.toString(), List.of());
+      if (receipts.size() == 1 && receipts.get(0).verified()) {
+        var saved = receipts.get(0).record();
+        if (saved != null
+            && saved.verifiedAt() > 0
+            && saved.uri().equals(file.toString())
+            && saved.size() == photo.size
+            && saved.modified() == photo.modified
+            && saved.name().equals(photo.name)
+            && (saved.folder() + saved.name()).equals(path.substring(1))
+            && saved.added() > 0
+            && old.version()
+                .startsWith(
+                    file + "\n" + photo.size + ":" + photo.modified + ":" + saved.added() + ":"))
+          return saved.sha();
       }
-      var primary = Uri.parse(mediaReference(first));
-      trace.require(
-          first.startsWith(primary + prefix)
-              && old.version().startsWith(file + prefix)
-              && first.substring(first.indexOf('\n')).matches("\\n\\d+:\\d+:\\d+:-?\\d+")
-              && !primary.equals(file)
-              && volume.equals(PhotoStorage.volumeOf(primary))
-              && Long.parseLong(first.split("\n")[1].split(":")[2])
-                  < Long.parseLong(old.version().split("\n")[1].split(":")[2]),
-          RecordEvidence.Stage.BINDING);
-      var prior = new Source(originalKey, old.location(), first, null, primary);
-      return digest(prior, photo, store, ledger, trace);
     }
     trace.require(
         entries.size() == 1,

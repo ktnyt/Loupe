@@ -609,6 +609,8 @@ final class DiagnosticExport {
               }
             }
             if ("records.recovered".equals(event) && data.has("legacy_verified")) {
+              if (data.has("persisted"))
+                valid &= scrollNumber(data, output, "persisted", 0, Integer.MAX_VALUE);
               valid &= scrollNumber(data, output, "legacy_verified", 0, Integer.MAX_VALUE);
               for (var stage : RecordEvidence.Stage.values())
                 valid &= scrollNumber(data, output, stage.field(), 0, Integer.MAX_VALUE);

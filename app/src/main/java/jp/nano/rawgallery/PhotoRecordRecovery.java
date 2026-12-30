@@ -356,6 +356,7 @@ final class PhotoRecordRecovery {
       }
       var reserved = new HashSet<String>();
       for (var v : links.values()) reserved.add(v.link.oldKey);
+      trace.archive = new LegacyArchiveMoveProof.Records(app).read(stopped).records();
       int checked = 0;
       for (var entry : possible.entrySet()) {
         PhotoMove.check(stopped);
@@ -428,12 +429,24 @@ final class PhotoRecordRecovery {
             v.snapshot(), new PhotoContents.FileKey(v.sha(), PhotoContents.token(v.witness())));
       }
       conflicts.forEach(seeded::remove);
-      if (!conflicts.isEmpty()) throw new IOException("Duplicate historical identities");
+      cache.values().removeIf(f -> conflicts.contains(f.sha()));
       PhotoMove.check(stopped);
       try (var catalog = new PhotoContents(app)) {
+        var existing = catalog.records();
+        seeded
+            .values()
+            .removeIf(id -> existing.containsKey(id.sha()) && !id.equals(existing.get(id.sha())));
+        cache.values().removeIf(f -> !seeded.containsKey(f.sha()));
         catalog.save(seeded.values(), cache);
-        if (!catalog.records().entrySet().containsAll(seeded.entrySet()))
-          throw new IOException("Conflicting content identities");
+        var saved = catalog.records();
+        var storedFiles = catalog.files();
+        int durable = 0;
+        for (var entry : cache.entrySet()) {
+          var file = entry.getValue();
+          if (file.equals(storedFiles.get(entry.getKey()))
+              && seeded.get(file.sha()).equals(saved.get(file.sha()))) durable++;
+        }
+        trace.persisted = durable;
       }
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
