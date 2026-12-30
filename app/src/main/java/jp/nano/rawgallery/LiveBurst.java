@@ -15,9 +15,9 @@ record LiveBurst(List<Integer> members, Map<Uri, Uri> locations) {
     for (int i : open) {
       var photo = before.get(i);
       if (!locations.add(photo.uri) || previous.put(photo.archiveKey(), photo) != null) return null;
-      keys.add(MainActivity.selectionKey(photo));
+      keys.add(GallerySelection.selectionKey(photo));
     }
-    var moves = MainActivity.relocationKeys(keys);
+    var moves = GallerySelection.relocationKeys(keys);
     List<Integer> found = null;
     Map<Uri, Uri> mapped = new HashMap<>();
     for (var group : next.bundles) {
@@ -26,7 +26,7 @@ record LiveBurst(List<Integer> members, Map<Uri, Uri> locations) {
         if (!locations.contains(photo.uri) && photo.movedIdentity == null) continue;
         var old = previous.get(photo.archiveKey());
         if (old == null) continue;
-        if (!MainActivity.selectionKey(old).equals(MainActivity.restoredKey(photo, moves)))
+        if (!GallerySelection.selectionKey(old).equals(GallerySelection.restoredKey(photo, moves)))
           return null;
         if (found != null && found != group || mapped.put(old.uri, photo.uri) != null) return null;
         found = group;

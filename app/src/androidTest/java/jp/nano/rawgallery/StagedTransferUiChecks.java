@@ -298,27 +298,53 @@ final class StagedTransferUiChecks {
         new PhotoRepository.Photo(
             before.uri, before.name, before.folder, before.size, 90, before.taken, 91, 92);
     var keys =
-        MainActivity.selectionKeys(java.util.Set.of(before.uri.toString()), List.of(before, other));
+        GallerySelection.selectionKeys(
+            java.util.Set.of(before.uri.toString()), List.of(before, other));
     require(
-        MainActivity.restoreSelection(keys, null, List.of(moved, replacement, other))
+        GallerySelection.restoreSelection(keys, null, List.of(moved, replacement, other))
             .equals(java.util.Set.of(moved.uri.toString())),
         "Selection follows exact moved photo, not reused URI");
     require(
-        MainActivity.restoreSelection(keys, null, List.of(replacement, other)).isEmpty(),
+        GallerySelection.restoreSelection(keys, null, List.of(replacement, other)).isEmpty(),
         "A replacement does not inherit selection");
     var burst =
-        MainActivity.selectionKeys(
+        GallerySelection.selectionKeys(
             java.util.Set.of(before.uri.toString(), other.uri.toString()), List.of(before, other));
     require(
         List.of(0, 1)
             .equals(
-                MainActivity.restoreBurstKeys(
+                GallerySelection.restoreBurstKeys(
                     burst, List.of(moved, other), List.of(List.of(0, 1)))),
         "Burst survives relocation");
     require(
-        MainActivity.restoreBurstKeys(burst, List.of(replacement, other), List.of(List.of(0, 1)))
+        GallerySelection.restoreBurstKeys(
+                burst, List.of(replacement, other), List.of(List.of(0, 1)))
             == null,
         "Burst does not accept a recycled row");
+    require(
+        GallerySelection.restoreSelection(keys, null, List.of(moved, moved)).isEmpty(),
+        "Two matching rows cannot receive a single selection");
+    var reversed = List.of(List.of(1, 0));
+    require(
+        List.of(1, 0)
+            .equals(
+                GallerySelection.restoreLegacyBurst(
+                    List.of(before.uri.toString(), other.uri.toString()),
+                    List.of(before, other),
+                    reversed)),
+        "Legacy burst reopens in current gallery order");
+    require(
+        GallerySelection.restoreLegacyBurst(
+                List.of(before.uri.toString(), other.uri.toString()),
+                List.of(moved, other),
+                reversed)
+            == null,
+        "Legacy URIs cannot establish a move");
+    require(
+        GallerySelection.restoreBurstKeys(
+                List.of(keys.get(0), keys.get(0)), List.of(moved, moved), reversed)
+            == null,
+        "Duplicate keys cannot restore a burst");
   }
 
   private static void settledCapture(

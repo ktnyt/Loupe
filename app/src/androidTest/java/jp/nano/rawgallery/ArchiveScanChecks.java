@@ -208,7 +208,7 @@ final class ArchiveScanChecks {
       var fresh = only(entries(repository.scan("すべて"), folder, "warm.jpg"));
       check(fresh.uri.equals(warmPhoto.uri) && fresh.size == warmPhoto.size, "same row and size");
       var selected =
-          MainActivity.selectionKeys(List.of(warmPhoto.uri.toString()), List.of(warmPhoto));
+          GallerySelection.selectionKeys(List.of(warmPhoto.uri.toString()), List.of(warmPhoto));
       var replacement =
           new PhotoRepository.Photo(
               warmPhoto.uri,
@@ -224,9 +224,9 @@ final class ArchiveScanChecks {
               fresh.shareSourceRevision);
       check(
           warmPhoto.tagSource().equals(replacement.tagSource())
-              && MainActivity.restoreSelection(selected, null, List.of(warmPhoto)).size() == 1
-              && MainActivity.restoreSelection(selected, null, List.of(replacement)).isEmpty()
-              && MainActivity.restoreSelection(
+              && GallerySelection.restoreSelection(selected, null, List.of(warmPhoto)).size() == 1
+              && GallerySelection.restoreSelection(selected, null, List.of(replacement)).isEmpty()
+              && GallerySelection.restoreSelection(
                       null, List.of(warmPhoto.uri.toString()), List.of(replacement))
                   .isEmpty(),
           "restoring an activity must not select a new generation with identical timestamps");
@@ -257,9 +257,10 @@ final class ArchiveScanChecks {
               null,
               null,
               fresh.shareSourceRevision);
-      var cameraKeys = MainActivity.selectionKeys(List.of(camera.uri.toString()), List.of(camera));
+      var cameraKeys =
+          GallerySelection.selectionKeys(List.of(camera.uri.toString()), List.of(camera));
       check(
-          MainActivity.restoreSelection(cameraKeys, null, List.of(reused)).isEmpty(),
+          GallerySelection.restoreSelection(cameraKeys, null, List.of(reused)).isEmpty(),
           "ordinary CameraSync replacement must not inherit selection");
       var moved =
           new PhotoRepository.Photo(
@@ -277,7 +278,7 @@ final class ArchiveScanChecks {
               .withIdentity(
                   new PhotoIdentity(camera.archiveKey(), camera.tagSource(), camera.sortTime()));
       check(
-          MainActivity.restoreSelection(cameraKeys, null, List.of(reused, moved))
+          GallerySelection.restoreSelection(cameraKeys, null, List.of(reused, moved))
               .equals(Set.of(moved.uri.toString())),
           "only the relocated identity may inherit selection");
       var pin = camera.shareSourceRevision;
@@ -293,26 +294,27 @@ final class ArchiveScanChecks {
               camera.created,
               null,
               new MediaRevision(camera.uri, pin.epoch(), pin.added(), pin.modified()));
-      var earlyKeys = MainActivity.selectionKeys(List.of(early.uri.toString()), List.of(early));
+      var earlyKeys = GallerySelection.selectionKeys(List.of(early.uri.toString()), List.of(early));
       check(
           earlyKeys.equals(cameraKeys)
-              && MainActivity.restoreSelection(earlyKeys, null, List.of(moved))
+              && GallerySelection.restoreSelection(earlyKeys, null, List.of(moved))
                   .equals(Set.of(moved.uri.toString())),
           "primary revision pins survive indexing and relocation");
-      var sdKeys = MainActivity.selectionKeys(List.of(moved.uri.toString()), List.of(moved));
+      var sdKeys = GallerySelection.selectionKeys(List.of(moved.uri.toString()), List.of(moved));
       var returned = reused.withIdentity(moved.movedIdentity);
       check(
-          MainActivity.restoreSelection(sdKeys, null, List.of(returned))
+          GallerySelection.restoreSelection(sdKeys, null, List.of(returned))
                   .equals(Set.of(returned.uri.toString()))
-              && MainActivity.restoreSelection(cameraKeys, null, List.of(returned)).isEmpty(),
+              && GallerySelection.restoreSelection(cameraKeys, null, List.of(returned)).isEmpty(),
           "return from SD retains selection without permitting same-row replacement");
       var pair = List.of(moved, coldPhoto);
       var burstKeys =
-          MainActivity.selectionKeys(List.of(moved.uri.toString(), coldPhoto.uri.toString()), pair);
+          GallerySelection.selectionKeys(
+              List.of(moved.uri.toString(), coldPhoto.uri.toString()), pair);
       check(
           List.of(0, 1)
               .equals(
-                  MainActivity.restoreBurstKeys(
+                  GallerySelection.restoreBurstKeys(
                       burstKeys, List.of(returned, coldPhoto), List.of(List.of(0, 1)))),
           "burst survives return from SD");
       var unknown =
@@ -327,10 +329,10 @@ final class ArchiveScanChecks {
               camera.created,
               moved.movedIdentity);
       var unknownKeys =
-          MainActivity.selectionKeys(List.of(unknown.uri.toString()), List.of(unknown));
+          GallerySelection.selectionKeys(List.of(unknown.uri.toString()), List.of(unknown));
       check(
-          MainActivity.restoreSelection(cameraKeys, null, List.of(unknown)).isEmpty()
-              && MainActivity.restoreSelection(unknownKeys, null, List.of(returned)).isEmpty(),
+          GallerySelection.restoreSelection(cameraKeys, null, List.of(unknown)).isEmpty()
+              && GallerySelection.restoreSelection(unknownKeys, null, List.of(returned)).isEmpty(),
           "a missing provider epoch must not bridge two revisions on the same volume");
       var after = preparation.prepare(List.of(fresh), true).files.get(0);
       check(
