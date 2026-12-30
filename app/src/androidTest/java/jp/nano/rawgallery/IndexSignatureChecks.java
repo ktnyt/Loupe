@@ -616,6 +616,8 @@ final class IndexSignatureChecks {
             "replacement restores expected order without stale rows");
       }
     } finally {
+      // Rebuilding the gallery schedules reads that can outlive the fixture's store.
+      PhotoContentIndex.drain();
       File[] files = root.listFiles();
       if (files != null) for (File child : files) check(child.delete(), "isolated E2 DB cleanup");
       check(root.delete(), "isolated E2 directory cleanup");
@@ -995,6 +997,7 @@ final class IndexSignatureChecks {
     var preferences = new java.util.HashSet<String>();
     try (AutoCloseable cleanup =
         () -> {
+          PhotoContentIndex.drain();
           try (var paths = Files.walk(root.toPath())) {
             var ordered = paths.sorted(Comparator.reverseOrder()).iterator();
             while (ordered.hasNext()) Files.delete(ordered.next());
