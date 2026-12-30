@@ -204,6 +204,45 @@ final class StagedSafChecks {
         require(
             candidate != null && candidate.selected() && candidate.shared(),
             "Find both records by the staged move path");
+        var oldRows =
+            ReindexedRecords.load(
+                    journal.getReadableDatabase(), flags, java.util.Set.of(oldKey), () -> false)
+                .get(path);
+        require(
+            oldRows != null && !oldRows.isEmpty(),
+            "Find archived MediaStore identity for reindexing");
+        var saved =
+            oldRows.stream()
+                .filter(row -> row.version().equals(candidate.birth()))
+                .findFirst()
+                .orElseThrow();
+        var singleton = java.util.List.of(saved);
+        require(
+            ReindexedRecords.choose(singleton, java.util.Set.of(oldKey), retainedDocumentOnly)
+                == null,
+            "Never borrow a visible identity");
+        require(
+            ReindexedRecords.choose(
+                    java.util.List.of(saved, saved), java.util.Set.of(), retainedDocumentOnly)
+                == null,
+            "Do not choose a duplicate");
+        var exact =
+            new ReindexedRecords.Source(
+                oldKey,
+                PhotoIdentityIndex.location(retainedDocumentOnly),
+                saved.version(),
+                saved.move(),
+                saved.uri());
+        require(
+            ReindexedRecords.choose(
+                    java.util.List.of(exact), java.util.Set.of(), retainedDocumentOnly)
+                == exact,
+            "Require exact location and timestamps");
+        require(
+            ReindexedRecords.digest(
+                    exact, retainedDocumentOnly, journal, ledger, new RecordEvidence.Trace())
+                .equals(ledger.known(source).storedSha),
+            "Match the old pin and committed digest independently of the current media ID");
         var withoutRow = new java.util.HashMap<String, PhotoRepository.Photo>();
         withoutRow.put(path, retainedDocumentOnly);
         PhotoIdentityIndex.resolve(context, journal, withoutRow, java.util.Map.of());
