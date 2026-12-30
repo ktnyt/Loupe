@@ -230,6 +230,64 @@ public final class DashboardActivity extends DiagnosticActivity {
     bind.run();
   }
 
+  private static final java.util.concurrent.atomic.AtomicBoolean savingRecovery =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  androidx.appcompat.app.AlertDialog confirmRecoveryExport() {
+    var app = getApplicationContext();
+    return new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+        .setTitle("復元用の記録を保存しますか？")
+        .setMessage(
+            "セレクトと共有の記録を写真と照合するため、ファイル名、保存場所、更新日時、写真の識別情報などをZIPにまとめます。写真本体やログイン情報は含みません。\n\n端末のダウンロードに保存します。個人情報を含むため、取り扱いにご注意ください。保存だけで写真や記録は変わりません。")
+        .setNegativeButton("キャンセル", null)
+        .setPositiveButton(
+            "保存",
+            (dialog, which) -> {
+              if (!savingRecovery.compareAndSet(false, true)) {
+                Toast.makeText(app, "保存中です", Toast.LENGTH_SHORT).show();
+                return;
+              }
+              Toast.makeText(app, "復元用の記録を保存しています", Toast.LENGTH_SHORT).show();
+              new Thread(
+                      () -> {
+                        String message;
+                        try {
+                          var name =
+                              "Loupe-recovery-"
+                                  + new java.text.SimpleDateFormat(
+                                          "yyyyMMdd-HHmmss", java.util.Locale.US)
+                                      .format(new java.util.Date())
+                                  + ".zip";
+                          String location =
+                              DiagnosticDestination.downloads(
+                                  app,
+                                  name,
+                                  stream -> {
+                                    try {
+                                      RecoveryExport.write(app, stream);
+                                    } catch (Exception failure) {
+                                      throw new java.io.IOException(
+                                          "Recovery export failed", failure);
+                                    }
+                                  });
+                          message = "保存しました\n" + location;
+                        } catch (DiagnosticDestination.CleanupFailed failed) {
+                          message = "保存に失敗しました。ダウンロードに未完成のファイルが残っている可能性があります";
+                        } catch (Exception failure) {
+                          message = "復元用の記録を保存できませんでした。処理が終わってから再度お試しください";
+                        } finally {
+                          savingRecovery.set(false);
+                        }
+                        String result = message;
+                        new Handler(Looper.getMainLooper())
+                            .post(() -> Toast.makeText(app, result, Toast.LENGTH_LONG).show());
+                      },
+                      "RecoveryExport")
+                  .start();
+            })
+        .show();
+  }
+
   private void screen() {
     bindings.clear();
     progressBindings.clear();
@@ -265,6 +323,12 @@ public final class DashboardActivity extends DiagnosticActivity {
           16,
           0);
       margin(new SyncSettingsUi.ActionButton(this, "診断記録", diagnostics::show), 16, 8, 16, 8);
+      margin(
+          new SyncSettingsUi.ActionButton(this, "復元用の記録を保存", this::confirmRecoveryExport),
+          16,
+          0,
+          16,
+          8);
     } else {
       LinearLayout panel = row();
       panel.setPadding(dp(14), dp(12), dp(14), dp(12));

@@ -120,6 +120,32 @@ final class DashboardLayoutChecks {
                       throw new AssertionError(
                           "diagnostic button not fully visible after scrolling");
                   });
+              var dialog = new androidx.appcompat.app.AlertDialog[1];
+              onMain(
+                  t,
+                  () -> {
+                    var action = AlbumTagEntryChecks.button(scroll, "復元用の記録を保存");
+                    var visible = new android.graphics.Rect();
+                    if (action == null
+                        || !action.getGlobalVisibleRect(visible)
+                        || visible.height() != action.getHeight()
+                        || visible.width() != action.getWidth())
+                      throw new AssertionError("recovery export is not visible");
+                    dialog[0] = a.confirmRecoveryExport();
+                  });
+              t.waitForIdleSync();
+              Thread.sleep(250);
+              capture(t, output, width + "-" + scale + "-recovery.png");
+              onMain(
+                  t,
+                  () -> {
+                    var cancel =
+                        dialog[0].getButton(android.content.DialogInterface.BUTTON_NEGATIVE);
+                    if (cancel == null || !cancel.isShown())
+                      throw new AssertionError("missing export cancel");
+                    cancel.performClick();
+                  });
+              t.waitForIdleSync();
             }
           }
           for (int detail = 0; detail < 2; detail++) {
