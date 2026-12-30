@@ -65,6 +65,17 @@ class PhotoContentIndexTest {
   }
 
   @Test
+  void sameLengthReplacementAndHiddenRowsCannotReuseImportReceipt() {
+    var r = new PhotoContentIndex.Revision("volume", "epoch", 12, 40, 3, 5);
+    assertTrue(r.matches("volume", "epoch", 12, 40, 3, 5, 0, 0));
+    assertFalse(r.matches("volume", "epoch", 12, 40, 3, 6, 0, 0));
+    assertFalse(r.matches("volume", "epoch", 12, 40, 4, 5, 0, 0));
+    assertFalse(r.matches("volume", "epoch2", 12, 40, 3, 5, 0, 0));
+    assertFalse(r.matches("volume", "epoch", 12, 40, 3, 5, 0, 1));
+    assertFalse(r.matches("volume", "epoch", 12, 40, 3, 5, 1, 0));
+  }
+
+  @Test
   void readsWholeFileEvenWhenSizesAndPrefixesAreEqual() throws Exception {
     byte[] data = new byte[200000];
     String sha =

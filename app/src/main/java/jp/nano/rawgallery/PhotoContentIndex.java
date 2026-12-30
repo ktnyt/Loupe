@@ -1,5 +1,6 @@
 package jp.nano.rawgallery;
 
+import android.content.ContentUris;
 import android.content.Context;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
@@ -170,6 +171,126 @@ final class PhotoContentIndex {
             revision.modified()));
   }
 
+  record Revision(String volume, String epoch, long row, long size, long added, long modified) {
+    boolean matches(
+        String observedVolume,
+        String observedEpoch,
+        long id,
+        long bytes,
+        long birth,
+        long change,
+        int pending,
+        int trashed) {
+      return volume.equals(observedVolume)
+          && epoch.equals(observedEpoch)
+          && row == id
+          && size == bytes
+          && added == birth
+          && modified == change
+          && pending == 0
+          && trashed == 0;
+    }
+
+    static Revision of(MediaRevision media, long bytes) {
+      return new Revision(
+          MediaStore.getVolumeName(media.canonical()),
+          media.epoch(),
+          ContentUris.parseId(media.canonical()),
+          bytes,
+          media.added(),
+          media.modified());
+    }
+  }
+
+  // One provider query per batch rather than one round trip per imported image.
+  private static Set<Revision> currentRows(
+      Context app, Collection<PhotoRepository.Photo> photos, BooleanSupplier stopped)
+      throws IOException {
+    var grouped = new HashMap<String, Map<Long, Revision>>();
+    for (var photo : photos)
+      if (photo.mediaRevision != null) {
+        var r = Revision.of(photo.mediaRevision, photo.size);
+        grouped.computeIfAbsent(r.volume, k -> new HashMap<>()).put(r.row, r);
+      }
+    var result = new HashSet<Revision>();
+    String[] fields = {
+      "volume_name",
+      "_id",
+      "_size",
+      "generation_added",
+      "generation_modified",
+      "is_pending",
+      "is_trashed"
+    };
+    for (var group : grouped.entrySet()) {
+      String volume = group.getKey();
+      var ids = new ArrayList<>(group.getValue().keySet());
+      try {
+        String epoch = MediaStore.getVersion(app, volume);
+        var checked = new HashSet<Revision>();
+        for (int first = 0; first < ids.size(); first += 256) {
+          PhotoMove.check(stopped);
+          var batch = ids.subList(first, Math.min(first + 256, ids.size()));
+          String[] args = batch.stream().map(String::valueOf).toArray(String[]::new);
+          try (var rows =
+              app.getContentResolver()
+                  .query(
+                      MediaStore.Files.getContentUri(volume),
+                      fields,
+                      "_id IN (" + String.join(",", Collections.nCopies(args.length, "?")) + ")",
+                      args,
+                      null)) {
+            if (rows == null) continue;
+            while (rows.moveToNext()) {
+              var r = group.getValue().get(rows.getLong(1));
+              if (r != null
+                  && !rows.isNull(1)
+                  && !rows.isNull(2)
+                  && !rows.isNull(3)
+                  && !rows.isNull(4)
+                  && !rows.isNull(5)
+                  && !rows.isNull(6)
+                  && r.matches(
+                      rows.getString(0),
+                      epoch,
+                      rows.getLong(1),
+                      rows.getLong(2),
+                      rows.getLong(3),
+                      rows.getLong(4),
+                      rows.getInt(5),
+                      rows.getInt(6))) checked.add(r);
+            }
+          }
+        }
+        if (epoch != null && epoch.equals(MediaStore.getVersion(app, volume)))
+          result.addAll(checked);
+      } catch (RuntimeException unavailable) {
+        PhotoMove.check(stopped);
+      }
+    }
+    return result;
+  }
+
+  private static void requireCurrent(Context app, PhotoRepository.Photo photo, Set<Revision> live)
+      throws IOException {
+    PhotoRepository.requireReadableLibraryUri(photo.uri);
+    var media = photo.mediaRevision;
+    if (media != null && !live.contains(Revision.of(media, photo.size)))
+      throw new ShareSourceRevision.Changed();
+    if (MediaStore.AUTHORITY.equals(photo.uri.getAuthority())) {
+      if (media == null) {
+        if (photo.shareSourceRevision == null) throw new ShareSourceRevision.Changed();
+        ShareSourceRevision.requireCurrent(app, photo);
+      } else if (ContentUris.parseId(photo.uri) != ContentUris.parseId(media.canonical())
+          || !PhotoStorage.volumeOf(photo.uri).equals(MediaStore.getVolumeName(media.canonical())))
+        throw new ShareSourceRevision.Changed();
+    } else {
+      if (!PhotoRepository.currentDocumentMatches(app, photo))
+        throw new ShareSourceRevision.Changed();
+      if (media != null) PhotoRepository.verifyStagedDocument(app, media.canonical(), photo);
+    }
+  }
+
   private static PhotoContents.FileKey inspect(
       Context app,
       PhotoRepository.Photo photo,
@@ -257,6 +378,7 @@ final class PhotoContentIndex {
           } while (rows.moveToNext());
         }
       }
+      var live = currentRows(app, candidates.values(), stopped);
       var links = new HashMap<String, PhotoContents.Identity>();
       var changes = new HashMap<String, PhotoContents.FileKey>();
       var additions = new ArrayList<PhotoContents.Identity>();
@@ -268,6 +390,7 @@ final class PhotoContentIndex {
         run.update(GalleryProgress.Stage.RECOVERY, links.size() + rejected, candidates.size());
         try {
           String key = photo.archiveKey();
+          requireCurrent(app, photo, live);
           var cached = files.get(snapshot);
           String digest = published(photo, imports);
           if (digest == null) {
@@ -275,6 +398,10 @@ final class PhotoContentIndex {
             digest = file.sha();
             if (file.equals(cached)) reused++;
             else {
+              requireCurrent(
+                  app,
+                  photo,
+                  photo.mediaRevision == null ? live : currentRows(app, List.of(photo), stopped));
               hashed++;
               changes.put(snapshot, file);
             }
