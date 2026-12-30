@@ -407,6 +407,34 @@ final class PhotoRecordRecovery {
         if (shared.contains(other)) histories++;
       }
       PhotoMove.check(stopped);
+      // Commit a complete verified set before advertising success. Keep old preferences
+      // and handoff rows intact; only the content-addressed references are new.
+      var seeded = new HashMap<String, PhotoContents.Identity>();
+      var cache = new HashMap<String, PhotoContents.FileKey>();
+      var conflicts = new HashSet<String>();
+      for (var entry : links.entrySet()) {
+        String key = entry.getKey();
+        var v = entry.getValue();
+        var link = v.link();
+        var identity =
+            new PhotoContents.Identity(
+                v.sha(),
+                v.witness().size(),
+                link.selection(key),
+                link.history(key),
+                link.restored() ? link.oldKey() : key);
+        if (seeded.put(v.sha(), identity) != null) conflicts.add(v.sha());
+        cache.put(
+            v.snapshot(), new PhotoContents.FileKey(v.sha(), PhotoContents.token(v.witness())));
+      }
+      conflicts.forEach(seeded::remove);
+      if (!conflicts.isEmpty()) throw new IOException("Duplicate historical identities");
+      PhotoMove.check(stopped);
+      try (var catalog = new PhotoContents(app)) {
+        catalog.save(seeded.values(), cache);
+        if (!catalog.records().entrySet().containsAll(seeded.entrySet()))
+          throw new IOException("Conflicting content identities");
+      }
       synchronized (PhotoRecordRecovery.class) {
         if (!current(mount, updated)) return;
         boolean changed = publishVerified(mount, links);

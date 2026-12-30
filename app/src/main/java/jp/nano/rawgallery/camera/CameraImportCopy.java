@@ -11,6 +11,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 
 /** Verified, bounded-memory staging for one photo received from a camera source. */
 public final class CameraImportCopy {
@@ -107,15 +108,35 @@ public final class CameraImportCopy {
   }
 
   static String sha256(InputStream input, BooleanSupplier cancelled) throws IOException {
+    return hashStream(input, -1, null, cancelled, n -> {});
+  }
+
+  /** Verify the exact stream length and optionally retain a copy for EXIF comparison. */
+  static String hashStream(
+      InputStream input,
+      long expectedBytes,
+      OutputStream copy,
+      BooleanSupplier cancelled,
+      LongConsumer readCounter)
+      throws IOException {
     MessageDigest digest = newDigest();
+    long total = 0;
     byte[] buffer = new byte[BUFFER_BYTES];
     while (true) {
       checkCancelled(cancelled);
       int count = input.read(buffer);
       if (count < 0) break;
-      if (count > 0) digest.update(buffer, 0, count);
+      if (count == 0) continue;
+      readCounter.accept(count);
+      total += count;
+      if (expectedBytes >= 0 && total > expectedBytes)
+        throw new IOException("Existing size changed");
+      digest.update(buffer, 0, count);
+      if (copy != null) copy.write(buffer, 0, count);
     }
     checkCancelled(cancelled);
+    if (expectedBytes >= 0 && total != expectedBytes)
+      throw new IOException("Existing size changed");
     return hex(digest.digest());
   }
 

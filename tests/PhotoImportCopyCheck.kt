@@ -62,6 +62,20 @@ fun main() {
                 { it.readBytes() },
             )
         check(valid.contentEquals(unchanged)) { "Valid offset changed" }
+        val staged = File(directory, "staged.orf")
+        try {
+            staged.writeBytes(valid)
+            check(!ExifOffsetFix.mayNeedComparison(staged))
+            check(ExifOffsetFix.patchForImport(staged) == 0)
+            check(staged.readBytes().contentEquals(valid))
+            staged.writeBytes(broken)
+            check(ExifOffsetFix.mayNeedComparison(staged))
+            check(ExifOffsetFix.patchForImport(staged) == 3)
+            check(staged.readBytes().contentEquals(corrected))
+        } finally {
+            staged.delete()
+        }
+        check(ExifOffsetFix.patchForImport(directory) == null)
         var consumed = false
         try {
             PhotoImportCopy.prepare(

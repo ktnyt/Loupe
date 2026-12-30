@@ -2,7 +2,6 @@ package jp.nano.rawgallery.camera
 
 import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
@@ -69,6 +68,7 @@ object CameraImportLegacy {
         val resolver = context.contentResolver
         var unreadable = false
         val rawSha by lazy { verifiedSha ?: CameraImportCopy.sha256(raw, cancelled) }
+        val repairable by lazy { !MediaTypes.isOri(source.name) && ExifOffsetFix.mayNeedComparison(raw) }
         for (oriRows in listOf(false, true)) {
             val images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val baseSelection =
@@ -96,67 +96,45 @@ object CameraImportLegacy {
                             } else {
                                 ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id)
                             }
-                        val candidate = File.createTempFile("camera-existing-", ".part", context.cacheDir)
-                        val comparison = File.createTempFile("camera-compare-", ".part", context.cacheDir)
+                        // Only a source with repairable tags needs a random-access comparison.
+                        val candidate =
+                            if (!oriRows && repairable) File.createTempFile("camera-existing-", ".part", context.cacheDir) else null
                         try {
                             val wanted = cursor.getLong(1)
-                            try {
-                                resolver.openInputStream(if (oriRows) MediaStore.setRequireOriginal(uri) else uri)?.use { input ->
-                                    candidate.outputStream().use { out ->
-                                        val buffer = ByteArray(65536)
-                                        var count = 0L
-                                        while (true) {
-                                            CameraImportStorage.checkCancellation(cancelled)
-                                            val n = input.read(buffer)
-                                            if (n <
-                                                0
-                                            ) {
-                                                break
-                                            }
-                                            count += n
-                                            readCounter.accept(n.toLong())
-                                            if (count >
-                                                wanted
-                                            ) {
-                                                throw IOException("Existing size changed")
-                                            }
-                                            out.write(buffer, 0, n)
+                            val stored =
+                                try {
+                                    resolver.openInputStream(if (oriRows) MediaStore.setRequireOriginal(uri) else uri)?.use { input ->
+                                        candidate?.outputStream().use { out ->
+                                            CameraImportCopy.hashStream(input, wanted, out, cancelled, readCounter)
                                         }
-                                        if (count != wanted) throw IOException("Existing size changed")
-                                    }
-                                } ?: throw IOException("Existing photo unavailable")
-                            } catch (e: IOException) {
-                                CameraImportStorage.checkCancellation(cancelled)
-                                unreadable = true
-                                continue
-                            }
-                            val stored = CameraImportCopy.sha256(candidate, cancelled)
+                                    } ?: throw IOException("Existing photo unavailable")
+                                } catch (e: IOException) {
+                                    CameraImportStorage.checkCancellation(cancelled)
+                                    unreadable = true
+                                    continue
+                                }
                             if (rawSha == stored) return Evidence(uri.toString(), stored, wanted)
-                            if (oriRows || MediaTypes.isOri(source.name)) continue
-                            raw.inputStream().use { input ->
-                                comparison.outputStream().use { out ->
-                                    val buf = ByteArray(65536)
-                                    while (true) {
-                                        CameraImportStorage.checkCancellation(cancelled)
-                                        val n = input.read(buf)
-                                        if (n <
-                                            0
-                                        ) {
-                                            break
-                                        }
-                                        out.write(buf, 0, n)
+                            if (candidate == null) continue
+                            if (CameraImportCopy.sha256(candidate, cancelled) != stored) throw IOException("Existing copy changed")
+                            val comparison = File.createTempFile("camera-compare-", ".part", context.cacheDir)
+                            try {
+                                raw.inputStream().use { input ->
+                                    comparison.outputStream().use { out ->
+                                        val copied = CameraImportCopy.hashStream(input, wanted, out, cancelled) { }
+                                        if (copied != rawSha) throw IOException("Staged source changed")
                                     }
                                 }
-                            }
-                            ExifOffsetFix.patchForComparison(comparison, candidate)
-                            if (CameraImportCopy.sha256(comparison, cancelled) ==
-                                CameraImportCopy.sha256(candidate, cancelled)
-                            ) {
-                                return Evidence(uri.toString(), stored, wanted)
+                                ExifOffsetFix.patchForComparison(comparison, candidate)
+                                if (CameraImportCopy.sha256(comparison, cancelled) ==
+                                    CameraImportCopy.sha256(candidate, cancelled)
+                                ) {
+                                    return Evidence(uri.toString(), stored, wanted)
+                                }
+                            } finally {
+                                comparison.delete()
                             }
                         } finally {
-                            candidate.delete()
-                            comparison.delete()
+                            candidate?.delete()
                         }
                     }
                 } ?: throw IOException("Existing photo index unavailable")

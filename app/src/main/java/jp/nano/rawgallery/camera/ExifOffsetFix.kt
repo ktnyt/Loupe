@@ -27,11 +27,21 @@ object ExifOffsetFix {
     private const val MAX_IFD_ENTRIES = 512 // 異常なファイルの読み過ぎ防止
 
     /** 壊れた OffsetTime タグを直し、書き換えた個数を返す。対象外・異常時は 0 */
-    fun patchIfBroken(file: File): Int =
+    fun patchIfBroken(file: File): Int = patchForImport(file) ?: 0
+
+    /** A failed write may already have touched the file. Only a clean zero permits hash reuse. */
+    fun patchForImport(file: File): Int? =
         try {
             RandomAccessFile(file, "rw").use { patch(it) }
         } catch (e: Exception) {
-            0
+            null
+        }
+
+    internal fun mayNeedComparison(file: File): Boolean =
+        try {
+            RandomAccessFile(file, "r").use { repairableEntries(it).isNotEmpty() }
+        } catch (e: Exception) {
+            true
         }
 
     /** Comparison uses the imported values only for fields the source repair is allowed to change. */

@@ -430,8 +430,9 @@ public final class CameraPhotoImporter {
                   })
               : null;
       // ORI originals retain every source byte, including any broken offset tags.
-      if (!MediaTypes.INSTANCE.isOri(source.name))
-        ExifOffsetFix.INSTANCE.patchIfBroken(prepared.file);
+      boolean unchanged =
+          MediaTypes.INSTANCE.isOri(source.name)
+              || Integer.valueOf(0).equals(ExifOffsetFix.INSTANCE.patchForImport(prepared.file));
       if (metrics != null) metrics.itemPhase = SdItemFailure.Phase.PREPARE;
       CameraImportLegacy.Metadata metadata =
           CameraImportLegacy.metadata(prepared.file, source.captureSeconds);
@@ -442,7 +443,8 @@ public final class CameraPhotoImporter {
               source.bytes,
               source.sourceStamp,
               metadata.getCaptureSeconds());
-      var photo = new VerifiedPhoto(eventSource, prepared, metadata, existing, missing, adopted);
+      var photo =
+          new VerifiedPhoto(eventSource, prepared, metadata, existing, missing, adopted, unchanged);
       return commitReceipt(photo, folderHint, cancelled, beforeCommit, phases);
     }
   }
@@ -454,7 +456,8 @@ public final class CameraPhotoImporter {
       CameraImportLegacy.Metadata metadata,
       CameraImportLedger.Content existing,
       CameraImportLedger.Content missing,
-      CameraImportLegacy.Evidence adopted) {}
+      CameraImportLegacy.Evidence adopted,
+      boolean unchanged) {}
 
   private Result commitReceipt(
       VerifiedPhoto photo,
@@ -502,8 +505,8 @@ public final class CameraPhotoImporter {
       uri =
           publisher.publishWithPreview(
               eventSource,
-              prepared.file,
-              prepared.sourceSha256,
+              prepared,
+              photo.unchanged,
               kind,
               destinationFolder,
               group,

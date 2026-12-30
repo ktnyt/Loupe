@@ -904,6 +904,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
         return;
       }
       if (dashboardTest) {
+        PhotoContentsChecks.run(getTargetContext());
         RecoveryExportChecks.run(getTargetContext());
         results.putString("stream", DashboardChecks.run(this));
         finish(-1, results);

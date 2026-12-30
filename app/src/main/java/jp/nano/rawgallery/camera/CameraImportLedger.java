@@ -30,7 +30,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
   }
 
   public CameraImportLedger(Context context, String name) {
-    super(context, name, null, 6);
+    super(context, name, null, 7);
     setWriteAheadLoggingEnabled(true);
   }
 
@@ -49,12 +49,14 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     db.execSQL("CREATE INDEX contents_capture ON contents(capture_group)");
     db.execSQL(
         "CREATE TABLE pending (token TEXT PRIMARY KEY,source_id TEXT NOT NULL,relative_path TEXT NOT NULL,source_bytes INTEGER NOT NULL,source_stamp TEXT NOT NULL,capture_seconds INTEGER NOT NULL,source_sha TEXT NOT NULL UNIQUE,stored_sha TEXT NOT NULL,stored_bytes INTEGER NOT NULL,kind TEXT NOT NULL,capture_group TEXT NOT NULL,pending_name TEXT NOT NULL,final_name TEXT NOT NULL,relative_folder TEXT NOT NULL,target_uri TEXT,ready INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,volume TEXT NOT NULL,replacement_witness TEXT)");
+    indexContent(db);
     createSdRevisions(db);
     createStagedTransfers(db);
   }
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+    if (oldVersion < 7) indexContent(db);
     if (oldVersion < 2) {
       // Version 1 always inserted via the primary external collection.
       db.execSQL("ALTER TABLE pending ADD COLUMN volume TEXT NOT NULL DEFAULT 'external_primary'");
@@ -66,6 +68,12 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
       db.execSQL("ALTER TABLE staged_transfers ADD COLUMN source_path TEXT");
       db.execSQL("CREATE INDEX staged_source_path ON staged_transfers(source_path)");
     }
+  }
+
+  private static void indexContent(SQLiteDatabase db) {
+    db.execSQL("CREATE INDEX IF NOT EXISTS contents_destination ON contents(dest_uri)");
+    db.execSQL("CREATE INDEX IF NOT EXISTS contents_bytes ON contents(stored_bytes)");
+    db.execSQL("CREATE INDEX IF NOT EXISTS receipts_digest ON receipts(source_sha,source_bytes)");
   }
 
   private static void createStagedTransfers(SQLiteDatabase db) {
