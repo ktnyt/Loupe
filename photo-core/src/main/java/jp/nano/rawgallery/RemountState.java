@@ -98,8 +98,9 @@ final class RemountState {
     deadline = attachBy + 17000;
   }
 
-  synchronized boolean shortReturn(Inventory current, long now) {
-    return returned
+  synchronized boolean shortReturn(Inventory current, long now, Set<String> readableTrees) {
+    return readableTrees.isEmpty()
+        && returned
         && now < deadline
         && sawLoss
         && !expected.isEmpty()

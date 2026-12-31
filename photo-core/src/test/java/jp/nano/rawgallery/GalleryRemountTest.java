@@ -26,12 +26,14 @@ class GalleryRemountTest {
     assertTrue(state.waiting(internal, 4000));
     assertTrue(state.waiting(one, 11000));
     state.change("a", RemountState.Change.READABLE, 12500);
-    assertFalse(state.shortReturn(new RemountState.Inventory(both, Set.of(), true), 12600));
-    assertTrue(state.shortReturn(full, 13000));
+    assertFalse(
+        state.shortReturn(new RemountState.Inventory(both, Set.of(), true), 12600, Set.of()));
+    assertTrue(state.shortReturn(full, 13000, Set.of()));
+    assertFalse(state.shortReturn(full, 13000, Set.of("tree")));
     state.attached(14000);
-    assertFalse(state.shortReturn(full, 20100));
+    assertFalse(state.shortReturn(full, 20100, Set.of()));
     state.published(state.generation());
-    assertFalse(state.shortReturn(full, 20101));
+    assertFalse(state.shortReturn(full, 20101, Set.of()));
   }
 
   @Test

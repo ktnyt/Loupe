@@ -664,7 +664,11 @@ public final class PreviewPreparationJob extends JobService {
           } else if (waitingForModel) {
             nextPosition = 0;
             live.complete(photos.size());
-            save(true, trace, JobState.Kind.PARTIAL, "連写の解析待ち");
+            save(
+                true,
+                trace,
+                trace.failures.total() == 0 ? JobState.Kind.WAITING : JobState.Kind.PARTIAL,
+                "連写の解析待ち");
             retry = ReviewModel.ready(context);
           } else if (!retry && !cancel.get()) {
             nextPosition = 0;

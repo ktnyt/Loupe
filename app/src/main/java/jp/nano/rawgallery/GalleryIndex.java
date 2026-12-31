@@ -597,7 +597,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
         }
       }
       boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetainMedia(c);
-      boolean returned = GalleryRemount.state.shortReturn(inventory, scanStarted);
+      // A persisted SAF grant does not fingerprint the documents beneath it.
+      boolean returned = GalleryRemount.state.shortReturn(inventory, scanStarted, access.trees());
       int reason;
       if (force) reason = 1;
       else if (GalleryProgress.scanIncomplete()) reason = 2;
@@ -616,7 +617,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
           if (sdRebuild != null) sdRebuild.unchanged();
           if (returned) {
             if (!GalleryRemount.state.shortReturn(
-                    GalleryRemount.inventory(c), android.os.SystemClock.elapsedRealtime())
+                    inventory, android.os.SystemClock.elapsedRealtime(), access.trees())
                 || !access.equals(GalleryRemount.Access.read(c))
                 || generation != GalleryRemount.state.generation()) throw new StorageChanged();
             if (!inventory.equals(GalleryRemount.inventory(c))) throw new StorageChanged();

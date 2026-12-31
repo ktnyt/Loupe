@@ -14,11 +14,19 @@ public final class ReviewModelJob extends JobService {
   private Thread worker;
 
   static String status(Context c) {
-    return ReviewModel.ready(c) ? "" : status;
+    if (ReviewModel.ready(c)) return "";
+    if (!status.isEmpty()) return status;
+    return c.getSharedPreferences("preview-preparation", 0).getBoolean("reviewModelPending", false)
+        ? "鳥の検出モデルのダウンロード待ち"
+        : "";
   }
 
   static synchronized void request(Context c) {
     if (ReviewModel.ready(c)) return;
+    c.getSharedPreferences("preview-preparation", 0)
+        .edit()
+        .putBoolean("reviewModelPending", true)
+        .apply();
     JobScheduler scheduler = c.getSystemService(JobScheduler.class);
     if (scheduler.getPendingJob(JOB) != null) {
       if (status.isEmpty()) status = "鳥の検出モデルのダウンロード待ち";
@@ -48,7 +56,13 @@ public final class ReviewModelJob extends JobService {
                         if (worker != current) return;
                         worker = null;
                         status = ok ? "" : "鳥の検出モデルの取得に失敗しました。自動で再試行します";
-                        if (ok) PreviewPreparationJob.schedule(this);
+                        if (ok) {
+                          getSharedPreferences("preview-preparation", 0)
+                              .edit()
+                              .remove("reviewModelPending")
+                              .apply();
+                          PreviewPreparationJob.schedule(this);
+                        }
                         jobFinished(params, !ok);
                       });
             },
