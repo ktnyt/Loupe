@@ -15,6 +15,7 @@ final class PreparationTrace {
     READINESS,
     PREVIEW,
     PLACEHOLDER,
+    ANALYSIS,
     STATUS,
     INDEX_CLOSE,
     FINISH

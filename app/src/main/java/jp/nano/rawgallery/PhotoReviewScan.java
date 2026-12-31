@@ -3,7 +3,6 @@ package jp.nano.rawgallery;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.os.SystemClock;
-import android.util.LruCache;
 import java.io.IOException;
 import java.util.*;
 import java.util.function.*;
@@ -40,7 +39,7 @@ final class PhotoReviewScan {
       int visited, int total, int unavailable, List<Candidate> additions, boolean done) {}
 
   static final class Local implements PhotoReviewActivity.Source {
-    private final Context context;
+    final Context context;
     private final PhotoRepository repository;
     private final PhotoReviewSource photos;
     private final PhotoReviewBlocker blocker;
@@ -87,26 +86,21 @@ final class PhotoReviewScan {
     }
   }
 
-  // No bitmap survives a scan step. Cache only model output, keyed by the prepared
-  // preview revision. A match still has to pass history, availability and source checks.
-  private static final LruCache<String, Boolean> clearSingles = new LruCache<>(40000);
-  private static final LruCache<String, float[]> boxes = new LruCache<>(30000);
   private final PhotoReviewActivity.Source source;
-  private final int[] pixels = new int[EDGE * EDGE];
-  private final short[] luma = new short[EDGE * EDGE];
+  private final ReviewPreparation preparation;
   private final List<Member> members = new ArrayList<>();
   private final List<BurstReview.Frame> frames = new ArrayList<>();
-  private ReviewBirdDetector detector;
 
   PhotoReviewScan(PhotoReviewActivity.Source source) {
     this.source = source;
+    preparation = new ReviewPreparation(source);
   }
 
   boolean run(BooleanSupplier stopped, Consumer<Progress> publish) throws IOException {
     try {
       return scan(stopped, publish);
     } finally {
-      if (detector != null) detector.close();
+      preparation.close();
     }
   }
 
@@ -168,54 +162,24 @@ final class PhotoReviewScan {
   }
 
   private boolean inspect(Photo photo, boolean compare) throws IOException {
-    String key = null;
-    Bitmap image;
-    if (source instanceof Local local) {
-      var preview = local.repository.reviewPreview(photo);
-      if (preview == null) return false;
-      key =
-          preview.file.getName() + ":" + preview.file.length() + ":" + preview.file.lastModified();
-      if (!compare && clearSingles.get(key) != null) return true;
-      image = PreviewDecoder.bitmapBounded(preview, EDGE);
-    } else image = source.read(photo, EDGE);
-    if (image == null) return false;
-    try {
-      int w = image.getWidth(), h = image.getHeight();
-      image.getPixels(pixels, 0, w, 0, 0, w, h);
-      var quality = PhotoQuality.detect(pixels, w, h, luma);
-      String reason =
-          quality == null
-              ? ""
-              : switch (quality) {
-                case BRIGHT -> "明るすぎる";
-                case DARK -> "暗すぎる";
-                case BLUR -> "ブレ・ピンボケの疑い";
-              };
-      if (!compare && quality == null) {
-        if (key != null) clearSingles.put(key, true);
-        return true;
-      }
-      if (!source.current(photo)) return false;
-      float x = -1, y = -1;
-      if (compare) {
-        float[] bird;
-        if (source instanceof Local local) {
-          bird = boxes.get(key);
-          if (bird == null) {
-            if (detector == null) detector = new ReviewBirdDetector(local.context);
-            bird = detector.detect(pixels, w, h);
-            if (bird != null) boxes.put(key, bird);
-          }
-        } else bird = source.bird(pixels, w, h);
-        var frame = BurstReview.analyze(pixels, w, h, bird);
-        x = frame.eyeX();
-        y = frame.eyeY();
-        frames.add(frame);
-      }
-      members.add(new Member(photo, reason, x, y));
-      return true;
-    } finally {
-      image.recycle();
-    }
+    var result = preparation.inspect(photo, compare);
+    if (result == null) return false;
+    if (!compare && result.quality() == null) return true;
+    // Every suggested photo still needs fresh source and protection checks, including cache hits.
+    if (!source.current(photo)) return false;
+    String reason =
+        result.quality() == null
+            ? ""
+            : switch (result.quality()) {
+              case BRIGHT -> "明るすぎる";
+              case DARK -> "暗すぎる";
+              case BLUR -> "ブレ・ピンボケの疑い";
+            };
+    var frame = result.frame();
+    if (compare) frames.add(frame);
+    members.add(
+        new Member(
+            photo, reason, frame == null ? -1 : frame.eyeX(), frame == null ? -1 : frame.eyeY()));
+    return true;
   }
 }

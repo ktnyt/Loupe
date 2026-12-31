@@ -15,7 +15,8 @@ final class PreparationFailures {
   enum Stage {
     INVENTORY,
     PREVIEW,
-    PLACEHOLDER
+    PLACEHOLDER,
+    ANALYSIS
   }
 
   private enum Reason {

@@ -26,6 +26,7 @@ final class ReviewBirdDetector implements AutoCloseable {
   private final float[] count = new float[1];
   private final Map<Integer, Object> outputs = Map.of(0, boxes, 1, classes, 2, scores, 3, count);
   private Interpreter interpreter;
+  private boolean completed;
 
   ReviewBirdDetector(Context context) {
     try (AssetFileDescriptor asset = context.getAssets().openFd("efficientdet_lite0.tflite");
@@ -42,6 +43,7 @@ final class ReviewBirdDetector implements AutoCloseable {
 
   /** Returns normalized left, top, right, bottom, score. Empty means absent, null means unknown. */
   synchronized float[] detect(int[] argb, int width, int height) {
+    completed = false;
     if (interpreter == null
         || argb == null
         || width <= 0
@@ -59,10 +61,17 @@ final class ReviewBirdDetector implements AutoCloseable {
     rgb.rewind();
     try {
       interpreter.runForMultipleInputsOutputs(new Object[] {rgb}, outputs);
-      return select(boxes[0], classes[0], scores[0], count[0]);
+      float[] result = select(boxes[0], classes[0], scores[0], count[0]);
+      completed = true;
+      return result;
     } catch (RuntimeException | LinkageError failure) {
       return null;
     }
+  }
+
+  // A successful invocation can abstain, for example when several birds overlap.
+  boolean completed() {
+    return completed;
   }
 
   static float[] select(float[][] boxes, float[] classes, float[] scores, float count) {

@@ -6,20 +6,23 @@ import android.graphics.drawable.*;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 
-/** Read-only display of small persisted observations. Never enumerates photos or starts jobs. */
+/** Read-only display of small persisted observations. Never enumerates photos on the UI thread. */
 public final class DashboardActivity extends DiagnosticActivity {
-  private static final String[] NAMES = {"読み込み中の仮画像", "表示用プレビュー"};
-  private static final String[] TECH = {"ThumbHash", "プレビューキャッシュ"};
+  private static final String[] NAMES = {"読み込み中の仮画像", "表示用プレビュー", "写真の解析"};
+  private static final String[] TECH = {"ThumbHash", "プレビューキャッシュ", "画像の特徴量"};
   private static final String[] ABOUT = {
     "写真一覧で、サムネイルが届くまでのあいだに出す、ぼかした仮画像を準備します。表示用プレビューと同じ準備ジョブで作ります。",
-    "写真を開いたときにすぐ表示できるよう、表示用の縮小画像を前もって作ります。仮画像と同じ準備ジョブで作ります。",
+    "写真を開いたときにすぐ表示できるよう、表示用の縮小画像を前もって作ります。",
+    "「写真を見直す」で使う画像の特徴を記録します。",
   };
   private static final String[] COUNTS = {
-    "この工程だけの件数と結果はまだ記録していません。",
-    "準備済みは、ファイルがあることを確かめて準備に成功した数です（すべてを読み込んで確かめた数ではありません）。対象は直近に数えた端末内の写真です。",
+    "準備済みは、直近の確認で仮画像の記録があった写真の枚数です。対象は端末や接続先にある写真です。",
+    "準備済みは、プレビューのファイルがあることを確認できた写真の枚数です。対象は端末や接続先にある写真です。",
+    "解析済みは、解析結果を保存した写真の枚数です。対象は端末や接続先にあるRAW・JPEG写真です。",
   };
 
   interface Source {
@@ -250,11 +253,10 @@ public final class DashboardActivity extends DiagnosticActivity {
     if (detail < 0) {
       progressCard("scan", () -> scanSource.get(), false);
       progressCard("recovery", () -> recoverySource.get(), false);
-      label("表示の準備", 4);
+      label("写真の準備", 4);
       progressCard("preview", () -> previewSource.get(), true);
       job();
-      card(0);
-      card(1);
+      for (int index = 0; index < NAMES.length; index++) card(index);
       if (!E2Settings.configuredBucket(this).isEmpty()) {
         label("クラウド", 16);
         Button e2 =
@@ -275,13 +277,11 @@ public final class DashboardActivity extends DiagnosticActivity {
           0);
       margin(new SyncSettingsUi.ActionButton(this, "診断記録", diagnostics::show), 16, 8, 16, 8);
     } else {
-      LinearLayout panel = row();
+      LinearLayout panel = column();
       panel.setPadding(dp(14), dp(12), dp(14), dp(12));
       panel.setMinimumHeight(dp(56));
       panel.setBackground(GalleryUi.shape(this, GalleryUi.PANEL, 14));
-      panel.addView(
-          new Mark(StatusView.Symbol.UNKNOWN), new LinearLayout.LayoutParams(dp(24), dp(24)));
-      panel.setContentDescription(NAMES[detail] + "。この工程だけの状態は記録されていません。");
+      stageSummary(panel, detail);
       margin(panel, 16, 0, 16, 12);
       String[] labels = DashboardObservation.fields(detail);
       for (int n = 0; n < labels.length; n++) detailField(labels[n], detail, n);
@@ -291,15 +291,14 @@ public final class DashboardActivity extends DiagnosticActivity {
       job();
       fixed("", ABOUT[detail]);
       fixed("技術名", TECH[detail]);
-      fixed("数値について", COUNTS[detail]);
+      fixed("数値について", COUNTS[detail] + " 速度は今回の処理で増えた枚数から求めます。残り時間は、このペースで続いた場合の目安です。");
       LinearLayout legend = column();
       fixedInto(legend, "印について", "時計に戻る矢印の印は、前回の観測値と時刻を表します。現在の進行状況を確かめた値ではありません。");
       content.addView(legend);
       bindings.add(
           () ->
               legend.setVisibility(
-                  detail == 1 && observation.old() && (observation.known || observation.at > 0)
-                          || detail == 0 && observation.old() && observation.at > 0
+                  observation.old() && observation.stageTime(detail) > 0
                       ? View.VISIBLE
                       : View.GONE));
     }
@@ -330,6 +329,7 @@ public final class DashboardActivity extends DiagnosticActivity {
   private void card(int index) {
     LinearLayout card = column();
     cards[index] = card;
+    card.setTag("stage-" + index);
     card.setPadding(dp(14), dp(12), dp(14), dp(12));
     card.setMinimumHeight(dp(72));
     card.setBackground(
@@ -341,12 +341,11 @@ public final class DashboardActivity extends DiagnosticActivity {
     TextView name = text(NAMES[index], 15, GalleryUi.TEXT);
     name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     title.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-    title.addView(
-        new Mark(StatusView.Symbol.UNKNOWN), new LinearLayout.LayoutParams(dp(24), dp(24)));
     TextView chevron = text("›", 24, GalleryUi.MUTED);
     chevron.setGravity(Gravity.CENTER);
     title.addView(chevron, new LinearLayout.LayoutParams(dp(26), -2));
     card.addView(title);
+    stageSummary(card, index);
     Flow fields = new Flow();
     String[] labels = DashboardObservation.fields(index);
     for (int n = 0; n < labels.length; n++) {
@@ -361,7 +360,7 @@ public final class DashboardActivity extends DiagnosticActivity {
               setValue(
                   number,
                   observation.value(index, field),
-                  index == 1 && observation.known && observation.old()));
+                  observation.stage(index).ready() >= 0 && observation.old()));
     }
     TextView time = text("—", 12, GalleryUi.MUTED);
     time.setTag("trailing");
@@ -370,27 +369,17 @@ public final class DashboardActivity extends DiagnosticActivity {
         () ->
             setValue(
                 time,
-                index == 1 ? observation.time() : "—",
-                index == 1 && observation.at > 0 && observation.old()));
+                observation.stageTime(index) > 0 ? observation.time() : "—",
+                observation.stageTime(index) > 0 && observation.old()));
     LinearLayout.LayoutParams fieldsParams = new LinearLayout.LayoutParams(-1, -2);
     fieldsParams.topMargin = dp(6);
     card.addView(fields, fieldsParams);
-    if (index == 1) {
-      Progress bar = new Progress();
-      LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(20));
-      card.addView(bar, bp);
-      bindings.add(
-          () -> {
-            bar.setVisibility(
-                observation.known && observation.total > 0 ? View.VISIBLE : View.GONE);
-            bar.invalidate();
-          });
-    }
     card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     card.setFocusable(true);
     card.setClickable(true);
-    title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-    fields.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    for (int i = 0; i < card.getChildCount(); i++)
+      card.getChildAt(i)
+          .setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     bindings.add(
         () ->
             card.setContentDescription(
@@ -413,6 +402,35 @@ public final class DashboardActivity extends DiagnosticActivity {
     margin(card, 16, 0, 16, 8);
   }
 
+  private void stageSummary(LinearLayout parent, int index) {
+    TextView status = text("", 14, GalleryUi.ACCENT);
+    status.setPadding(0, dp(4), 0, dp(4));
+    LinearProgressIndicator bar = new LinearProgressIndicator(this);
+    bar.setIndicatorColor(GalleryUi.ACCENT);
+    bar.setTrackColor(0xff43474e);
+    bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    bar.setTrackCornerRadius(dp(2));
+    TextView speed = text("", 14, GalleryUi.TEXT);
+    speed.setPadding(0, dp(6), 0, 0);
+    parent.addView(status);
+    parent.addView(bar, new LinearLayout.LayoutParams(-1, dp(8)));
+    parent.addView(speed);
+    bindings.add(
+        () -> {
+          DashboardObservation.Stage stage = observation.stage(index);
+          status.setText(observation.stageStatus(index));
+          bar.setVisibility(stage.total() > 0 ? View.VISIBLE : View.GONE);
+          if (stage.total() > 0) {
+            bar.setMax(stage.total());
+            bar.setProgress(stage.ready());
+          }
+          bar.setIndicatorColor(observation.old() ? GalleryUi.MUTED : GalleryUi.ACCENT);
+          String progress = observation.stageProgress(index);
+          speed.setText(progress.replace("　残り", "\n残り"));
+          speed.setVisibility(progress.isEmpty() ? View.GONE : View.VISIBLE);
+        });
+  }
+
   private void job() {
     LinearLayout box = column();
     box.setTag("preparation-status");
@@ -424,9 +442,8 @@ public final class DashboardActivity extends DiagnosticActivity {
     TextView state = text("", 18, GalleryUi.TEXT);
     state.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     TextView counts = text("", 15, GalleryUi.TEXT);
-    TextView speed = text("", 14, GalleryUi.TEXT);
     TextView time = text("", 12, GalleryUi.MUTED);
-    for (TextView line : new TextView[] {state, counts, speed, time}) {
+    for (TextView line : new TextView[] {state, counts, time}) {
       line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       line.setPadding(0, dp(2), 0, dp(2));
       box.addView(line);
@@ -436,17 +453,13 @@ public final class DashboardActivity extends DiagnosticActivity {
           state.setText(observation.status());
           counts.setText(
               observation.known
-                  ? "準備済み "
-                      + observation.count(observation.ready)
-                      + " / "
+                  ? "対象 "
                       + observation.count(observation.total)
                       + "枚"
                       + (observation.failed > 0
                           ? "　失敗 " + observation.count(observation.failed) + "件"
                           : "")
                   : "枚数は未計測です");
-          speed.setText(observation.progress());
-          speed.setVisibility(observation.added < 0 ? View.GONE : View.VISIBLE);
           time.setText(observation.timestamp());
           box.setContentDescription(observation.jobDescription());
         });
@@ -464,8 +477,8 @@ public final class DashboardActivity extends DiagnosticActivity {
         () -> {
           setValue(
               value,
-              observation.value(index, field) + (index == 1 && observation.known ? "枚" : ""),
-              index == 1 && observation.known && observation.old());
+              observation.value(index, field) + (observation.stage(index).ready() >= 0 ? "枚" : ""),
+              observation.stage(index).ready() >= 0 && observation.old());
           row.setContentDescription(name + "、" + observation.spokenValue(index, field));
         });
     content.addView(row);
@@ -485,10 +498,10 @@ public final class DashboardActivity extends DiagnosticActivity {
         () -> {
           setValue(
               time,
-              detail == 1 ? observation.time() : "—",
-              detail == 1 && observation.at > 0 && observation.old());
+              observation.stageTime(detail) > 0 ? observation.time() : "—",
+              observation.stageTime(detail) > 0 && observation.old());
           time.setContentDescription(
-              detail == 1 && observation.at > 0
+              observation.stageTime(detail) > 0
                   ? (observation.old() ? "前回の観測時刻、" : "観測時刻、") + observation.time()
                   : "時刻の記録はありません");
         });
@@ -560,49 +573,6 @@ public final class DashboardActivity extends DiagnosticActivity {
     content.addView(v, p);
   }
 
-  private final class Mark extends View {
-    StatusView.Symbol symbol;
-    boolean noObservation;
-    final Paint p = new Paint(3);
-
-    Mark(StatusView.Symbol s) {
-      super(DashboardActivity.this);
-      symbol = s;
-      setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-    }
-
-    @Override
-    protected void onDraw(Canvas c) {
-      float size = Math.min(getWidth(), getHeight()) * 20f / 24f, offset = (getWidth() - size) / 2;
-      StatusView.glyph(
-          c,
-          p,
-          noObservation ? StatusView.Symbol.VIEWING : symbol,
-          offset,
-          offset,
-          size,
-          noObservation ? GalleryUi.MUTED : StatusView.error(symbol) ? 0xffff8a7a : GalleryUi.TEXT,
-          symbol == StatusView.Symbol.RUNNING
-                  && android.animation.ValueAnimator.areAnimatorsEnabled()
-              ? (SystemClock.uptimeMillis() % 1000) * .36f
-              : 0);
-      if (!noObservation
-          && symbol == StatusView.Symbol.RUNNING
-          && android.animation.ValueAnimator.areAnimatorsEnabled()
-          && isShown()) postInvalidateDelayed(50);
-      if (noObservation) {
-        p.setColor(GalleryUi.MUTED);
-        p.setStrokeWidth(dp(1.8f));
-        c.drawLine(
-            offset + size * .15f,
-            offset + size * .15f,
-            offset + size * .85f,
-            offset + size * .85f,
-            p);
-      }
-    }
-  }
-
   private final class History extends Drawable {
     final Paint p = new Paint(3);
 
@@ -636,37 +606,6 @@ public final class DashboardActivity extends DiagnosticActivity {
     @Override
     public int getOpacity() {
       return PixelFormat.TRANSLUCENT;
-    }
-  }
-
-  private final class Progress extends View {
-    final Paint p = new Paint(3);
-
-    Progress() {
-      super(DashboardActivity.this);
-      setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-    }
-
-    @Override
-    protected void onDraw(Canvas c) {
-      float
-          end =
-              getWidth()
-                  - (observation.old() ? dp(22 * getResources().getConfiguration().fontScale) : 0),
-          y = getHeight() / 2f;
-      p.setColor(0xff2e2e32);
-      c.drawRoundRect(0, y - dp(2), end, y + dp(2), dp(2), dp(2), p);
-      p.setColor(observation.old() ? 0xff6b6b70 : GalleryUi.TEXT);
-      if (observation.total > 0)
-        c.drawRoundRect(
-            0, y - dp(2), end * observation.ready / observation.total, y + dp(2), dp(2), dp(2), p);
-      if (observation.old()) {
-        History h = new History();
-        int size = dp(16 * getResources().getConfiguration().fontScale);
-        h.setBounds(
-            getWidth() - size, (getHeight() - size) / 2, getWidth(), (getHeight() + size) / 2);
-        h.draw(c);
-      }
     }
   }
 

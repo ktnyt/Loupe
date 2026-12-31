@@ -133,11 +133,11 @@ python3 scripts/analyze-diagnostics.py /tmp/loupe-diagnostics/*.jsonl
 worker開始時刻 `worker_started_ns` も入るため、タスクの行がローテーションで消えても待機時間と実行時間を求められる。
 workerの開始前に停止通知を受けた場合は `worker_started_ns=0` とする。
 
-- `report-context.json` の `preview_preparation` には、件数が分かる場合に採取時の自動同期（`auto_sync_now`）、転送などの中断条件（`transfer_blocker_now`）、閲覧状態（`browsing_now`）を含める。過去に中断した時点とは区別する。
+- `report-context.json` の `preview_preparation` には、件数が分かる場合に採取時の自動同期（`auto_sync_now`）、転送などの中断条件（`transfer_blocker_now`）、閲覧状態（`browsing_now`）を含める。過去に中断した時点とは区別する。計測済みの場合は解析と仮画像の完了数・追加数、経過時間、処理待ちを含む同時受付件数の最大値（maxInFlight）も保存する。
 - `preparation.phase` は索引読込、対象枚数確認、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
 - `preparation.sample` は処理が進んだときに最大30秒に1回、`preparation.exit` はworkerを抜けるときに集計を記録する。
   `inventory_checked` は確認済み索引行数、`total` は準備対象数、`prune_checked` は過去の整理処理で走査したファイル数（現在は走査しない）、
-  `preparation_visited` は2回目の走査で取り上げた索引行数。プレビューとThumbHashは処理から正常に戻った回数と累積時間をそれぞれ残す。
+  `preparation_visited` は2回目の走査で取り上げた索引行数。プレビューとThumbHashは処理から正常に戻った回数と、各工程で進捗を管理するスレッドが費やした時間を残す。プレビューは並行生成のため待ち時間を含み、生成自体の所要時間とは異なる。
   整理数は削除数と、処理回数は新規書込み数と区別する。
 - `preparation.stop` はAndroidから停止の通知が来た時点の処理箇所と `JobParameters.getStopReason()` の数値を残す。
   API 30では停止理由が取れないため `-1` とする。停止通知後もworkerが同期処理から戻るまでは `preparation.exit` が出ない場合がある。

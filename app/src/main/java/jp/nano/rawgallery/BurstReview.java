@@ -6,6 +6,7 @@ import java.util.List;
 /** Adjacent-frame review hints. The detector and these heuristics can both abstain. */
 final class BurstReview {
   private static final int GRID = 12;
+  static final int SCENE_BYTES = GRID * GRID;
   static final String SIMILAR = "似た構図";
   private static final String EXIT = "フレームアウトの可能性";
   private static final String EYE = "ほかのコマより目が不鮮明";
@@ -28,7 +29,7 @@ final class BurstReview {
     return WING.equals(reason) ? 1 : 2;
   }
 
-  private record Box(float x, float y, float w, float h) {
+  record Box(float x, float y, float w, float h) {
     boolean includes(float u, float v) {
       return Math.abs(u - x) <= w / 2 && Math.abs(v - y) <= h / 2;
     }
@@ -61,7 +62,7 @@ final class BurstReview {
         || argb.length < width * height) return new Frame(null, 0, null, false, 0, 0, 0, -1, -1, 0);
 
     Box box = reliable(bird);
-    int[] sums = new int[GRID * GRID];
+    int[] sums = new int[SCENE_BYTES];
     int[] counts = new int[sums.length];
     Detail body = new Detail(), sides = new Detail(), background = new Detail();
     for (int y = 0; y < height; y++) {

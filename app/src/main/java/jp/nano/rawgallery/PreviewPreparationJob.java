@@ -4,8 +4,11 @@ import android.app.job.*;
 import android.content.*;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
@@ -17,6 +20,8 @@ public final class PreviewPreparationJob extends JobService {
   private static final int JOB = 7013;
   private static final java.util.concurrent.ExecutorService WORKER =
       new DiagnosticExecutor("PreviewPreparation.worker", 1);
+  private static final DiagnosticExecutor PREVIEWS =
+      new DiagnosticExecutor("Preparation.preview", 2);
   private static volatile int visible;
   private PreparationTrace attempt;
   private static volatile boolean inventory;
@@ -66,7 +71,7 @@ public final class PreviewPreparationJob extends JobService {
   }
 
   // Automatic uploads read originals. Only local mutations and interactive transfers
-  // need to preempt the charging-only, single-threaded preview worker.
+  // need to preempt background preparation.
   private static String transferBlocker(Context c) {
     if (CameraImportGate.busyForDisplayRecovery()) return "CAMERA_IO";
     if (StagedPhotoTransfer.state(c).transferring()) return "STAGED_TRANSFER";
@@ -79,6 +84,11 @@ public final class PreviewPreparationJob extends JobService {
 
   static boolean transferring(Context c) {
     return !"NONE".equals(transferBlocker(c));
+  }
+
+  static boolean thermalPaused(Context c) {
+    return c.getSystemService(PowerManager.class).getCurrentThermalStatus()
+        >= PowerManager.THERMAL_STATUS_SEVERE;
   }
 
   private static boolean charging(Context c) {
@@ -121,8 +131,7 @@ public final class PreviewPreparationJob extends JobService {
             busy,
             -1,
             0);
-      return new DashboardObservation(
-          snapshot(c), browsing(), power, busy, p.getInt("added", -1), p.getLong("elapsedMs", 0));
+      return new DashboardObservation(snapshot(c), browsing(), power, busy, thermalPaused(c), p);
     }
   }
 
@@ -140,6 +149,20 @@ public final class PreviewPreparationJob extends JobService {
         summary.put("auto_sync_now", E2SyncJob.running());
         summary.put("transfer_blocker_now", transferBlocker(c));
         summary.put("browsing_now", browsing());
+        summary.put(
+            "thermal_status_now", c.getSystemService(PowerManager.class).getCurrentThermalStatus());
+        summary.put("interactive_now", c.getSystemService(PowerManager.class).isInteractive());
+        var prefs = c.getSharedPreferences("preview-preparation", 0);
+        for (String key :
+            List.of(
+                "analysisReady",
+                "analysisTotal",
+                "placeholderReady",
+                "analysisAdded",
+                "placeholderAdded",
+                "added",
+                "maxInFlight")) if (prefs.contains(key)) summary.put(key, prefs.getInt(key, -1));
+        if (prefs.contains("elapsedMs")) summary.put("elapsedMs", prefs.getLong("elapsedMs", 0));
       }
       return summary;
     }
@@ -151,7 +174,6 @@ public final class PreviewPreparationJob extends JobService {
       getSystemService(JobScheduler.class).schedule(job(this));
       return false;
     }
-    if (browsing()) return false;
     scheduled.incrementAndGet();
     starts.incrementAndGet();
     Foreground owner = foreground;
@@ -259,25 +281,48 @@ public final class PreviewPreparationJob extends JobService {
 
     Pass(Context context) {
       this.context = context;
+      lowRam = context.getSystemService(android.app.ActivityManager.class).isLowRamDevice();
       nextPosition =
           context.getSharedPreferences("preview-preparation", 0).getInt("nextPosition", 0);
     }
 
     // JobScheduler also cancels the attempt on unplug. Avoid a battery-service IPC per row/chunk.
     private volatile long nextPowerCheck;
-    private boolean readyAtCheck;
+    private volatile int window;
+    private final boolean lowRam;
+    private boolean spaceLimited;
+    private volatile boolean aborted;
 
-    private boolean paused() {
+    private int placeholderReady,
+        placeholderBaseline,
+        analysisReady,
+        analysisBaseline,
+        analysisTotal;
+    private final BitSet prepared = new BitSet(),
+        placeholders = new BitSet(),
+        analyzed = new BitSet(),
+        bursts = new BitSet(),
+        reviewable = new BitSet();
+
+    private synchronized boolean paused() {
       long now = SystemClock.elapsedRealtime();
       if (now >= nextPowerCheck) {
-        readyAtCheck = powerAndStorageReady(context);
+        PowerManager power = context.getSystemService(PowerManager.class);
+        window =
+            powerAndStorageReady(context)
+                ? PreviewResume.window(
+                    power.isInteractive(),
+                    power.getCurrentThermalStatus(),
+                    lowRam,
+                    Runtime.getRuntime().availableProcessors())
+                : 0;
         nextPowerCheck = now + 1000;
       }
-      return !allowed(readyAtCheck, browsing(), transferring(context));
+      return aborted || !allowed(window > 0, browsing(), transferring(context));
     }
 
-    // The worker is single-threaded. Measure new previews separately from the inventory.
-    private int baseline, nextPosition;
+    // Only the coordinator advances the cursor and publishes progress.
+    private int baseline, nextPosition, maxInFlight;
     private long started;
 
     private void save(
@@ -292,6 +337,13 @@ public final class PreviewPreparationJob extends JobService {
             .putInt("nextPosition", nextPosition)
             .putInt("ready", trace.ready)
             .putInt("total", trace.total)
+            .putBoolean("lowSpace", spaceLimited)
+            .putInt("maxInFlight", maxInFlight)
+            .putInt("placeholderReady", placeholderReady)
+            .putInt("placeholderAdded", placeholderReady - placeholderBaseline)
+            .putInt("analysisTotal", analysisTotal)
+            .putInt("analysisReady", analysisReady)
+            .putInt("analysisAdded", analysisReady - analysisBaseline)
             .putInt("failed", trace.failures.total())
             .putString(PreparationFailures.KEY, countsKnown ? trace.failures.encoded() : null)
             .putString("state", state)
@@ -301,11 +353,164 @@ public final class PreviewPreparationJob extends JobService {
       }
     }
 
+    private record Pending(
+        int position, int visited, CompletableFuture<Boolean> task, boolean analysisAhead) {}
+
+    private boolean process(
+        List<PhotoRepository.Photo> photos,
+        BitSet unavailable,
+        PreparationTrace trace,
+        GalleryProgress.Run live,
+        PhotoRepository repository,
+        ReviewPreparation analysis,
+        ReviewPreparation extra) {
+      int start = nextPosition;
+      long published = started;
+      ArrayDeque<Pending> queue = new ArrayDeque<>();
+      int submitted = 0;
+      boolean spareBusy = false;
+      try {
+        while (submitted < photos.size() || !queue.isEmpty()) {
+          trace.stage(PreparationTrace.Stage.READINESS);
+          trace.sample();
+          if (trace.cancel.get() || paused()) return false;
+          while (submitted < photos.size() && queue.size() < window) {
+            if (trace.cancel.get() || paused()) return false;
+            int i = PreviewResume.position(start, submitted++, photos.size());
+            var photo = photos.get(i);
+            if (!local(photo)
+                || unavailable.get(i)
+                || (prepared.get(i)
+                    && placeholders.get(i)
+                    && (!reviewable.get(i) || analyzed.get(i)))) continue;
+            if (lowSpace(context)) {
+              spaceLimited = true;
+              return false;
+            }
+            // When most previews exist already, analyse a second cached frame
+            // while the coordinator processes the first. Each detector has one owner.
+            boolean ahead =
+                prepared.get(i)
+                    && reviewable.get(i)
+                    && !analyzed.get(i)
+                    && !spareBusy
+                    && !queue.isEmpty();
+            boolean needsPreview = !prepared.get(i);
+            CompletableFuture<Boolean> task = null;
+            if (needsPreview || ahead) {
+              task =
+                  CompletableFuture.supplyAsync(
+                      () -> {
+                        android.os.Process.setThreadPriority(
+                            android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                        try {
+                          if (trace.cancel.get() || paused()) return false;
+                          if (ahead) return extra.prepare(photo, bursts.get(i));
+                          return repository.prepare(photo, () -> trace.cancel.get() || paused());
+                        } catch (IOException error) {
+                          throw new java.util.concurrent.CompletionException(error);
+                        }
+                      },
+                      PREVIEWS);
+            }
+            spareBusy |= ahead;
+            queue.addLast(new Pending(i, submitted, task, ahead));
+            maxInFlight = Math.max(maxInFlight, queue.size());
+          }
+          if (queue.isEmpty()) break;
+          Pending pending = queue.getFirst();
+          int position = pending.position();
+          var photo = photos.get(position);
+          trace.preparationVisited = pending.visited();
+          live.update(GalleryProgress.Stage.PREPARING, trace.preparationVisited, photos.size());
+          if (!finish(pending, photo, trace, repository, analysis)) return false;
+          queue.removeFirst();
+          if (pending.analysisAhead()) spareBusy = false;
+          nextPosition = position + 1;
+          long now = SystemClock.elapsedRealtime();
+          if (now - published >= 1000) {
+            trace.stage(PreparationTrace.Stage.STATUS);
+            save(true, trace, JobState.Kind.RUNNING, "準備中");
+            published = now;
+          }
+        }
+        trace.preparationVisited = photos.size();
+        return true;
+      } finally {
+        // No old writer may outlive its job or hand off to another pass.
+        if (!queue.isEmpty()) aborted = true;
+        for (Pending item : queue)
+          if (item.task() != null) item.task().handle((v, error) -> null).join();
+      }
+    }
+
+    private boolean finish(
+        Pending pending,
+        PhotoRepository.Photo photo,
+        PreparationTrace trace,
+        PhotoRepository repository,
+        ReviewPreparation analysis) {
+      int i = pending.position();
+      if (pending.task() != null && !pending.analysisAhead()) {
+        trace.stage(PreparationTrace.Stage.PREVIEW);
+        try {
+          if (!pending.task().join()) return false;
+          trace.previewsReturned++;
+          if (!repository.prepared(photo)) throw new IOException("Preview unavailable");
+          trace.ready++;
+        } catch (Exception error) {
+          if (trace.cancel.get() || paused()) return false;
+          if (error instanceof java.util.concurrent.CompletionException
+              && error.getCause() instanceof Exception cause) error = cause;
+          trace.failures.add(PreparationFailures.Stage.PREVIEW, error);
+          DiagnosticLog.exception("preparation.item", "failed", error);
+          return true;
+        }
+      }
+      if (trace.cancel.get() || paused()) return false;
+      if (!placeholders.get(i)) {
+        trace.stage(PreparationTrace.Stage.PLACEHOLDER);
+        try {
+          var preview = repository.reviewPreview(photo);
+          if (preview == null) throw new IOException("Preview unavailable");
+          var small = PhotoRepository.bitmap(preview, 64);
+          try {
+            if (trace.cancel.get() || paused()) return false;
+            var store = PreviewPlaceholders.get(context);
+            store.store(photo, small);
+            if (!store.has(photo)) throw new IOException("Placeholder unavailable");
+            placeholderReady++;
+            trace.placeholdersReturned++;
+          } finally {
+            small.recycle();
+          }
+        } catch (Exception error) {
+          trace.failures.add(PreparationFailures.Stage.PLACEHOLDER, error);
+          DiagnosticLog.exception("preparation.placeholder", "failed", error);
+        }
+      }
+      if (trace.cancel.get() || paused()) return false;
+      if (reviewable.get(i) && !analyzed.get(i)) {
+        trace.stage(PreparationTrace.Stage.ANALYSIS);
+        try {
+          if (!(pending.analysisAhead()
+              ? pending.task().join()
+              : analysis.prepare(photo, bursts.get(i))))
+            throw new IOException("Analysis unavailable");
+          analysisReady++;
+        } catch (Exception error) {
+          trace.failures.add(PreparationFailures.Stage.ANALYSIS, error);
+          DiagnosticLog.exception("preparation.analysis", "failed", error);
+        }
+      }
+      return true;
+    }
+
     boolean run(PreparationTrace trace) {
       AtomicBoolean cancel = trace.cancel;
       trace.phase(PreparationTrace.Stage.WORKER_SETUP);
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-      boolean retry = false, countsKnown = false, lowSpace = false;
+      boolean retry = false, countsKnown = false;
       trace.phase(PreparationTrace.Stage.INDEX_LOAD);
       if (cancel.get() || paused()) {
         return true;
@@ -313,13 +518,18 @@ public final class PreviewPreparationJob extends JobService {
       inventory = true;
       active.incrementAndGet();
       try (var live = GalleryProgress.startPreview();
-          GalleryIndex index = new GalleryIndex(context)) {
+          GalleryIndex index = new GalleryIndex(context);
+          ReviewPreparation analysis = new ReviewPreparation(context);
+          ReviewPreparation extra = new ReviewPreparation(context)) {
         try {
           PhotoRepository repository = new PhotoRepository(context, true);
-          List<PhotoRepository.Photo> photos = index.load(null, "すべて").photos;
+          var snapshot = index.load(null, "すべて");
+          var photos = snapshot.photos;
+          for (var group : snapshot.bundles)
+            if (group.size() > 1) for (int i : group) bursts.set(i);
           trace.indexRows = photos.size();
           trace.phase(PreparationTrace.Stage.INVENTORY);
-          BitSet prepared = new BitSet(photos.size());
+
           BitSet unavailable = new BitSet(photos.size());
 
           for (PhotoRepository.Photo p : photos) {
@@ -329,12 +539,25 @@ public final class PreviewPreparationJob extends JobService {
                 return true;
               }
               trace.total++;
+              int i = trace.inventoryChecked;
+              if (RawFormats.accepts(p.name)) {
+                reviewable.set(i);
+                analysisTotal++;
+              }
               try {
                 if (repository.prepared(p)) {
                   prepared.set(trace.inventoryChecked);
                   trace.ready++;
                 }
-              } catch (java.io.IOException | SecurityException e) {
+                if (PreviewPlaceholders.get(context).has(p)) {
+                  placeholders.set(i);
+                  placeholderReady++;
+                }
+                if (prepared.get(i) && reviewable.get(i) && analysis.ready(p, bursts.get(i))) {
+                  analyzed.set(i);
+                  analysisReady++;
+                }
+              } catch (IOException | SecurityException e) {
                 DiagnosticLog.exception("preparation.item", "failed", e);
                 unavailable.set(trace.inventoryChecked);
                 trace.failures.add(PreparationFailures.Stage.INVENTORY, e);
@@ -346,76 +569,19 @@ public final class PreviewPreparationJob extends JobService {
           countsKnown = true;
           // A partial index or disconnected card cannot establish that an original was deleted.
           baseline = trace.ready;
+          placeholderBaseline = placeholderReady;
+          analysisBaseline = analysisReady;
           started = SystemClock.elapsedRealtime();
           trace.stage(PreparationTrace.Stage.STATUS);
           save(countsKnown, trace, JobState.Kind.RUNNING, "準備中");
           inventory = false;
           trace.phase(PreparationTrace.Stage.READINESS);
-          int start = nextPosition;
-          while (trace.preparationVisited < photos.size()) {
-            trace.stage(PreparationTrace.Stage.READINESS);
-            trace.sample();
-            if (cancel.get() || paused()) {
-              retry = true;
-              break;
-            }
-            live.update(GalleryProgress.Stage.PREPARING, trace.preparationVisited, photos.size());
-            int position = PreviewResume.position(start, trace.preparationVisited++, photos.size());
-            PhotoRepository.Photo p = photos.get(position);
-            if (!local(p) || unavailable.get(position)) continue;
-            boolean wasReady = prepared.get(position);
-            if (wasReady && PreviewPlaceholders.get(context).has(p)) continue;
-            if (lowSpace(context)) {
-              lowSpace = true;
-              trace.stage(PreparationTrace.Stage.STATUS);
-              save(countsKnown, trace, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");
-              retry = true;
-              break;
-            }
-            var failureStage = PreparationFailures.Stage.PREVIEW;
-            try {
-              trace.stage(PreparationTrace.Stage.PREVIEW);
-              if (!repository.prepare(p, () -> cancel.get() || paused())) {
-                retry = true;
-                break;
-              }
-              trace.previewsReturned++;
-              if (!wasReady && repository.prepared(p)) trace.ready++;
-              trace.sample();
-              failureStage = PreparationFailures.Stage.PLACEHOLDER;
-              trace.stage(PreparationTrace.Stage.PLACEHOLDER);
-              if (cancel.get() || paused()) {
-                retry = true;
-                break;
-              }
-              if (!PreviewPlaceholders.get(context).has(p)) {
-                android.graphics.Bitmap small = PhotoRepository.bitmap(repository.preview(p), 64);
-                try {
-                  if (cancel.get() || paused()) {
-                    retry = true;
-                    break;
-                  }
-                  PreviewPlaceholders.get(context).store(p, small);
-                  trace.placeholdersReturned++;
-                } finally {
-                  small.recycle();
-                }
-              }
-            } catch (Exception e) {
-              boolean paused = cancel.get() || paused();
-              DiagnosticLog.exception("preparation.item", paused ? "cancelled" : "failed", e);
-              if (paused) {
-                retry = true;
-                break;
-              }
-              trace.failures.add(failureStage, e);
-            }
-            nextPosition = position + 1;
-            trace.stage(PreparationTrace.Stage.STATUS);
-            save(countsKnown, trace, JobState.Kind.RUNNING, "準備中");
-          }
+          retry = !process(photos, unavailable, trace, live, repository, analysis, extra);
           trace.stage(PreparationTrace.Stage.STATUS);
-          if (cancel.get() || paused() || (retry && !lowSpace)) {
+          if (spaceLimited) {
+            retry = true;
+            save(true, trace, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");
+          } else if (cancel.get() || paused() || retry) {
             retry = true;
             save(countsKnown, trace, JobState.Kind.PAUSED, "一時停止中");
           } else if (!retry && !cancel.get()) {

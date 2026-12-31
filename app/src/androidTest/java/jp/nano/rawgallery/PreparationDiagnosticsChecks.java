@@ -1,6 +1,7 @@
 package jp.nano.rawgallery;
 
 import android.app.Instrumentation;
+import android.app.KeyguardManager;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.content.ContentValues;
@@ -8,9 +9,12 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.graphics.Bitmap;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -22,6 +26,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -33,6 +38,119 @@ import org.json.JSONObject;
 
 /** Runs the actual job on a dedicated emulator, using a synthetic indexed preview. */
 final class PreparationDiagnosticsChecks {
+  /** Opt in only on the CI runner's fresh, non-secure AVD, before the gallery tests. */
+  static String checkScreenOff(Instrumentation test, boolean disposable) throws Exception {
+    Context context = test.getTargetContext();
+    require(
+        disposable
+            && "ranchu".equals(Build.HARDWARE)
+            && Build.VERSION.SDK_INT >= 31
+            && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+        "requires a disposable debug emulator");
+    test.waitForIdleSync();
+    var power = context.getSystemService(PowerManager.class);
+    var keyguard = context.getSystemService(KeyguardManager.class);
+    var battery = context.getSystemService(BatteryManager.class);
+    var scheduler = context.getSystemService(JobScheduler.class);
+    var progress = context.getSharedPreferences("preview-preparation", 0);
+    require(
+        power.isInteractive() && !keyguard.isKeyguardLocked() && !keyguard.isDeviceSecure(),
+        "requires an awake, unlocked AVD with no credential");
+    require(battery.isCharging(), "requires a charging AVD");
+    require(
+        scheduler.getPendingJob(7013) == null && progress.getAll().isEmpty(), "fresh job state");
+    var photos = new ArrayList<PhotoRepository.Photo>();
+    var repository = new PhotoRepository(context, true);
+    try (var index = new GalleryIndex(context);
+        var review = new ReviewPreparation(context)) {
+      require(index.load(null, "すべて").photos.isEmpty(), "requires an empty CI index");
+      try {
+        for (int i = 0; i < 2; i++) {
+          File source = File.createTempFile("screen-off-", ".jpg", context.getCacheDir());
+          var photo =
+              new PhotoRepository.Photo(
+                  android.net.Uri.fromFile(source), source.getName(), "", 0, 0, 0);
+          photos.add(photo);
+          Bitmap image = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888);
+          try (var out = new FileOutputStream(source)) {
+            image.eraseColor(i == 0 ? android.graphics.Color.BLUE : android.graphics.Color.RED);
+            require(image.compress(Bitmap.CompressFormat.JPEG, 90, out), "synthetic JPEG");
+          } finally {
+            image.recycle();
+          }
+          ContentValues values = new ContentValues();
+          values.put("uri", photo.uri.toString());
+          values.put("name", photo.name);
+          values.put("folder", photo.folder);
+          values.put("bundle", 1);
+          index.getWritableDatabase().insertOrThrow("photos", null, values);
+        }
+        shell(test, "input keyevent KEYCODE_HOME");
+        shell(test, "input keyevent KEYCODE_SLEEP");
+        waitFor("screen off", () -> !power.isInteractive());
+        require(!PreviewPreparationJob.browsing(), "foreground viewer active");
+        PreviewPreparationJob.schedule(context);
+        var pending = scheduler.getPendingJob(7013);
+        require(
+            pending != null && pending.isPersisted() && pending.isRequireCharging(), "job 7013");
+        // Respect real constraints. The scheduler may already have run the job after minimum
+        // latency.
+        SystemClock.sleep(pending.getMinLatencyMillis() + 100);
+        if (scheduler.getPendingJob(7013) != null)
+          shell(test, "cmd jobscheduler run -s -u current " + context.getPackageName() + " 7013");
+        waitFor(
+            "charging preparation 7013",
+            () -> scheduler.getPendingJob(7013) == null || power.isInteractive());
+        require(!power.isInteractive() && battery.isCharging(), "screen or charging changed");
+        boolean locked = keyguard.isKeyguardLocked();
+        var state = PreviewPreparationJob.snapshot(context);
+        require(
+            state.kind == JobState.Kind.COMPLETE
+                && state.countsKnown
+                && state.ready == 2
+                && state.total == 2
+                && progress.getInt("placeholderReady", -1) == 2
+                && progress.getInt("analysisReady", -1) == 2
+                && progress.getInt("analysisTotal", -1) == 2,
+            "incomplete screen-off preparation: " + progress.getAll());
+        for (var photo : photos) {
+          require(repository.reviewPreview(photo) != null, "missing prepared preview");
+          require(PreviewPlaceholders.get(context).has(photo), "missing placeholder");
+          require(review.ready(photo, true), "missing burst analysis");
+          require(review.prepare(photo, true) && review.decoded() == 0, "cache miss on reuse");
+        }
+        return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 keyguardLocked="
+            + locked;
+      } finally {
+        scheduler.cancel(7013);
+        shell(test, "input keyevent KEYCODE_WAKEUP");
+        shell(test, "wm dismiss-keyguard");
+        for (var photo : photos) {
+          index
+              .getWritableDatabase()
+              .delete("photos", "uri=?", new String[] {photo.uri.toString()});
+          review.forget(photo);
+          repository.removePreparedPreview(photo);
+          PreviewPlaceholders.get(context)
+              .getWritableDatabase()
+              .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
+          Files.deleteIfExists(new File(photo.uri.getPath()).toPath());
+        }
+        progress.edit().clear().apply();
+        waitFor("AVD wake", () -> power.isInteractive() && !keyguard.isKeyguardLocked());
+      }
+    }
+  }
+
+  private static void waitFor(String label, java.util.function.BooleanSupplier condition) {
+    long deadline = SystemClock.elapsedRealtime() + 30_000;
+    do {
+      if (condition.getAsBoolean()) return;
+      SystemClock.sleep(100);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    throw new AssertionError("timeout waiting for " + label);
+  }
+
   static String run(Instrumentation test, String expectedRecorder) throws Exception {
     require("ranchu".equals(Build.HARDWARE) && Build.VERSION.SDK_INT >= 31, "API 31+ emulator");
     DiagnosticExportChecks.checkPreparationTelemetry();
