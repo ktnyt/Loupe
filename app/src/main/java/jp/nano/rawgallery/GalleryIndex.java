@@ -565,6 +565,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
       // Leave the last published index, albums and verified history links untouched.
       if (scan.incomplete()) {
+        if (GalleryRemount.state.withinDeadline(android.os.SystemClock.elapsedRealtime()))
+          throw new StorageChanged();
         if (previousUpdate > 0 && generation == GalleryRemount.state.stableGeneration())
           PhotoContentIndex.resumeSaved(c, generation, previousUpdate);
         throw new IncompleteScan();
