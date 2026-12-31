@@ -110,13 +110,19 @@ final class SdVideoImporter {
     CameraImportFile file = entry.file;
     List<Row> candidates = publishedRows(file.bytes);
     if (!candidates.isEmpty()) {
-      byte[] original = fingerprint(entry.uri, file.bytes, null, true);
+      byte[] original =
+          fingerprint(entry.uri, file.bytes, null, true, SdFileProgress.Phase.ORIGINAL);
       for (Row candidate : candidates) {
         Uri uri = ContentUris.withAppendedId(collection, candidate.id());
         if (candidate.equals(publishedRow(uri))
             && Arrays.equals(
                 original,
-                fingerprint(MediaStore.setRequireOriginal(uri), file.bytes, null, false))) {
+                fingerprint(
+                    MediaStore.setRequireOriginal(uri),
+                    file.bytes,
+                    null,
+                    false,
+                    SdFileProgress.Phase.EXISTING))) {
           check.check();
           requireSameTarget();
           CameraImportStorage.checkCancellation(stopped);
@@ -154,15 +160,24 @@ final class SdVideoImporter {
       ParcelFileDescriptor fd = resolver.openFileDescriptor(pending, "w");
       if (fd == null) throw new IOException("Pending SD video cannot be written");
       try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
-        copied = fingerprint(entry.uri, file.bytes, output, true);
+        copied = fingerprint(entry.uri, file.bytes, output, true, SdFileProgress.Phase.VIDEO);
         metrics.itemPhase = SdItemFailure.Phase.PREPARE;
-        output.getFD().sync();
+        try (var sync = new SdFileProgress(SdFileProgress.Phase.SYNC, file.bytes)) {
+          sync.advance(file.bytes);
+          output.getFD().sync();
+        }
       }
       metrics.itemPhase = SdItemFailure.Phase.VIDEO_VERIFY;
       Row verified = pendingRow(pending, pendingArgs);
       if (verified == null
           || !Arrays.equals(
-              copied, fingerprint(MediaStore.setRequireOriginal(pending), file.bytes, null, false)))
+              copied,
+              fingerprint(
+                  MediaStore.setRequireOriginal(pending),
+                  file.bytes,
+                  null,
+                  false,
+                  SdFileProgress.Phase.VERIFY)))
         throw new IOException("Saved SD video does not match the original");
 
       check.check();
@@ -270,7 +285,8 @@ final class SdVideoImporter {
     return query;
   }
 
-  private byte[] fingerprint(Uri uri, long expected, OutputStream output, boolean source)
+  private byte[] fingerprint(
+      Uri uri, long expected, OutputStream output, boolean source, SdFileProgress.Phase phase)
       throws IOException {
     MessageDigest digest;
     try {
@@ -280,40 +296,43 @@ final class SdVideoImporter {
     }
     CameraImportStorage.checkCancellation(stopped);
     metrics.itemPhase = source ? SdItemFailure.Phase.VIDEO_COPY : SdItemFailure.Phase.VIDEO_VERIFY;
-    InputStream input;
-    try {
-      input = openOriginal(uri);
-      if (input == null) throw new IOException("SD video stream unavailable");
-    } catch (IOException failure) {
-      throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
-    }
-    try (InputStream original = input) {
-      byte[] buffer = new byte[64 * 1024];
-      long bytes = 0;
-      while (true) {
-        CameraImportStorage.checkCancellation(stopped);
-        int count;
-        try {
-          count = original.read(buffer);
-        } catch (IOException failure) {
-          throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
-        }
-        CameraImportStorage.checkCancellation(stopped);
-        if (count < 0) break;
-        if (count == 0 || count > expected - bytes) throw sizeMismatch(source);
-        if (source) metrics.sourceBytes += count;
-        else metrics.destinationBytes += count;
-        if (output != null) {
-          metrics.itemPhase = SdItemFailure.Phase.PREPARE;
-          output.write(buffer, 0, count);
-          metrics.itemPhase = SdItemFailure.Phase.VIDEO_COPY;
-        }
-        digest.update(buffer, 0, count);
-        bytes += count;
-        metrics.advanced();
+    try (var progress = new SdFileProgress(phase, expected)) {
+      InputStream input;
+      try {
+        input = openOriginal(uri);
+        if (input == null) throw new IOException("SD video stream unavailable");
+      } catch (IOException failure) {
+        throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
       }
-      if (bytes != expected) throw sizeMismatch(source);
-      return digest.digest();
+      try (InputStream original = input) {
+        byte[] buffer = new byte[64 * 1024];
+        long bytes = 0;
+        while (true) {
+          CameraImportStorage.checkCancellation(stopped);
+          int count;
+          try {
+            count = original.read(buffer);
+          } catch (IOException failure) {
+            throw source ? CameraDocumentSource.originalReadFailure(failure) : failure;
+          }
+          CameraImportStorage.checkCancellation(stopped);
+          if (count < 0) break;
+          if (count == 0 || count > expected - bytes) throw sizeMismatch(source);
+          if (source) metrics.sourceBytes += count;
+          else metrics.destinationBytes += count;
+          if (output != null) {
+            metrics.itemPhase = SdItemFailure.Phase.PREPARE;
+            output.write(buffer, 0, count);
+            metrics.itemPhase = SdItemFailure.Phase.VIDEO_COPY;
+          }
+          digest.update(buffer, 0, count);
+          bytes += count;
+          progress.advance(count);
+          metrics.advanced();
+        }
+        if (bytes != expected) throw sizeMismatch(source);
+        return digest.digest();
+      }
     }
   }
 
