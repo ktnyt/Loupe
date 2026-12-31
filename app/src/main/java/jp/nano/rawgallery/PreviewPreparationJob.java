@@ -112,7 +112,8 @@ public final class PreviewPreparationJob extends JobService {
 
   static String status(Context c) {
     DashboardObservation o = observation(c);
-    return (o.known ? o.count(o.ready) + " / " + o.count(o.total) + "枚の準備ができました" : "枚数は未計測です")
+    return (o.old() && o.known ? "前回の記録 " : "")
+        + (o.known ? o.count(o.ready) + " / " + o.count(o.total) + "枚の準備ができました" : "枚数は未計測です")
         + "\n"
         + o.status()
         + (o.known ? "\n準備できなかった写真：" + o.count(o.failed) + "枚" : "")
@@ -123,15 +124,12 @@ public final class PreviewPreparationJob extends JobService {
     SharedPreferences p = c.getSharedPreferences("preview-preparation", 0);
     boolean power = charging(c), busy = transferring(c);
     synchronized (active) {
-      if (inventory)
-        return new DashboardObservation(
-            JobState.observed(JobState.Kind.RUNNING, 0, false, 0, 0, 0),
-            browsing(),
-            power,
-            busy,
-            -1,
-            0);
-      return new DashboardObservation(snapshot(c), browsing(), power, busy, thermalPaused(c), p);
+      var measured =
+          new DashboardObservation(
+              snapshot(c), browsing(), power, busy, thermalPaused(c), p, inventory);
+      return !inventory && p.getBoolean("inventoryFailed", false)
+          ? measured.unreadable()
+          : measured;
     }
   }
 
@@ -146,6 +144,9 @@ public final class PreviewPreparationJob extends JobService {
           PreparationFailures.snapshot(
               c.getSharedPreferences("preview-preparation", 0), active.get() > 0);
       if (summary != null) {
+        summary.put(
+            "inventoryFailed",
+            c.getSharedPreferences("preview-preparation", 0).getBoolean("inventoryFailed", false));
         summary.put("auto_sync_now", E2SyncJob.running());
         summary.put("transfer_blocker_now", transferBlocker(c));
         summary.put("browsing_now", browsing());
@@ -161,6 +162,13 @@ public final class PreviewPreparationJob extends JobService {
                 "analysisAdded",
                 "placeholderAdded",
                 "added",
+                "inventoryMs",
+                "previousReadyMissing",
+                "previousReadyUnavailable",
+                "previousReadyOutsideIndex",
+                "previousReadyReused",
+                "newlyObservedReady",
+                "absentPairs",
                 "maxInFlight")) if (prefs.contains(key)) summary.put(key, prefs.getInt(key, -1));
         if (prefs.contains("elapsedMs")) summary.put("elapsedMs", prefs.getLong("elapsedMs", 0));
       }
@@ -322,23 +330,38 @@ public final class PreviewPreparationJob extends JobService {
     }
 
     // Only the coordinator advances the cursor and publishes progress.
+    private PreparationInventory audit;
+    private int inventoryMs;
     private int baseline, nextPosition, maxInFlight;
     private long started;
 
     private void save(
         boolean countsKnown, PreparationTrace trace, JobState.Kind kind, String state) {
       synchronized (active) {
+        var prefs = context.getSharedPreferences("preview-preparation", 0);
+        if (!countsKnown && prefs.getBoolean("preparationCountsKnown", false)) {
+          prefs.edit().putBoolean("inventoryFailed", true).apply();
+          return;
+        }
         JobState.write(
                 context.getSharedPreferences("preview-preparation", 0).edit(),
                 "preparation",
                 kind,
                 System.currentTimeMillis())
+            .putBoolean("inventoryFailed", false)
             .putBoolean("preparationCountsKnown", countsKnown)
             .putInt("nextPosition", nextPosition)
             .putInt("ready", trace.ready)
             .putInt("total", trace.total)
             .putBoolean("lowSpace", spaceLimited)
             .putInt("maxInFlight", maxInFlight)
+            .putInt("inventoryMs", countsKnown ? inventoryMs : -1)
+            .putInt("previousReadyMissing", countsKnown ? audit.count(audit.missing) : -1)
+            .putInt("previousReadyUnavailable", countsKnown ? audit.count(audit.unreadable) : -1)
+            .putInt("previousReadyOutsideIndex", countsKnown ? audit.left() : -1)
+            .putInt("previousReadyReused", countsKnown ? audit.count(audit.reused) : -1)
+            .putInt("newlyObservedReady", countsKnown ? audit.count(audit.added) : -1)
+            .putInt("absentPairs", countsKnown ? audit.absent : -1)
             .putInt("placeholderReady", placeholderReady)
             .putInt("placeholderAdded", placeholderReady - placeholderBaseline)
             .putInt("analysisTotal", analysisTotal)
@@ -458,6 +481,7 @@ public final class PreviewPreparationJob extends JobService {
           trace.previewsReturned++;
           if (!repository.prepared(photo)) throw new IOException("Preview unavailable");
           trace.ready++;
+          audit.generated(i);
         } catch (Exception error) {
           if (trace.cancel.get() || paused()) return false;
           if (error instanceof java.util.concurrent.CompletionException
@@ -531,46 +555,58 @@ public final class PreviewPreparationJob extends JobService {
           trace.phase(PreparationTrace.Stage.INVENTORY);
 
           BitSet unavailable = new BitSet(photos.size());
+          long checking = SystemClock.elapsedRealtime();
+          audit = new PreparationInventory(context, photos.size());
           analysis.beginInventory(photos.size());
+          try (var mover = new PhotoMove(context)) {
+            var hashes = PreviewPlaceholders.get(context).existing(() -> cancel.get() || paused());
+            var files = repository.preparedCandidates();
 
-          for (PhotoRepository.Photo p : photos) {
-            trace.sample();
-            if (local(p)) {
-              if (cancel.get() || paused()) {
-                return true;
-              }
-              trace.total++;
-              int i = trace.inventoryChecked;
-              if (RawFormats.accepts(p.name)) {
-                reviewable.set(i);
-                analysisTotal++;
-              }
-              try {
-                if (repository.prepared(p)) {
-                  prepared.set(trace.inventoryChecked);
-                  trace.ready++;
+            for (PhotoRepository.Photo p : photos) {
+              trace.sample();
+              if (local(p)) {
+                if (cancel.get() || paused()) {
+                  return true;
                 }
-                if (PreviewPlaceholders.get(context).has(p)) {
-                  placeholders.set(i);
-                  placeholderReady++;
+                trace.total++;
+                int i = trace.inventoryChecked;
+                if (RawFormats.accepts(p.name)) {
+                  reviewable.set(i);
+                  analysisTotal++;
                 }
-                if (prepared.get(i) && reviewable.get(i) && analysis.ready(p, bursts.get(i))) {
-                  analyzed.set(i);
-                  analysisReady++;
+                String key = PhotoRepository.previewKey(p);
+                try {
+                  if (files != null && !files.contains(key)) audit.absent++;
+                  else if (repository.prepared(p, key, mover)) {
+                    prepared.set(trace.inventoryChecked);
+                    trace.ready++;
+                  }
+                  if (hashes == null
+                      ? PreviewPlaceholders.get(context).has(p)
+                      : hashes.contains(PreviewPlaceholders.key(p))) {
+                    placeholders.set(i);
+                    placeholderReady++;
+                  }
+                  if (prepared.get(i) && reviewable.get(i) && analysis.ready(p, bursts.get(i))) {
+                    analyzed.set(i);
+                    analysisReady++;
+                  }
+                } catch (IOException | SecurityException e) {
+                  DiagnosticLog.exception("preparation.item", "failed", e);
+                  unavailable.set(trace.inventoryChecked);
+                  trace.failures.add(PreparationFailures.Stage.INVENTORY, e);
                 }
-              } catch (IOException | SecurityException e) {
-                DiagnosticLog.exception("preparation.item", "failed", e);
-                unavailable.set(trace.inventoryChecked);
-                trace.failures.add(PreparationFailures.Stage.INVENTORY, e);
+                audit.observe(i, key, prepared.get(i), unavailable.get(i));
               }
+              trace.inventoryChecked++;
+              live.update(GalleryProgress.Stage.INVENTORY, trace.inventoryChecked, photos.size());
             }
-            trace.inventoryChecked++;
-            live.update(GalleryProgress.Stage.INVENTORY, trace.inventoryChecked, photos.size());
           }
           if (trace.failures.total() == 0 && !photos.isEmpty()) {
             trace.stage(PreparationTrace.Stage.PRUNE);
             analysis.finishInventory(() -> cancel.get() || paused());
           }
+          inventoryMs = (int) Math.min(Integer.MAX_VALUE, SystemClock.elapsedRealtime() - checking);
           countsKnown = true;
           // A partial index or disconnected card cannot establish that an original was deleted.
           baseline = trace.ready;
@@ -620,6 +656,7 @@ public final class PreviewPreparationJob extends JobService {
       } finally {
         inventory = false;
         active.decrementAndGet();
+        if (countsKnown && trace.total > 0 && trace.failures.total() == 0) audit.persist();
       }
       trace.stage(PreparationTrace.Stage.FINISH);
       return retry;

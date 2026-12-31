@@ -51,6 +51,18 @@ final class PreviewPlaceholders extends SQLiteOpenHelper {
     return p.snapshotCacheKey();
   }
 
+  Set<String> existing(java.util.function.BooleanSupplier stopped) {
+    Set<String> keys = new java.util.HashSet<>();
+    try (Cursor c = getReadableDatabase().rawQuery("SELECT photo FROM hashes LIMIT 100001", null)) {
+      while (c.moveToNext()) {
+        if (keys.size() >= 100000 || (keys.size() % 256 == 0 && stopped.getAsBoolean()))
+          return null;
+        keys.add(c.getString(0));
+      }
+    }
+    return keys;
+  }
+
   boolean has(PhotoRepository.Photo p) {
     try (Cursor c =
         getReadableDatabase()

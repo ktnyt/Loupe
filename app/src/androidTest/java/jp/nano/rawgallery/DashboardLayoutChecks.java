@@ -44,6 +44,7 @@ final class DashboardLayoutChecks {
         "unknown",
         "running",
         "stages",
+        "inventory",
         "thermal",
         "space",
         "lost",
@@ -180,7 +181,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 16 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 17 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -436,11 +437,13 @@ final class DashboardLayoutChecks {
           new DashboardObservation(JobState.read(p, "p", false, true), true);
       return name.equals("unknown") ? empty : empty.unreadable();
     }
-    if (name.equals("stages") || name.equals("thermal") || name.equals("space")) {
+    boolean inventory = name.equals("inventory");
+    boolean running = name.equals("stages") || inventory;
+    if (running || name.equals("thermal") || name.equals("space")) {
       JobState.write(
               p.edit(),
               "p",
-              name.equals("stages") ? JobState.Kind.RUNNING : JobState.Kind.PAUSED,
+              running ? JobState.Kind.RUNNING : JobState.Kind.PAUSED,
               System.currentTimeMillis())
           .putBoolean("pCountsKnown", true)
           .putInt("total", 1284)
@@ -456,7 +459,13 @@ final class DashboardLayoutChecks {
           .putBoolean("lowSpace", name.equals("space"))
           .commit();
       return new DashboardObservation(
-          JobState.read(p, "p", true, true), false, true, false, name.equals("thermal"), p);
+          JobState.read(p, "p", true, true),
+          false,
+          true,
+          false,
+          name.equals("thermal"),
+          p,
+          inventory);
     }
     JobState.Kind kind =
         name.equals("running") || name.equals("lost")
@@ -500,6 +509,7 @@ final class DashboardLayoutChecks {
     String expected =
         switch (kind) {
           case "running", "stages" -> "準備中";
+          case "inventory" -> "対象の写真を確認中";
           case "thermal" -> "発熱のため一時停止";
           case "space" -> "空き容量不足で一時停止";
           case "waiting" -> "充電待ち";
@@ -520,6 +530,23 @@ final class DashboardLayoutChecks {
     String spoken = String.valueOf(status.getContentDescription());
     if (!visible.toString().contains(expected) || !spoken.contains(expected))
       throw new AssertionError("missing visual or accessible status: " + kind);
+    if (kind.equals("inventory")) {
+      if (!visible.toString().contains("前回の対象 1,284枚")
+          || !visible.toString().contains("前回の記録")
+          || !spoken.contains("前回の記録では、対象1,284枚"))
+        throw new AssertionError("inventory totals must be identified as previous");
+      for (int index = 0; index < 3; index++) {
+        View card = content.findViewWithTag("stage-" + index);
+        StringBuilder text = new StringBuilder();
+        collectText(card, text);
+        String description = card.getContentDescription().toString();
+        if (!text.toString().contains("前回 +")
+            || !description.contains("前回の観測値")
+            || text.toString().contains("残り")
+            || description.contains("残り"))
+          throw new AssertionError("stale inventory progress: " + index);
+      }
+    }
     if (kind.equals("running") || kind.equals("stages")) {
       StringBuilder stages = new StringBuilder();
       for (String tag : new String[] {"stage-0", "stage-1", "stage-2"})

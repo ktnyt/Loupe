@@ -152,6 +152,34 @@ final class PreparationDiagnosticsChecks {
           require(review.ready(photo, true), "missing burst analysis");
           require(review.prepare(photo, true) && review.decoded() == 0, "cache miss on reuse");
         }
+        // A fresh pass must count the same revisions without opening the originals again.
+        long measured = state.updatedAt;
+        PreviewPreparationJob.schedule(context);
+        SystemClock.sleep(pending.getMinLatencyMillis() + 100);
+        if (scheduler.getPendingJob(7013) != null)
+          shell(test, "cmd jobscheduler run -s -u current " + context.getPackageName() + " 7013");
+        waitFor(
+            "recheck both indexed photos",
+            () ->
+                scheduler.getPendingJob(7013) == null
+                    && PreviewPreparationJob.snapshot(context).updatedAt > measured);
+        require(
+            PreviewPreparationJob.snapshot(context).kind == JobState.Kind.COMPLETE
+                && progress.getInt("previousReadyReused", -1) == 2
+                && progress.getInt("added", -1) == 0
+                && progress.getInt("analysisAdded", -1) == 0
+                && progress.getInt("placeholderAdded", -1) == 0
+                && progress.getInt("previousReadyMissing", -1) == 0
+                && progress.getInt("previousReadyOutsideIndex", -1) == 0
+                && keyguard.isDeviceLocked()
+                && !power.isInteractive(),
+            "recheck regression " + progress.getAll());
+        var delta = new PreparationInventory(context, 2);
+        delta.observe(0, PhotoRepository.previewKey(photos.get(0)), false, false);
+        delta.observe(1, "replacement", true, false);
+        require(
+            delta.missing == 1 && delta.left() == 1 && delta.added == 1,
+            "distinguish missing preview from replacement");
         try (var cache = new ReviewCache(context)) {
           String first = repository.reviewRevision(photos.get(0));
           String second = repository.reviewRevision(photos.get(1));

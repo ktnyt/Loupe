@@ -13,15 +13,12 @@ final class PreviewResume {
     return observedStarts == currentStarts && running == 0;
   }
 
-  // One foreground-friendly slot. With the screen off, two preview workers can
-  // overlap original I/O with compression while the coordinator analyses a third frame.
+  // Keep one slot on constrained devices. The third slot is for overlapping analysis.
   static int window(boolean interactive, int thermal, boolean lowRam, int processors) {
     if (thermal >= android.os.PowerManager.THERMAL_STATUS_SEVERE) return 0;
-    if (interactive
-        || thermal >= android.os.PowerManager.THERMAL_STATUS_MODERATE
-        || lowRam
-        || processors < 4) return 1;
-    return 3;
+    if (thermal >= android.os.PowerManager.THERMAL_STATUS_MODERATE || lowRam || processors < 4)
+      return 1;
+    return interactive ? 2 : 3;
   }
 
   static boolean powered(int plugged, int status) {

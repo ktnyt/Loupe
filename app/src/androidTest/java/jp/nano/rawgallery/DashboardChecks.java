@@ -75,6 +75,40 @@ final class DashboardChecks {
       require(
           restoredStages.unreadable().spokenValue(2, 0).equals("120、前回の観測値"),
           "analysis read failure preserves history");
+      DashboardObservation checking =
+          new DashboardObservation(
+              JobState.read(p, "p", true, true), false, true, false, false, p, true);
+      DashboardObservation recreatedCheck = DashboardObservation.restore(checking.save());
+      require(
+          recreatedCheck.old()
+              && recreatedCheck.status().equals("対象の写真を確認中")
+              && recreatedCheck.at == measured.at
+              && recreatedCheck.jobDescription().equals(checking.jobDescription()),
+          "inventory preserves the last measurement after recreation");
+      for (int index = 0; index < 3; index++) {
+        require(
+            recreatedCheck.stage(index).equals(measured.stage(index))
+                && recreatedCheck.stageStatus(index).equals("前回の記録")
+                && recreatedCheck.stageProgress(index).startsWith("前回 +")
+                && !recreatedCheck.stageProgress(index).contains("残り")
+                && recreatedCheck.cardDescription(index, "検証").contains("前回の観測時刻"),
+            "inventory keeps the previous stage without a current ETA: " + index);
+      }
+      DashboardObservation first =
+          new DashboardObservation(
+              JobState.observed(JobState.Kind.UNKNOWN, 0, false, 0, 0, 0),
+              false,
+              true,
+              false,
+              false,
+              p,
+              true);
+      require(
+          first.status().equals("対象の写真を確認中")
+              && first.jobDescription().contains("枚数は未計測")
+              && first.stageProgress(1).isEmpty()
+              && first.spokenValue(1, 0).equals("未計測"),
+          "inventory without a previous measurement");
       DashboardObservation failure = live.unreadable();
       require(
           failure.kind == JobState.Kind.RUNNING

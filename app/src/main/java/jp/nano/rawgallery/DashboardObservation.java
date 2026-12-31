@@ -19,7 +19,7 @@ final class DashboardObservation {
   }
 
   final boolean charging, transferring;
-  final boolean thermal, lowSpace;
+  final boolean thermal, lowSpace, inventory;
   final Stage placeholder, analysis;
   final int added;
   final long elapsedMs;
@@ -46,6 +46,7 @@ final class DashboardObservation {
         elapsedMs,
         false,
         false,
+        false,
         Stage.UNKNOWN,
         Stage.UNKNOWN);
   }
@@ -57,6 +58,17 @@ final class DashboardObservation {
       boolean transferring,
       boolean thermal,
       SharedPreferences prefs) {
+    this(state, browsing, charging, transferring, thermal, prefs, false);
+  }
+
+  DashboardObservation(
+      JobState state,
+      boolean browsing,
+      boolean charging,
+      boolean transferring,
+      boolean thermal,
+      SharedPreferences prefs,
+      boolean inventory) {
     this(
         state.kind,
         state.countsKnown,
@@ -72,6 +84,7 @@ final class DashboardObservation {
         prefs.getLong("elapsedMs", 0),
         thermal,
         prefs.getBoolean("lowSpace", false),
+        inventory,
         new Stage(
             prefs.getInt("placeholderReady", -1),
             state.total,
@@ -106,6 +119,7 @@ final class DashboardObservation {
       long elapsedMs,
       boolean thermal,
       boolean lowSpace,
+      boolean inventory,
       Stage placeholder,
       Stage analysis) {
     this.kind = kind;
@@ -122,6 +136,7 @@ final class DashboardObservation {
     this.elapsedMs = elapsedMs;
     this.thermal = thermal;
     this.lowSpace = lowSpace;
+    this.inventory = inventory;
     this.placeholder = known ? placeholder : Stage.UNKNOWN;
     this.analysis = known && analysis.total <= total ? analysis : Stage.UNKNOWN;
   }
@@ -140,6 +155,7 @@ final class DashboardObservation {
         false,
         -1,
         0,
+        false,
         false,
         false,
         Stage.UNKNOWN,
@@ -162,12 +178,13 @@ final class DashboardObservation {
         elapsedMs,
         thermal,
         lowSpace,
+        inventory,
         placeholder,
         analysis);
   }
 
   boolean old() {
-    return readFailed || kind == JobState.Kind.UNKNOWN && at > 0;
+    return inventory || readFailed || kind == JobState.Kind.UNKNOWN && at > 0;
   }
 
   String count(int n) {
@@ -221,6 +238,7 @@ final class DashboardObservation {
 
   String status() {
     if (readFailed) return "更新できませんでした";
+    if (inventory) return "対象の写真を確認中";
     if (kind == JobState.Kind.COMPLETE) return "準備完了";
     if (kind == JobState.Kind.PARTIAL) return "一部失敗";
     if (kind == JobState.Kind.FAILED) return "失敗";
@@ -239,7 +257,7 @@ final class DashboardObservation {
   }
 
   private String runLabel() {
-    return kind == JobState.Kind.RUNNING && !readFailed ? "今回" : "前回";
+    return kind == JobState.Kind.RUNNING && !old() ? "今回" : "前回";
   }
 
   private String rate(int added) {
@@ -262,7 +280,7 @@ final class DashboardObservation {
 
   private boolean active() {
     return kind == JobState.Kind.RUNNING
-        && !readFailed
+        && !old()
         && charging
         && !thermal
         && !transferring
@@ -292,6 +310,7 @@ final class DashboardObservation {
     String result = "共通の準備ジョブ。" + status() + "。";
     if (readFailed) result += "処理の失敗ではありません。";
     if (known) {
+      if (old()) result += "前回の記録では、";
       result += "対象" + count(total) + "枚。";
       if (failed > 0) result += "失敗" + count(failed) + "件。準備済みと重なることがあります。";
     } else result += "枚数は未計測です。";
@@ -314,6 +333,7 @@ final class DashboardObservation {
     b.putLong("elapsedMs", elapsedMs);
     b.putBoolean("thermal", thermal);
     b.putBoolean("lowSpace", lowSpace);
+    b.putBoolean("inventory", inventory);
     b.putInt("placeholderReady", placeholder.ready);
     b.putInt("placeholderAdded", placeholder.added);
     b.putInt("analysisReady", analysis.ready);
@@ -340,6 +360,7 @@ final class DashboardObservation {
           b.getLong("elapsedMs"),
           b.getBoolean("thermal"),
           b.getBoolean("lowSpace"),
+          b.getBoolean("inventory"),
           new Stage(
               b.getInt("placeholderReady", -1),
               b.getInt("total"),
