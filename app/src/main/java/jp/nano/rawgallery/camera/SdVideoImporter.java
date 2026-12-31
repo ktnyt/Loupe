@@ -64,7 +64,7 @@ final class SdVideoImporter {
   private final android.content.SharedPreferences journal;
   private final String journalKey;
 
-  static boolean importVideo(
+  static CameraPhotoImporter.Result importVideo(
       Context context,
       CameraDocumentSource.Entry entry,
       String target,
@@ -107,7 +107,7 @@ final class SdVideoImporter {
     this.journalKey = volume + "/" + version + "/" + folder;
   }
 
-  private boolean save(CameraDocumentSource.Entry entry, CameraCommitCheck check)
+  private CameraPhotoImporter.Result save(CameraDocumentSource.Entry entry, CameraCommitCheck check)
       throws IOException {
     metrics.itemPhase = SdItemFailure.Phase.RECOVER;
     recoverPending();
@@ -123,7 +123,15 @@ final class SdVideoImporter {
         if (!"VIDEO".equals(previous.kind) || !previous.preservesOriginalBytes())
           throw new IOException("Conflicting saved content");
         Uri saved = Uri.parse(previous.uri);
-        PhotoStorage.requireMounted(context, saved);
+        try {
+          PhotoStorage.requireMounted(context, saved);
+        } catch (PhotoStorage.Unavailable unavailable) {
+          if (volume.equals(PhotoStorage.volumeOf(saved))) throw unavailable;
+          check.check();
+          requireSameTarget();
+          CameraImportStorage.checkCancellation(stopped);
+          return new CameraPhotoImporter.Result(saved, false, false, file.bytes, true);
+        }
         Row known = ownedVideo(saved);
         if (known != null) {
           if (known.bytes() != file.bytes
@@ -141,7 +149,7 @@ final class SdVideoImporter {
           if (!known.equals(ownedVideo(saved)))
             throw new IOException("Saved video changed during verification");
           ledger.bind(file, previous);
-          return false;
+          return new CameraPhotoImporter.Result(saved, false, true, file.bytes);
         }
       }
       for (Row candidate : candidates) {
@@ -161,7 +169,7 @@ final class SdVideoImporter {
           if (!candidate.equals(publishedRow(uri)))
             throw new IOException("Stored video changed during verification");
           remember(file, original, uri, previous);
-          return false;
+          return new CameraPhotoImporter.Result(uri, false, true, file.bytes);
         }
       }
     }
@@ -243,7 +251,7 @@ final class SdVideoImporter {
         throw new IOException("Published SD video could not be confirmed");
       remember(file, copied, pending, previous);
       journal.edit().remove(journalKey).apply();
-      return true;
+      return new CameraPhotoImporter.Result(pending, true, true, file.bytes);
     } catch (IOException | RuntimeException failure) {
       try {
         requireSameTarget();

@@ -29,7 +29,7 @@ public final class CameraPhotoImporter {
       this(uri, imported, checked, bytes, false);
     }
 
-    private Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
+    Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
       this.uri = uri;
       this.imported = imported;
       this.contentChecked = checked;

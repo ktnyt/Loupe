@@ -85,6 +85,28 @@ public final class SdVideoImporterChecks {
                   .size()
               == 1,
           "Explicit verification skipped video");
+      ledger.forgetMissing(digest);
+      ledger.adopt(
+          entry.file,
+          digest,
+          digest,
+          first.length,
+          "content://media/1234-abcd/video/media/123",
+          "VIDEO",
+          "video:" + digest);
+      var offline =
+          SdVideoImporter.importVideo(
+              context,
+              renamed,
+              PhotoStorage.PRIMARY,
+              () -> false,
+              CameraCommitCheck.NONE,
+              folder,
+              metrics,
+              ledger);
+      require(
+          offline.savedOffline && !offline.imported && ledger.receiptCount() == 1,
+          "Disconnected previous destination must defer only that video");
       ledger.forgetMissing(digest); // Simulate a legacy installation with a published video only.
       var resolver = context.getContentResolver();
       String token = "Loupe-sd-video-" + UUID.randomUUID() + ".MOV";
@@ -208,14 +230,15 @@ public final class SdVideoImporterChecks {
       CameraCommitCheck check)
       throws IOException {
     return SdVideoImporter.importVideo(
-        context,
-        entry,
-        PhotoStorage.PRIMARY,
-        () -> false,
-        check,
-        folder,
-        new CameraImportMetrics(context, "sd-video-test"),
-        ledger);
+            context,
+            entry,
+            PhotoStorage.PRIMARY,
+            () -> false,
+            check,
+            folder,
+            new CameraImportMetrics(context, "sd-video-test"),
+            ledger)
+        .imported;
   }
 
   private static CameraDocumentSource.Entry entry(File source, long bytes) {

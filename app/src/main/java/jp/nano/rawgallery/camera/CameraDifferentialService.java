@@ -1286,7 +1286,7 @@ public final class CameraDifferentialService extends Service {
                     requireFreshSource.check();
                   };
               current.check();
-              boolean added =
+              var videoResult =
                   SdVideoImporter.importVideo(
                       this,
                       entry,
@@ -1296,8 +1296,8 @@ public final class CameraDifferentialService extends Service {
                       SdVideoImporter.FOLDER,
                       runMetrics,
                       CameraImportLedger.get(this));
-              if (added) runMetrics.savedVideos++;
-              return new CameraPhotoImporter.Result(null, added, true, entry.file.bytes);
+              if (videoResult.imported) runMetrics.savedVideos++;
+              return videoResult;
             }
             boolean stableReceipt = stable && SdSavedPhotoRevision.eligibleSource(entry.file);
             CameraCommitCheck check =
