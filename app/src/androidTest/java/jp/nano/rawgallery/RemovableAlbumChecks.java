@@ -183,6 +183,36 @@ final class RemovableAlbumChecks {
               },
               "mounted card shows progress while the index is still blocked");
           if (capture) capture(test, activity, "indexing");
+          // Hold durable publication behind the latch while browsing a real MediaStore scan.
+          await(
+              () -> mediaIds(app, card.volume(), camera).equals(ids(first, second)),
+              "both MediaStore rows are readable before folder completion");
+          long generation = GalleryRemount.state.generation();
+          try (var catalog = new GalleryIndex(app)) {
+            var db = catalog.getReadableDatabase();
+            new PhotoRepository(app)
+                .scanWithVolumes(
+                    "すべて",
+                    null,
+                    0,
+                    () -> false,
+                    null,
+                    GalleryIndex.mountedReader(
+                        app,
+                        db,
+                        GalleryRemount.Access.read(app),
+                        GalleryRemount.inventory(app),
+                        generation,
+                        0,
+                        () -> false));
+            awaitAlbum(test, activity, camera, ids(first, second));
+            if (capture) capture(test, activity, "provisional");
+            require(
+                GalleryRemount.state.pending() && catalog.load(camera, "すべて").photos.isEmpty(),
+                "first tap opens the provisional album without replacing the durable gallery");
+          } finally {
+            EarlyGallery.clearMounted(app, generation);
+          }
         }
       } finally {
         publish.countDown();

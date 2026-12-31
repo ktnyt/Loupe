@@ -41,6 +41,62 @@ final class EarlyGallery {
   private static final Map<Uri, Entry> pending = new LinkedHashMap<>();
   private static final Map<Uri, Moved> moved = new LinkedHashMap<>();
 
+  // The durable catalog remains authoritative until the complete folder scan commits.
+  private record Mounted(
+      android.app.Application owner,
+      long generation,
+      List<Entry> entries,
+      Set<PhotoRepository.Photo> photos) {}
+
+  private static volatile Mounted mounted;
+
+  static void showMounted(
+      Context context, long generation, Map<String, PhotoRepository.Photo> media, long request) {
+    if (!(context.getApplicationContext() instanceof android.app.Application app)) return;
+    List<Entry> entries = new ArrayList<>(media.size());
+    media.forEach((path, photo) -> entries.add(new Entry(photo, path, album(photo), null)));
+    Set<PhotoRepository.Photo> photos =
+        Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    photos.addAll(media.values());
+    if (generation != GalleryRemount.state.generation()) return;
+    mounted = new Mounted(app, generation, entries, photos);
+    DiagnosticLog.event("index.mounted_ready", request, "count", entries.size());
+    EarlyDisplay.changed();
+  }
+
+  static void clearMounted(Context context, long generation) {
+    Mounted current = mounted;
+    if (current == null
+        || current.owner != context.getApplicationContext()
+        || current.generation != generation) return;
+    mounted = null;
+    EarlyDisplay.changed();
+  }
+
+  static boolean readable(PhotoRepository.Photo photo) {
+    Mounted current = mounted;
+    return current != null
+        && current.generation == GalleryRemount.state.generation()
+        && current.photos.contains(photo)
+        && RemovableGalleryAlbums.canRetainMedia(current.owner);
+  }
+
+  private static Changes combine(Context context, String folder, String camera, Changes changes) {
+    Mounted current = mounted;
+    if (current == null
+        || current.owner != context.getApplicationContext()
+        || current.generation != GalleryRemount.state.generation()
+        || !RemovableGalleryAlbums.canRetainMedia(context)) return changes;
+    List<Entry> entries = new ArrayList<>();
+    for (Entry entry : current.entries) {
+      if ((folder == null || folder.equals(entry.folder))
+          && ("すべて".equals(camera) || camera.equals(entry.photo.cameraGroup()))
+          && changes.suppressions.source(entry.photo) == null) entries.add(entry);
+    }
+    entries.addAll(changes.entries);
+    return new Changes(entries, changes.suppressions);
+  }
+
   // Retain the source stream while a numbered burst spans staging and external storage.
   record Capture(PhotoRepository.Photo source, ArchiveStore.RawMetadata metadata) {}
 
@@ -230,7 +286,7 @@ final class EarlyGallery {
       Context context,
       android.database.sqlite.SQLiteDatabase catalog,
       List<GalleryIndex.Album> albums) {
-    Changes changes = changes(context, null, "すべて");
+    Changes changes = combine(context, null, "すべて", changes(context, null, "すべて"));
     if (changes.empty()) return albums;
     Map<String, List<Entry>> additions = new HashMap<>();
     for (Entry entry : changes.entries)
@@ -278,7 +334,8 @@ final class EarlyGallery {
       String folder,
       String camera,
       SdImportLatency.IndexObservations observations) {
-    Changes changes = changes(context, GalleryIndex.normalizedAlbumFolder(folder), camera);
+    String normalized = GalleryIndex.normalizedAlbumFolder(folder);
+    Changes changes = combine(context, normalized, camera, changes(context, normalized, camera));
     if (!changes.empty()) merge(context, snapshot, changes.entries, changes.suppressions);
     if (observations != null) for (var photo : snapshot.photos) observations.read(photo);
   }
@@ -407,7 +464,7 @@ final class EarlyGallery {
       }
       if (row != null && !row.path.equals(path)) return false;
       // A receipt can arrive between committing an index and reading it.
-      if (entry != null) {
+      if (entry != null && entry.photo.mediaRevision != null) {
         synchronized (EarlyGallery.class) {
           pending.remove(entry.photo.mediaRevision.canonical(), entry);
         }

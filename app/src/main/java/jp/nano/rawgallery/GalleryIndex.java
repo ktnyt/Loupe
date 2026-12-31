@@ -499,6 +499,49 @@ final class GalleryIndex extends SQLiteOpenHelper {
     return false;
   }
 
+  static PhotoRepository.MediaReady mountedReader(
+      Context c,
+      SQLiteDatabase db,
+      GalleryRemount.Access access,
+      RemountState.Inventory inventory,
+      long generation,
+      long request,
+      BooleanSupplier cancelled) {
+    return (media, complete, moving, staged) -> {
+      if (!access.retain() || !inventory.known() || cancelled.getAsBoolean()) return;
+
+      var volumes = new HashSet<>(GalleryRemount.keys(complete));
+      volumes.retainAll(inventory.mounted());
+      volumes.retainAll(inventory.listed());
+      if (volumes.isEmpty()) return;
+      // Only supplement volumes missing from the published gallery. Do not
+      // supersede existing SAF aliases, burst groups or historical records.
+      try (Cursor rows =
+          db.rawQuery(
+              "SELECT DISTINCT volume FROM removable_albums WHERE unavailable_since IS NULL",
+              null)) {
+        while (rows.moveToNext()) volumes.remove(GalleryRemount.key(rows.getString(0)));
+      }
+      if (volumes.isEmpty()) return;
+      var candidates = new LinkedHashMap<String, PhotoRepository.Photo>();
+      media.forEach(
+          (path, photo) -> {
+            if (!path.equals(moving)
+                && !path.equals(staged)
+                && (photo.mediaRevision != null || photo.shareSourceRevision != null)
+                && volumes.contains(GalleryRemount.volume(photo.uri))) candidates.put(path, photo);
+          });
+      if (candidates.isEmpty()) return;
+      try (PhotoMoveStore moves = new PhotoMoveStore(c)) {
+        PhotoIdentityIndex.attachKnown(moves.getReadableDatabase(), candidates);
+      }
+      if (!candidates.isEmpty()
+          && !cancelled.getAsBoolean()
+          && access.equals(GalleryRemount.Access.read(c)))
+        EarlyGallery.showMounted(c, generation, candidates, request);
+    };
+  }
+
   private static boolean rebuildStable(
       Context c,
       boolean force,
@@ -580,7 +623,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
                   scanRecorder,
                   request,
                   () -> generation != GalleryRemount.state.generation(),
-                  progress);
+                  progress,
+                  access.trees().isEmpty()
+                      ? null
+                      : mountedReader(
+                          c,
+                          index.getReadableDatabase(),
+                          access,
+                          inventory,
+                          generation,
+                          request,
+                          cancelled));
       if (scan == null) throw new StorageChanged();
       if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
       // Leave the last published index, albums and verified history links untouched.
@@ -863,6 +916,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (progress != null) progress.fail();
       throw failure;
     } finally {
+      EarlyGallery.clearMounted(c, generation);
       if (progress != null) progress.close();
       if (sdRebuild != null) sdRebuild.finished();
       DiagnosticLog.event("index.end", request);

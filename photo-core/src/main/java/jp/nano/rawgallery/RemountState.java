@@ -49,7 +49,14 @@ final class RemountState {
   synchronized void change(String volume, Change change, long now) {
     generation++;
     dirty = true;
-    if (change != Change.READABLE) {
+    if (change == Change.READABLE && volume != null) {
+      // A fresh mount can precede MediaStore registration. No eject is required in this case.
+      if (deadline == 0) {
+        deadline = now + EJECT_LIMIT_MS;
+        sawLoss = true;
+      }
+      expected.add(volume);
+    } else if (change != Change.READABLE) {
       if (deadline == 0 && change == Change.EJECTING) deadline = now + EJECT_LIMIT_MS;
       if (deadline != 0) {
         sawLoss = true;

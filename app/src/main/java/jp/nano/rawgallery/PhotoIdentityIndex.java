@@ -281,6 +281,17 @@ final class PhotoIdentityIndex {
     return false;
   }
 
+  // Browsing a temporary MediaStore result must not create or migrate durable identities.
+  static void attachKnown(SQLiteDatabase db, Map<String, PhotoRepository.Photo> media) {
+    var index = new PhotoIdentityIndex(db, true, null);
+    media.replaceAll(
+        (key, photo) -> {
+          Existing match = index.existing(photo, photo, location(photo), mediaVersion(photo));
+          return match == null ? null : photo.withIdentity(match.binding().identity());
+        });
+    media.values().removeIf(java.util.Objects::isNull);
+  }
+
   private PhotoIdentity resolve(
       Context context, PhotoRepository.Photo display, PhotoRepository.Photo file)
       throws IOException {

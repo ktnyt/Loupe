@@ -139,6 +139,8 @@ final class DiagnosticExport {
           "index.publish_start",
           "index.published",
           "index.storage_changed",
+          "index.mounted_ready",
+          "screen.mounted_albums",
           "index.scan_end",
           "index.scan_start",
           "index.start",

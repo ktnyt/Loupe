@@ -96,6 +96,7 @@ jobs:
             ${{ runner.temp }}/album-regression-unmounted.png
             ${{ runner.temp }}/album-regression-waiting.png
             ${{ runner.temp }}/album-regression-indexing.png
+            ${{ runner.temp }}/album-regression-provisional.png
             ${{ runner.temp }}/album-regression-photos.png
             ${{ runner.temp }}/album-regression-photo-wait.png
           retention-days: 3

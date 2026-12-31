@@ -69,6 +69,18 @@ class GalleryRemountTest {
   }
 
   @Test
+  void freshMountWaitsForItsOwnMediaStoreListingAndCompleteQuery() {
+    state.change("a", RemountState.Change.READABLE, 10);
+    state.change("a", RemountState.Change.READABLE, 500);
+    var lag = new RemountState.Inventory(both, Set.of("b"), true);
+    assertTrue(state.waiting(lag, 600));
+    assertFalse(state.valid(state.generation(), lag, lag, Set.of(), 601));
+    assertFalse(state.valid(state.generation(), full, full, Set.of("b"), 602));
+    assertTrue(state.valid(state.generation(), full, full, both, 603));
+    assertFalse(state.waiting(lag, 12010));
+  }
+
+  @Test
   void callbacksInvalidateAnIdenticalLookingScanAndOldCompletion() {
     long scan = state.generation();
     state.change("a", RemountState.Change.EJECTING, 100);
