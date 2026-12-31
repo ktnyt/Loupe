@@ -27,7 +27,8 @@ public final class SdVideoImporterChecks {
     Context context = instrumentation.getTargetContext();
     String folder = SdVideoImporter.FOLDER + "fixture-" + UUID.randomUUID() + "/";
     File source = File.createTempFile("sd-video-fixture", ".mp4", context.getCacheDir());
-    try {
+    String db = "video-history-" + UUID.randomUUID();
+    try (var ledger = new CameraImportLedger(context, db)) {
       byte[] first;
       try (var stream = instrumentation.getContext().getAssets().open("video-synthetic.mp4")) {
         first = stream.readAllBytes();
@@ -36,7 +37,77 @@ public final class SdVideoImporterChecks {
       second[second.length - 1] ^= 1;
       Files.write(source.toPath(), first);
       CameraDocumentSource.Entry entry = entry(source, first.length);
-      require(save(context, entry, folder, CameraCommitCheck.NONE), "First video was skipped");
+      require(
+          save(ledger, context, entry, folder, CameraCommitCheck.NONE), "First video was skipped");
+      String digest = CameraImportCopy.sha256(source, () -> false);
+      require(
+          ledger.contentCount() == 1
+              && ledger.receiptCount() == 1
+              && ledger.find(digest, first.length) != null,
+          "Missing video digest");
+      require(
+          CameraPhotoImporter.receiptStorage(List.of(), java.util.Set.of(PhotoStorage.PRIMARY))
+                  .apply(ledger.find(digest, first.length).uri)
+              == CameraPhotoImporter.ReceiptStorage.HISTORY,
+          "Mixed photo/video import ignored video receipt");
+      var renamed =
+          new CameraDocumentSource.Entry(
+              entry.uri,
+              new CameraImportFile(
+                  entry.file.sourceId, "DCIM/100TEST/OTHER.MOV", first.length, "1", 0));
+      var updated =
+          new CameraDocumentSource.Entry(
+              entry.uri,
+              new CameraImportFile(
+                  entry.file.sourceId, "DCIM/100TEST/CLIP.MP4", first.length, "2", 0));
+      var metrics = new CameraImportMetrics(context, "sd-video-test");
+      var candidates =
+          CameraDifferentialService.classifySd(
+              List.of(entry, renamed, updated),
+              true,
+              () -> false,
+              metrics,
+              ledger::sourceSnapshot,
+              () -> {},
+              () -> {});
+      require(
+          candidates.equals(List.of(renamed, updated)) && metrics.known == 1,
+          "History must match only the unchanged video");
+      require(
+          CameraDifferentialService.classifySd(
+                      List.of(entry),
+                      false,
+                      () -> false,
+                      metrics,
+                      ledger::sourceSnapshot,
+                      () -> {},
+                      () -> {})
+                  .size()
+              == 1,
+          "Explicit verification skipped video");
+      ledger.forgetMissing(digest);
+      ledger.adopt(
+          entry.file,
+          digest,
+          digest,
+          first.length,
+          "content://media/1234-abcd/video/media/123",
+          "VIDEO",
+          "video:" + digest);
+      var offline =
+          SdVideoImporter.importVideo(
+              context,
+              renamed,
+              PhotoStorage.PRIMARY,
+              () -> false,
+              CameraCommitCheck.NONE,
+              folder,
+              metrics,
+              ledger);
+      require(
+          offline.savedOffline && !offline.imported && ledger.receiptCount() == 1,
+          "Disconnected previous destination must defer only that video");
+      ledger.forgetMissing(digest); // Simulate a legacy installation with a published video only.
       var resolver = context.getContentResolver();
       String token = "Loupe-sd-video-" + UUID.randomUUID() + ".MOV";
       var values = new android.content.ContentValues();
@@ -55,23 +126,34 @@ public final class SdVideoImporterChecks {
               + "/"
               + folder;
       require(journal.edit().putString(key, token).commit(), "Record interrupted allocation");
-      require(!save(context, entry, folder, CameraCommitCheck.NONE), "Retry stored a second copy");
+      require(
+          !save(ledger, context, entry, folder, CameraCommitCheck.NONE),
+          "Retry stored a second copy");
       require(
           !journal.contains(key) && rows(context, folder, MediaStore.MATCH_ONLY).isEmpty(),
           "Recover interrupted MOV before duplicate check");
 
+      require(ledger.receiptCount() == 1, "Existing video not adopted");
+      require(
+          !save(ledger, context, renamed, folder + "other/", CameraCommitCheck.NONE),
+          "Duplicate after destination change");
+      require(ledger.contentCount() == 1 && ledger.receiptCount() == 2, "Renamed video not linked");
       Files.write(source.toPath(), second);
       require(
-          save(context, entry, folder, CameraCommitCheck.NONE),
+          save(ledger, context, entry, folder, CameraCommitCheck.NONE),
           "Different same-name video was skipped");
       require(
-          !save(context, entry, folder, CameraCommitCheck.NONE), "Renamed video was duplicated");
+          !save(ledger, context, entry, folder, CameraCommitCheck.NONE),
+          "Renamed video was duplicated");
       List<Uri> copies = rows(context, folder, MediaStore.MATCH_EXCLUDE);
       require(copies.size() == 2, "Both same-name videos must remain visible");
       require(
           readBack(context, copies, first) && readBack(context, copies, second),
           "Saved bytes differ");
 
+      require(
+          ledger.contentCount() == 2 && ledger.receiptCount() == 2,
+          "Replacement lost original or created extra receipts");
       // A source or target change after the copy must leave both existing videos intact.
       Files.write(source.toPath(), new byte[first.length + 1]);
       CameraDocumentSource.Entry changed = entry(source, first.length + 1);
@@ -79,6 +161,7 @@ public final class SdVideoImporterChecks {
       AtomicInteger validations = new AtomicInteger();
       try {
         save(
+            ledger,
             context,
             changed,
             folder,
@@ -94,6 +177,9 @@ public final class SdVideoImporterChecks {
       require(
           rows(context, folder, MediaStore.MATCH_INCLUDE).size() == 2, "Failed copy left a row");
 
+      require(
+          ledger.contentCount() == 2 && ledger.receiptCount() == 2,
+          "Interrupted copy left history");
       // Larger than the photo transport limit. Stop partway through the sparse source.
       long largeBytes = CameraImportFile.MAX_BYTES + 1;
       try (var large = new RandomAccessFile(source, "rw")) {
@@ -108,7 +194,8 @@ public final class SdVideoImporterChecks {
             () -> checks.incrementAndGet() == 15,
             CameraCommitCheck.NONE,
             folder,
-            new CameraImportMetrics(context, "sd-video-test"));
+            new CameraImportMetrics(context, "sd-video-test"),
+            ledger);
         throw new AssertionError("Stopped video was published");
       } catch (InterruptedIOException expected) {
         require(
@@ -117,7 +204,7 @@ public final class SdVideoImporterChecks {
 
       Files.write(source.toPath(), new byte[first.length + 1]);
       require(
-          save(context, changed, folder, CameraCommitCheck.NONE),
+          save(ledger, context, changed, folder, CameraCommitCheck.NONE),
           "Retry after interruption failed");
       require(Files.size(source.toPath()) == changed.file.bytes, "SD source fixture was altered");
       require(rows(context, folder, MediaStore.MATCH_INCLUDE).size() == 3, "Unexpected final rows");
@@ -129,28 +216,36 @@ public final class SdVideoImporterChecks {
           context.getContentResolver().delete(uri, null, null);
         }
       } finally {
+        context.deleteDatabase(db);
         Files.deleteIfExists(source.toPath());
       }
     }
   }
 
   private static boolean save(
-      Context context, CameraDocumentSource.Entry entry, String folder, CameraCommitCheck check)
+      CameraImportLedger ledger,
+      Context context,
+      CameraDocumentSource.Entry entry,
+      String folder,
+      CameraCommitCheck check)
       throws IOException {
     return SdVideoImporter.importVideo(
-        context,
-        entry,
-        PhotoStorage.PRIMARY,
-        () -> false,
-        check,
-        folder,
-        new CameraImportMetrics(context, "sd-video-test"));
+            context,
+            entry,
+            PhotoStorage.PRIMARY,
+            () -> false,
+            check,
+            folder,
+            new CameraImportMetrics(context, "sd-video-test"),
+            ledger)
+        .imported;
   }
 
   private static CameraDocumentSource.Entry entry(File source, long bytes) {
     return new CameraDocumentSource.Entry(
         Uri.fromFile(source),
-        new CameraImportFile("sd-video-fixture", "DCIM/100TEST/CLIP.MP4", bytes, "1", 0));
+        new CameraImportFile(
+            "original-byte-v1:sd-saf:" + "a".repeat(64), "DCIM/100TEST/CLIP.MP4", bytes, "1", 0));
   }
 
   private static boolean readBack(Context context, List<Uri> copies, byte[] expected)

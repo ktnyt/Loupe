@@ -134,7 +134,11 @@ final class DashboardLayoutChecks {
                                   .toString()
                                   .contains(a.modelStatus.get())))
                         throw new AssertionError("model status missing");
-                      if (!visible.toString().contains("残り約")
+                      if (!visible.toString().contains("再試行の時間は未定")
+                          || !card.getContentDescription().toString().contains("再試行の時間は未定")
+                          || !visible.toString().contains("〜")
+                          || !card.getContentDescription().toString().contains("まで、")
+                          || !visible.toString().contains("残り約")
                           || !card.getContentDescription().toString().contains("残り約"))
                         throw new AssertionError(
                             "stage ETA missing from display or accessible description");
@@ -467,8 +471,12 @@ final class DashboardLayoutChecks {
           .putInt("analysisReady", 120)
           .putInt("analysisTotal", 830)
           .putInt("analysisAdded", 10)
-          .putLong("elapsedMs", 120000)
-          .putInt("failed", 0)
+          .putLong("periodStart", System.currentTimeMillis() - 300000)
+          .putLong("periodActiveMs", 120000)
+          .putInt("periodPreviews", 890)
+          .putInt("periodPlaceholders", 984)
+          .putInt("periodAnalyses", 110)
+          .putInt("failed", name.equals("stages") ? 1 : 0)
           .putBoolean("sourceUnavailable", name.equals("unavailable"))
           .putBoolean("lowSpace", name.equals("space"))
           .commit();
@@ -515,6 +523,7 @@ final class DashboardLayoutChecks {
             !name.equals("waiting"),
             name.equals("transfer"),
             name.equals("zero") || name.equals("unmeasured-failed") ? -1 : 12,
+            1792978620000L,
             120_000);
     return name.equals("read-fail-prior") ? value.unreadable() : value;
   }
@@ -563,7 +572,7 @@ final class DashboardLayoutChecks {
         StringBuilder text = new StringBuilder();
         collectText(card, text);
         String description = card.getContentDescription().toString();
-        if (!text.toString().contains("前回 +")
+        if (!text.toString().contains("〜")
             || !description.contains("前回の観測値")
             || text.toString().contains("残り")
             || description.contains("残り"))
@@ -574,7 +583,7 @@ final class DashboardLayoutChecks {
       StringBuilder stages = new StringBuilder();
       for (String tag : new String[] {"stage-0", "stage-1", "stage-2"})
         collectText(content.findViewWithTag(tag), stages);
-      if (!stages.toString().contains("今回 +12枚")
+      if (!stages.toString().contains("12枚処理")
           || !stages.toString().contains("6.0枚/分")
           || !visible.toString().contains("最終更新"))
         throw new AssertionError("missing current progress, rate or update time");

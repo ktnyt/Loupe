@@ -29,7 +29,7 @@ public final class CameraPhotoImporter {
       this(uri, imported, checked, bytes, false);
     }
 
-    private Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
+    Result(Uri uri, boolean imported, boolean checked, long bytes, boolean savedOffline) {
       this.uri = uri;
       this.imported = imported;
       this.contentChecked = checked;
@@ -267,7 +267,11 @@ public final class CameraPhotoImporter {
             && indexed.stream()
                 .allMatch(name -> PhotoStorage.PRIMARY.equals(name) || observed.containsKey(name));
     return text -> {
-      if (!CameraImportHistoryPlan.validUri(text) && !OriMediaStore.filesUri(text))
+      if (!CameraImportHistoryPlan.validUri(text)
+          && !OriMediaStore.filesUri(text)
+          && (text == null
+              || !text.matches(
+                  "content://media/(external_primary|[0-9a-f]+(?:-[0-9a-f]+)*)/video/media/[0-9]+")))
         return ReceiptStorage.VERIFY;
       String volume = android.provider.MediaStore.getVolumeName(Uri.parse(text));
       if (PhotoStorage.PRIMARY.equals(volume)

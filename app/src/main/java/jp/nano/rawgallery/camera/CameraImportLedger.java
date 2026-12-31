@@ -378,6 +378,16 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     return out;
   }
 
+  synchronized boolean hasVideoOfSize(long bytes) {
+    try (Cursor c =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT 1 FROM contents WHERE kind='VIDEO' AND source_bytes=? LIMIT 1",
+                new String[] {Long.toString(bytes)})) {
+      return c.moveToFirst();
+    }
+  }
+
   public synchronized Content find(String sourceSha, long sourceBytes) {
     hash(sourceSha);
     try (Cursor c =
@@ -1007,7 +1017,7 @@ public final class CameraImportLedger extends SQLiteOpenHelper {
     try (Cursor c =
         getReadableDatabase()
             .rawQuery(
-                "SELECT r.relative_path,c.capture_group,c.kind,c.source_sha FROM receipts r JOIN contents c ON r.source_sha=c.source_sha WHERE r.source_id=? AND r.capture_seconds=?",
+                "SELECT r.relative_path,c.capture_group,c.kind,c.source_sha FROM receipts r JOIN contents c ON r.source_sha=c.source_sha WHERE r.source_id=? AND r.capture_seconds=? AND c.kind<>'VIDEO'",
                 new String[] {source.sourceId, Long.toString(source.captureSeconds)})) {
       while (c.moveToNext()) {
         String other = c.getString(0);

@@ -368,6 +368,7 @@ public final class PreviewPreparationJob extends JobService {
     }
 
     private long started, sourceRetryAt;
+    private PreparationPeriod period;
 
     private void save(
         boolean countsKnown, PreparationTrace trace, JobState.Kind kind, String state) {
@@ -377,11 +378,10 @@ public final class PreviewPreparationJob extends JobService {
           prefs.edit().putBoolean("inventoryFailed", true).apply();
           return;
         }
-        JobState.write(
-                context.getSharedPreferences("preview-preparation", 0).edit(),
-                "preparation",
-                kind,
-                System.currentTimeMillis())
+        var edit = prefs.edit();
+        long elapsed = countsKnown ? SystemClock.elapsedRealtime() - started : 0;
+        if (countsKnown) period.write(edit, elapsed);
+        JobState.write(edit, "preparation", kind, System.currentTimeMillis())
             .putBoolean("inventoryFailed", false)
             .putBoolean("preparationCountsKnown", countsKnown)
             .putInt("nextPosition", nextPosition)
@@ -409,7 +409,7 @@ public final class PreviewPreparationJob extends JobService {
             .putString(PreparationFailures.KEY, countsKnown ? trace.failures.encoded() : null)
             .putString("state", state)
             .putInt("added", countsKnown ? trace.ready - baseline : -1)
-            .putLong("elapsedMs", countsKnown ? SystemClock.elapsedRealtime() - started : 0)
+            .putLong("elapsedMs", elapsed)
             .apply();
       }
     }
@@ -669,12 +669,21 @@ public final class PreviewPreparationJob extends JobService {
             analysis.finishInventory(() -> cancel.get() || paused());
           }
           inventoryMs = (int) Math.min(Integer.MAX_VALUE, SystemClock.elapsedRealtime() - checking);
-          countsKnown = true;
           // A partial index or disconnected card cannot establish that an original was deleted.
           baseline = trace.ready;
           placeholderBaseline = placeholderReady;
           analysisBaseline = analysisReady;
+          period =
+              PreparationPeriod.begin(
+                  context.getSharedPreferences("preview-preparation", 0),
+                  System.currentTimeMillis(),
+                  trace.total,
+                  analysisTotal,
+                  placeholderBaseline,
+                  baseline,
+                  analysisBaseline);
           started = SystemClock.elapsedRealtime();
+          countsKnown = true;
           trace.stage(PreparationTrace.Stage.STATUS);
           save(countsKnown, trace, JobState.Kind.RUNNING, "準備中");
           inventory = false;
