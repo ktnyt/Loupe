@@ -126,7 +126,6 @@ android {
         }
     }
     compileSdk 35
-    androidResources { noCompress += "tflite" }
     // The RAW experiment also consumes src/main/res. Gallery-only resources belong to the app.
     sourceSets.main.res.srcDir 'src/gallery/res'
     sourceSets.androidTest.java.srcDir 'src/sharedTest/java'

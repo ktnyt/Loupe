@@ -16,7 +16,14 @@ import jp.nano.rawgallery.PhotoRepository.Photo;
 /** Exercises the storage entry, candidate list and viewer using only generated previews. */
 final class PhotoReviewChecks {
   static void run(Instrumentation t, StorageUsageActivity storage, File output) throws Exception {
-    checkPreparedPreview(t);
+    try (var model = ReviewModelFixture.install(t)) {
+      checkPreparedPreview(t);
+      checkReview(t, storage, output);
+    }
+  }
+
+  private static void checkReview(Instrumentation t, StorageUsageActivity storage, File output)
+      throws Exception {
     var monitor = t.addMonitor(PhotoReviewActivity.class.getName(), null, false);
     PhotoReviewActivity opened = null;
     try {
