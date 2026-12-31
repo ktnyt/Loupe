@@ -299,12 +299,31 @@ final class PreparationDiagnosticsChecks {
     File source = File.createTempFile("preparation-", ".jpg", context.getCacheDir());
     var photo =
         new PhotoRepository.Photo(android.net.Uri.fromFile(source), source.getName(), "", 0, 0, 0);
+    File laterSource = File.createTempFile("preparation-later-", ".jpg", context.getCacheDir());
+    var later =
+        new PhotoRepository.Photo(
+            android.net.Uri.fromFile(laterSource), laterSource.getName(), "", 0, 0, 0);
+    var repository = new PhotoRepository(context, true);
     String key = PhotoRepository.previewKey(photo);
     File image = new File(cache, key + ".webp");
     File metadata = new File(cache, key + ".webp.json");
     scheduler.cancel(7013);
     try (GalleryIndex index = new GalleryIndex(context)) {
-      require(image.createNewFile() && metadata.createNewFile(), "fresh derived fixture");
+      var bitmap =
+          android.graphics.Bitmap.createBitmap(640, 480, android.graphics.Bitmap.Config.ARGB_8888);
+      try (var out = new FileOutputStream(source)) {
+        bitmap.eraseColor(android.graphics.Color.BLUE);
+        require(
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out), "JPEG fixture");
+      } finally {
+        bitmap.recycle();
+      }
+
+      require(
+          repository.prepare(photo, () -> false) && image.isFile() && metadata.isFile(),
+          "fresh derived fixture");
+      Files.copy(
+          source.toPath(), laterSource.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
       ContentValues values = new ContentValues();
       values.put("uri", photo.uri.toString());
       values.put("name", photo.name);
@@ -364,32 +383,61 @@ final class PreparationDiagnosticsChecks {
               && exit.getLong("ns") <= ended.getLong("ns"),
           "actual worker boundaries");
       awaitRetainedExit(logging, request, stop, exit);
-      // The timed-out reservation is now in backoff. Resume it without forcing another OS job.
+      // The timed-out reservation is now in backoff. Resume it before forcing the OS job.
       var prior = GalleryProgress.preview;
-      var session = new PreviewPreparationJob.Foreground();
+      var workerField = PreviewPreparationJob.class.getDeclaredField("WORKER");
+      workerField.setAccessible(true);
+      var worker = (DiagnosticExecutor) workerField.get(null);
+      var scheduledField = PreviewPreparationJob.class.getDeclaredField("scheduled");
+      scheduledField.setAccessible(true);
+      var scheduled = (java.util.concurrent.atomic.AtomicInteger) scheduledField.get(null);
       // Simulate the automatic job owning its slot without a network connection or account.
       var syncField = E2SyncJob.class.getDeclaredField("RUNNING");
       syncField.setAccessible(true);
       var sync = (java.util.concurrent.atomic.AtomicBoolean) syncField.get(null);
       require(sync.compareAndSet(false, true), "unexpected active cloud job");
       try {
+        GalleryProgress.Run resumed;
         synchronized (field.get(null)) {
-          session.check(context);
-          long deadline = SystemClock.elapsedRealtime() + 5000;
-          while (GalleryProgress.preview == prior && SystemClock.elapsedRealtime() < deadline)
-            SystemClock.sleep(10);
+          var session = new PreviewPreparationJob.Foreground();
+          try {
+            session.check(context);
+            waitFor("foreground inventory", PreparationDiagnosticsChecks::inventoryWaiting);
+            resumed = GalleryProgress.preview;
+            require(resumed != prior && resumed.snapshot().active(), "foreground did not resume");
+          } finally {
+            session.close();
+          }
+          long submitted = worker.getTaskCount();
+          var reopened = new PreviewPreparationJob.Foreground();
+          try {
+            reopened.check(context);
+          } finally {
+            reopened.close();
+          }
+          require(worker.getTaskCount() == submitted, "reopening queued another preparation");
+          require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+          values.put("uri", later.uri.toString());
+          values.put("name", later.name);
+          index.getWritableDatabase().insertOrThrow("photos", null, values);
+          PreviewPreparationJob.schedule(context);
+          String start = shell(test, "cmd jobscheduler run -f" + target);
+          require(start.contains("Running job"), "adopt 7013: " + start);
+          waitFor("JobScheduler adoption", () -> scheduled.get() > 0);
           require(
-              GalleryProgress.preview != prior && GalleryProgress.preview.snapshot().active(),
-              "pending preparation did not resume in foreground");
-          session.close();
+              GalleryProgress.preview == resumed
+                  && resumed.snapshot().active()
+                  && inventoryWaiting(),
+              "inventory changed during handoff");
+          // onStartJob queues only a completion callback behind the blocked inventory.
+          test.waitForIdleSync();
+          require(worker.getTaskCount() == submitted + 1, "unexpected work queued on adoption");
         }
-        long deadline = SystemClock.elapsedRealtime() + 5000;
-        while (GalleryProgress.preview.snapshot().active()
-            && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10);
+        waitFor("adopted worker exit", () -> scheduled.get() == 0 && !resumed.snapshot().active());
         require(
-            GalleryProgress.preview.snapshot().state() == GalleryProgress.State.INTERRUPTED,
-            "foreground preparation must stop when leaving");
-        require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+            GalleryProgress.preview == resumed
+                && resumed.snapshot().state() == GalleryProgress.State.COMPLETE,
+            "adopted inventory did not finish in the original run");
         require(
             !PreviewPreparationJob.transferring(context), "automatic backup blocked preparation");
         E2TransferStatus.beginLocalRestore();
@@ -398,28 +446,23 @@ final class PreparationDiagnosticsChecks {
         } finally {
           E2TransferStatus.endLocalRestore();
         }
-        // Replace the inventory sentinel with a real JPEG and prove a preview can be created.
+        // A reservation made after the snapshot must survive the handoff.
+        require(!repository.prepared(later), "late photo unexpectedly in first snapshot");
+        test.waitForIdleSync();
+        require(scheduler.getPendingJob(7013) != null, "lost later reservation");
+        String rerun = shell(test, "cmd jobscheduler run -f" + target);
+        require(rerun.contains("Running job"), "retry 7013: " + rerun);
+        waitFor(
+            "later inventory", () -> GalleryProgress.preview != resumed && scheduled.get() == 0);
+        require(repository.prepared(later), "late photo not prepared by retry");
         Files.delete(image.toPath());
         Files.delete(metadata.toPath());
-        var bitmap =
-            android.graphics.Bitmap.createBitmap(
-                640, 480, android.graphics.Bitmap.Config.ARGB_8888);
-        try (var out = new FileOutputStream(source)) {
-          bitmap.eraseColor(android.graphics.Color.BLUE);
-          require(
-              bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out),
-              "JPEG fixture");
-        } finally {
-          bitmap.recycle();
-        }
-        var repository = new PhotoRepository(context, true);
         require(
             repository.prepare(photo, () -> PreviewPreparationJob.transferring(context))
                 && repository.reviewPreview(photo) != null,
             "missing preview during automatic backup");
       } finally {
         sync.set(false);
-        session.close();
       }
     } finally {
       scheduler.cancel(7013);
@@ -428,6 +471,17 @@ final class PreparationDiagnosticsChecks {
             .getWritableDatabase()
             .delete("photos", "uri=?", new String[] {photo.uri.toString()});
       }
+      repository.removePreparedPreview(later);
+      try (GalleryIndex cleanup = new GalleryIndex(context)) {
+        cleanup
+            .getWritableDatabase()
+            .delete("photos", "uri=?", new String[] {later.uri.toString()});
+      }
+      for (var item : java.util.List.of(photo, later))
+        PreviewPlaceholders.get(context)
+            .getWritableDatabase()
+            .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(item)});
+      Files.deleteIfExists(laterSource.toPath());
       Files.deleteIfExists(metadata.toPath());
       Files.deleteIfExists(image.toPath());
       Files.deleteIfExists(source.toPath());

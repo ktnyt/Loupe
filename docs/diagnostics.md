@@ -134,6 +134,7 @@ worker開始時刻 `worker_started_ns` も入るため、タスクの行がロ�
 workerの開始前に停止通知を受けた場合は `worker_started_ns=0` とする。
 
 - `report-context.json` の `preview_preparation` には、件数が分かる場合に採取時の自動同期（`auto_sync_now`）、転送などの中断条件（`transfer_blocker_now`）、閲覧状態（`browsing_now`）を含める。過去に中断した時点とは区別する。計測済みの場合は解析と仮画像の完了数・追加数、経過時間、処理待ちを含む同時受付件数の最大値（maxInFlight）も保存する。
+- `preparation.assist` は処理画面からの準備開始、`preparation.handoff` は実行中の準備をAndroidの予約ジョブが引き継いだことを同じ試行IDで示す。
 - `preparation.phase` は索引読込、対象枚数確認、準備対象の再確認と、最初のプレビュー・ThumbHash処理の境界を記録する。
 - `preparation.sample` は処理が進んだときに最大30秒に1回、`preparation.exit` はworkerを抜けるときに集計を記録する。
   `inventory_checked` は確認済み索引行数、`total` は準備対象数、`prune_checked` は過去の整理処理で走査したファイル数（現在は走査しない）、
