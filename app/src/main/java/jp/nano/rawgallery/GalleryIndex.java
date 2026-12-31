@@ -477,7 +477,27 @@ final class GalleryIndex extends SQLiteOpenHelper {
 
   private static final class StorageChanged extends Exception {}
 
-  static final class IncompleteScan extends java.io.IOException {}
+  static final class IncompleteScan extends java.io.IOException {
+    IncompleteScan(String source) {
+      super(source);
+    }
+  }
+
+  // An unused secondary MediaStore volume need not block the first local album.
+  private static boolean missingMedia(SQLiteDatabase db, Set<String> unavailable) {
+    if (unavailable.isEmpty()) return false;
+    try (Cursor rows =
+        db.rawQuery(
+            "SELECT DISTINCT volume FROM removable_albums WHERE grant_uri='' AND unavailable_since IS NULL",
+            null)) {
+      while (rows.moveToNext()) {
+        if (unavailable.contains("*")
+            || GalleryRemount.keys(unavailable).contains(GalleryRemount.key(rows.getString(0))))
+          return true;
+      }
+    }
+    return false;
+  }
 
   private static boolean rebuildStable(
       Context c,
@@ -564,12 +584,14 @@ final class GalleryIndex extends SQLiteOpenHelper {
       if (scan == null) throw new StorageChanged();
       if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
       // Leave the last published index, albums and verified history links untouched.
-      if (scan.incomplete()) {
+      if (scan.incomplete()
+          || (retainRemovableAlbums
+              && missingMedia(index.getReadableDatabase(), scan.unavailableMedia()))) {
         if (GalleryRemount.state.withinDeadline(android.os.SystemClock.elapsedRealtime()))
           throw new StorageChanged();
         if (previousUpdate > 0 && generation == GalleryRemount.state.stableGeneration())
           PhotoContentIndex.resumeSaved(c, generation, previousUpdate);
-        throw new IncompleteScan();
+        throw new IncompleteScan(scan.incomplete() ? "primary or folder" : "secondary media");
       }
       List<PhotoRepository.Photo> photos = scan.photos();
       if (sdRebuild != null) sdRebuild.scanReturned(photos.size());

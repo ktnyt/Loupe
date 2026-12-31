@@ -391,9 +391,10 @@ public final class PhotoRepository {
       List<Photo> photos,
       Set<String> completedRemovableVolumes,
       Set<String> completedRemovableTrees,
-      boolean incomplete) {
+      boolean incomplete,
+      Set<String> unavailableMedia) {
     Scan(List<Photo> photos, Set<String> volumes, Set<String> trees) {
-      this(photos, volumes, trees, false);
+      this(photos, volumes, trees, false, Set.of());
     }
   }
 
@@ -418,7 +419,7 @@ public final class PhotoRepository {
       Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete, progress);
       if (scan != null) {
         photoCount = scan.photos().size();
-        incomplete = scan.incomplete();
+        incomplete = scan.incomplete() || !scan.unavailableMedia().isEmpty();
       }
       return scan;
     } finally {
@@ -437,6 +438,7 @@ public final class PhotoRepository {
     if (obsolete.getAsBoolean()) return null;
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
     boolean incomplete = false;
+    Set<String> unavailableMedia = new HashSet<>();
     Set<String> completedRemovableVolumes = new HashSet<>();
     Set<String> completedRemovableTrees = new HashSet<>();
     ScanRows mediaRows = new ScanRows(progress, GalleryProgress.Stage.MEDIA);
@@ -459,7 +461,7 @@ public final class PhotoRepository {
         volumes = MediaStore.getExternalVolumeNames(context);
       } catch (RuntimeException unavailable) {
         volumes = Set.of();
-        incomplete = true;
+        unavailableMedia.add("*");
         volumeOutcome =
             unavailable instanceof SecurityException
                 ? StorageDiagnostics.Outcome.denied
@@ -475,12 +477,12 @@ public final class PhotoRepository {
                 observation -> scanMedia(volume, observation, mediaRows),
                 () -> storage == null ? null : storage.mediaQuery(volume));
         if (read == null) {
-          if (RemovableGalleryAlbums.canRetainMedia(context)) incomplete = true;
+          unavailableMedia.add(volume);
           continue;
         }
         result.putAll(read.photos());
         if (read.complete()) completedRemovableVolumes.add(volume);
-        else incomplete = true;
+        else unavailableMedia.add(volume);
       }
     } finally {
       recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
@@ -571,7 +573,8 @@ public final class PhotoRepository {
         photos,
         Set.copyOf(completedRemovableVolumes),
         Set.copyOf(completedRemovableTrees),
-        incomplete);
+        incomplete,
+        Set.copyOf(unavailableMedia));
   }
 
   record MediaState(String version, long generation) {}
