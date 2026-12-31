@@ -19,6 +19,26 @@ final class EarlyGalleryChecks {
     Context context = instrumentation.getTargetContext();
     String volume = PhotoStorage.PRIMARY;
     String folder = "Pictures/CameraSync/OM-1/fixture-" + UUID.randomUUID() + "/";
+    try (var db = android.database.sqlite.SQLiteDatabase.create(null)) {
+      PhotoIdentityIndex.create(db);
+      var known =
+          new PhotoRepository.Photo(
+              Uri.parse("content://media/1111-2222/file/1"), "same.jpg", folder, 100, 25, 0);
+      var unknown =
+          new PhotoRepository.Photo(
+              Uri.parse("content://media/3333-4444/file/1"), "same.jpg", folder, 100, 25, 0);
+      var id = new PhotoIdentity("known-key", "known-source");
+      PhotoIdentityIndex.save(db, known, id, null);
+      var candidates = new java.util.HashMap<String, PhotoRepository.Photo>();
+      candidates.put(PhotoIdentityIndex.path(known), known);
+      candidates.put(PhotoIdentityIndex.path(unknown), unknown);
+      PhotoIdentityIndex.attachKnown(db, candidates);
+      require(
+          candidates.size() == 1
+              && id.equals(candidates.get(PhotoIdentityIndex.path(known)).movedIdentity)
+              && android.database.DatabaseUtils.queryNumEntries(db, "local_photos") == 1,
+          "another card with identical legacy fields cannot borrow or create an identity");
+    }
     checkMovedBursts(context, folder);
     checkJpegPublication();
     var values = new ContentValues();

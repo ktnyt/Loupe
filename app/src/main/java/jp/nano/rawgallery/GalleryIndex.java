@@ -535,7 +535,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
       try (PhotoMoveStore moves = new PhotoMoveStore(c)) {
         PhotoIdentityIndex.attachKnown(moves.getReadableDatabase(), candidates);
       }
-      if (!cancelled.getAsBoolean() && access.equals(GalleryRemount.Access.read(c)))
+      if (!candidates.isEmpty()
+          && !cancelled.getAsBoolean()
+          && access.equals(GalleryRemount.Access.read(c)))
         EarlyGallery.showMounted(c, generation, candidates, request);
     };
   }

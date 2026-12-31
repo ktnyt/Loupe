@@ -287,8 +287,9 @@ final class PhotoIdentityIndex {
     media.replaceAll(
         (key, photo) -> {
           Existing match = index.existing(photo, photo, location(photo), mediaVersion(photo));
-          return match == null ? photo : photo.withIdentity(match.binding().identity());
+          return match == null ? null : photo.withIdentity(match.binding().identity());
         });
+    media.values().removeIf(java.util.Objects::isNull);
   }
 
   private PhotoIdentity resolve(
