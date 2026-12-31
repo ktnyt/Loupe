@@ -286,6 +286,8 @@ final class ExifParityChecks {
             && !stream.file.equals(file),
         name + " production content stream preview");
 
+    // EXIF, bounds and decode share the same stream on these small fixtures.
+    provider.checkClosed(1);
     var archive = store.inspectMetadata(contentPhoto);
     require(
         archive.model.equals(model) && archive.taken == archiveMillis,
@@ -296,7 +298,7 @@ final class ExifParityChecks {
     require(
         legacy.getModel().equals(legacyModel) && legacy.getCaptureSeconds() == legacySeconds,
         name + " legacy local-zone seconds and model");
-    provider.checkClosed(3);
+    provider.checkClosed(1);
     require(Arrays.equals(bytes, Files.readAllBytes(file.toPath())), name + " original unchanged");
   }
 
@@ -611,7 +613,10 @@ final class ExifParityChecks {
 
     void checkClosed(int expected) {
       require(
-          descriptors.size() == expected && descriptors.stream().noneMatch(FileDescriptor::valid),
+          descriptors.size() == expected,
+          "expected " + expected + " provider opens, got " + descriptors.size());
+      require(
+          descriptors.stream().noneMatch(FileDescriptor::valid),
           "all owned provider descriptors closed");
       descriptors.clear();
     }
