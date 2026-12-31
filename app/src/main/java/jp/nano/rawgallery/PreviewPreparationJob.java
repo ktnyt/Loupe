@@ -65,6 +65,11 @@ public final class PreviewPreparationJob extends JobService {
   }
 
   static void upgradePending(Context c) {
+    var prefs = c.getSharedPreferences("preview-preparation", 0);
+    if (!prefs.contains("sourceDeferred") && retryDelay(c) > 0) {
+      retryNow(c);
+      return;
+    }
     JobScheduler scheduler = c.getSystemService(JobScheduler.class);
     JobInfo pending = scheduler.getPendingJob(JOB);
     if (pending != null
@@ -182,6 +187,8 @@ public final class PreviewPreparationJob extends JobService {
                 "previousReadyReused",
                 "newlyObservedReady",
                 "absentPairs",
+                "sourceDeferred",
+                "sourceProbes",
                 "maxInFlight")) if (prefs.contains(key)) summary.put(key, prefs.getInt(key, -1));
         summary.put("sourceUnavailable", prefs.getBoolean("sourceUnavailable", false));
         summary.put("sourceRetryDelayMs", retryDelay(c));
@@ -349,6 +356,17 @@ public final class PreviewPreparationJob extends JobService {
     private PreparationInventory audit;
     private int inventoryMs;
     private int baseline, nextPosition, maxInFlight;
+
+    private static String source(PhotoRepository.Photo photo) {
+      var uri = photo.uri;
+      try {
+        String volume = GalleryRemount.volume(uri);
+        if (volume != null) return uri.getAuthority() + "/" + volume;
+      } catch (IllegalArgumentException ignored) {
+      }
+      return uri.getScheme() + "/" + uri.getAuthority();
+    }
+
     private long started, sourceRetryAt;
 
     private void save(
@@ -367,7 +385,9 @@ public final class PreviewPreparationJob extends JobService {
             .putBoolean("inventoryFailed", false)
             .putBoolean("preparationCountsKnown", countsKnown)
             .putInt("nextPosition", nextPosition)
-            .putBoolean("sourceUnavailable", trace.failures.sourceUnavailable())
+            .putBoolean("sourceUnavailable", sourceRetryAt > 0)
+            .putInt("sourceDeferred", trace.failures.deferred)
+            .putInt("sourceProbes", trace.failures.probes)
             .putLong("sourceRetryAt", sourceRetryAt)
             .putInt("ready", trace.ready)
             .putInt("total", trace.total)
@@ -406,6 +426,13 @@ public final class PreviewPreparationJob extends JobService {
         ReviewPreparation analysis,
         ReviewPreparation extra) {
       int start = nextPosition;
+      // Always sample the final candidate of each source, including after wrapping the cursor.
+      Map<String, Integer> last = new HashMap<>();
+      for (int n = 0; n < photos.size(); n++) {
+        int i = PreviewResume.position(start, n, photos.size());
+        if (!prepared.get(i) && !unavailable.get(i) && local(photos.get(i)))
+          last.put(source(photos.get(i)), i);
+      }
       long published = started;
       ArrayDeque<Pending> queue = new ArrayDeque<>();
       int submitted = 0;
@@ -424,6 +451,10 @@ public final class PreviewPreparationJob extends JobService {
                 || (prepared.get(i)
                     && placeholders.get(i)
                     && (!reviewable.get(i) || analyzed.get(i)))) continue;
+            if (!prepared.get(i)) {
+              String volume = source(photo);
+              if (trace.failures.defer(volume, i, Objects.equals(last.get(volume), i))) continue;
+            }
             if (lowSpace(context)) {
               spaceLimited = true;
               return false;
@@ -467,7 +498,7 @@ public final class PreviewPreparationJob extends JobService {
           if (!finish(pending, photo, trace, repository, analysis)) return false;
           queue.removeFirst();
           if (pending.analysisAhead()) spareBusy = false;
-          nextPosition = trace.failures.resumePosition(position + 1);
+          nextPosition = position + 1;
           long now = SystemClock.elapsedRealtime();
           if (now - published >= 1000) {
             trace.stage(PreparationTrace.Stage.STATUS);
@@ -498,16 +529,16 @@ public final class PreviewPreparationJob extends JobService {
           if (!pending.task().join()) return false;
           trace.previewsReturned++;
           if (!repository.prepared(photo)) throw new IOException("Preview unavailable");
-          trace.failures.previewReady();
+          trace.failures.previewReady(source(photo));
           trace.ready++;
           audit.generated(i);
         } catch (Exception error) {
           if (trace.cancel.get() || paused()) return false;
           if (error instanceof java.util.concurrent.CompletionException
               && error.getCause() instanceof Exception cause) error = cause;
-          trace.failures.previewFailed(i, error);
+          trace.failures.previewFailed(source(photo), i, error);
           DiagnosticLog.exception("preparation.item", "failed", error);
-          return !trace.failures.sourceUnavailable();
+          return true;
         }
       }
       if (trace.cancel.get() || paused()) return false;
@@ -650,9 +681,9 @@ public final class PreviewPreparationJob extends JobService {
           trace.phase(PreparationTrace.Stage.READINESS);
           retry = !process(photos, unavailable, trace, live, repository, analysis, extra);
           trace.stage(PreparationTrace.Stage.STATUS);
-          if (trace.failures.sourceUnavailable()) {
+          if (!retry && !cancel.get() && !paused() && trace.failures.sourceUnavailable()) {
             retry = true;
-            nextPosition = trace.failures.resumePosition(nextPosition);
+            nextPosition = trace.failures.retryPosition();
             sourceRetryAt = System.currentTimeMillis() + PreviewResume.SOURCE_RETRY_MS;
             save(true, trace, JobState.Kind.PAUSED, "原本を開けず一時停止");
           } else if (spaceLimited) {

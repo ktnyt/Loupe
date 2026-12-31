@@ -59,6 +59,20 @@ final class DiagnosticReportContext {
     } catch (RuntimeException unavailable) {
       report.put("preview_preparation", JSONObject.NULL);
     }
+    try {
+      var sync = E2AutoSync.snapshot(context, E2SyncJob.running());
+      var prefs = E2AutoSync.state(context);
+      var summary =
+          new JSONObject().put("state", sync.kind.name()).put("updated_at_ms", sync.updatedAt);
+      if (sync.countsKnown)
+        summary.put("ready", sync.ready).put("failed", sync.failed).put("total", sync.total);
+      String step = prefs.getString("syncStep", "");
+      for (var known : E2AutoSync.SyncStep.values())
+        if (known.name().equals(step)) summary.put("step", step);
+      report.put("cloud_sync", summary);
+    } catch (RuntimeException unavailable) {
+      report.put("cloud_sync", JSONObject.NULL);
+    }
     return report;
   }
 

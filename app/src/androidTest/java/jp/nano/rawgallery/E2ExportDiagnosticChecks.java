@@ -127,7 +127,12 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
           @Override
           public SharedPreferences getSharedPreferences(String name, int mode) {
             require(
-                Set.of("diagnostics", "e2_connection", "e2_restored", "preview-preparation")
+                Set.of(
+                        "diagnostics",
+                        "e2_connection",
+                        "e2_restored",
+                        "preview-preparation",
+                        "e2_auto_sync")
                     .contains(name),
                 "unexpected synthetic preference store");
             return context.getSharedPreferences(preferences(name), mode);
@@ -379,7 +384,8 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
     if (photosSubstituted) steps.add(previousPhotos::close);
     else if (fixturePhotos != null) steps.add(fixturePhotos::close);
     for (String name :
-        List.of("diagnostics", "e2_connection", "e2_restored", "preview-preparation")) {
+        List.of(
+            "diagnostics", "e2_connection", "e2_restored", "preview-preparation", "e2_auto_sync")) {
       steps.add(() -> deleteOwnedPreference(prefOwner, name));
     }
     for (String name : List.of("cancel", "write-denied", "success", "nonempty")) {
