@@ -226,10 +226,6 @@ if [[ "$segment" =~ ^(all|camera-onward|camera|settings|move)$ ]]; then
     sleep 1
   done
 fi
-# Enable the non-secure lock screen on the fresh, disposable test AVD.
-if [[ "$segment" == ranking || "$segment" == all ]]; then
-  "$adb" -s "$serial" shell locksettings set-disabled false
-fi
 "$adb" -s "$serial" shell svc power stayon true
 "$adb" -s "$serial" shell wm dismiss-keyguard
 apk_root=.

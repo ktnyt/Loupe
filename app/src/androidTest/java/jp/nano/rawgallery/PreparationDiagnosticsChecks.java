@@ -64,6 +64,10 @@ final class PreparationDiagnosticsChecks {
     try (var index = new GalleryIndex(context);
         var review = new ReviewPreparation(context)) {
       require(index.load(null, "すべて").photos.isEmpty(), "requires an empty CI index");
+      // The disposable emulator may omit a non-secure swipe screen entirely.
+      // Create a credential only for this fixture; never print shell output containing it.
+      String fixturePin =
+          Integer.toString(new java.security.SecureRandom().nextInt(90000000) + 10000000);
       try {
         for (int i = 0; i < 2; i++) {
           File source = File.createTempFile("screen-off-", ".jpg", context.getCacheDir());
@@ -87,11 +91,15 @@ final class PreparationDiagnosticsChecks {
         }
         // The CI harness normally keeps the display awake on AC. Let launcher settle
         // before sleeping and tolerate a delayed wake only during fixture setup.
+        shell(test, "locksettings set-pin " + fixturePin);
+        waitFor("AVD test PIN", keyguard::isDeviceSecure);
         shell(test, "svc power stayon false");
         shell(test, "am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
         long deadline = SystemClock.elapsedRealtime() + 30_000;
         long nextPress = 0;
-        while (power.isInteractive() || !keyguard.isKeyguardLocked()) {
+        while (power.isInteractive()
+            || !keyguard.isKeyguardLocked()
+            || !keyguard.isDeviceLocked()) {
           long now = SystemClock.elapsedRealtime();
           if (now >= deadline) {
             if (power.isInteractive()) throw new AssertionError("AVD remained awake");
@@ -123,9 +131,10 @@ final class PreparationDiagnosticsChecks {
             () ->
                 scheduler.getPendingJob(7013) == null
                     || power.isInteractive()
-                    || !keyguard.isKeyguardLocked());
+                    || !keyguard.isKeyguardLocked()
+                    || !keyguard.isDeviceLocked());
         require(!power.isInteractive() && battery.isCharging(), "screen or charging changed");
-        boolean locked = keyguard.isKeyguardLocked();
+        boolean locked = keyguard.isKeyguardLocked() && keyguard.isDeviceLocked();
         require(locked, "keyguard no longer locked");
         var state = PreviewPreparationJob.snapshot(context);
         require(
@@ -152,11 +161,15 @@ final class PreparationDiagnosticsChecks {
               cache.get("expired") == null && cache.get(first) != null && cache.get(second) != null,
               "trim must keep both active measurements");
         }
-        return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 keyguardLocked="
+        return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 deviceLocked=true keyguardLocked="
             + locked;
       } finally {
         scheduler.cancel(7013);
         try {
+          if (keyguard.isDeviceSecure()) {
+            shell(test, "locksettings clear --old " + fixturePin);
+            waitFor("test PIN removed", () -> !keyguard.isDeviceSecure());
+          }
           shell(test, "svc power stayon true");
           shell(test, "input keyevent KEYCODE_WAKEUP");
           waitFor("AVD interactive", power::isInteractive);
