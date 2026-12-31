@@ -254,6 +254,8 @@ public final class CameraDifferentialService extends Service {
         .setSmallIcon(android.R.drawable.stat_sys_download)
         .setContentTitle("Loupe")
         .setContentText(text)
+        .setStyle(new Notification.BigTextStyle().bigText(text))
+        .setOnlyAlertOnce(true)
         .setOngoing(true)
         .setContentIntent(progressPendingIntent())
         .build();
@@ -1078,6 +1080,7 @@ public final class CameraDifferentialService extends Service {
       SdImport importer,
       CameraCommitCheck fresh)
       throws IOException {
+    metrics.currentOrdinal = ordinal;
     metrics.itemPhase = retry ? SdItemFailure.Phase.INDEX_RETRY : SdItemFailure.Phase.SOURCE_CHECK;
     try {
       if (retry) fresh.check();
@@ -1203,7 +1206,7 @@ public final class CameraDifferentialService extends Service {
     ImportProgress.INSTANCE.begin("SDカード");
     ImportProgress.INSTANCE.photoListing(0, -1);
     notifyProgress();
-    try {
+    try (var updates = new FileNotifications()) {
       long listingStart = SystemClock.elapsedRealtime();
       CameraDocumentSource.Listing listing;
       try {
@@ -1302,7 +1305,31 @@ public final class CameraDifferentialService extends Service {
                 out -> {
                   requireFreshSource.check();
                   runMetrics.itemPhase = SdItemFailure.Phase.COPY;
-                  CameraDocumentSource.copy(this, entry, out, stopped, sourceVolume);
+                  try (var fileProgress =
+                      new SdFileProgress(
+                          SdFileProgress.Phase.PHOTO,
+                          entry.file.bytes,
+                          runMetrics.currentOrdinal)) {
+                    CameraDocumentSource.copy(
+                        this,
+                        entry,
+                        new FilterOutputStream(out) {
+                          @Override
+                          public void write(byte[] bytes, int offset, int length)
+                              throws IOException {
+                            out.write(bytes, offset, length);
+                            fileProgress.advance(length);
+                          }
+
+                          @Override
+                          public void write(int b) throws IOException {
+                            out.write(b);
+                            fileProgress.advance(1);
+                          }
+                        },
+                        stopped,
+                        sourceVolume);
+                  }
                   runMetrics.itemPhase = SdItemFailure.Phase.PREPARE;
                   requireFreshSource.check();
                 },
@@ -1385,6 +1412,36 @@ public final class CameraDifferentialService extends Service {
         grant.requireFresh();
       }
       throw interrupted;
+    }
+  }
+
+  private final class FileNotifications implements Runnable, AutoCloseable {
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean closed, showing;
+
+    FileNotifications() {
+      handler.postDelayed(this, 1000);
+    }
+
+    @Override
+    public synchronized void run() {
+      if (closed
+          || destroyed
+          || !ImportProgress.INSTANCE.getActive()
+          || ImportProgress.INSTANCE.getStopRequested()) return;
+      boolean current = SdFileProgress.current() != null;
+      if (current || showing) {
+        ImportProgress.INSTANCE.fileProgressChanged();
+        notifyProgress();
+      }
+      showing = current;
+      handler.postDelayed(this, 1000);
+    }
+
+    @Override
+    public synchronized void close() {
+      closed = true;
+      handler.removeCallbacks(this);
     }
   }
 

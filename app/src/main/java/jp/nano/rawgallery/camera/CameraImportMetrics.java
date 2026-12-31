@@ -9,6 +9,7 @@ import jp.nano.rawgallery.SdImportTrace;
 public final class CameraImportMetrics {
   private final Context context;
   private final String route;
+  int currentOrdinal;
   private final long start = android.os.SystemClock.elapsedRealtime();
   public long sourceBytes, destinationBytes, legacyBytes, listingMs = -1, historyMs = -1;
   private long firstSavedMs = -1;

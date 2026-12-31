@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import jp.nano.rawgallery.camera.ImportProgress;
+import jp.nano.rawgallery.camera.SdFileProgress;
 
 /** Synthetic progress only: no import service, source reads, photo or profile writes. */
 final class CameraImportProgressChecks {
@@ -139,6 +140,61 @@ final class CameraImportProgressChecks {
             require(!text.contains("読取"), "unknown bytes not zero");
           });
       capture(t, screen, dir, size + "-content-two");
+      try (var file = new SdFileProgress(SdFileProgress.Phase.VIDEO, 4L << 30, 1)) {
+        file.advance(1L << 30);
+        TagDetailChecks.ui(
+            t,
+            () -> {
+              refresh.run();
+              var summary = ImportProgressPresentation.current();
+              require(
+                  summary.filePercent == 25
+                      && summary.secondary.contains("1件目")
+                      && summary.primary.contains("動画を転送中")
+                      && summary.primary.contains("25%")
+                      && summary.secondary.contains("1024.0 MiB / 4096.0 MiB")
+                      && summary.done == 0
+                      && summary.total == 2,
+                  "video advances independently of file count");
+            });
+        capture(t, screen, dir, "video-copy");
+        var updated = new AtomicBoolean();
+        Runnable observer =
+            () -> {
+              var progress = ImportProgressPresentation.current();
+              updated.set(
+                  progress.done == 0 && progress.total == 2 && progress.primary.contains("50%"));
+            };
+        p.addListener(observer);
+        try {
+          file.advance(1L << 30);
+          p.fileProgressChanged();
+          require(updated.get(), "gallery observes file progress without item completion");
+        } finally {
+          p.removeListener(observer);
+        }
+      }
+      try (var file = new SdFileProgress(SdFileProgress.Phase.VERIFY, 4L << 30, 1)) {
+        TagDetailChecks.ui(
+            t,
+            () -> {
+              refresh.run();
+              require(
+                  ImportProgressPresentation.current().accessibility().contains("転送した動画を照合中　0%"),
+                  "verification starts at zero");
+            });
+        file.advance(3L << 30);
+        TagDetailChecks.ui(t, refresh);
+        TagDetailChecks.ui(
+            t,
+            () -> {
+              android.widget.ProgressBar bar =
+                  activity.getWindow().getDecorView().findViewWithTag("sd-file-progress");
+              require(bar.isShown() && bar.getProgress() == 75, "verification progress bar");
+            });
+        capture(t, screen, dir, "video-verify");
+      }
+      require(SdFileProgress.current() == null, "no stale file after scope exits");
       TagDetailChecks.ui(
           t,
           () -> {

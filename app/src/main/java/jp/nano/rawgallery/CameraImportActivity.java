@@ -113,6 +113,7 @@ public final class CameraImportActivity extends AppCompatActivity {
   private Runnable removeMountObserver;
   private androidx.appcompat.app.AlertDialog sdConfirmation;
   private ProgressBar progress;
+  private LinearProgressIndicator fileBar;
   private TextView progressDetail;
   private Button run, stop, migrate, notifyButton;
   private LinearLayout cameras, importSettings;
@@ -316,6 +317,14 @@ public final class CameraImportActivity extends AppCompatActivity {
     result.setTag("camera-import-stage");
     result.setTextColor(GalleryUi.TEXT);
     result.setTextSize(16);
+    fileBar = new LinearProgressIndicator(this);
+    fileBar.setTag("sd-file-progress");
+    fileBar.setIndicatorColor(GalleryUi.ACCENT);
+    fileBar.setTrackColor(0xff43474e);
+    fileBar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    fileBar.setVisibility(View.GONE);
+    fileBar.setPadding(0, dp(6), 0, dp(6));
+    importing.addView(fileBar, new LinearLayout.LayoutParams(-1, -2));
     progressDetail = text("", 14, GalleryUi.MUTED);
     progressDetail.setTag("camera-import-counts");
     importing.addView(progressDetail);
@@ -1160,6 +1169,8 @@ public final class CameraImportActivity extends AppCompatActivity {
     ImportProgressPresentation presentation = ImportProgressPresentation.current();
     setText(
         result, !active && connectionFailure != null ? connectionFailure : presentation.primary);
+    fileBar.setVisibility(active && presentation.filePercent >= 0 ? View.VISIBLE : View.GONE);
+    if (presentation.filePercent >= 0) fileBar.setProgressCompat(presentation.filePercent, false);
     setText(progressDetail, presentation.secondary);
     progressDetail.setVisibility(presentation.secondary.isEmpty() ? View.GONE : View.VISIBLE);
     progress.setVisibility(active ? View.VISIBLE : View.GONE);

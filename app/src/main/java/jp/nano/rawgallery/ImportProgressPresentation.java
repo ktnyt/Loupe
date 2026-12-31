@@ -1,15 +1,22 @@
 package jp.nano.rawgallery;
 
 import jp.nano.rawgallery.camera.ImportProgress;
+import jp.nano.rawgallery.camera.SdFileProgress;
 
 /** One stage vocabulary for the import screen, library band and navigation accessibility. */
 public final class ImportProgressPresentation {
   public final String primary, secondary;
-  public final int done, total;
+  public final int done, total, filePercent;
   public final boolean rich;
 
   private ImportProgressPresentation(
       String primary, String secondary, int done, int total, boolean rich) {
+    this(primary, secondary, done, total, rich, -1);
+  }
+
+  private ImportProgressPresentation(
+      String primary, String secondary, int done, int total, boolean rich, int filePercent) {
+    this.filePercent = filePercent;
     this.primary = primary;
     this.secondary = secondary;
     this.done = done;
@@ -68,7 +75,21 @@ public final class ImportProgressPresentation {
         if (p.getIndexPending() > 0) secondary += " · 登録待ち " + p.getIndexPending() + "件";
         if (p.getKnown() >= 0) secondary += " · " + known(p);
         if (p.getSaved() >= 0) secondary += " · 新規保存 " + p.getSaved() + "件";
-        if (p.getSourceBytes() >= 0) secondary += " · 読取 " + bytes(p.getSourceBytes());
+        var file = state.getActive() && !state.getStopRequested() ? SdFileProgress.current() : null;
+        if (file != null) {
+          primary =
+              file.phase().label
+                  + (file.phase() == SdFileProgress.Phase.SYNC || file.percent() < 0
+                      ? ""
+                      : "　" + file.percent() + "%");
+          secondary =
+              (file.ordinal() > 0 ? file.ordinal() + "件目 · " : "")
+                  + fileDetail(file)
+                  + "\n"
+                  + secondary;
+          return new ImportProgressPresentation(
+              primary, secondary, p.getProcessed(), p.getTotal(), true, file.percent());
+        } else if (p.getSourceBytes() >= 0) secondary += " · 読取 " + bytes(p.getSourceBytes());
         break;
       case INDEX_PENDING:
         primary = "Androidへの登録待ち";
@@ -124,6 +145,13 @@ public final class ImportProgressPresentation {
 
   private static String count(int done, int total) {
     return done < 0 ? "件数を確認中" : total < 0 ? done + "件を確認" : done + " / " + total + "件";
+  }
+
+  static String fileDetail(SdFileProgress.Snapshot file) {
+    String detail = bytes(file.done());
+    if (file.total() > 0) detail += " / " + bytes(file.total());
+    if (file.secondsSinceUpdate() >= 5) detail += " · " + file.secondsSinceUpdate() + "秒間進捗なし";
+    return detail;
   }
 
   private static String bytes(long bytes) {
