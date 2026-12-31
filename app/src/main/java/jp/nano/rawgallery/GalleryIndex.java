@@ -606,7 +606,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
       else if (previous.deferred()) reason = 4;
       else if (RemovableGalleryAlbums.needsReconciliation(
           index.getReadableDatabase(), inventory, System.currentTimeMillis())) reason = 5;
-      else if (!before.equals(previous.base()) || before.contains(":unavailable:")) reason = 6;
+      else if (!before.equals(previous.base())
+          || (returned && before.contains(":unavailable:move-v1:"))) reason = 6;
       else if (System.currentTimeMillis() - previousUpdate >= 15 * 60 * 1000) reason = 7;
       else reason = 8;
       if (reason == 8) {
