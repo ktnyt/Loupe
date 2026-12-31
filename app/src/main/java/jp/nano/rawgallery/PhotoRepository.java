@@ -402,7 +402,11 @@ public final class PhotoRepository {
   Scan scanWithVolumes(
       String filter, DiagnosticLog.Recorder recorder, long request, BooleanSupplier obsolete)
       throws IOException {
-    return scanWithVolumes(filter, recorder, request, obsolete, null);
+    return scanWithVolumes(filter, recorder, request, obsolete, null, null);
+  }
+
+  interface MediaReady {
+    void show(Map<String, Photo> media, Set<String> complete, String moving, String staged);
   }
 
   Scan scanWithVolumes(
@@ -410,13 +414,14 @@ public final class PhotoRepository {
       DiagnosticLog.Recorder recorder,
       long request,
       BooleanSupplier obsolete,
-      GalleryProgress.Run progress)
+      GalleryProgress.Run progress,
+      MediaReady ready)
       throws IOException {
     StorageDiagnostics storage = StorageDiagnostics.begin(context, recorder, request);
     int photoCount = -1;
     boolean incomplete = false;
     try {
-      Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete, progress);
+      Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete, progress, ready);
       if (scan != null) {
         photoCount = scan.photos().size();
         incomplete = scan.incomplete() || !scan.unavailableMedia().isEmpty();
@@ -433,7 +438,8 @@ public final class PhotoRepository {
       long request,
       StorageDiagnostics storage,
       BooleanSupplier obsolete,
-      GalleryProgress.Run progress)
+      GalleryProgress.Run progress,
+      MediaReady ready)
       throws IOException {
     if (obsolete.getAsBoolean()) return null;
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
@@ -503,6 +509,8 @@ public final class PhotoRepository {
       }
     }
     Map<String, Photo> media = new HashMap<>(result);
+    if (ready != null && !completedRemovableVolumes.isEmpty() && !obsolete.getAsBoolean())
+      ready.show(media, completedRemovableVolumes, hiddenMoveLocation, hiddenStagedLocation);
     ScanRows folderRows = new ScanRows(progress, GalleryProgress.Stage.FOLDERS);
     long safStarted = startScanTime(recorder);
     try {

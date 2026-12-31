@@ -5,6 +5,7 @@ import android.app.Application;
 import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import java.io.File;
 
 public final class DiagnosticApplication extends Application {
@@ -37,7 +38,18 @@ public final class DiagnosticApplication extends Application {
   }
 
   static void installStorageMonitoring(Context context) {
-    StorageDiagnostics.install(context, GalleryRemount::volumeChanged, GalleryRemount::usbDetached);
+    Context app = context.getApplicationContext();
+    StorageDiagnostics.install(
+        app,
+        volume -> {
+          GalleryRemount.volumeChanged(volume);
+          String state = volume.getState();
+          if (app instanceof DiagnosticApplication
+              && (Environment.MEDIA_MOUNTED.equals(state)
+                  || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)))
+            GalleryIndexJob.mounted(app);
+        },
+        GalleryRemount::usbDetached);
   }
 
   @Override

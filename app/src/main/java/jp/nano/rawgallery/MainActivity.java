@@ -1573,7 +1573,8 @@ public final class MainActivity extends DiagnosticActivity {
 
   private boolean remounting(int pos) {
     for (int member : displayed.get(pos)) {
-      if (GalleryRemount.pending(photos.get(member).uri)) {
+      if (GalleryRemount.pending(photos.get(member).uri)
+          && !EarlyGallery.readable(photos.get(member))) {
         explainGalleryWait(pos, true);
         return true;
       }
@@ -2245,6 +2246,9 @@ public final class MainActivity extends DiagnosticActivity {
                   if (resumeAlbum(albums, selectedMember, mountGeneration)) return;
                   displayedMountGeneration = mountGeneration;
                   applyAlbums(albums, relocations, mounts);
+                  if (albums.stream()
+                      .anyMatch(a -> a.cover != null && EarlyGallery.readable(a.cover)))
+                    DiagnosticLog.event("screen.mounted_albums", 0, "count", albums.size());
                 });
           } catch (Exception e) {
             main.post(
@@ -2425,8 +2429,9 @@ public final class MainActivity extends DiagnosticActivity {
     long request = DiagnosticLog.id();
     DiagnosticLog.event("screen.album_tap", request);
     if (album.cover != null
-        && !GalleryRemount.pending(album.cover.uri)
-        && (album.volume == null || stableAlbums(displayedMountGeneration))) {
+        && (EarlyGallery.readable(album.cover)
+            || (!GalleryRemount.pending(album.cover.uri)
+                && (album.volume == null || stableAlbums(displayedMountGeneration))))) {
       openAlbum(album.folder, request);
       return;
     }
@@ -2448,8 +2453,18 @@ public final class MainActivity extends DiagnosticActivity {
 
   private boolean resumeAlbum(
       List<GalleryIndex.Album> albums, boolean selectedMember, long mountGeneration) {
-    if (pendingAlbum == null || !albumRefreshActive() || !stableAlbums(mountGeneration))
-      return false;
+    if (pendingAlbum == null || !albumRefreshActive()) return false;
+    for (var album : albums) {
+      if (album.cover != null
+          && pendingAlbum.matches(album)
+          && EarlyGallery.readable(album.cover)) {
+        long request = pendingAlbum.request;
+        finishAlbumWait(AlbumAction.OPEN);
+        openAlbum(album.folder, request);
+        return true;
+      }
+    }
+    if (!stableAlbums(mountGeneration)) return false;
     for (var album : albums) {
       if (!pendingAlbum.folder.equals(album.folder)) continue;
       if (album.cover == null && pendingAlbum.matches(album)) return false;
@@ -3232,7 +3247,7 @@ public final class MainActivity extends DiagnosticActivity {
     rebindRecordKeys(position);
     PhotoRepository.Photo photo =
         position >= 0 && position < photos.size() ? photos.get(position) : null;
-    if (photo != null && GalleryRemount.pending(photo.uri)) {
+    if (photo != null && GalleryRemount.pending(photo.uri) && !EarlyGallery.readable(photo)) {
       explainGalleryWait(position, true);
       return;
     }
