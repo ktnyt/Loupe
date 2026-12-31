@@ -1187,6 +1187,14 @@ public final class ArchiveInstrumentation extends Instrumentation {
         finish(-1, results);
         return;
       }
+      if ("preparation-screen-off".equals(mode)) {
+        results.putString(
+            "stream",
+            PreparationDiagnosticsChecks.checkScreenOff(
+                this, "true".equals(cameraPilotArguments.getString("disposable_avd"))));
+        finish(-1, results);
+        return;
+      }
       if ("preparation-diagnostics".equals(mode)) {
         results.putString(
             "stream",

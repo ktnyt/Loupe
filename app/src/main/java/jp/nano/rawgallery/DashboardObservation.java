@@ -1,5 +1,6 @@
 package jp.nano.rawgallery;
 
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import java.text.NumberFormat;
 import java.text.SimpleDateFormat;
@@ -18,6 +19,8 @@ final class DashboardObservation {
   }
 
   final boolean charging, transferring;
+  final boolean thermal, lowSpace;
+  final Stage placeholder, analysis;
   final int added;
   final long elapsedMs;
 
@@ -40,7 +43,52 @@ final class DashboardObservation {
         charging,
         transferring,
         added,
-        elapsedMs);
+        elapsedMs,
+        false,
+        false,
+        Stage.UNKNOWN,
+        Stage.UNKNOWN);
+  }
+
+  DashboardObservation(
+      JobState state,
+      boolean browsing,
+      boolean charging,
+      boolean transferring,
+      boolean thermal,
+      SharedPreferences prefs) {
+    this(
+        state.kind,
+        state.countsKnown,
+        state.ready,
+        state.total,
+        state.failed,
+        state.updatedAt,
+        browsing,
+        false,
+        charging,
+        transferring,
+        prefs.getInt("added", -1),
+        prefs.getLong("elapsedMs", 0),
+        thermal,
+        prefs.getBoolean("lowSpace", false),
+        new Stage(
+            prefs.getInt("placeholderReady", -1),
+            state.total,
+            prefs.getInt("placeholderAdded", -1)),
+        new Stage(
+            prefs.getInt("analysisReady", -1),
+            prefs.getInt("analysisTotal", -1),
+            prefs.getInt("analysisAdded", -1)));
+  }
+
+  record Stage(int ready, int total, int added) {
+    static final Stage UNKNOWN = new Stage(-1, -1, -1);
+
+    Stage {
+      if (ready < 0 || total < ready) ready = total = -1;
+      if (added < 0 || added > ready) added = -1;
+    }
   }
 
   private DashboardObservation(
@@ -55,7 +103,11 @@ final class DashboardObservation {
       boolean charging,
       boolean transferring,
       int added,
-      long elapsedMs) {
+      long elapsedMs,
+      boolean thermal,
+      boolean lowSpace,
+      Stage placeholder,
+      Stage analysis) {
     this.kind = kind;
     this.known = known;
     this.ready = ready;
@@ -68,11 +120,30 @@ final class DashboardObservation {
     this.transferring = transferring;
     this.added = known && added >= 0 && added <= ready ? added : -1;
     this.elapsedMs = elapsedMs;
+    this.thermal = thermal;
+    this.lowSpace = lowSpace;
+    this.placeholder = known ? placeholder : Stage.UNKNOWN;
+    this.analysis = known && analysis.total <= total ? analysis : Stage.UNKNOWN;
   }
 
   static DashboardObservation empty() {
     return new DashboardObservation(
-        JobState.Kind.UNKNOWN, false, 0, 0, 0, 0, false, false, true, false, -1, 0);
+        JobState.Kind.UNKNOWN,
+        false,
+        0,
+        0,
+        0,
+        0,
+        false,
+        false,
+        true,
+        false,
+        -1,
+        0,
+        false,
+        false,
+        Stage.UNKNOWN,
+        Stage.UNKNOWN);
   }
 
   DashboardObservation unreadable() {
@@ -88,7 +159,11 @@ final class DashboardObservation {
         charging,
         transferring,
         added,
-        elapsedMs);
+        elapsedMs,
+        thermal,
+        lowSpace,
+        placeholder,
+        analysis);
   }
 
   boolean old() {
@@ -99,22 +174,36 @@ final class DashboardObservation {
     return known ? NumberFormat.getIntegerInstance(Locale.JAPAN).format(n) : "—";
   }
 
+  Stage stage(int index) {
+    return switch (index) {
+      case 0 -> placeholder;
+      case 1 -> known ? new Stage(ready, total, added) : Stage.UNKNOWN;
+      case 2 -> analysis;
+      default -> throw new IllegalArgumentException("stage");
+    };
+  }
+
   static String[] fields(int index) {
-    return index == 1 ? new String[] {"準備済み", "対象"} : new String[] {"準備済み", "対象", "失敗"};
+    return new String[] {index == 2 ? "解析済み" : "準備済み", "対象"};
   }
 
   String value(int index, int field) {
-    return index == 1 ? count(field == 0 ? ready : total) : "—";
+    Stage stage = stage(index);
+    return stage.ready < 0 ? "—" : count(field == 0 ? stage.ready : stage.total);
+  }
+
+  long stageTime(int index) {
+    return index == 1 || stage(index).ready >= 0 ? at : 0;
   }
 
   String cardDescription(int index, String name) {
-    String s = name + "。この工程だけの状態は記録されていません。";
+    String s = name + "。" + stageStatus(index) + "。";
     String[] labels = fields(index);
     for (int n = 0; n < labels.length; n++) s += labels[n] + "、" + spokenValue(index, n) + "。";
+    String progress = stageProgress(index);
     return s
-        + (index == 1
-            ? (at > 0 ? (old() ? "前回の観測時刻、" : "観測時刻、") + time() : "時刻の記録はありません")
-            : "時刻の記録はありません");
+        + (progress.isEmpty() ? "" : progress.replace("枚/分", "枚毎分") + "。")
+        + (stageTime(index) > 0 ? (old() ? "前回の観測時刻、" : "観測時刻、") + time() : "時刻の記録はありません");
   }
 
   String spokenValue(int index, int field) {
@@ -135,6 +224,8 @@ final class DashboardObservation {
     if (kind == JobState.Kind.COMPLETE) return "準備完了";
     if (kind == JobState.Kind.PARTIAL) return "一部失敗";
     if (kind == JobState.Kind.FAILED) return "失敗";
+    if (thermal) return "発熱のため一時停止";
+    if (kind == JobState.Kind.PAUSED && lowSpace) return "空き容量不足で一時停止";
     if (!charging) return "充電待ち";
     if (transferring) return "取り込み・転送中のため一時停止";
     if (browsing) return "閲覧中のため一時停止";
@@ -151,20 +242,46 @@ final class DashboardObservation {
     return kind == JobState.Kind.RUNNING && !readFailed ? "今回" : "前回";
   }
 
-  private String rate() {
+  private String rate(int added) {
     if (elapsedMs < 1000 || added <= 0) return "";
     double perMinute = added * 60000.0 / elapsedMs;
     return perMinute < 0.05 ? "0.1枚未満" : String.format(Locale.JAPAN, "%.1f枚", perMinute);
   }
 
-  String progress() {
-    if (added < 0) return "";
-    String rate = rate();
-    return runLabel()
-        + " +"
-        + count(added)
-        + "枚"
-        + (rate.isEmpty() ? "" : "　" + rate.replace("枚", "枚/分"));
+  String stageStatus(int index) {
+    Stage stage = stage(index);
+    if (readFailed) return "更新できませんでした";
+    if (stage.ready < 0) return "未計測";
+    if (old()) return "前回の記録";
+    if (stage.total == 0) return "対象なし";
+    if (stage.ready == stage.total) return index == 2 ? "すべて解析済み" : "すべて準備済み";
+    if (kind == JobState.Kind.COMPLETE || kind == JobState.Kind.PARTIAL) return "未処理の写真があります";
+    if (index == 2 && active()) return "解析中";
+    return status();
+  }
+
+  private boolean active() {
+    return kind == JobState.Kind.RUNNING
+        && !readFailed
+        && charging
+        && !thermal
+        && !transferring
+        && !browsing;
+  }
+
+  String stageProgress(int index) {
+    Stage stage = stage(index);
+    if (stage.added < 0 || stage.total == 0) return "";
+    String line = runLabel() + " +" + count(stage.added) + "枚";
+    String speed = rate(stage.added);
+    if (!speed.isEmpty()) line += "　" + speed.replace("枚", "枚/分");
+    if (!active() || stage.ready == stage.total) return line;
+    long age = System.currentTimeMillis() - at;
+    if (failed > 0 || age < 0 || age >= 30000) return line + "　残り時間は未定";
+    if (elapsedMs < 10000 || stage.added < 3) return line + "　残り時間を計算中";
+    return line
+        + "　残り約"
+        + PhotoReviewTime.duration(stage.total - stage.ready, elapsedMs, stage.added);
   }
 
   String timestamp() {
@@ -175,13 +292,9 @@ final class DashboardObservation {
     String result = "共通の準備ジョブ。" + status() + "。";
     if (readFailed) result += "処理の失敗ではありません。";
     if (known) {
-      result += "表示用プレビューは対象" + count(total) + "枚のうち" + count(ready) + "枚を準備済み。";
-      if (failed > 0) result += "仮画像を含む失敗" + count(failed) + "件。準備済みと重なることがあります。";
-    } else result += "件数の記録はありません。";
-    if (added >= 0) {
-      result += runLabel() + "、追加" + count(added) + "枚。";
-      if (!rate().isEmpty()) result += "1分あたり" + rate() + "。";
-    }
+      result += "対象" + count(total) + "枚。";
+      if (failed > 0) result += "失敗" + count(failed) + "件。準備済みと重なることがあります。";
+    } else result += "枚数は未計測です。";
     return result + timestamp() + "。";
   }
 
@@ -199,6 +312,13 @@ final class DashboardObservation {
     b.putBoolean("transferring", transferring);
     b.putInt("added", added);
     b.putLong("elapsedMs", elapsedMs);
+    b.putBoolean("thermal", thermal);
+    b.putBoolean("lowSpace", lowSpace);
+    b.putInt("placeholderReady", placeholder.ready);
+    b.putInt("placeholderAdded", placeholder.added);
+    b.putInt("analysisReady", analysis.ready);
+    b.putInt("analysisTotal", analysis.total);
+    b.putInt("analysisAdded", analysis.added);
     return b;
   }
 
@@ -217,7 +337,17 @@ final class DashboardObservation {
           b.getBoolean("charging", true),
           b.getBoolean("transferring"),
           b.getInt("added", -1),
-          b.getLong("elapsedMs"));
+          b.getLong("elapsedMs"),
+          b.getBoolean("thermal"),
+          b.getBoolean("lowSpace"),
+          new Stage(
+              b.getInt("placeholderReady", -1),
+              b.getInt("total"),
+              b.getInt("placeholderAdded", -1)),
+          new Stage(
+              b.getInt("analysisReady", -1),
+              b.getInt("analysisTotal", -1),
+              b.getInt("analysisAdded", -1)));
     } catch (IllegalArgumentException e) {
       return empty();
     }

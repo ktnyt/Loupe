@@ -55,13 +55,30 @@ final class JobState {
             && prefs.contains("ready")
             && prefs.contains("total")
             && prefs.contains("failed");
-    return observed(visible, recorded ? at : 0, countsRecorded, ready, total, failed);
+    // A single preview may fail both placeholder and analysis independently.
+    boolean independent = "preparation".equals(prefix) && prefs.contains("analysisTotal");
+    return observed(visible, recorded ? at : 0, countsRecorded, ready, total, failed, independent);
   }
 
   static JobState observed(
       Kind visible, long at, boolean countsRecorded, int ready, int total, int failed) {
+    return observed(visible, at, countsRecorded, ready, total, failed, false);
+  }
+
+  static JobState observed(
+      Kind visible,
+      long at,
+      boolean countsRecorded,
+      int ready,
+      int total,
+      int failed,
+      boolean independent) {
     boolean known =
-        countsRecorded && ready >= 0 && total >= ready && failed >= 0 && failed <= total;
+        countsRecorded
+            && ready >= 0
+            && total >= ready
+            && failed >= 0
+            && failed <= (independent ? 2L * total : total);
     return new JobState(visible, at, known, ready, total, failed);
   }
 }

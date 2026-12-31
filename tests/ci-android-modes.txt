@@ -1,5 +1,8 @@
 # mode [argument value]. Seed/verify pairs run in this order.
 
+# Exercise the charging job before any gallery fixture populates the disposable AVD's index.
+preparation-screen-off disposable_avd true
+
 # SQLite, index and ranking
 storage-contracts
 gallery-photo-key-compat

@@ -23,6 +23,24 @@ class PreviewResumeTest {
   }
 
   @Test
+  void onlyPipelinesOnACoolIdleDeviceWithCapacity() {
+    assertEquals(3, PreviewResume.window(false, 0, false, 4));
+    assertEquals(1, PreviewResume.window(true, 0, false, 8));
+    assertEquals(1, PreviewResume.window(false, 2, false, 8));
+    assertEquals(1, PreviewResume.window(false, 0, true, 8));
+    assertEquals(1, PreviewResume.window(false, 0, false, 2));
+    assertEquals(0, PreviewResume.window(false, 3, false, 8));
+    assertEquals(0, PreviewResume.window(true, 5, true, 2));
+  }
+
+  @Test
+  void independentFailuresDoNotEraseMeasuredProgress() {
+    assertTrue(JobState.observed(JobState.Kind.PARTIAL, 1, true, 1, 1, 2, true).countsKnown);
+    assertFalse(JobState.observed(JobState.Kind.PARTIAL, 1, true, 1, 1, 3, true).countsKnown);
+    assertFalse(JobState.observed(JobState.Kind.PARTIAL, 1, true, 1, 1, 2).countsKnown);
+  }
+
+  @Test
   void pluggedAloneIsNotEnough() {
     assertFalse(PreviewResume.powered(0, BatteryManager.BATTERY_STATUS_CHARGING));
     assertFalse(PreviewResume.powered(1, BatteryManager.BATTERY_STATUS_NOT_CHARGING));

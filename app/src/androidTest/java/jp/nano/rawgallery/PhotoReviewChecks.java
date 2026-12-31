@@ -369,6 +369,34 @@ final class PhotoReviewChecks {
       if (preview == null || preview.getWidth() > 384 || preview.getPixel(0, 0) != Color.WHITE)
         throw new AssertionError("prepared preview read");
       preview.recycle();
+      try (var worker = new ReviewPreparation(context)) {
+        if (worker.ready(photo, false)
+            || !worker.prepare(photo, false)
+            || worker.ready(photo, true)
+            || worker.decoded() != 1) throw new AssertionError("quality-only preparation");
+      }
+      try (var manual = new ReviewPreparation(local)) {
+        var hit = manual.inspect(photo, false);
+        if (hit == null || hit.quality() != PhotoQuality.Reason.BRIGHT || manual.decoded() != 0)
+          throw new AssertionError("manual review did not reuse prepared quality");
+        if (manual.inspect(photo, true) == null
+            || !manual.ready(photo, true)
+            || manual.decoded() != 1) throw new AssertionError("missing burst measurements");
+        manual.forget(photo);
+        if (manual.ready(photo, false)) throw new AssertionError("review cache cleanup");
+        var replacement = new File(directory, key + ".replacement");
+        try {
+          java.nio.file.Files.copy(image.toPath(), replacement.toPath());
+          if (!manual.prepare(photo, false)) throw new AssertionError("quality cache setup");
+          java.nio.file.Files.move(
+              replacement.toPath(),
+              image.toPath(),
+              java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+          if (manual.ready(photo, false)) throw new AssertionError("same-size replacement reused");
+        } finally {
+          java.nio.file.Files.deleteIfExists(replacement.toPath());
+        }
+      }
       info.put("stagedVerifiedSha", "not-published");
       java.nio.file.Files.write(
           meta.toPath(), info.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));

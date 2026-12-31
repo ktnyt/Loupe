@@ -43,6 +43,9 @@ final class DashboardLayoutChecks {
       String[] cases = {
         "unknown",
         "running",
+        "stages",
+        "thermal",
+        "space",
         "lost",
         "waiting",
         "transfer",
@@ -88,6 +91,7 @@ final class DashboardLayoutChecks {
                   verification.recovered(12, 3);
                   a.recoverySource =
                       () -> kind.equals("complete") || kind.equals("running") ? verification : null;
+                  a.previewSource = () -> null;
                   set(a, "observation", value);
                   set(a, "detail", -1);
                   invoke(a, "screen");
@@ -104,6 +108,27 @@ final class DashboardLayoutChecks {
                 });
             capture(t, output, width + "-" + scale + "-" + kind + ".png");
             captures++;
+            if (kind.equals("stages")) {
+              ScrollView scroll = (ScrollView) get(a, "scroll");
+              for (int index : new int[] {0, 2}) {
+                View card = ((View[]) get(a, "cards"))[index];
+                onMain(t, () -> scroll.scrollTo(0, card.getTop()));
+                t.waitForIdleSync();
+                Thread.sleep(100);
+                onMain(
+                    t,
+                    () -> {
+                      StringBuilder visible = new StringBuilder();
+                      collectText(card, visible);
+                      if (!visible.toString().contains("残り約")
+                          || !card.getContentDescription().toString().contains("残り約"))
+                        throw new AssertionError(
+                            "stage ETA missing from display or accessible description");
+                    });
+                capture(t, output, width + "-" + scale + "-stage" + index + ".png");
+                captures++;
+              }
+            }
             if (kind.equals("running")) {
               var scroll = (ScrollView) get(a, "scroll");
               onMain(t, () -> scroll.scrollTo(0, scroll.getChildAt(0).getHeight()));
@@ -122,12 +147,13 @@ final class DashboardLayoutChecks {
                   });
             }
           }
-          for (int detail = 0; detail < 2; detail++) {
+          for (int detail = 0; detail < 3; detail++) {
             final int index = detail;
-            DashboardObservation value = sample(p, "lost");
+            DashboardObservation value = sample(p, "stages");
             onMain(
                 t,
                 () -> {
+                  a.previewSource = () -> null;
                   set(a, "observation", value);
                   set(a, "detail", index);
                   invoke(a, "screen");
@@ -154,7 +180,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 13 list states + 2 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 16 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -410,6 +436,28 @@ final class DashboardLayoutChecks {
           new DashboardObservation(JobState.read(p, "p", false, true), true);
       return name.equals("unknown") ? empty : empty.unreadable();
     }
+    if (name.equals("stages") || name.equals("thermal") || name.equals("space")) {
+      JobState.write(
+              p.edit(),
+              "p",
+              name.equals("stages") ? JobState.Kind.RUNNING : JobState.Kind.PAUSED,
+              System.currentTimeMillis())
+          .putBoolean("pCountsKnown", true)
+          .putInt("total", 1284)
+          .putInt("ready", 902)
+          .putInt("added", 12)
+          .putInt("placeholderReady", 1004)
+          .putInt("placeholderAdded", 20)
+          .putInt("analysisReady", 120)
+          .putInt("analysisTotal", 830)
+          .putInt("analysisAdded", 10)
+          .putLong("elapsedMs", 120000)
+          .putInt("failed", 0)
+          .putBoolean("lowSpace", name.equals("space"))
+          .commit();
+      return new DashboardObservation(
+          JobState.read(p, "p", true, true), false, true, false, name.equals("thermal"), p);
+    }
     JobState.Kind kind =
         name.equals("running") || name.equals("lost")
             ? JobState.Kind.RUNNING
@@ -451,7 +499,9 @@ final class DashboardLayoutChecks {
   private static void checkStatus(View content, String kind) {
     String expected =
         switch (kind) {
-          case "running" -> "準備中";
+          case "running", "stages" -> "準備中";
+          case "thermal" -> "発熱のため一時停止";
+          case "space" -> "空き容量不足で一時停止";
           case "waiting" -> "充電待ち";
           case "transfer" -> "取り込み・転送中のため一時停止";
           case "complete" -> "準備完了";
@@ -470,11 +520,21 @@ final class DashboardLayoutChecks {
     String spoken = String.valueOf(status.getContentDescription());
     if (!visible.toString().contains(expected) || !spoken.contains(expected))
       throw new AssertionError("missing visual or accessible status: " + kind);
-    if (kind.equals("running")
-        && (!visible.toString().contains("今回 +12枚")
-            || !visible.toString().contains("6.0枚/分")
-            || !visible.toString().contains("最終更新")))
-      throw new AssertionError("missing current progress, rate or update time");
+    if (kind.equals("running") || kind.equals("stages")) {
+      StringBuilder stages = new StringBuilder();
+      for (String tag : new String[] {"stage-0", "stage-1", "stage-2"})
+        collectText(content.findViewWithTag(tag), stages);
+      if (!stages.toString().contains("今回 +12枚")
+          || !stages.toString().contains("6.0枚/分")
+          || !visible.toString().contains("最終更新"))
+        throw new AssertionError("missing current progress, rate or update time");
+      if (kind.equals("stages")) {
+        for (String label :
+            new String[] {
+              "1,004", "902", "120", "830", "10.0枚/分", "5.0枚/分", "残り約28分", "残り約64分", "残り約142分"
+            }) if (!stages.toString().contains(label)) throw new AssertionError("missing " + label);
+      }
+    }
   }
 
   private static void collectText(View v, StringBuilder visible) {

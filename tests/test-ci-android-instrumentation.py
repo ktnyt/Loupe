@@ -372,6 +372,7 @@ case "$3" in
   camera-ledger) stream='camera ledger: host dispatch' ;;
   camera-ledger-teardown) stream='camera ledger teardown: host dispatch' ;;
   foreground-preview-lanes) stream='foreground preview: host dispatch' ;;
+  preparation-screen-off) stream='screen-off charging JobScheduler 7013 host dispatch' ;;
   *) stream='host dispatch' ;;
 esac
 printf 'INSTRUMENTATION_RESULT: stream=PASS %s\nINSTRUMENTATION_CODE: %s\n' "$stream" "${RESULT_CODE:--1}"

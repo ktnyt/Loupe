@@ -361,6 +361,7 @@ run_instrumentation() {
     camera-ledger) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger:' ;;
     camera-ledger-teardown) expected='INSTRUMENTATION_RESULT: stream=PASS camera ledger teardown:' ;;
     foreground-preview-lanes) expected='INSTRUMENTATION_RESULT: stream=PASS foreground preview:' ;;
+    preparation-screen-off) expected='INSTRUMENTATION_RESULT: stream=PASS screen-off charging JobScheduler 7013 ' ;;
     *) expected='INSTRUMENTATION_RESULT: stream=PASS ' ;;
   esac
   if (( status != 0 )) || ! awk -v expected="$expected" -v exact="$exact" -v mode="$timing_mode" '
@@ -410,6 +411,7 @@ run_instrumentation() {
         captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-connected-middle.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
+        captures+=(dashboard-checks/{320-1.3,400-1.0}-{stages,stage0,stage2,thermal,space,detail2}.png)
         captures+=(dashboard-checks/photo-review-{waiting,results,zoom,groups,compare,compare-narrow}.png)
         ;;
       settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;

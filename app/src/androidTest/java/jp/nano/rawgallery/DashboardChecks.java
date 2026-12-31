@@ -64,6 +64,17 @@ final class DashboardChecks {
       require(
           DashboardObservation.restore(live.save()).jobDescription().equals(live.jobDescription()),
           "restore current preparation conditions and rate");
+      DashboardObservation measured = DashboardLayoutChecks.sample(p, "stages");
+      DashboardObservation restoredStages = DashboardObservation.restore(measured.save());
+      require(
+          restoredStages.stage(0).ready() == 1004
+              && restoredStages.stage(1).ready() == 902
+              && restoredStages.stage(2).ready() == 120
+              && restoredStages.stage(2).total() == 830,
+          "independent saved counts after recreation");
+      require(
+          restoredStages.unreadable().spokenValue(2, 0).equals("120、前回の観測値"),
+          "analysis read failure preserves history");
       DashboardObservation failure = live.unreadable();
       require(
           failure.kind == JobState.Kind.RUNNING
@@ -197,8 +208,8 @@ final class DashboardChecks {
       final int[] expectedY = {120};
       onMain(
           t,
-          () -> require(((View[]) get(screen, "cards")).length == 2, "only preview cards remain"));
-      for (int i = 0; i < 2; i++) {
+          () -> require(((View[]) get(screen, "cards")).length == 3, "three preparation stages"));
+      for (int i = 0; i < 3; i++) {
         final int index = i;
         onMain(
             t,
@@ -206,7 +217,7 @@ final class DashboardChecks {
               View card =
                   find(
                       screen.getWindow().getDecorView(),
-                      new String[] {"読み込み中の仮画像", "表示用プレビュー"}[index]);
+                      new String[] {"読み込み中の仮画像", "表示用プレビュー", "写真の解析"}[index]);
               require(card != null, "card " + index);
               card.setFocusableInTouchMode(true);
               card.requestFocus();
@@ -271,7 +282,7 @@ final class DashboardChecks {
               require(
                   ((ScrollView) get(recreated, "scroll")).getScrollY() == expectedY[0],
                   "recreated back position"));
-      return "PASS dashboard: charging, browsing and transfer gates; unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 2 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
+      return "PASS dashboard: charging, browsing and transfer gates; unknown vs measured zero; stale runner; overlapping ready/fail; read failure retains prior data; snapshot Bundle; initial and 5s refresh; paused refresh removed; 3 detail transitions, selected card keyboard focus, actual Back scroll restoration and Activity recreation. No original or production preference writes.\n";
     } finally {
       if (a != null) {
         DashboardActivity screen = a;

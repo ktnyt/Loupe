@@ -323,7 +323,14 @@ public final class PhotoRepository {
   private final File previews;
   private final File prepared;
   private static final PreviewGenerationSlots FOREGROUND = new PreviewGenerationSlots();
-  private static final Object BACKGROUND_LOCK = new Object();
+  // Serialise original reads, but allow a different key to be compressed in parallel.
+  private static final Object BACKGROUND_SOURCE = new Object();
+  private static final Object[] BACKGROUND_KEYS = new Object[16];
+
+  static {
+    Arrays.setAll(BACKGROUND_KEYS, ignored -> new Object());
+  }
+
   private static final Object PUBLISH_LOCK = new Object();
   // Shared by repositories that use the same source directory, separate from generation locks.
   private static final Map<File, Integer> SOURCE_READS = new HashMap<>();
@@ -1105,6 +1112,18 @@ public final class PhotoRepository {
     }
   }
 
+  // Inventory can check both publication identities without parsing 30,000 JSON files.
+  String reviewRevision(Photo photo) throws IOException {
+    String key = previewKey(photo);
+    synchronized (PUBLISH_LOCK) {
+      var pair =
+          PreparedIdentity.read(
+              new File(prepared, key + ".webp"), new File(prepared, key + ".webp.json"));
+      if (pair.image == null || pair.metadata == null) return null;
+      return PhotoKeyDigest.sha256(key + ":" + pair);
+    }
+  }
+
   boolean prepared(Photo p) throws IOException {
     String key = previewKey(p);
     File image = new File(prepared, key + ".webp");
@@ -1627,7 +1646,7 @@ public final class PhotoRepository {
     GenerationAdmission admission = GenerationAdmission.start(lane(viewer));
     if (admission != null) DiagnosticLog.event(admission.recorder, "repository.lock_wait", spanId);
     if (background) {
-      synchronized (BACKGROUND_LOCK) {
+      synchronized (BACKGROUND_KEYS[Math.floorMod(key.hashCode(), BACKGROUND_KEYS.length)]) {
         observeAcquisition(cancelled, viewer, admission, spanId);
         return generateAdmitted(p, key, proof, cancelled, use);
       }
@@ -1690,7 +1709,12 @@ public final class PhotoRepository {
         Preview source;
         try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
           try {
-            source = generateSource(p, proof, cancelled, jpg, meta);
+            if (background) {
+              synchronized (BACKGROUND_SOURCE) {
+                checkPreparation(cancelled);
+                source = generateSource(p, proof, cancelled, jpg, meta);
+              }
+            } else source = generateSource(p, proof, cancelled, jpg, meta);
           } catch (IOException | RuntimeException e) {
             DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
             throw e;
@@ -1802,11 +1826,13 @@ public final class PhotoRepository {
       throw new IOException("プレビューの参照が変わりました。");
   }
 
-  private record FileIdentity(long device, long inode, long length, long changed) {
+  private record FileIdentity(
+      long device, long inode, long length, long changed, long changedNanos) {
     static FileIdentity read(File file) throws IOException {
       try {
         var stat = Os.stat(file.getPath());
-        return new FileIdentity(stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime);
+        return new FileIdentity(
+            stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime, stat.st_ctim.tv_nsec);
       } catch (ErrnoException failure) {
         if (failure.errno == OsConstants.ENOENT) return null;
         throw new IOException(failure);
