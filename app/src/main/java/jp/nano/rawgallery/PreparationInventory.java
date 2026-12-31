@@ -21,7 +21,11 @@ final class PreparationInventory {
     try (var in = new DataInputStream(new BufferedInputStream(checkpoint.openRead()))) {
       int count = in.readInt();
       if (count < 0 || count > LIMIT) return;
-      for (int i = 0; i < count; i++) previous.add(in.readUTF());
+      for (int i = 0; i < count; i++) {
+        String key = in.readUTF();
+        if (key.length() != 64) throw new IOException("Invalid preview digest");
+        previous.add(key);
+      }
       comparable = previous.size() == count && in.read() == -1;
     } catch (IOException ignored) {
       // Cache eviction and a first run have no comparison baseline.
@@ -32,9 +36,9 @@ final class PreparationInventory {
   void observe(int i, String key, boolean hit, boolean error) {
     keys[i] = key;
     if (previous.remove(key)) {
-      if (error) unreadable++;
-      else if (!hit) missing++;
-      else reused++;
+      if (hit) reused++;
+      else if (error) unreadable++;
+      else missing++;
     } else if (hit && comparable && !ready.contains(key)) added++;
     if (hit) ready.add(key);
   }

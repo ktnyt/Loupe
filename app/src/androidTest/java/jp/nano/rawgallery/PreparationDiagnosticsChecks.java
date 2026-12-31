@@ -174,6 +174,11 @@ final class PreparationDiagnosticsChecks {
                 && keyguard.isDeviceLocked()
                 && !power.isInteractive(),
             "recheck regression " + progress.getAll());
+        var lookup = new PreparationInventory(context, 2);
+        lookup.observe(0, PhotoRepository.previewKey(photos.get(0)), true, true);
+        require(
+            lookup.reused == 1 && lookup.unreadable == 0,
+            "analysis error must not hide a reusable preview");
         var delta = new PreparationInventory(context, 2);
         delta.observe(0, PhotoRepository.previewKey(photos.get(0)), false, false);
         delta.observe(1, "replacement", true, false);

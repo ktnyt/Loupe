@@ -2062,13 +2062,13 @@ public final class PhotoRepository {
                   opened.witness().requireSame(opened.descriptor());
                 };
         return p.isJpeg()
-            ? jpegPreview(source::rewindStream, beforePublish, staged, jpg, meta)
+            ? jpegPreview(source::rewindStream, beforePublish, staged, jpg, meta, cancelled)
             : rawPreview(source, beforePublish, staged, jpg, meta);
       }
     }
     if (p.isJpeg()) {
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("jpeg.source")) {
-        return jpegPreview(() -> openJpegStream(p), () -> {}, null, jpg, meta);
+        return jpegPreview(() -> openJpegStream(p), () -> {}, null, jpg, meta, cancelled);
       }
     }
     try (DescriptorSource source =
@@ -2290,7 +2290,8 @@ public final class PhotoRepository {
       PreviewVerification beforePublish,
       PhotoMove.StagedRead staged,
       File jpg,
-      File meta)
+      File meta,
+      BooleanSupplier cancelled)
       throws IOException {
     String model;
     int orientation;
@@ -2312,6 +2313,7 @@ public final class PhotoRepository {
                   * (options.outHeight / options.inSampleSize);
           if (background && sampledPixels > 4_000_000L) {
             synchronized (BACKGROUND_LARGE_JPEG) {
+              checkPreparation(cancelled);
               encodeJpeg(in, stream, options, part);
             }
           } else {
