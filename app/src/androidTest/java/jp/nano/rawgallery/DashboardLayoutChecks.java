@@ -518,7 +518,7 @@ final class DashboardLayoutChecks {
           case "running", "stages" -> "準備中";
           case "inventory" -> "対象の写真を確認中";
           case "thermal" -> "発熱のため一時停止";
-          case "unavailable" -> "原本を開けないため一時停止";
+          case "unavailable" -> "原本を開けず一時停止";
           case "space" -> "空き容量不足で一時停止";
           case "waiting" -> "充電待ち";
           case "transfer" -> "取り込み・転送中のため一時停止";

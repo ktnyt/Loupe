@@ -643,7 +643,7 @@ public final class PreviewPreparationJob extends JobService {
             retry = true;
             nextPosition = trace.failures.resumePosition(nextPosition);
             sourceRetryAt = System.currentTimeMillis() + PreviewResume.SOURCE_RETRY_MS;
-            save(true, trace, JobState.Kind.PAUSED, "原本を開けないため一時停止");
+            save(true, trace, JobState.Kind.PAUSED, "原本を開けず一時停止");
           } else if (spaceLimited) {
             retry = true;
             save(true, trace, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");

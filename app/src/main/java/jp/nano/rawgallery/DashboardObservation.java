@@ -248,7 +248,7 @@ final class DashboardObservation {
     if (kind == JobState.Kind.COMPLETE) return "準備完了";
     if (kind == JobState.Kind.PARTIAL) return "一部失敗";
     if (kind == JobState.Kind.FAILED) return "失敗";
-    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return "原本を開けないため一時停止";
+    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return "原本を開けず一時停止";
     if (thermal) return "発熱のため一時停止";
     if (kind == JobState.Kind.PAUSED && lowSpace) return "空き容量不足で一時停止";
     if (!charging) return "充電待ち";
@@ -298,6 +298,7 @@ final class DashboardObservation {
     Stage stage = stage(index);
     if (stage.added < 0 || stage.total == 0) return "";
     String line = runLabel() + " +" + count(stage.added) + "枚";
+    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return line;
     String speed = rate(stage.added);
     if (!speed.isEmpty()) line += "　" + speed.replace("枚", "枚/分");
     if (!active() || stage.ready == stage.total) return line;
