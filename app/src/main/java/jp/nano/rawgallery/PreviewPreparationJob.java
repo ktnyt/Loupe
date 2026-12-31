@@ -219,7 +219,8 @@ public final class PreviewPreparationJob extends JobService {
         WORKER.execute(
             () -> {
               try {
-                if (!adopted.cancel.get()) jobFinished(params, owner.retry);
+                if (!adopted.cancel.get())
+                  jobFinished(params, owner.retry || owner.reservation != reservations.get());
               } finally {
                 scheduled.decrementAndGet();
               }
@@ -283,6 +284,7 @@ public final class PreviewPreparationJob extends JobService {
     private volatile boolean closed;
     private PreparationTrace running;
     private boolean started, retry = true;
+    private int reservation;
     private volatile long nextCheck;
 
     void close() {
@@ -315,6 +317,7 @@ public final class PreviewPreparationJob extends JobService {
             || foreground != null
             || assisted == reservation
             || !PreviewResume.stillPending(generation, starts.get(), scheduled.get())) return;
+        this.reservation = reservation;
         running = new PreparationTrace();
         foreground = this;
       }

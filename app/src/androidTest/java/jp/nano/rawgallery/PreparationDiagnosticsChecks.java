@@ -299,12 +299,31 @@ final class PreparationDiagnosticsChecks {
     File source = File.createTempFile("preparation-", ".jpg", context.getCacheDir());
     var photo =
         new PhotoRepository.Photo(android.net.Uri.fromFile(source), source.getName(), "", 0, 0, 0);
+    File laterSource = File.createTempFile("preparation-later-", ".jpg", context.getCacheDir());
+    var later =
+        new PhotoRepository.Photo(
+            android.net.Uri.fromFile(laterSource), laterSource.getName(), "", 0, 0, 0);
+    var repository = new PhotoRepository(context, true);
     String key = PhotoRepository.previewKey(photo);
     File image = new File(cache, key + ".webp");
     File metadata = new File(cache, key + ".webp.json");
     scheduler.cancel(7013);
     try (GalleryIndex index = new GalleryIndex(context)) {
-      require(image.createNewFile() && metadata.createNewFile(), "fresh derived fixture");
+      var bitmap =
+          android.graphics.Bitmap.createBitmap(640, 480, android.graphics.Bitmap.Config.ARGB_8888);
+      try (var out = new FileOutputStream(source)) {
+        bitmap.eraseColor(android.graphics.Color.BLUE);
+        require(
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out), "JPEG fixture");
+      } finally {
+        bitmap.recycle();
+      }
+
+      require(
+          repository.prepare(photo, () -> false) && image.isFile() && metadata.isFile(),
+          "fresh derived fixture");
+      Files.copy(
+          source.toPath(), laterSource.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
       ContentValues values = new ContentValues();
       values.put("uri", photo.uri.toString());
       values.put("name", photo.name);
@@ -398,6 +417,10 @@ final class PreparationDiagnosticsChecks {
           }
           require(worker.getTaskCount() == submitted, "reopening queued another preparation");
           require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+          values.put("uri", later.uri.toString());
+          values.put("name", later.name);
+          index.getWritableDatabase().insertOrThrow("photos", null, values);
+          PreviewPreparationJob.schedule(context);
           String start = shell(test, "cmd jobscheduler run -f" + target);
           require(start.contains("Running job"), "adopt 7013: " + start);
           waitFor("JobScheduler adoption", () -> scheduled.get() > 0);
@@ -423,21 +446,17 @@ final class PreparationDiagnosticsChecks {
         } finally {
           E2TransferStatus.endLocalRestore();
         }
-        // Replace the inventory sentinel with a real JPEG and prove a preview can be created.
+        // A reservation made after the snapshot must survive the handoff.
+        require(!repository.prepared(later), "late photo unexpectedly in first snapshot");
+        test.waitForIdleSync();
+        require(scheduler.getPendingJob(7013) != null, "lost later reservation");
+        String rerun = shell(test, "cmd jobscheduler run -f" + target);
+        require(rerun.contains("Running job"), "retry 7013: " + rerun);
+        waitFor(
+            "later inventory", () -> GalleryProgress.preview != resumed && scheduled.get() == 0);
+        require(repository.prepared(later), "late photo not prepared by retry");
         Files.delete(image.toPath());
         Files.delete(metadata.toPath());
-        var bitmap =
-            android.graphics.Bitmap.createBitmap(
-                640, 480, android.graphics.Bitmap.Config.ARGB_8888);
-        try (var out = new FileOutputStream(source)) {
-          bitmap.eraseColor(android.graphics.Color.BLUE);
-          require(
-              bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out),
-              "JPEG fixture");
-        } finally {
-          bitmap.recycle();
-        }
-        var repository = new PhotoRepository(context, true);
         require(
             repository.prepare(photo, () -> PreviewPreparationJob.transferring(context))
                 && repository.reviewPreview(photo) != null,
@@ -452,6 +471,17 @@ final class PreparationDiagnosticsChecks {
             .getWritableDatabase()
             .delete("photos", "uri=?", new String[] {photo.uri.toString()});
       }
+      repository.removePreparedPreview(later);
+      try (GalleryIndex cleanup = new GalleryIndex(context)) {
+        cleanup
+            .getWritableDatabase()
+            .delete("photos", "uri=?", new String[] {later.uri.toString()});
+      }
+      for (var item : java.util.List.of(photo, later))
+        PreviewPlaceholders.get(context)
+            .getWritableDatabase()
+            .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(item)});
+      Files.deleteIfExists(laterSource.toPath());
       Files.deleteIfExists(metadata.toPath());
       Files.deleteIfExists(image.toPath());
       Files.deleteIfExists(source.toPath());
