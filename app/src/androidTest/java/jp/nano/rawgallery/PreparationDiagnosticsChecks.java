@@ -85,11 +85,24 @@ final class PreparationDiagnosticsChecks {
           values.put("bundle", 1);
           index.getWritableDatabase().insertOrThrow("photos", null, values);
         }
-        shell(test, "input keyevent KEYCODE_HOME");
-        shell(test, "input keyevent KEYCODE_SLEEP");
-        waitFor(
-            "screen off and keyguard locked",
-            () -> !power.isInteractive() && keyguard.isKeyguardLocked());
+        // The CI harness normally keeps the display awake on AC. Let launcher settle
+        // before sleeping and tolerate a delayed wake only during fixture setup.
+        shell(test, "svc power stayon false");
+        shell(test, "am start -W -a android.intent.action.MAIN -c android.intent.category.HOME");
+        long deadline = SystemClock.elapsedRealtime() + 30_000;
+        long nextPress = 0;
+        while (power.isInteractive() || !keyguard.isKeyguardLocked()) {
+          long now = SystemClock.elapsedRealtime();
+          if (now >= deadline) {
+            if (power.isInteractive()) throw new AssertionError("AVD remained awake");
+            throw new AssertionError("AVD remained unlocked");
+          }
+          if (power.isInteractive() && now >= nextPress) {
+            shell(test, "input keyevent KEYCODE_SLEEP");
+            nextPress = now + 2000;
+          }
+          SystemClock.sleep(150);
+        }
         require(!PreviewPreparationJob.browsing(), "foreground viewer active");
         PreviewPreparationJob.schedule(context);
         var pending = scheduler.getPendingJob(7013);
@@ -102,7 +115,10 @@ final class PreparationDiagnosticsChecks {
           shell(test, "cmd jobscheduler run -s -u current " + context.getPackageName() + " 7013");
         waitFor(
             "charging preparation 7013",
-            () -> scheduler.getPendingJob(7013) == null || power.isInteractive());
+            () ->
+                scheduler.getPendingJob(7013) == null
+                    || power.isInteractive()
+                    || !keyguard.isKeyguardLocked());
         require(!power.isInteractive() && battery.isCharging(), "screen or charging changed");
         boolean locked = keyguard.isKeyguardLocked();
         require(locked, "keyguard no longer locked");
@@ -135,7 +151,9 @@ final class PreparationDiagnosticsChecks {
             + locked;
       } finally {
         scheduler.cancel(7013);
+        shell(test, "svc power stayon true");
         shell(test, "input keyevent KEYCODE_WAKEUP");
+        waitFor("AVD interactive", power::isInteractive);
         shell(test, "wm dismiss-keyguard");
         for (var photo : photos) {
           index
