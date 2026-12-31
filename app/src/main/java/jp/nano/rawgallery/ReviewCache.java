@@ -21,10 +21,33 @@ final class ReviewCache extends SQLiteOpenHelper {
   @Override
   public void onCreate(SQLiteDatabase db) {
     db.execSQL("CREATE TABLE measurements (revision TEXT PRIMARY KEY, result BLOB NOT NULL)");
-    // Trim in batches. An indexed rowid walk is bounded even for a very large library.
-    db.execSQL(
-        "CREATE TRIGGER trim AFTER INSERT ON measurements WHEN NEW.rowid % 512 = 0 "
-            + "BEGIN DELETE FROM measurements WHERE rowid <= NEW.rowid - 100000; END");
+  }
+
+  // Never evict a current measurement merely because its photo was prepared first.
+  // An interrupted pass leaves cache entries intact; only a complete inventory can trim.
+  boolean needsTrim(int total) {
+    return android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "measurements")
+        > Math.max(100000L, total) + 512;
+  }
+
+  void trim(java.util.Set<String> keep, java.util.function.BooleanSupplier stopped) {
+    var db = getWritableDatabase();
+    long last = 0;
+    while (!stopped.getAsBoolean()) {
+      var obsolete = new java.util.ArrayList<String>();
+      try (var cursor =
+          db.rawQuery(
+              "SELECT rowid,revision FROM measurements WHERE rowid>? ORDER BY rowid LIMIT 256",
+              new String[] {Long.toString(last)})) {
+        if (!cursor.moveToFirst()) return;
+        do {
+          last = cursor.getLong(0);
+          if (!keep.contains(cursor.getString(1))) obsolete.add(Long.toString(last));
+        } while (cursor.moveToNext());
+      }
+      if (!obsolete.isEmpty() && !stopped.getAsBoolean())
+        db.delete("measurements", "rowid IN (" + String.join(",", obsolete) + ")", null);
+    }
   }
 
   @Override

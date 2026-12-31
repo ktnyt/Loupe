@@ -87,7 +87,9 @@ final class PreparationDiagnosticsChecks {
         }
         shell(test, "input keyevent KEYCODE_HOME");
         shell(test, "input keyevent KEYCODE_SLEEP");
-        waitFor("screen off", () -> !power.isInteractive());
+        waitFor(
+            "screen off and keyguard locked",
+            () -> !power.isInteractive() && keyguard.isKeyguardLocked());
         require(!PreviewPreparationJob.browsing(), "foreground viewer active");
         PreviewPreparationJob.schedule(context);
         var pending = scheduler.getPendingJob(7013);
@@ -103,6 +105,7 @@ final class PreparationDiagnosticsChecks {
             () -> scheduler.getPendingJob(7013) == null || power.isInteractive());
         require(!power.isInteractive() && battery.isCharging(), "screen or charging changed");
         boolean locked = keyguard.isKeyguardLocked();
+        require(locked, "keyguard no longer locked");
         var state = PreviewPreparationJob.snapshot(context);
         require(
             state.kind == JobState.Kind.COMPLETE
@@ -118,6 +121,15 @@ final class PreparationDiagnosticsChecks {
           require(PreviewPlaceholders.get(context).has(photo), "missing placeholder");
           require(review.ready(photo, true), "missing burst analysis");
           require(review.prepare(photo, true) && review.decoded() == 0, "cache miss on reuse");
+        }
+        try (var cache = new ReviewCache(context)) {
+          String first = repository.reviewRevision(photos.get(0));
+          String second = repository.reviewRevision(photos.get(1));
+          require(cache.put("expired", new ReviewCache.Result(null, null)), "test cache");
+          cache.trim(java.util.Set.of(first, second), () -> false);
+          require(
+              cache.get("expired") == null && cache.get(first) != null && cache.get(second) != null,
+              "trim must keep both active measurements");
         }
         return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 keyguardLocked="
             + locked;

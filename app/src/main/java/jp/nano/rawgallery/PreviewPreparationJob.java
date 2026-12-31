@@ -531,6 +531,7 @@ public final class PreviewPreparationJob extends JobService {
           trace.phase(PreparationTrace.Stage.INVENTORY);
 
           BitSet unavailable = new BitSet(photos.size());
+          analysis.beginInventory(photos.size());
 
           for (PhotoRepository.Photo p : photos) {
             trace.sample();
@@ -565,6 +566,10 @@ public final class PreviewPreparationJob extends JobService {
             }
             trace.inventoryChecked++;
             live.update(GalleryProgress.Stage.INVENTORY, trace.inventoryChecked, photos.size());
+          }
+          if (trace.failures.total() == 0 && !photos.isEmpty()) {
+            trace.stage(PreparationTrace.Stage.PRUNE);
+            analysis.finishInventory(() -> cancel.get() || paused());
           }
           countsKnown = true;
           // A partial index or disconnected card cannot establish that an original was deleted.

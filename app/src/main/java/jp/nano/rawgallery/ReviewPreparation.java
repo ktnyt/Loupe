@@ -32,8 +32,30 @@ final class ReviewPreparation implements AutoCloseable {
     cache = this.context == null ? null : new ReviewCache(this.context);
   }
 
+  private java.util.Set<String> retained;
+
+  void beginInventory(int total) {
+    try {
+      if (cache.needsTrim(total)) retained = new java.util.HashSet<>();
+    } catch (android.database.sqlite.SQLiteException unavailable) {
+      DiagnosticLog.exception("preparation.analysis", "inventory", unavailable);
+    }
+  }
+
+  void finishInventory(java.util.function.BooleanSupplier stopped) {
+    try {
+      if (retained != null) cache.trim(retained, stopped);
+    } catch (android.database.sqlite.SQLiteException unavailable) {
+      DiagnosticLog.exception("preparation.analysis", "trim", unavailable);
+    } finally {
+      retained = null;
+    }
+  }
+
   boolean ready(Photo photo, boolean burst) throws IOException {
-    Result result = cache.get(repository.reviewRevision(photo));
+    String revision = repository.reviewRevision(photo);
+    if (revision != null && retained != null) retained.add(revision);
+    Result result = cache.get(revision);
     return result != null && result.covers(burst);
   }
 
