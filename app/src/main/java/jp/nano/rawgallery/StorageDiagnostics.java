@@ -161,12 +161,16 @@ public final class StorageDiagnostics {
   }
 
   void finish(Context context, int photos) {
+    finish(context, photos, false);
+  }
+
+  void finish(Context context, int photos, boolean incomplete) {
     if (detailed()) {
       inventory(context, Phase.scan_after, -1);
       note(
           "storage.scan",
           "outcome",
-          photos >= 0 ? Outcome.complete : Outcome.failed,
+          incomplete ? Outcome.incomplete : photos >= 0 ? Outcome.complete : Outcome.failed,
           "gallery_media_entries",
           Math.max(0, photos),
           "omitted",

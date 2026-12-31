@@ -28,11 +28,17 @@ final class GalleryProgress {
   enum State {
     RUNNING,
     COMPLETE,
+    INCOMPLETE,
     INTERRUPTED,
     FAILED
   }
 
   static volatile Run scan, recovery, preview;
+
+  static boolean scanIncomplete() {
+    Run last = scan;
+    return last != null && last.snapshot().state() == State.INCOMPLETE;
+  }
 
   static Run startScan() {
     return scan = new Run(Stage.MEDIA);
@@ -75,6 +81,10 @@ final class GalleryProgress {
       if (state != State.RUNNING) return;
       this.rejected = rejected;
       complete(verified);
+    }
+
+    synchronized void incomplete() {
+      finish(State.INCOMPLETE);
     }
 
     synchronized void fail() {
@@ -122,6 +132,7 @@ final class GalleryProgress {
 
     String title() {
       if (active()) return stage.label;
+      if (state == State.INCOMPLETE) return "写真一覧の更新を保留中";
       if (state == State.COMPLETE && stage == Stage.RECOVERY) return "写真の内容確認（直近の結果）";
       String name = stage == Stage.RECOVERY ? "写真の内容確認" : "写真一覧の更新";
       return name
@@ -133,6 +144,7 @@ final class GalleryProgress {
     }
 
     String detail() {
+      if (state == State.INCOMPLETE) return "一部のフォルダを読み取れませんでした。保存先の接続を確認してください。";
       if (state == State.COMPLETE && stage == Stage.RECOVERY)
         return "確認済み " + number(done) + "枚\n確認できず " + number(rejected) + "枚";
       if (state == State.COMPLETE) return number(done) + "件を一覧に反映";

@@ -41,9 +41,22 @@ public final class PreviewPreparationJob extends JobService {
     return visible > 0;
   }
 
+  private static long retryDelay(Context c) {
+    long retryAt = c.getSharedPreferences("preview-preparation", 0).getLong("sourceRetryAt", 0);
+    return PreviewResume.retryDelay(retryAt, System.currentTimeMillis());
+  }
+
+  static void retryNow(Context c) {
+    var prefs = c.getSharedPreferences("preview-preparation", 0);
+    if (retryDelay(c) > 0) {
+      prefs.edit().remove("sourceRetryAt").apply();
+      c.getSystemService(JobScheduler.class).schedule(job(c));
+    } else schedule(c);
+  }
+
   static JobInfo job(Context c) {
     return new JobInfo.Builder(JOB, new ComponentName(c, PreviewPreparationJob.class))
-        .setMinimumLatency(1500)
+        .setMinimumLatency(Math.max(1500, retryDelay(c)))
         .setBackoffCriteria(30_000, JobInfo.BACKOFF_POLICY_LINEAR)
         .setRequiresStorageNotLow(true)
         .setRequiresCharging(true)
@@ -170,6 +183,8 @@ public final class PreviewPreparationJob extends JobService {
                 "newlyObservedReady",
                 "absentPairs",
                 "maxInFlight")) if (prefs.contains(key)) summary.put(key, prefs.getInt(key, -1));
+        summary.put("sourceUnavailable", prefs.getBoolean("sourceUnavailable", false));
+        summary.put("sourceRetryDelayMs", retryDelay(c));
         if (prefs.contains("elapsedMs")) summary.put("elapsedMs", prefs.getLong("elapsedMs", 0));
       }
       return summary;
@@ -177,8 +192,8 @@ public final class PreviewPreparationJob extends JobService {
   }
 
   public boolean onStartJob(JobParameters params) {
-    if (!charging(this)) {
-      // A persisted job created before the charging constraint may be delivered on upgrade.
+    if (!charging(this) || retryDelay(this) > 0) {
+      // Also defer older reservations and scheduler backoff retries that arrive too early.
       getSystemService(JobScheduler.class).schedule(job(this));
       return false;
     }
@@ -258,7 +273,8 @@ public final class PreviewPreparationJob extends JobService {
           || SystemClock.elapsedRealtime() < nextCheck
           || browsing()) return;
       nextCheck = SystemClock.elapsedRealtime() + 5000;
-      if (!powerAndStorageReady(context)
+      if (retryDelay(context) > 0
+          || !powerAndStorageReady(context)
           || transferring(context)
           || context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null
           || lowSpace(context)) return;
@@ -333,7 +349,7 @@ public final class PreviewPreparationJob extends JobService {
     private PreparationInventory audit;
     private int inventoryMs;
     private int baseline, nextPosition, maxInFlight;
-    private long started;
+    private long started, sourceRetryAt;
 
     private void save(
         boolean countsKnown, PreparationTrace trace, JobState.Kind kind, String state) {
@@ -351,6 +367,8 @@ public final class PreviewPreparationJob extends JobService {
             .putBoolean("inventoryFailed", false)
             .putBoolean("preparationCountsKnown", countsKnown)
             .putInt("nextPosition", nextPosition)
+            .putBoolean("sourceUnavailable", trace.failures.sourceUnavailable())
+            .putLong("sourceRetryAt", sourceRetryAt)
             .putInt("ready", trace.ready)
             .putInt("total", trace.total)
             .putBoolean("lowSpace", spaceLimited)
@@ -449,7 +467,7 @@ public final class PreviewPreparationJob extends JobService {
           if (!finish(pending, photo, trace, repository, analysis)) return false;
           queue.removeFirst();
           if (pending.analysisAhead()) spareBusy = false;
-          nextPosition = position + 1;
+          nextPosition = trace.failures.resumePosition(position + 1);
           long now = SystemClock.elapsedRealtime();
           if (now - published >= 1000) {
             trace.stage(PreparationTrace.Stage.STATUS);
@@ -480,15 +498,16 @@ public final class PreviewPreparationJob extends JobService {
           if (!pending.task().join()) return false;
           trace.previewsReturned++;
           if (!repository.prepared(photo)) throw new IOException("Preview unavailable");
+          trace.failures.previewReady();
           trace.ready++;
           audit.generated(i);
         } catch (Exception error) {
           if (trace.cancel.get() || paused()) return false;
           if (error instanceof java.util.concurrent.CompletionException
               && error.getCause() instanceof Exception cause) error = cause;
-          trace.failures.add(PreparationFailures.Stage.PREVIEW, error);
+          trace.failures.previewFailed(i, error);
           DiagnosticLog.exception("preparation.item", "failed", error);
-          return true;
+          return !trace.failures.sourceUnavailable();
         }
       }
       if (trace.cancel.get() || paused()) return false;
@@ -536,7 +555,8 @@ public final class PreviewPreparationJob extends JobService {
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
       boolean retry = false, countsKnown = false;
       trace.phase(PreparationTrace.Stage.INDEX_LOAD);
-      if (cancel.get() || paused()) {
+      // A foreground pass may have paused after this attempt entered the worker queue.
+      if (retryDelay(context) > 0 || cancel.get() || paused()) {
         return true;
       }
       inventory = true;
@@ -619,7 +639,12 @@ public final class PreviewPreparationJob extends JobService {
           trace.phase(PreparationTrace.Stage.READINESS);
           retry = !process(photos, unavailable, trace, live, repository, analysis, extra);
           trace.stage(PreparationTrace.Stage.STATUS);
-          if (spaceLimited) {
+          if (trace.failures.sourceUnavailable()) {
+            retry = true;
+            nextPosition = trace.failures.resumePosition(nextPosition);
+            sourceRetryAt = System.currentTimeMillis() + PreviewResume.SOURCE_RETRY_MS;
+            save(true, trace, JobState.Kind.PAUSED, "原本を開けず一時停止");
+          } else if (spaceLimited) {
             retry = true;
             save(true, trace, JobState.Kind.PAUSED, "空き容量が少ないため一時停止");
           } else if (cancel.get() || paused() || retry) {

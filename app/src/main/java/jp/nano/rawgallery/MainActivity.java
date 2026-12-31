@@ -2045,7 +2045,7 @@ public final class MainActivity extends DiagnosticActivity {
                   .setPositiveButton(
                       "もう一度準備する",
                       (dialog, w) -> {
-                        PreviewPreparationJob.schedule(this);
+                        PreviewPreparationJob.retryNow(this);
                         feedback(StatusView.Symbol.PAUSED, "Loupeを閉じると準備を再開します", null, "");
                       })
                   .setNegativeButton("閉じる", null)
@@ -2746,6 +2746,7 @@ public final class MainActivity extends DiagnosticActivity {
             failure = e;
           }
           final boolean failed = failure != null;
+          final boolean incomplete = failure instanceof GalleryIndex.IncompleteScan;
           main.post(
               () -> {
                 int next = refreshRequests.finish();
@@ -2754,8 +2755,10 @@ public final class MainActivity extends DiagnosticActivity {
                   finishAlbumWait(AlbumAction.FAILED);
                   feedback(
                       StatusView.Symbol.FAILED,
-                      "写真の一覧を更新できませんでした。保存済みの一覧を表示しています。",
-                      this::refresh,
+                      incomplete
+                          ? "一部のフォルダを読み取れませんでした。保存先の接続を確認してください。"
+                          : "写真の一覧を更新できませんでした。保存済みの一覧を表示しています。",
+                      () -> refreshIndex(true),
                       "再読み込み");
                 }
                 if (!failed) {

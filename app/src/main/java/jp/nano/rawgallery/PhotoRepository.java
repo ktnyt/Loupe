@@ -390,7 +390,13 @@ public final class PhotoRepository {
   record Scan(
       List<Photo> photos,
       Set<String> completedRemovableVolumes,
-      Set<String> completedRemovableTrees) {}
+      Set<String> completedRemovableTrees,
+      boolean incomplete,
+      Set<String> unavailableMedia) {
+    Scan(List<Photo> photos, Set<String> volumes, Set<String> trees) {
+      this(photos, volumes, trees, false, Set.of());
+    }
+  }
 
   /** A remount invalidates the entire traversal. Never expose a partial tree as a scan. */
   Scan scanWithVolumes(
@@ -408,12 +414,16 @@ public final class PhotoRepository {
       throws IOException {
     StorageDiagnostics storage = StorageDiagnostics.begin(context, recorder, request);
     int photoCount = -1;
+    boolean incomplete = false;
     try {
       Scan scan = scanWithVolumes(filter, recorder, request, storage, obsolete, progress);
-      if (storage != null && scan != null) photoCount = scan.photos().size();
+      if (scan != null) {
+        photoCount = scan.photos().size();
+        incomplete = scan.incomplete() || !scan.unavailableMedia().isEmpty();
+      }
       return scan;
     } finally {
-      if (storage != null) storage.finish(context, photoCount);
+      if (storage != null) storage.finish(context, photoCount, incomplete);
     }
   }
 
@@ -427,6 +437,8 @@ public final class PhotoRepository {
       throws IOException {
     if (obsolete.getAsBoolean()) return null;
     LinkedHashMap<String, Photo> result = new LinkedHashMap<>();
+    boolean incomplete = false;
+    Set<String> unavailableMedia = new HashSet<>();
     Set<String> completedRemovableVolumes = new HashSet<>();
     Set<String> completedRemovableTrees = new HashSet<>();
     ScanRows mediaRows = new ScanRows(progress, GalleryProgress.Stage.MEDIA);
@@ -437,6 +449,7 @@ public final class PhotoRepository {
       try {
         Map<String, Photo> primary = scanMedia(PhotoStorage.PRIMARY, primaryQuery, mediaRows);
         if (primary != null) result.putAll(primary);
+        else incomplete = true;
       } catch (SecurityException denied) {
         // Explicit document grants can still be read.
       } finally {
@@ -448,6 +461,7 @@ public final class PhotoRepository {
         volumes = MediaStore.getExternalVolumeNames(context);
       } catch (RuntimeException unavailable) {
         volumes = Set.of();
+        unavailableMedia.add("*");
         volumeOutcome =
             unavailable instanceof SecurityException
                 ? StorageDiagnostics.Outcome.denied
@@ -462,9 +476,12 @@ public final class PhotoRepository {
                 () -> mediaState(volume),
                 observation -> scanMedia(volume, observation, mediaRows),
                 () -> storage == null ? null : storage.mediaQuery(volume));
-        if (read == null) continue;
+        if (read == null || !read.complete()) {
+          unavailableMedia.add(volume);
+          continue;
+        }
         result.putAll(read.photos());
-        if (read.complete()) completedRemovableVolumes.add(volume);
+        completedRemovableVolumes.add(volume);
       }
     } finally {
       recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
@@ -519,15 +536,18 @@ public final class PhotoRepository {
                   unavailable instanceof SecurityException
                       ? StorageDiagnostics.Outcome.denied
                       : StorageDiagnostics.Outcome.failed;
-              // A removable document provider can fail mid-read while internal albums remain
-              // usable.
+              // Only an explicit loss of access may remove the granted source.
               DiagnosticLog.exception("index.scan_removable_tree", "unavailable", unavailable);
             } finally {
               if (storage != null) storage.saf(mounted, true, outcome, documents.size());
             }
+            if (outcome == StorageDiagnostics.Outcome.incomplete
+                || outcome == StorageDiagnostics.Outcome.failed
+                || outcome == StorageDiagnostics.Outcome.not_mounted) incomplete = true;
           } else {
             try {
-              scanTree(tree, root, result, Map.of(), 0, obsolete, folderRows);
+              if (!scanTree(tree, root, result, Map.of(), 0, obsolete, folderRows))
+                incomplete = true;
             } catch (SecurityException denied) {
               throw new IOException("フォルダの読み取り許可が失効しています", denied);
             }
@@ -549,7 +569,11 @@ public final class PhotoRepository {
       if (filter.equals("すべて") || p.cameraGroup().equals(filter)) photos.add(p);
     photos.sort(Comparator.comparingLong(Photo::sortTime).reversed().thenComparing(p -> p.name));
     return new Scan(
-        photos, Set.copyOf(completedRemovableVolumes), Set.copyOf(completedRemovableTrees));
+        photos,
+        Set.copyOf(completedRemovableVolumes),
+        Set.copyOf(completedRemovableTrees),
+        incomplete,
+        Set.copyOf(unavailableMedia));
   }
 
   record MediaState(String version, long generation) {}

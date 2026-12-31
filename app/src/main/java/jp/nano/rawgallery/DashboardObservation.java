@@ -19,7 +19,7 @@ final class DashboardObservation {
   }
 
   final boolean charging, transferring;
-  final boolean thermal, lowSpace, inventory;
+  final boolean thermal, lowSpace, sourceUnavailable, inventory;
   final Stage placeholder, analysis;
   final int added;
   final long elapsedMs;
@@ -44,6 +44,7 @@ final class DashboardObservation {
         transferring,
         added,
         elapsedMs,
+        false,
         false,
         false,
         false,
@@ -84,6 +85,7 @@ final class DashboardObservation {
         prefs.getLong("elapsedMs", 0),
         thermal,
         prefs.getBoolean("lowSpace", false),
+        prefs.getBoolean("sourceUnavailable", false),
         inventory,
         new Stage(
             prefs.getInt("placeholderReady", -1),
@@ -119,6 +121,7 @@ final class DashboardObservation {
       long elapsedMs,
       boolean thermal,
       boolean lowSpace,
+      boolean sourceUnavailable,
       boolean inventory,
       Stage placeholder,
       Stage analysis) {
@@ -136,6 +139,7 @@ final class DashboardObservation {
     this.elapsedMs = elapsedMs;
     this.thermal = thermal;
     this.lowSpace = lowSpace;
+    this.sourceUnavailable = sourceUnavailable;
     this.inventory = inventory;
     this.placeholder = known ? placeholder : Stage.UNKNOWN;
     this.analysis = known && analysis.total <= total ? analysis : Stage.UNKNOWN;
@@ -155,6 +159,7 @@ final class DashboardObservation {
         false,
         -1,
         0,
+        false,
         false,
         false,
         false,
@@ -178,6 +183,7 @@ final class DashboardObservation {
         elapsedMs,
         thermal,
         lowSpace,
+        sourceUnavailable,
         inventory,
         placeholder,
         analysis);
@@ -242,6 +248,7 @@ final class DashboardObservation {
     if (kind == JobState.Kind.COMPLETE) return "準備完了";
     if (kind == JobState.Kind.PARTIAL) return "一部失敗";
     if (kind == JobState.Kind.FAILED) return "失敗";
+    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return "原本を開けず一時停止";
     if (thermal) return "発熱のため一時停止";
     if (kind == JobState.Kind.PAUSED && lowSpace) return "空き容量不足で一時停止";
     if (!charging) return "充電待ち";
@@ -291,6 +298,7 @@ final class DashboardObservation {
     Stage stage = stage(index);
     if (stage.added < 0 || stage.total == 0) return "";
     String line = runLabel() + " +" + count(stage.added) + "枚";
+    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return line;
     String speed = rate(stage.added);
     if (!speed.isEmpty()) line += "　" + speed.replace("枚", "枚/分");
     if (!active() || stage.ready == stage.total) return line;
@@ -333,6 +341,7 @@ final class DashboardObservation {
     b.putLong("elapsedMs", elapsedMs);
     b.putBoolean("thermal", thermal);
     b.putBoolean("lowSpace", lowSpace);
+    b.putBoolean("sourceUnavailable", sourceUnavailable);
     b.putBoolean("inventory", inventory);
     b.putInt("placeholderReady", placeholder.ready);
     b.putInt("placeholderAdded", placeholder.added);
@@ -360,6 +369,7 @@ final class DashboardObservation {
           b.getLong("elapsedMs"),
           b.getBoolean("thermal"),
           b.getBoolean("lowSpace"),
+          b.getBoolean("sourceUnavailable"),
           b.getBoolean("inventory"),
           new Stage(
               b.getInt("placeholderReady", -1),

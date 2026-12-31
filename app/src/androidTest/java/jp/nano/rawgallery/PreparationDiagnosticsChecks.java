@@ -194,6 +194,31 @@ final class PreparationDiagnosticsChecks {
               cache.get("expired") == null && cache.get(first) != null && cache.get(second) != null,
               "trim must keep both active measurements");
         }
+        for (int i = 0; i < 12; i++) {
+          File missing =
+              new File(context.getCacheDir(), "absent-" + java.util.UUID.randomUUID() + ".jpg");
+          var photo =
+              new PhotoRepository.Photo(
+                  android.net.Uri.fromFile(missing), missing.getName(), "", 0, 0, 0);
+          photos.add(photo);
+          ContentValues values = new ContentValues();
+          values.put("uri", photo.uri.toString());
+          values.put("name", photo.name);
+          values.put("folder", photo.folder);
+          values.put("bundle", 1);
+          index.getWritableDatabase().insertOrThrow("photos", null, values);
+        }
+        PreviewPreparationJob.schedule(context);
+        SystemClock.sleep(pending.getMinLatencyMillis() + 100);
+        if (scheduler.getPendingJob(7013) != null
+            && !progress.getBoolean("sourceUnavailable", false))
+          shell(test, "cmd jobscheduler run -s -u current " + context.getPackageName() + " 7013");
+        waitFor(
+            "pause on missing originals", () -> progress.getBoolean("sourceUnavailable", false));
+        require(
+            progress.getInt("failed", -1) == 8
+                && PreviewPreparationJob.job(context).getMinLatencyMillis() > 1_700_000L,
+            "missing source regression " + progress.getAll());
         return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 deviceLocked=true keyguardLocked="
             + locked;
       } finally {

@@ -5,6 +5,14 @@ import android.os.BatteryManager;
 final class PreviewResume {
   private PreviewResume() {}
 
+  static final long SOURCE_RETRY_MS = 30 * 60_000L;
+
+  static long retryDelay(long retryAt, long now) {
+    // A wall clock change must not strand a persisted reservation.
+    long delay = retryAt - now;
+    return delay > 0 && delay <= SOURCE_RETRY_MS ? delay : 0;
+  }
+
   static boolean canPrepare(boolean charging, boolean storageLow) {
     return charging && !storageLow;
   }

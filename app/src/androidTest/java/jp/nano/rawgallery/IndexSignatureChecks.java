@@ -1092,6 +1092,21 @@ final class IndexSignatureChecks {
     check(GalleryIndex.rebuild(fixture, true, () -> false), "publish initial valid index");
     check(metadataPhoto(fixture).name.equals(provider.name()), "initial owned photo published");
     List<String> saved = savedIndex(fixture);
+    provider.nullCursor = true;
+    try {
+      GalleryIndex.rebuild(fixture, true, () -> false);
+      throw new AssertionError("incomplete provider response published an empty index");
+    } catch (GalleryIndex.IncompleteScan expected) {
+      check(
+          GalleryProgress.scanIncomplete() && saved.equals(savedIndex(fixture)),
+          "keep last known index and report incomplete scan");
+    } finally {
+      provider.nullCursor = false;
+    }
+    check(
+        GalleryIndex.rebuild(fixture, false, () -> false) && !GalleryProgress.scanIncomplete(),
+        "retry even with unchanged media generation");
+    saved = savedIndex(fixture);
     provider.id = 22;
     int opens = provider.opens;
     try (ArchiveStore archive = new ArchiveStore(fixture)) {

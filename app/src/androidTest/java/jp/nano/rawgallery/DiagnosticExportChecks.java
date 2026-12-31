@@ -458,6 +458,9 @@ final class DiagnosticExportChecks {
             .put("rejected", 1)
             .put("hashed", 3)
             .put("reused", 2)
+            .put("file_missing", 1)
+            .put("revision_changed", 0)
+            .put("access_denied", SECRET)
             .put("path", PATH)
             .put("sha", SECRET)
             .put("unknown", 42);
@@ -475,7 +478,10 @@ final class DiagnosticExportChecks {
     require(exported.split("\n").length == 1);
     var counts = new JSONObject(exported);
     require(
-        counts.length() == 12
+        counts.length() == 14
+            && counts.getInt("file_missing") == 1
+            && counts.getInt("revision_changed") == 0
+            && !counts.has("access_denied")
             && "records.indexed".equals(counts.getString("event"))
             && counts.getInt("candidates") == 7
             && counts.getInt("verified") == 6

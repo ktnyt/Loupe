@@ -368,3 +368,9 @@ PERMISSION_REQUIRED means automatic entry could not check a supported USB reader
 ### 写真の内容とセレクト・共有履歴の照合
 
 `records.indexed` には、照合の対象になった件数（`candidates`）、内容を確認できた件数（`verified`）、確認できなかった件数（`rejected`）を記録する。`selected` はセレクト済みの件数、`shared` は共有履歴がある件数を示す。`hashed` は写真を読み取ってハッシュを計算した件数、`reused` は保存済みのハッシュを再利用した件数。診断 ZIP に写真ごとの識別子、ファイル名、ハッシュ値、共有先は含めない。
+
+### 保存先の読み取りが途中で止まった場合
+
+写真一覧の更新が保留になった場合は、前回の一覧を保持する。履歴の照合で確認できなかった写真は、`records.indexed` の `revision_changed`（更新情報の変化）、`file_missing`（原本が見つからない）、`access_denied`（権限不足）、`identity_conflict`（識別子の競合）、`other_failure`（その他）で件数を確認できる。旧版にない項目は未計測として扱う。原本が見つからない場合も、ファイルが削除されたとは限らない。
+
+プレビュー生成で原本が見つからないか読み取りを拒否される状態が8枚続くと、一時停止する。`sourceUnavailable` はこの停止理由を、`sourceRetryDelayMs` は自動再試行までの待ち時間をミリ秒で示す。30分後から充電などの実行条件がそろうと再開する。保存先を接続し直した場合は手動でも再試行できる。

@@ -110,6 +110,14 @@ final class PhotoContentIndex {
     }
   }
 
+  // A process restart clears the in-memory links. Revalidate the persisted index without
+  // replacing an active publication or superseding an in-flight verification.
+  static synchronized void resumeSaved(Context context, long mount, long updated) {
+    if ((active.mount == mount && !active.links.isEmpty())
+        || (pending != null && !pending.isDone())) return;
+    schedule(context, mount, updated);
+  }
+
   static synchronized void schedule(Context context, long mount, long updated) {
     if (pending != null
         && !pending.isDone()
@@ -402,6 +410,7 @@ final class PhotoContentIndex {
       var changes = new HashMap<String, PhotoContents.FileKey>();
       var additions = new ArrayList<PhotoContents.Identity>();
       int selected = 0, sharedCount = 0, rejected = 0, hashed = 0, reused = 0;
+      int changed = 0, missing = 0, denied = 0, conflict = 0, other = 0;
       for (var entry : candidates.entrySet()) {
         PhotoMove.check(stopped);
         String snapshot = entry.getKey();
@@ -427,6 +436,7 @@ final class PhotoContentIndex {
           } else reused++;
           var id = bind(digest, photo.size, known);
           if (id == null || conflicts.contains(digest)) {
+            conflict++;
             changes.remove(snapshot);
             rejected++;
             continue;
@@ -436,6 +446,10 @@ final class PhotoContentIndex {
           if (owners.putIfAbsent(key, digest) == null) addedAliases.put(key, digest);
         } catch (IOException | RuntimeException failure) {
           PhotoMove.check(stopped);
+          if (failure instanceof ShareSourceRevision.Changed) changed++;
+          else if (failure instanceof FileNotFoundException) missing++;
+          else if (failure instanceof SecurityException) denied++;
+          else other++;
           rejected++;
         }
         // Bound repeated I/O if another gallery publication interrupts this pass.
@@ -474,6 +488,7 @@ final class PhotoContentIndex {
         if (photo.mediaRevision != null
             && !atPublication.contains(Revision.of(photo.mediaRevision, photo.size))) {
           iterator.remove();
+          changed++;
           rejected++;
           continue;
         }
@@ -503,7 +518,17 @@ final class PhotoContentIndex {
           "hashed",
           hashed,
           "reused",
-          reused);
+          reused,
+          "revision_changed",
+          changed,
+          "file_missing",
+          missing,
+          "access_denied",
+          denied,
+          "identity_conflict",
+          conflict,
+          "other_failure",
+          other);
       run.recovered(links.size(), rejected);
     }
   }
