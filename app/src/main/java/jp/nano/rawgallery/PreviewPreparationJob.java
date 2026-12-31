@@ -49,6 +49,7 @@ public final class PreviewPreparationJob extends JobService {
   static void retryNow(Context c) {
     var prefs = c.getSharedPreferences("preview-preparation", 0);
     if (retryDelay(c) > 0) {
+      reservations.incrementAndGet();
       prefs.edit().remove("sourceRetryAt").apply();
       c.getSystemService(JobScheduler.class).schedule(job(c));
     } else schedule(c);
@@ -79,6 +80,7 @@ public final class PreviewPreparationJob extends JobService {
   }
 
   static void schedule(Context c) {
+    reservations.incrementAndGet();
     JobScheduler scheduler = c.getSystemService(JobScheduler.class);
     JobInfo pending = scheduler.getPendingJob(JOB);
     if (pending == null || !pending.isRequireCharging()) scheduler.schedule(job(c));
@@ -206,8 +208,25 @@ public final class PreviewPreparationJob extends JobService {
     }
     scheduled.incrementAndGet();
     starts.incrementAndGet();
-    Foreground owner = foreground;
-    if (owner != null) owner.stopPass();
+    synchronized (HANDOFF) {
+      // The single worker delivers the result after the assisted pass exits. Android now
+      // owns cancellation of that same trace, including during inventory.
+      Foreground owner = foreground;
+      if (owner != null && owner.started && !owner.running.cancel.get()) {
+        PreparationTrace adopted = owner.running;
+        attempt = adopted;
+        DiagnosticLog.event("preparation.handoff", adopted.request);
+        WORKER.execute(
+            () -> {
+              try {
+                if (!adopted.cancel.get()) jobFinished(params, owner.retry);
+              } finally {
+                scheduled.decrementAndGet();
+              }
+            });
+        return true;
+      }
+    }
     PreparationTrace trace = new PreparationTrace();
     attempt = trace;
     long previous = DiagnosticLog.parent();
@@ -253,55 +272,73 @@ public final class PreviewPreparationJob extends JobService {
 
   private static final AtomicInteger starts = new AtomicInteger();
   private static final AtomicInteger scheduled = new AtomicInteger();
-  private static volatile Foreground foreground;
+  private static final Object HANDOFF = new Object();
+  private static Foreground foreground;
+  private static volatile long nextAssist;
+  private static final AtomicInteger reservations = new AtomicInteger();
+  private static volatile int assisted = -1;
 
-  /** Only assist an existing reservation while its progress screen is in the foreground. */
+  /** The screen can start work for an existing reservation, but never owns the running pass. */
   static final class Foreground {
-    private volatile boolean closed, done;
-    private volatile PreparationTrace running;
+    private volatile boolean closed;
+    private PreparationTrace running;
+    private boolean started, retry = true;
     private volatile long nextCheck;
 
     void close() {
-      closed = true;
-      stopPass();
-    }
-
-    void stopPass() {
-      PreparationTrace trace = running;
-      if (trace != null) trace.cancel.set(true);
+      synchronized (HANDOFF) {
+        closed = true;
+      }
     }
 
     void check(Context context) {
       int generation = starts.get();
+      int reservation = reservations.get();
+      long now = SystemClock.elapsedRealtime();
       if (closed
-          || done
-          || running != null
+          || assisted == reservation
           || scheduled.get() > 0
-          || SystemClock.elapsedRealtime() < nextCheck
+          || now < nextCheck
+          || now < nextAssist
           || browsing()) return;
-      nextCheck = SystemClock.elapsedRealtime() + 5000;
+      nextCheck = now + 5000;
+      synchronized (HANDOFF) {
+        if (foreground != null) return;
+      }
       if (retryDelay(context) > 0
           || !powerAndStorageReady(context)
           || transferring(context)
           || context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null
           || lowSpace(context)) return;
-      PreparationTrace trace = new PreparationTrace();
-      running = trace;
-      foreground = this;
+      synchronized (HANDOFF) {
+        if (closed
+            || foreground != null
+            || assisted == reservation
+            || !PreviewResume.stillPending(generation, starts.get(), scheduled.get())) return;
+        running = new PreparationTrace();
+        foreground = this;
+      }
       WORKER.execute(
           () -> {
+            PreparationTrace trace = running;
             try {
-              if (closed
-                  || trace.cancel.get()
-                  || context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null
-                  || !PreviewResume.stillPending(generation, starts.get(), scheduled.get())) return;
-              boolean retry = new Pass(context).run(trace);
-              done = !retry;
-              if (retry) nextCheck = SystemClock.elapsedRealtime() + 30000;
+              if (context.getSystemService(JobScheduler.class).getPendingJob(JOB) == null) return;
+              synchronized (HANDOFF) {
+                if (!PreviewResume.stillPending(generation, starts.get(), scheduled.get())) return;
+                started = true;
+                retry = true;
+              }
+              DiagnosticLog.event("preparation.assist", trace.request);
+              retry = new Pass(context, true).run(trace);
+              if (retry) nextAssist = SystemClock.elapsedRealtime() + 30000;
+              else assisted = reservation;
             } finally {
+              synchronized (HANDOFF) {
+                foreground = null;
+                started = false;
+                running = null;
+              }
               trace.exit();
-              if (foreground == this) foreground = null;
-              running = null;
             }
           });
     }
@@ -310,7 +347,14 @@ public final class PreviewPreparationJob extends JobService {
   private static final class Pass {
     private final Context context;
 
+    private final boolean assistedPass;
+
     Pass(Context context) {
+      this(context, false);
+    }
+
+    Pass(Context context, boolean assistedPass) {
+      this.assistedPass = assistedPass;
       this.context = context;
       lowRam = context.getSystemService(android.app.ActivityManager.class).isLowRamDevice();
       nextPosition =
@@ -341,6 +385,9 @@ public final class PreviewPreparationJob extends JobService {
         PowerManager power = context.getSystemService(PowerManager.class);
         window =
             powerAndStorageReady(context)
+                    && (!assistedPass
+                        || scheduled.get() > 0
+                        || context.getSystemService(JobScheduler.class).getPendingJob(JOB) != null)
                 ? PreviewResume.window(
                     power.isInteractive(),
                     power.getCurrentThermalStatus(),

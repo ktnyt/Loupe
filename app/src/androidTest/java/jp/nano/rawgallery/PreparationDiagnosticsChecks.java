@@ -364,32 +364,57 @@ final class PreparationDiagnosticsChecks {
               && exit.getLong("ns") <= ended.getLong("ns"),
           "actual worker boundaries");
       awaitRetainedExit(logging, request, stop, exit);
-      // The timed-out reservation is now in backoff. Resume it without forcing another OS job.
+      // The timed-out reservation is now in backoff. Resume it before forcing the OS job.
       var prior = GalleryProgress.preview;
-      var session = new PreviewPreparationJob.Foreground();
+      var workerField = PreviewPreparationJob.class.getDeclaredField("WORKER");
+      workerField.setAccessible(true);
+      var worker = (DiagnosticExecutor) workerField.get(null);
+      var scheduledField = PreviewPreparationJob.class.getDeclaredField("scheduled");
+      scheduledField.setAccessible(true);
+      var scheduled = (java.util.concurrent.atomic.AtomicInteger) scheduledField.get(null);
       // Simulate the automatic job owning its slot without a network connection or account.
       var syncField = E2SyncJob.class.getDeclaredField("RUNNING");
       syncField.setAccessible(true);
       var sync = (java.util.concurrent.atomic.AtomicBoolean) syncField.get(null);
       require(sync.compareAndSet(false, true), "unexpected active cloud job");
       try {
+        GalleryProgress.Run resumed;
         synchronized (field.get(null)) {
-          session.check(context);
-          long deadline = SystemClock.elapsedRealtime() + 5000;
-          while (GalleryProgress.preview == prior && SystemClock.elapsedRealtime() < deadline)
-            SystemClock.sleep(10);
+          var session = new PreviewPreparationJob.Foreground();
+          try {
+            session.check(context);
+            waitFor("foreground inventory", PreparationDiagnosticsChecks::inventoryWaiting);
+            resumed = GalleryProgress.preview;
+            require(resumed != prior && resumed.snapshot().active(), "foreground did not resume");
+          } finally {
+            session.close();
+          }
+          long submitted = worker.getTaskCount();
+          var reopened = new PreviewPreparationJob.Foreground();
+          try {
+            reopened.check(context);
+          } finally {
+            reopened.close();
+          }
+          require(worker.getTaskCount() == submitted, "reopening queued another preparation");
+          require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+          String start = shell(test, "cmd jobscheduler run -f" + target);
+          require(start.contains("Running job"), "adopt 7013: " + start);
+          waitFor("JobScheduler adoption", () -> scheduled.get() > 0);
           require(
-              GalleryProgress.preview != prior && GalleryProgress.preview.snapshot().active(),
-              "pending preparation did not resume in foreground");
-          session.close();
+              GalleryProgress.preview == resumed
+                  && resumed.snapshot().active()
+                  && inventoryWaiting(),
+              "inventory changed during handoff");
+          // onStartJob queues only a completion callback behind the blocked inventory.
+          test.waitForIdleSync();
+          require(worker.getTaskCount() == submitted + 1, "unexpected work queued on adoption");
         }
-        long deadline = SystemClock.elapsedRealtime() + 5000;
-        while (GalleryProgress.preview.snapshot().active()
-            && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10);
+        waitFor("adopted worker exit", () -> scheduled.get() == 0 && !resumed.snapshot().active());
         require(
-            GalleryProgress.preview.snapshot().state() == GalleryProgress.State.INTERRUPTED,
-            "foreground preparation must stop when leaving");
-        require(scheduler.getPendingJob(7013) != null, "background reservation lost");
+            GalleryProgress.preview == resumed
+                && resumed.snapshot().state() == GalleryProgress.State.COMPLETE,
+            "adopted inventory did not finish in the original run");
         require(
             !PreviewPreparationJob.transferring(context), "automatic backup blocked preparation");
         E2TransferStatus.beginLocalRestore();
@@ -419,7 +444,6 @@ final class PreparationDiagnosticsChecks {
             "missing preview during automatic backup");
       } finally {
         sync.set(false);
-        session.close();
       }
     } finally {
       scheduler.cancel(7013);

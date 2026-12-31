@@ -172,6 +172,8 @@ final class DiagnosticExport {
           "preparation.item_end",
           "preparation.item_fail",
           "preparation.item_start",
+          "preparation.assist",
+          "preparation.handoff",
           "preparation.pause",
           "preparation.progress",
           "preview.compact.end",
