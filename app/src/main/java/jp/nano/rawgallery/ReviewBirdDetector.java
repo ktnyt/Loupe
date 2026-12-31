@@ -1,12 +1,8 @@
 package jp.nano.rawgallery;
 
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
-import java.io.FileInputStream;
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.util.Map;
 import org.tensorflow.lite.Interpreter;
 
@@ -29,14 +25,11 @@ final class ReviewBirdDetector implements AutoCloseable {
   private boolean completed;
 
   ReviewBirdDetector(Context context) {
-    try (AssetFileDescriptor asset = context.getAssets().openFd("efficientdet_lite0.tflite");
-        FileInputStream stream = asset.createInputStream()) {
-      ByteBuffer model =
-          stream
-              .getChannel()
-              .map(FileChannel.MapMode.READ_ONLY, asset.getStartOffset(), asset.getLength());
-      interpreter = new Interpreter(model, new Interpreter.Options().setNumThreads(2));
-    } catch (IOException | RuntimeException | LinkageError unavailable) {
+    try {
+      ByteBuffer model = ReviewModel.open(context);
+      if (model != null)
+        interpreter = new Interpreter(model, new Interpreter.Options().setNumThreads(2));
+    } catch (RuntimeException | LinkageError unavailable) {
       close();
     }
   }

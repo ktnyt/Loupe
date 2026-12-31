@@ -61,7 +61,8 @@ final class PreparationDiagnosticsChecks {
         scheduler.getPendingJob(7013) == null && progress.getAll().isEmpty(), "fresh job state");
     var photos = new ArrayList<PhotoRepository.Photo>();
     var repository = new PhotoRepository(context, true);
-    try (var index = new GalleryIndex(context);
+    try (var model = ReviewModelFixture.install(test);
+        var index = new GalleryIndex(context);
         var review = new ReviewPreparation(context)) {
       require(index.load(null, "すべて").photos.isEmpty(), "requires an empty CI index");
       // The disposable emulator may omit a non-secure swipe screen entirely.

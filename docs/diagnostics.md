@@ -245,6 +245,8 @@ E2の取消判定が共有公開ロック内で行う同期ネットワーク照
 
 ## 新規取り込みから一覧反映まで
 
+`index.scan_start` の `count` は走査を決めた最初の理由を表す。1 は強制更新、2 は前回未完了、3 はストレージ変更、4 は保留分あり、5 はアルバムの再照合、6 は索引の署名が変化または取得不能、7 は15分経過、8 は撮影候補の変化。同じカードが短時間で戻り、直前の索引を再利用した場合は `index.reused` を記録する。
+
 `media.changed`はMediaStoreの変更通知。`index.start/end`を同じrequestで結び、`index.scan_start/end`、`index.metadata_start/end`、`index.publish_start/published`で走査・メタデータ解析・連写判定後の索引公開を区別する。`index.end`は終了境界であり、成功・変更ありの証拠には`index.published`を使う。変更なし・中断・例外ではpublishedを記録しない。
 
 `index.scan_mediastore`はMediaStoreのクエリからカーソルを閉じるまで、`index.scan_saf`は保存されたフォルダ権限の取得から対象ツリーの走査終了までを、同じ索引requestの`elapsed_ns`で示す。対象フォルダがなくても権限の確認時間を記録する。各値は試行が終了するまでの経過時間で、読み込み成功を表さない。移動履歴の照合、アーカイブの追加、並べ替えは索引走査全体の時間に含まれ、これら2区間には含まれない。

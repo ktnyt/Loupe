@@ -143,6 +143,7 @@ final class DiagnosticExport {
           "screen.mounted_albums",
           "index.scan_end",
           "index.scan_start",
+          "index.reused",
           "index.start",
           "input.back",
           "input.dispatch_end",

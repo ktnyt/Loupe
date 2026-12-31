@@ -571,6 +571,8 @@ public final class PreviewPreparationJob extends JobService {
           var photos = snapshot.photos;
           for (var group : snapshot.bundles)
             if (group.size() > 1) for (int i : group) bursts.set(i);
+          boolean waitingForModel = false;
+          boolean checkModel = true;
           trace.indexRows = photos.size();
           trace.phase(PreparationTrace.Stage.INVENTORY);
 
@@ -610,6 +612,15 @@ public final class PreviewPreparationJob extends JobService {
                   if (prepared.get(i) && reviewable.get(i) && analysis.ready(p, bursts.get(i))) {
                     analyzed.set(i);
                     analysisReady++;
+                  } else if (reviewable.get(i) && bursts.get(i) && !ReviewModel.ready(context)) {
+                    if (checkModel) {
+                      checkModel = false;
+                      if (!ReviewModel.verifyLocal(context)) ReviewModelJob.request(context);
+                    }
+                    if (!ReviewModel.ready(context)) {
+                      waitingForModel = true;
+                      reviewable.clear(i);
+                    }
                   }
                 } catch (IOException | SecurityException e) {
                   DiagnosticLog.exception("preparation.item", "failed", e);
@@ -650,6 +661,15 @@ public final class PreviewPreparationJob extends JobService {
           } else if (cancel.get() || paused() || retry) {
             retry = true;
             save(countsKnown, trace, JobState.Kind.PAUSED, "一時停止中");
+          } else if (waitingForModel) {
+            nextPosition = 0;
+            live.complete(photos.size());
+            save(
+                true,
+                trace,
+                trace.failures.total() == 0 ? JobState.Kind.WAITING : JobState.Kind.PARTIAL,
+                "連写の解析待ち");
+            retry = ReviewModel.ready(context);
           } else if (!retry && !cancel.get()) {
             nextPosition = 0;
             live.complete(photos.size());

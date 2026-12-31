@@ -38,7 +38,8 @@ public final class StorageDiagnostics {
   static void install(
       Context context,
       Consumer<StorageVolume> volumeChanged,
-      BiConsumer<Integer, Integer> usbDetached) {
+      BiConsumer<Integer, Integer> usbDetached,
+      Runnable usbAttached) {
     Context app = context.getApplicationContext();
     HISTORIES.computeIfAbsent(
         app,
@@ -60,6 +61,7 @@ public final class StorageDiagnostics {
                           usb.outcome() == StorageInventory.Outcome.complete
                               ? usb.massStorage()
                               : -1);
+                    else if (kind == 1) usbAttached.run();
                     usbChanged(key, history, kind, detached, usb);
                   });
           monitor.start(

@@ -99,6 +99,7 @@ final class DashboardLayoutChecks {
                   a.recoverySource =
                       () -> kind.equals("complete") || kind.equals("running") ? verification : null;
                   a.previewSource = () -> null;
+                  a.modelStatus = () -> kind.equals("stages") ? "鳥の検出モデルのダウンロード待ち" : "";
                   set(a, "observation", value);
                   set(a, "detail", -1);
                   invoke(a, "screen");
@@ -127,6 +128,12 @@ final class DashboardLayoutChecks {
                     () -> {
                       StringBuilder visible = new StringBuilder();
                       collectText(card, visible);
+                      if (index == 2
+                          && (!visible.toString().contains(a.modelStatus.get())
+                              || !card.getContentDescription()
+                                  .toString()
+                                  .contains(a.modelStatus.get())))
+                        throw new AssertionError("model status missing");
                       if (!visible.toString().contains("残り約")
                           || !card.getContentDescription().toString().contains("残り約"))
                         throw new AssertionError(
