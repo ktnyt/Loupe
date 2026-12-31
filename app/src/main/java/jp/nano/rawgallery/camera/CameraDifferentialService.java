@@ -997,15 +997,16 @@ public final class CameraDifferentialService extends Service {
         CameraImportStorage.checkCancellation(stopped);
         CameraImportFile file = entry.file;
         var receipt =
-            !MediaTypes.INSTANCE.isVideo(file.name)
-                    && !history.isEmpty()
-                    && SdSavedPhotoRevision.eligibleSource(file)
+            !history.isEmpty() && SdSavedPhotoRevision.eligibleSource(file)
                 ? history.get(file.sourceKey())
                 : null;
         // A source receipt records an import. The old destination's current state is independent.
         if (receipt != null
             && receipt.sourceBytes == file.bytes
-            && receipt.preservesRequiredOriginal(file)) {
+            && receipt.preservesRequiredOriginal(file)
+            && (MediaTypes.INSTANCE.isVideo(file.name)
+                ? "VIDEO".equals(receipt.kind) && receipt.preservesOriginalBytes()
+                : !"VIDEO".equals(receipt.kind))) {
           switch (receiptStorage.apply(receipt)) {
             case ABSENT -> metrics.savedOffline++;
             case HISTORY -> metrics.known++;
@@ -1248,8 +1249,7 @@ public final class CameraDifferentialService extends Service {
         return false;
       }
       ImportProgress.INSTANCE.photoListing(selected.size(), selected.size());
-      boolean stable =
-          listing.stable && sourceVolume != null && !kinds.equals(Set.of(MediaTypes.Kind.VIDEO));
+      boolean stable = listing.stable && sourceVolume != null;
       SdImportTrace.stage(SdImportTrace.Stage.CLASSIFY);
       var candidates =
           classifySd(
@@ -1288,7 +1288,14 @@ public final class CameraDifferentialService extends Service {
               current.check();
               boolean added =
                   SdVideoImporter.importVideo(
-                      this, entry, target, stopped, current, SdVideoImporter.FOLDER, runMetrics);
+                      this,
+                      entry,
+                      target,
+                      stopped,
+                      current,
+                      SdVideoImporter.FOLDER,
+                      runMetrics,
+                      CameraImportLedger.get(this));
               if (added) runMetrics.savedVideos++;
               return new CameraPhotoImporter.Result(null, added, true, entry.file.bytes);
             }

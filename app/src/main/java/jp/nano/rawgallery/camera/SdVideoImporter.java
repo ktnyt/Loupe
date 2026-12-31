@@ -59,6 +59,7 @@ final class SdVideoImporter {
   private final String version;
   private final BooleanSupplier stopped;
 
+  private final CameraImportLedger ledger;
   private final CameraImportMetrics metrics;
   private final android.content.SharedPreferences journal;
   private final String journalKey;
@@ -70,14 +71,16 @@ final class SdVideoImporter {
       BooleanSupplier stopped,
       CameraCommitCheck check,
       String folder,
-      CameraImportMetrics metrics)
+      CameraImportMetrics metrics,
+      CameraImportLedger ledger)
       throws IOException {
     if (!MediaTypes.INSTANCE.isVideo(entry.file.name))
       throw new IOException("Expected an SD video");
     try {
       CameraImportStorage.checkCancellation(stopped);
       check.check();
-      return new SdVideoImporter(context, target, folder, stopped, metrics).save(entry, check);
+      return new SdVideoImporter(context, target, folder, stopped, metrics, ledger)
+          .save(entry, check);
     } catch (RuntimeException failure) {
       throw new IOException("SD video storage unavailable", failure);
     }
@@ -88,9 +91,11 @@ final class SdVideoImporter {
       String volume,
       String folder,
       BooleanSupplier stopped,
-      CameraImportMetrics metrics)
+      CameraImportMetrics metrics,
+      CameraImportLedger ledger)
       throws IOException {
     this.context = context;
+    this.ledger = ledger;
     this.resolver = context.getContentResolver();
     this.volume = volume;
     this.folder = folder;
@@ -109,9 +114,36 @@ final class SdVideoImporter {
     metrics.itemPhase = SdItemFailure.Phase.SAVED_CHECK;
     CameraImportFile file = entry.file;
     List<Row> candidates = publishedRows(file.bytes);
-    if (!candidates.isEmpty()) {
-      byte[] original =
-          fingerprint(entry.uri, file.bytes, null, true, SdFileProgress.Phase.ORIGINAL);
+    CameraImportLedger.Content previous = null;
+    byte[] original = null;
+    if (!candidates.isEmpty() || ledger.hasVideoOfSize(file.bytes)) {
+      original = fingerprint(entry.uri, file.bytes, null, true, SdFileProgress.Phase.ORIGINAL);
+      previous = ledger.find(CameraImportCopy.hex(original), file.bytes);
+      if (previous != null) {
+        if (!"VIDEO".equals(previous.kind) || !previous.preservesOriginalBytes())
+          throw new IOException("Conflicting saved content");
+        Uri saved = Uri.parse(previous.uri);
+        PhotoStorage.requireMounted(context, saved);
+        Row known = ownedVideo(saved);
+        if (known != null) {
+          if (known.bytes() != file.bytes
+              || !Arrays.equals(
+                  original,
+                  fingerprint(
+                      MediaStore.setRequireOriginal(saved),
+                      file.bytes,
+                      null,
+                      false,
+                      SdFileProgress.Phase.EXISTING))) throw new IOException("Saved video changed");
+          check.check();
+          requireSameTarget();
+          CameraImportStorage.checkCancellation(stopped);
+          if (!known.equals(ownedVideo(saved)))
+            throw new IOException("Saved video changed during verification");
+          ledger.bind(file, previous);
+          return false;
+        }
+      }
       for (Row candidate : candidates) {
         Uri uri = ContentUris.withAppendedId(collection, candidate.id());
         if (candidate.equals(publishedRow(uri))
@@ -126,7 +158,10 @@ final class SdVideoImporter {
           check.check();
           requireSameTarget();
           CameraImportStorage.checkCancellation(stopped);
-          if (candidate.equals(publishedRow(uri))) return false;
+          if (!candidate.equals(publishedRow(uri)))
+            throw new IOException("Stored video changed during verification");
+          remember(file, original, uri, previous);
+          return false;
         }
       }
     }
@@ -161,6 +196,8 @@ final class SdVideoImporter {
       if (fd == null) throw new IOException("Pending SD video cannot be written");
       try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
         copied = fingerprint(entry.uri, file.bytes, output, true, SdFileProgress.Phase.VIDEO);
+        if (original != null && !Arrays.equals(original, copied))
+          throw new IOException("SD video changed during copy");
         metrics.itemPhase = SdItemFailure.Phase.PREPARE;
         try (var sync =
             new SdFileProgress(SdFileProgress.Phase.SYNC, file.bytes, metrics.currentOrdinal)) {
@@ -204,6 +241,7 @@ final class SdVideoImporter {
           || published.added() != verified.added()
           || published.bytes() != file.bytes)
         throw new IOException("Published SD video could not be confirmed");
+      remember(file, copied, pending, previous);
       journal.edit().remove(journalKey).apply();
       return true;
     } catch (IOException | RuntimeException failure) {
@@ -216,6 +254,31 @@ final class SdVideoImporter {
         failure.addSuppressed(cleanup);
       }
       throw failure;
+    }
+  }
+
+  private void remember(
+      CameraImportFile file, byte[] digest, Uri uri, CameraImportLedger.Content previous) {
+    String hash = CameraImportCopy.hex(digest);
+    ledger.adopt(file, hash, hash, file.bytes, uri.toString(), "VIDEO", "video:" + hash, previous);
+  }
+
+  // The ledger may point to a previous destination or a video moved to another folder.
+  private Row ownedVideo(Uri uri) throws IOException {
+    if (!"media".equals(uri.getAuthority())
+        || !"content".equals(uri.getScheme())
+        || !ContentUris.withAppendedId(
+                MediaStore.Video.Media.getContentUri(PhotoStorage.volumeOf(uri)),
+                ContentUris.parseId(uri))
+            .equals(uri)) throw new IOException("Invalid saved video location");
+    try (Cursor rows =
+        resolver.query(
+            uri,
+            ROW_FIELDS,
+            OWNER_PACKAGE_NAME + "=? AND " + IS_PENDING + "=0 AND " + IS_TRASHED + "=0",
+            new String[] {context.getPackageName()},
+            null)) {
+      return MediaStoreRow.moveToOnlyRow(rows) ? Row.from(rows) : null;
     }
   }
 
