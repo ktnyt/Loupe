@@ -59,7 +59,7 @@ final class PreparationFailures {
       Source source = sources.computeIfAbsent(volume, k -> new Source());
       if (++source.consecutive >= SOURCE_LIMIT) {
         if (firstBlocked < 0) firstBlocked = position;
-        source.skip = 1 << Math.min(10, source.consecutive - SOURCE_LIMIT + 2);
+        source.skip = 1 << Math.min(10, source.consecutive - SOURCE_LIMIT);
       }
     } else previewReady(volume);
   }

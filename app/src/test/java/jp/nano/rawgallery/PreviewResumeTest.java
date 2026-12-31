@@ -65,12 +65,36 @@ class PreviewResumeTest {
     assertTrue(failures.defer("card", 8, false));
     assertFalse(failures.defer("internal", 9, false));
     failures.previewReady("internal");
-    assertTrue(failures.defer("card", 10, false));
+    assertFalse(failures.defer("card", 10, false));
+    failures.previewFailed("card", 10, new FileNotFoundException());
     assertFalse(failures.defer("card", 11, true));
     failures.previewReady("card");
     assertFalse(failures.defer("card", 12, false));
     assertEquals(8, failures.retryPosition());
-    assertEquals(2, failures.deferred);
+    assertEquals(1, failures.deferred);
+  }
+
+  @Test
+  void resumeProcessesHealthyPhotosBetweenMissingRanges() {
+    int start = 0;
+    var ready = new java.util.BitSet();
+    for (int pass = 0; pass < 2; pass++) {
+      var failures = new PreparationFailures();
+      for (int n = 0; n < 13; n++) {
+        int i = PreviewResume.position(start, n, 13);
+        if (ready.get(i) || failures.defer("card", i, n == 12)) continue;
+        if (i >= 8 && i < 12) {
+          failures.previewReady("card");
+          ready.set(i);
+        } else failures.previewFailed("card", i, new FileNotFoundException());
+      }
+      start = failures.retryPosition();
+      if (pass == 0) {
+        assertEquals(8, start);
+        assertEquals(3, ready.cardinality());
+      }
+    }
+    assertEquals(4, ready.cardinality());
   }
 
   @Test
