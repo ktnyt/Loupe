@@ -151,22 +151,25 @@ final class PreparationDiagnosticsChecks {
             + locked;
       } finally {
         scheduler.cancel(7013);
-        shell(test, "svc power stayon true");
-        shell(test, "input keyevent KEYCODE_WAKEUP");
-        waitFor("AVD interactive", power::isInteractive);
-        shell(test, "wm dismiss-keyguard");
-        for (var photo : photos) {
-          index
-              .getWritableDatabase()
-              .delete("photos", "uri=?", new String[] {photo.uri.toString()});
-          review.forget(photo);
-          repository.removePreparedPreview(photo);
-          PreviewPlaceholders.get(context)
-              .getWritableDatabase()
-              .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
-          Files.deleteIfExists(new File(photo.uri.getPath()).toPath());
+        try {
+          shell(test, "svc power stayon true");
+          shell(test, "input keyevent KEYCODE_WAKEUP");
+          waitFor("AVD interactive", power::isInteractive);
+          shell(test, "wm dismiss-keyguard");
+        } finally {
+          for (var photo : photos) {
+            index
+                .getWritableDatabase()
+                .delete("photos", "uri=?", new String[] {photo.uri.toString()});
+            review.forget(photo);
+            repository.removePreparedPreview(photo);
+            PreviewPlaceholders.get(context)
+                .getWritableDatabase()
+                .delete("hashes", "photo=?", new String[] {PreviewPlaceholders.key(photo)});
+            Files.deleteIfExists(new File(photo.uri.getPath()).toPath());
+          }
+          progress.edit().clear().apply();
         }
-        progress.edit().clear().apply();
         waitFor("AVD wake", () -> power.isInteractive() && !keyguard.isKeyguardLocked());
       }
     }
