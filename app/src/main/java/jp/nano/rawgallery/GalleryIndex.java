@@ -466,7 +466,9 @@ final class GalleryIndex extends SQLiteOpenHelper {
           if (GalleryRemount.state.withinDeadline(android.os.SystemClock.elapsedRealtime()))
             discarded = 0;
           else if (++discarded >= 4) throw retry;
-          force = true;
+          // Keep explicit requests forced. Pending media still requires a scan unless a
+          // short return passes the full signature and reconciliation checks below.
+          if (!GalleryRemount.state.pending()) force = true;
         }
       }
       if (cancelled.getAsBoolean()) return false;
@@ -595,26 +597,40 @@ final class GalleryIndex extends SQLiteOpenHelper {
         }
       }
       boolean retainRemovableAlbums = RemovableGalleryAlbums.canRetainMedia(c);
-      if (!force
-          && !GalleryProgress.scanIncomplete()
-          && !GalleryRemount.state.pending()
-          && !previous.deferred()
-          && !RemovableGalleryAlbums.needsReconciliation(
-              index.getReadableDatabase(), inventory, System.currentTimeMillis())
-          && before.equals(previous.base())
-          && System.currentTimeMillis() - previousUpdate < 15 * 60 * 1000) {
+      boolean returned = GalleryRemount.state.shortReturn(inventory, scanStarted);
+      int reason;
+      if (force) reason = 1;
+      else if (GalleryProgress.scanIncomplete()) reason = 2;
+      else if (GalleryRemount.state.pending() && !returned) reason = 3;
+      else if (previous.deferred()) reason = 4;
+      else if (RemovableGalleryAlbums.needsReconciliation(
+          index.getReadableDatabase(), inventory, System.currentTimeMillis())) reason = 5;
+      else if (!before.equals(previous.base()) || before.contains(":unavailable:")) reason = 6;
+      else if (System.currentTimeMillis() - previousUpdate >= 15 * 60 * 1000) reason = 7;
+      else reason = 8;
+      if (reason == 8) {
         var priorCandidates =
             OriGalleryCapture.candidates(ledger, List.copyOf(previousOri.values()));
         if (OriGalleryCapture.fingerprint(priorCandidates).equals(previous.candidates())) {
           if (generation != GalleryRemount.state.generation()) throw new StorageChanged();
           if (sdRebuild != null) sdRebuild.unchanged();
+          if (returned) {
+            if (!GalleryRemount.state.shortReturn(
+                    GalleryRemount.inventory(c), android.os.SystemClock.elapsedRealtime())
+                || !access.equals(GalleryRemount.Access.read(c))
+                || generation != GalleryRemount.state.generation()) throw new StorageChanged();
+            if (!inventory.equals(GalleryRemount.inventory(c))) throw new StorageChanged();
+            GalleryRemount.state.published(generation);
+            EarlyDisplay.changed();
+            DiagnosticLog.event("index.reused", request);
+          }
           PhotoContentIndex.schedule(c, generation, previousUpdate);
-          return false;
+          return returned;
         }
       }
       progress = GalleryProgress.startScan();
       var scanRecorder = DiagnosticLog.currentRecorder();
-      DiagnosticLog.event("index.scan_start", request);
+      DiagnosticLog.event("index.scan_start", request, "count", reason);
       if (sdRebuild != null) sdRebuild.scanStarted();
       PhotoRepository.Scan scan =
           new PhotoRepository(c)

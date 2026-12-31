@@ -49,7 +49,8 @@ public final class DiagnosticApplication extends Application {
                   || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)))
             GalleryIndexJob.mounted(app);
         },
-        GalleryRemount::usbDetached);
+        GalleryRemount::usbDetached,
+        () -> GalleryRemount.state.attached(android.os.SystemClock.elapsedRealtime()));
   }
 
   @Override

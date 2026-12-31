@@ -36,10 +36,17 @@ final class RemountState {
   private boolean sawLoss;
   private final Set<String> expected = new HashSet<>();
   private boolean dirty;
+  private long attachBy;
+  private boolean returned, probing;
+  private final Set<String> lost = new HashSet<>();
 
   synchronized void begin(Set<String> volumes, long now) {
     expected.clear();
     expected.addAll(volumes);
+    probing = true;
+    lost.clear();
+    attachBy = 0;
+    returned = false;
     deadline = now + REPROBE_LIMIT_MS;
     sawLoss = false;
     dirty = true;
@@ -50,6 +57,7 @@ final class RemountState {
     generation++;
     dirty = true;
     if (change == Change.READABLE && volume != null) {
+      lost.remove(volume);
       // A fresh mount can precede MediaStore registration. No eject is required in this case.
       if (deadline == 0) {
         deadline = now + EJECT_LIMIT_MS;
@@ -57,6 +65,7 @@ final class RemountState {
       }
       expected.add(volume);
     } else if (change != Change.READABLE) {
+      if (volume != null && change == Change.EJECTING) lost.add(volume);
       if (deadline == 0 && change == Change.EJECTING) deadline = now + EJECT_LIMIT_MS;
       if (deadline != 0) {
         sawLoss = true;
@@ -66,14 +75,36 @@ final class RemountState {
   }
 
   // Android reports all USB devices. Unknown event type or inventory is represented by -1.
-  synchronized void detached(int eventMassStorage, int remaining) {
+  synchronized void detached(int eventMassStorage, int remaining, long now) {
     if (eventMassStorage == 0) return;
     generation++;
     dirty = true;
     if (eventMassStorage == 1 && remaining == 0) {
-      deadline = 0;
-      expected.clear();
+      if (probing) {
+        deadline = 0;
+        expected.clear();
+      } else if (attachBy == 0) {
+        attachBy = now + 3000;
+        deadline = attachBy;
+        returned = false;
+      }
     }
+  }
+
+  synchronized void attached(long now) {
+    if (attachBy == 0 || now >= attachBy || returned) return;
+    generation++;
+    returned = true;
+    deadline = attachBy + 17000;
+  }
+
+  synchronized boolean shortReturn(Inventory current, long now) {
+    return returned
+        && now < deadline
+        && sawLoss
+        && !expected.isEmpty()
+        && lost.isEmpty()
+        && !waiting(current, now);
   }
 
   synchronized long generation() {
@@ -92,7 +123,8 @@ final class RemountState {
   synchronized boolean waiting(Inventory current, long now) {
     if (deadline == 0 || now >= deadline) return false;
     if (current.known && !current.mounted.containsAll(expected)) sawLoss = true;
-    return !sawLoss
+    return (attachBy != 0 && (!returned || !lost.isEmpty()))
+        || !sawLoss
         || expected.isEmpty()
         || !current.known
         || !current.mounted.containsAll(expected)
@@ -116,6 +148,9 @@ final class RemountState {
   synchronized void published(long start) {
     if (start != generation) return;
     dirty = false;
+    lost.clear();
+    attachBy = 0;
+    probing = returned = false;
     expected.clear();
     deadline = 0;
   }

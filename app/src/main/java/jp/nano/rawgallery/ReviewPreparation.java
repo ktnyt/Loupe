@@ -16,6 +16,7 @@ final class ReviewPreparation implements AutoCloseable {
   private final short[] luma = new short[pixels.length];
   private ReviewBirdDetector detector;
   private int decoded;
+  private boolean requested;
 
   ReviewPreparation(Context context) {
     this(context, null);
@@ -75,11 +76,15 @@ final class ReviewPreparation implements AutoCloseable {
     if (preview == null) return null;
     Result hit = cache.get(revision);
     if (hit != null && hit.covers(burst)) return hit;
+    if (source != null && burst && !requested && !ReviewModel.verifyLocal(context)) {
+      requested = true;
+      ReviewModelJob.request(context);
+    }
     Bitmap image = PreviewDecoder.bitmapBounded(preview, PhotoReviewScan.EDGE);
     decoded++;
     Result result = analyze(image, burst);
     if (!revision.equals(repository.reviewRevision(photo))) return null;
-    boolean complete = !burst || detector.completed();
+    boolean complete = !burst || (detector != null && detector.completed());
     boolean saved = cache.put(revision, complete ? result : new Result(result.quality(), null));
     if (source == null && (!complete || !saved)) return null;
     return result;
@@ -93,6 +98,7 @@ final class ReviewPreparation implements AutoCloseable {
       if (!burst) return new Result(quality, null);
       float[] bird;
       if (cache == null) bird = source.bird(pixels, w, h);
+      else if (requested && !ReviewModel.ready(context)) bird = null;
       else {
         if (detector == null) detector = new ReviewBirdDetector(context);
         bird = detector.detect(pixels, w, h);

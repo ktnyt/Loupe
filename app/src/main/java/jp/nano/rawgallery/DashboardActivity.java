@@ -383,7 +383,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     bindings.add(
         () ->
             card.setContentDescription(
-                observation.cardDescription(index, NAMES[index]) + "。詳細を開く"));
+                observation.cardDescription(index, NAMES[index]) + modelNote(index) + "。詳細を開く"));
     card.setOnClickListener(
         v -> {
           returnAccessibilityFocus = card.isAccessibilityFocused();
@@ -402,6 +402,13 @@ public final class DashboardActivity extends DiagnosticActivity {
     margin(card, 16, 0, 16, 8);
   }
 
+  java.util.function.Supplier<String> modelStatus = () -> ReviewModelJob.status(this);
+
+  private String modelNote(int index) {
+    String model = index == 2 ? modelStatus.get() : "";
+    return model.isEmpty() ? "" : "\n" + model;
+  }
+
   private void stageSummary(LinearLayout parent, int index) {
     TextView status = text("", 14, GalleryUi.ACCENT);
     status.setPadding(0, dp(4), 0, dp(4));
@@ -418,7 +425,8 @@ public final class DashboardActivity extends DiagnosticActivity {
     bindings.add(
         () -> {
           DashboardObservation.Stage stage = observation.stage(index);
-          status.setText(observation.stageStatus(index));
+          status.setText(
+              android.text.TextUtils.concat(observation.stageStatus(index), modelNote(index)));
           bar.setVisibility(stage.total() > 0 ? View.VISIBLE : View.GONE);
           if (stage.total() > 0) {
             bar.setMax(stage.total());

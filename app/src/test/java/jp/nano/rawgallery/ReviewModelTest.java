@@ -17,7 +17,9 @@ class ReviewModelTest {
 
   private byte[] fixture() throws IOException {
     return Files.readAllBytes(
-        Path.of(System.getProperty("loupe.repoRoot"), "app/src/androidTest/assets/efficientdet_lite0.tflite"));
+        Path.of(
+            System.getProperty("loupe.repoRoot"),
+            "app/src/androidTest/assets/efficientdet_lite0.tflite"));
   }
 
   private static ReviewModel.Source source(byte[] bytes) {
