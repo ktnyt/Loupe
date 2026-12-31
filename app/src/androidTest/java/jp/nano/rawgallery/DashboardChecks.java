@@ -77,7 +77,8 @@ final class DashboardChecks {
       require(
           restoredStages.unreadable().spokenValue(2, 0).equals("120、前回の観測値"),
           "analysis read failure preserves history");
-      require(restoredStages.periodStart == measured.periodStart
+      require(
+          restoredStages.periodStart == measured.periodStart
               && restoredStages.stageProgress(1).equals(measured.stageProgress(1)),
           "measurement interval survives recreation");
       DashboardObservation checking =
@@ -346,17 +347,24 @@ final class DashboardChecks {
         .putInt("failed", 0)
         .commit();
     var resumed = PreparationPeriod.begin(prefs, 61000, 100, 80, 8, 6, 3);
-    require(resumed.start() == 1000 && resumed.activeMs() == 8000,
+    require(
+        resumed.start() == 1000 && resumed.activeMs() == 8000,
         "repeated publications and paused time must not accumulate");
     edit = JobState.write(prefs.edit(), "preparation", JobState.Kind.RUNNING, 65000);
     resumed.write(edit, 4000);
     edit.putInt("placeholderReady", 10).putInt("ready", 10).putInt("analysisReady", 6).commit();
-    var saved = new DashboardObservation(
-        JobState.read(prefs, "preparation", true, true), false, true, false, false, prefs);
-    require(saved.stage(0).added() == 5 && saved.stage(1).added() == 6 && saved.stage(2).added() == 4
-            && saved.stageProgress(1).contains("30.0枚/分") && saved.elapsedMs == 12000,
+    var saved =
+        new DashboardObservation(
+            JobState.read(prefs, "preparation", true, true), false, true, false, false, prefs);
+    require(
+        saved.stage(0).added() == 5
+            && saved.stage(1).added() == 6
+            && saved.stage(2).added() == 4
+            && saved.stageProgress(1).contains("30.0枚/分")
+            && saved.elapsedMs == 12000,
         "all three stages continue across passes using active time");
-    require(PreparationPeriod.begin(prefs, 66000, 101, 80, 10, 10, 6).start() == 66000
+    require(
+        PreparationPeriod.begin(prefs, 66000, 101, 80, 10, 10, 6).start() == 66000
             && PreparationPeriod.begin(prefs, 66000, 100, 80, 10, 9, 6).start() == 66000,
         "changed inventory or lost progress starts a new measurement");
   }

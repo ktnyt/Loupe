@@ -673,9 +673,15 @@ public final class PreviewPreparationJob extends JobService {
           baseline = trace.ready;
           placeholderBaseline = placeholderReady;
           analysisBaseline = analysisReady;
-          period = PreparationPeriod.begin(
-              context.getSharedPreferences("preview-preparation", 0), System.currentTimeMillis(),
-              trace.total, analysisTotal, placeholderBaseline, baseline, analysisBaseline);
+          period =
+              PreparationPeriod.begin(
+                  context.getSharedPreferences("preview-preparation", 0),
+                  System.currentTimeMillis(),
+                  trace.total,
+                  analysisTotal,
+                  placeholderBaseline,
+                  baseline,
+                  analysisBaseline);
           started = SystemClock.elapsedRealtime();
           countsKnown = true;
           trace.stage(PreparationTrace.Stage.STATUS);

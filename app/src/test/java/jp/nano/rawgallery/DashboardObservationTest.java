@@ -28,9 +28,16 @@ class DashboardObservationTest {
     assertTrue(current.unreadable().stageProgress(1).endsWith("\n12枚処理　6.0枚/分"));
     assertEquals("処理枚数は未計測", new DashboardObservation(running, false).stageProgress(1));
     assertEquals(
-        "処理枚数は未計測", new DashboardObservation(running, false, true, false, 43, 60000, 1000).stageProgress(1));
-    assertTrue(new DashboardObservation(running, false, true, false, 0, 60000, 5000).stageProgress(1).endsWith("0枚処理　残り時間は未定"));
-    assertTrue(new DashboardObservation(running, false, true, false, 1, 60000, 0).stageProgress(1).endsWith("1枚処理　残り時間は未定"));
+        "処理枚数は未計測",
+        new DashboardObservation(running, false, true, false, 43, 60000, 1000).stageProgress(1));
+    assertTrue(
+        new DashboardObservation(running, false, true, false, 0, 60000, 5000)
+            .stageProgress(1)
+            .endsWith("0枚処理　残り時間は未定"));
+    assertTrue(
+        new DashboardObservation(running, false, true, false, 1, 60000, 0)
+            .stageProgress(1)
+            .endsWith("1枚処理　残り時間は未定"));
     assertEquals(
         current.stateKey(),
         new DashboardObservation(running, false, true, false, 13, 60000, 120000).stateKey());
@@ -71,7 +78,8 @@ class DashboardObservationTest {
     assertFalse(period.continuesAt(13000, 900000, 10, 6, 3));
     var now = System.currentTimeMillis();
     var state = JobState.observed(JobState.Kind.RUNNING, now, true, 42, 100, 0);
-    assertEquals("計測期間は不明",
+    assertEquals(
+        "計測期間は不明",
         new DashboardObservation(state, false, true, false, 12, now + 1, 120000).stageProgress(1));
     var paused = new DashboardObservation(state, false, false, false, 12, now - 900000, 120000);
     assertTrue(paused.stageProgress(1).endsWith("12枚処理　6.0枚/分　残り時間は未定"));

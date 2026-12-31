@@ -45,7 +45,11 @@ public final class SdVideoImporterChecks {
               && ledger.receiptCount() == 1
               && ledger.find(digest, first.length) != null,
           "Missing video digest");
-      require(CameraPhotoImporter.receiptStorage(List.of(),java.util.Set.of(PhotoStorage.PRIMARY)).apply(ledger.find(digest,first.length).uri)==CameraPhotoImporter.ReceiptStorage.HISTORY,"Mixed photo/video import ignored video receipt");
+      require(
+          CameraPhotoImporter.receiptStorage(List.of(), java.util.Set.of(PhotoStorage.PRIMARY))
+                  .apply(ledger.find(digest, first.length).uri)
+              == CameraPhotoImporter.ReceiptStorage.HISTORY,
+          "Mixed photo/video import ignored video receipt");
       var renamed =
           new CameraDocumentSource.Entry(
               entry.uri,
