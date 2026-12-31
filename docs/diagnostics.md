@@ -375,7 +375,7 @@ PERMISSION_REQUIRED means automatic entry could not check a supported USB reader
 
 写真一覧の更新が保留になった場合は、前回の一覧を保持する。履歴の照合で確認できなかった写真は、`records.indexed` の `revision_changed`（更新情報の変化）、`file_missing`（原本が見つからない）、`access_denied`（権限不足）、`identity_conflict`（識別子の競合）、`other_failure`（その他）で件数を確認できる。旧版にない項目は未計測として扱う。原本が見つからない場合も、ファイルが削除されたとは限らない。
 
-プレビュー生成で原本が見つからないか読み取りを拒否される状態が8枚続くと、一時停止する。`sourceUnavailable` はこの停止理由を、`sourceRetryDelayMs` は自動再試行までの待ち時間をミリ秒で示す。30分後から充電などの実行条件がそろうと再開する。保存先を接続し直した場合は手動でも再試行できる。
+同じ保存元で原本が見つからないか読み取りを拒否される状態が8枚続くと、その保存元だけ読み出しの間隔を広げる。別の保存元と準備済み画像の処理は続け、読み出しが成功すれば通常の間隔に戻す。`sourceDeferred` は今回読み出しを延期した枚数、`sourceProbes` は間隔を広げた後に読み出しを試した回数。全体を一巡した後に再試行を待つ。`sourceUnavailable` はこの停止理由を、`sourceRetryDelayMs` は自動再試行までの待ち時間をミリ秒で示す。30分後から充電などの実行条件がそろうと再開する。保存先を接続し直した場合は手動でも再試行できる。
 
 ### SDを再接続してから写真が表示されるまで
 
@@ -384,3 +384,6 @@ PERMISSION_REQUIRED means automatic entry could not check a supported USB reader
 保存済みの一覧にないSDで、写真と動画の読み取り権限があり、登録済みのフォルダを照合する場合は、MediaStoreの版と保存済みの識別子を照合できた写真から先に表示する。移動処理で非表示の原本や、読み取り中に世代が変わり続けた保存先は対象外。先行表示は閲覧用で、写真一覧のDBや履歴には書き込まない。
 
 診断記録では、同じセッションの `storage.volume` の mounted 通知、`storage.usb` の scan_before、`index.mounted_ready`（先行表示する写真数）、`screen.mounted_albums`（先行表示を含むアルバム一覧の反映、全アルバム数）、`index.published`（全体の確定）を区別する。アルバムの自動オープン時は `screen.index_applied` を確認する。画面への反映と画像の描画は別なので、表示時間を評価するときはサムネイルのフレーム記録まで確認する。
+
+
+`report-context.json` の `cloud_sync` はクラウド同期の状態と記録時刻、計測済みの件数を示す。`step` は直近の同期で例外が起きた工程、または終了時の判定（空き容量不足、カタログ更新失敗、残件あり、個別の転送失敗、完了）を示す。保存先や写真の情報は含めない。

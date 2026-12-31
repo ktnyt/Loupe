@@ -195,9 +195,10 @@ final class PreparationDiagnosticsChecks {
               cache.get("expired") == null && cache.get(first) != null && cache.get(second) != null,
               "trim must keep both active measurements");
         }
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i <= 12; i++) {
           File missing =
               new File(context.getCacheDir(), "absent-" + java.util.UUID.randomUUID() + ".jpg");
+          if (i == 12) Files.copy(new File(photos.get(0).uri.getPath()).toPath(), missing.toPath());
           var photo =
               new PhotoRepository.Photo(
                   android.net.Uri.fromFile(missing), missing.getName(), "", 0, 0, 0);
@@ -217,7 +218,13 @@ final class PreparationDiagnosticsChecks {
         waitFor(
             "pause on missing originals", () -> progress.getBoolean("sourceUnavailable", false));
         require(
-            progress.getInt("failed", -1) == 8
+            progress.getInt("failed", -1) >= 8
+                && progress.getInt("sourceDeferred", 0) > 0
+                && progress.getInt("failed", 0) + progress.getInt("sourceDeferred", 0) == 12
+                && progress.getInt("ready", 0) == 3
+                && progress.getInt("analysisReady", 0) == 3
+                && progress.getInt("placeholderReady", 0) == 3
+                && repository.reviewPreview(photos.get(14)) != null
                 && PreviewPreparationJob.job(context).getMinLatencyMillis() > 1_700_000L,
             "missing source regression " + progress.getAll());
         return "PASS screen-off charging JobScheduler 7013 previews=2 placeholders=2 analysis=2 deviceLocked=true keyguardLocked="

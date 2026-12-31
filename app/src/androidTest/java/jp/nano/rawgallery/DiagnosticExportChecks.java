@@ -699,6 +699,7 @@ final class DiagnosticExportChecks {
       require(!files.containsKey("events.jsonl") && !files.containsKey(PreparationRetention.FILE));
       String report = files.get(DiagnosticReportContext.FILE);
       require(!report.contains(SECRET) && !report.contains(PATH));
+      require(new JSONObject(report).getJSONObject("cloud_sync").has("state"));
       JSONObject summary = new JSONObject(report).getJSONObject("preview_preparation");
       require(summary.getInt("failed") == 1616 && summary.getInt("ready") == 1);
       JSONObject counts = summary.getJSONObject("failure_counts");
@@ -761,7 +762,10 @@ final class DiagnosticExportChecks {
 
           @Override
           public SharedPreferences getSharedPreferences(String name, int mode) {
-            require("diagnostics".equals(name) || "preview-preparation".equals(name));
+            require(
+                "diagnostics".equals(name)
+                    || "preview-preparation".equals(name)
+                    || "e2_auto_sync".equals(name));
             return context.getSharedPreferences(prefsName, mode);
           }
         };

@@ -30,31 +30,51 @@ final class PreparationFailures {
   }
 
   static final int SOURCE_LIMIT = 8;
-  private int consecutiveSourceFailures;
-  private int firstUnavailable;
 
-  // Only attempts to create a missing preview count. Cached frames and analysis
-  // can succeed while every original on the removable volume is inaccessible.
-  void previewFailed(int position, Exception error) {
-    add(Stage.PREVIEW, error);
-    if (error instanceof FileNotFoundException || error instanceof SecurityException) {
-      if (consecutiveSourceFailures == 0) firstUnavailable = position;
-      consecutiveSourceFailures++;
-    } else {
-      previewReady();
-    }
+  // The coordinator consults this only for missing previews. Cached work bypasses the gate.
+  private static final class Source {
+    int consecutive, skip;
   }
 
-  void previewReady() {
-    consecutiveSourceFailures = 0;
+  private final Map<String, Source> sources = new HashMap<>();
+  private int firstDeferred = -1, firstBlocked = -1;
+  int deferred, probes;
+
+  boolean defer(String volume, int position, boolean last) {
+    Source source = sources.get(volume);
+    if (source == null || source.consecutive < SOURCE_LIMIT) return false;
+    if (last || source.skip == 0) {
+      probes++;
+      return false;
+    }
+    source.skip--;
+    if (firstDeferred < 0) firstDeferred = position;
+    deferred++;
+    return true;
+  }
+
+  void previewFailed(String volume, int position, Exception error) {
+    add(Stage.PREVIEW, error);
+    if (error instanceof FileNotFoundException || error instanceof SecurityException) {
+      Source source = sources.computeIfAbsent(volume, k -> new Source());
+      if (++source.consecutive >= SOURCE_LIMIT) {
+        if (firstBlocked < 0) firstBlocked = position;
+        source.skip = 1 << Math.min(10, source.consecutive - SOURCE_LIMIT + 2);
+      }
+    } else previewReady(volume);
+  }
+
+  void previewReady(String volume) {
+    sources.remove(volume);
   }
 
   boolean sourceUnavailable() {
-    return consecutiveSourceFailures >= SOURCE_LIMIT;
+    return firstBlocked >= 0;
   }
 
-  int resumePosition(int next) {
-    return consecutiveSourceFailures > 0 ? firstUnavailable : next;
+  // Rotate through deferred ranges instead of retrying the same first eight rows forever.
+  int retryPosition() {
+    return firstDeferred >= 0 ? firstDeferred : firstBlocked + 1;
   }
 
   private final Map<String, Integer> counts = new HashMap<>();

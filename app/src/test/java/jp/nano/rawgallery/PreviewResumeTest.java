@@ -53,37 +53,49 @@ class PreviewResumeTest {
   }
 
   @Test
-  void missingOriginalsPauseAtTheFirstFailureEvenAcrossCachedWorkAndIndexWrap() {
+  void missingSourceDoesNotBlockOtherVolumesOrLaterPhotos() {
     var failures = new PreparationFailures();
-    int size = 12613;
-    int start = size - 2;
-    for (int i = 0; i < size && !failures.sourceUnavailable(); i++) {
-      failures.previewFailed(PreviewResume.position(start, i, size), new FileNotFoundException());
-      // Analysis of a cached photo and placeholder failures do not read a missing original.
+    for (int i = 0; i < 8; i++) {
+      assertFalse(failures.defer("card", i, false));
+      failures.previewFailed("card", i, new FileNotFoundException());
       failures.add(PreparationFailures.Stage.PLACEHOLDER, new IOException());
-      assertEquals(start, failures.resumePosition(i + 1));
-      assertEquals(i + 1 == 8, failures.sourceUnavailable());
     }
     assertEquals(16, failures.total());
-    assertEquals(start, PreviewResume.position(failures.resumePosition(0), 0, size));
-    failures.previewReady();
-    assertFalse(failures.sourceUnavailable());
-    assertEquals(12, failures.resumePosition(12));
+    assertTrue(failures.sourceUnavailable());
+    assertTrue(failures.defer("card", 8, false));
+    assertFalse(failures.defer("internal", 9, false));
+    failures.previewReady("internal");
+    assertTrue(failures.defer("card", 10, false));
+    assertFalse(failures.defer("card", 11, true));
+    failures.previewReady("card");
+    assertFalse(failures.defer("card", 12, false));
+    assertEquals(8, failures.retryPosition());
+    assertEquals(2, failures.deferred);
+  }
+
+  @Test
+  void disconnectedVolumeHasBoundedReadsAndRotatingRetries() {
+    var failures = new PreparationFailures();
+    int size = 37382;
+    for (int n = 0; n < size; n++) {
+      int i = PreviewResume.position(size - 2, n, size);
+      if (!failures.defer("sd", i, n == size - 1))
+        failures.previewFailed("sd", i, new SecurityException());
+    }
+    assertEquals(6, failures.retryPosition());
+    assertTrue(failures.probes > 0 && failures.total() < 60);
+    assertEquals(size, failures.total() + failures.deferred);
   }
 
   @Test
   void separateUnreadableFilesDoNotPauseAHealthyPass() {
     var failures = new PreparationFailures();
     for (int i = 0; i < 50; i++) {
-      failures.previewFailed(i, new FileNotFoundException());
-      if (i % 2 == 0) failures.previewReady();
-      else failures.previewFailed(i + 1, new IOException());
+      failures.previewFailed("sd", i, new FileNotFoundException());
+      if (i % 2 == 0) failures.previewReady("sd");
+      else failures.previewFailed("sd", i + 1, new IOException());
       assertFalse(failures.sourceUnavailable());
-      assertEquals(i + 2, failures.resumePosition(i + 2));
     }
-    for (int i = 0; i < 8; i++) failures.previewFailed(100 + i, new SecurityException());
-    assertTrue(failures.sourceUnavailable());
-    assertEquals(100, failures.resumePosition(108));
   }
 
   @Test

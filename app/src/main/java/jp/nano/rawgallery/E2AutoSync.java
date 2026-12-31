@@ -140,6 +140,23 @@ final class E2AutoSync {
     editor.remove(SETTLED_MEDIA).remove(SETTLED_INVENTORY);
   }
 
+  enum SyncStep {
+    START,
+    CONNECTION,
+    INVENTORY,
+    VALIDATE,
+    CATALOG_BEFORE,
+    TRANSFER,
+    CATALOG_AFTER,
+    SAVE,
+    LOW_SPACE,
+    CATALOG_FAILED,
+    INCOMPLETE,
+    ITEM_FAILED,
+    DONE,
+    UNKNOWN
+  }
+
   static SharedPreferences state(Context context) {
     return context.getSharedPreferences(STATE, Context.MODE_PRIVATE);
   }
@@ -235,6 +252,8 @@ final class E2AutoSync {
     SharedPreferences preferences = state(context);
     if (preferences.contains("failureReason") || preferences.getBoolean("publishingCatalog", false))
       preferences.edit().remove("failureReason").putBoolean("publishingCatalog", false).apply();
+    SyncStep step = SyncStep.START;
+    preferences.edit().remove("syncStep").apply();
     Batch batch = null;
     int total = 0;
     try (E2Photos e2 = new E2Photos(context, network)) {
@@ -303,7 +322,9 @@ final class E2AutoSync {
       clearSettled(start);
       start.apply();
       publish(preferences, JobState.Kind.RUNNING, 0, 0, 0, false);
+      step = SyncStep.CONNECTION;
       e2.settings.archive(bucket).checkConnection();
+      step = SyncStep.INVENTORY;
       if (!reconciled) E2Cleanup.reconcile(context, e2.settings.records, bucket, stopped);
       if (photos == null) {
         photos = candidates(context);
@@ -313,14 +334,17 @@ final class E2AutoSync {
       total = photos.size();
       batch = new Batch(preferences, inventory, total);
       OriginalSource originals = photo -> PhotoRepository.original(context, photo.photo());
+      step = SyncStep.VALIDATE;
       batch.validateFallback(preferences, photos, originals, stopped);
       int readyBefore = batch.ready;
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
+      step = SyncStep.CATALOG_BEFORE;
       var published = E2CatalogSync.beforeTransfer(context, e2, bucket, stopped);
       RecentTransfers recent =
           new RecentTransfers(
               bucket,
               remainingBytes(e2.settings.records, photos, batch.processed(), bucket, stopped));
+      step = SyncStep.TRANSFER;
       currentRate = recent;
       transferBatch(
           preferences,
@@ -333,6 +357,7 @@ final class E2AutoSync {
       currentRate = null;
 
       requireDestination(context, bucket, stopped);
+      step = SyncStep.CATALOG_AFTER;
       boolean unfinished = batch.processed() < total;
       E2Cleanup.Plan cleanup =
           unfinished || batch.lowSpace
@@ -341,6 +366,7 @@ final class E2AutoSync {
       boolean catalogFailed =
           E2CatalogSync.finish(context, e2, bucket, stopped, cleanup, published);
 
+      step = SyncStep.SAVE;
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
           !catalogFailed
@@ -369,12 +395,19 @@ final class E2AutoSync {
               : catalogFailed || unfinished || batch.failed != 0
                   ? failureKind(batch)
                   : JobState.Kind.COMPLETE;
+      if (batch.lowSpace) step = SyncStep.LOW_SPACE;
+      else if (catalogFailed) step = SyncStep.CATALOG_FAILED;
+      else if (unfinished) step = SyncStep.INCOMPLETE;
+      else if (batch.failed != 0) step = SyncStep.ITEM_FAILED;
+      else step = SyncStep.DONE;
+      preferences.edit().putString("syncStep", step.name()).apply();
       publish(preferences, kind, batch.reportedReady, total, batch.reportedFailed, true);
       if (resume) return new FollowUp(bucket, false);
       return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
     } catch (Exception e) {
+      preferences.edit().putString("syncStep", step.name()).apply();
       if (!stopped.getAsBoolean()
           && !Thread.currentThread().isInterrupted()
           && ((batch != null && batch.lowSpace) || E2Archive.isLowSpace(e)))
