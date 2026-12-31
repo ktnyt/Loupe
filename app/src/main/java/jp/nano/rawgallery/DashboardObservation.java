@@ -224,8 +224,8 @@ final class DashboardObservation {
     if (kind == JobState.Kind.COMPLETE) return "準備完了";
     if (kind == JobState.Kind.PARTIAL) return "一部失敗";
     if (kind == JobState.Kind.FAILED) return "失敗";
-    if (thermal) return "端末の温度が下がるまで一時停止";
-    if (kind == JobState.Kind.PAUSED && lowSpace) return "空き容量が少ないため一時停止";
+    if (thermal) return "発熱のため一時停止";
+    if (kind == JobState.Kind.PAUSED && lowSpace) return "空き容量不足で一時停止";
     if (!charging) return "充電待ち";
     if (transferring) return "取り込み・転送中のため一時停止";
     if (browsing) return "閲覧中のため一時停止";
