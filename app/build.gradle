@@ -126,6 +126,7 @@ android {
         }
     }
     compileSdk 35
+    androidResources { noCompress += "tflite" }
     // The RAW experiment also consumes src/main/res. Gallery-only resources belong to the app.
     sourceSets.main.res.srcDir 'src/gallery/res'
     sourceSets.androidTest.java.srcDir 'src/sharedTest/java'
@@ -153,6 +154,7 @@ kotlin { jvmToolchain(17) }
 dependencies {
     implementation project(':photo-core')
     implementation libs.protobuf.javalite
+    implementation libs.litert
     implementation libs.material
     implementation libs.exifinterface
     implementation libs.kotlinx.coroutines.android

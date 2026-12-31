@@ -1,0 +1,15 @@
+Offline bird detection test images
+
+bird.jpg (960 x 640)
+Common kingfisher, Adatt Kole, by Drsssuresh1961.
+CC0 1.0 Universal https://creativecommons.org/publicdomain/zero/1.0/
+https://commons.wikimedia.org/wiki/File:00A17_common_kingfisher_Adatt_Kole.jpg
+https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/00A17_common_kingfisher_Adatt_Kole.jpg/960px-00A17_common_kingfisher_Adatt_Kole.jpg
+
+empty.jpg (960 x 960)
+Earthrise, Apollo 8, December 24, 1968, by William Anders, NASA.
+Public domain in the United States as a work of the U.S. federal government.
+https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg
+https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg/960px-NASA-Apollo8-Dec24-Earthrise.jpg
+
+Both files are unmodified Wikimedia Commons thumbnails.

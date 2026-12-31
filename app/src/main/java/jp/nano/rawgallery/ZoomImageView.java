@@ -145,6 +145,17 @@ public final class ZoomImageView extends View {
             });
   }
 
+  void focusOn(float x, float y) {
+    if (bitmap == null || getWidth() == 0 || getHeight() == 0) return;
+    float fit =
+        Math.min(getWidth() / (float) bitmap.getWidth(), getHeight() / (float) bitmap.getHeight());
+    zoom = 4;
+    dx = (.5f - x) * bitmap.getWidth() * fit * zoom;
+    dy = (.5f - y) * bitmap.getHeight() * fit * zoom;
+    zoomChanged();
+    invalidate();
+  }
+
   public void toggleZoom() {
     zoom = zoom > 1 ? 1 : 2.5f;
     dx = 0;
