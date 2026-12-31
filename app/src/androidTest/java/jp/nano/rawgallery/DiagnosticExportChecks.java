@@ -673,7 +673,7 @@ final class DiagnosticExportChecks {
 
           @Override
           public SharedPreferences getSharedPreferences(String key, int mode) {
-            return "preview-preparation".equals(key)
+            return "preview-preparation".equals(key) || "e2_auto_sync".equals(key)
                 ? prefs
                 : super.getSharedPreferences(key, mode);
           }
@@ -693,13 +693,22 @@ final class DiagnosticExportChecks {
               .putInt("ready", 1)
               .putInt("total", 1616)
               .putInt("failed", failures.total())
+              .putString("syncStep", SECRET)
               .putString(PreparationFailures.KEY, stored.toString())
               .commit());
       var files = unzip(DiagnosticExport.capture(isolated));
       require(!files.containsKey("events.jsonl") && !files.containsKey(PreparationRetention.FILE));
       String report = files.get(DiagnosticReportContext.FILE);
       require(!report.contains(SECRET) && !report.contains(PATH));
-      require(new JSONObject(report).getJSONObject("cloud_sync").has("state"));
+      var cloud = new JSONObject(report).getJSONObject("cloud_sync");
+      require(cloud.has("state") && !cloud.has("step"));
+      require(prefs.edit().putString("syncStep", "CATALOG_FAILED").commit());
+      require(
+          "CATALOG_FAILED"
+              .equals(
+                  DiagnosticReportContext.capture(isolated)
+                      .getJSONObject("cloud_sync")
+                      .getString("step")));
       JSONObject summary = new JSONObject(report).getJSONObject("preview_preparation");
       require(summary.getInt("failed") == 1616 && summary.getInt("ready") == 1);
       JSONObject counts = summary.getJSONObject("failure_counts");
