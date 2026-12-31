@@ -76,6 +76,32 @@ public final class RawPreviewStructureTest {
     extracts(join(new byte[65535], small, new byte[65535], large), large);
     extracts(join(large, small), large); // Resume directly at the next complete stream.
     extracts(join(new byte[2 * 1024 * 1024], large), large); // no prefix-only search
+    // A declared JPEG plus many false SOI markers fit in one block. Only the metadata
+    // pass should reread a large range after the scan, even with a TIFF-declared offset.
+    byte[] container = new byte[65536];
+    var directory = java.nio.ByteBuffer.wrap(container).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    directory.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(8).putShort((short) 2);
+    directory.putShort((short) 513).putShort((short) 4).putInt(1).putInt(4096);
+    directory.putShort((short) 514).putShort((short) 4).putInt(1).putInt(large.length);
+    for (int i = 64; i < 4096; i += 8) {
+      container[i] = (byte) 255;
+      container[i + 1] = (byte) 216;
+    }
+    System.arraycopy(large, 0, container, 4096, large.length);
+    int[] reads = {0};
+    RawPreview.Source counted =
+        new RawPreview.Source() {
+          public long length() {
+            return container.length;
+          }
+
+          public void read(long offset, byte[] data) {
+            if (data.length >= 4096) reads[0]++;
+            System.arraycopy(container, (int) offset, data, 0, data.length);
+          }
+        };
+    check(RawPreview.inspect(counted).offset == 4096, "declared JPEG after false markers");
+    check(reads[0] <= 2, "JPEG validation reread scanner blocks");
     // A corrupt TIFF directory does not hide a valid preview.
     extracts(join(new byte[] {'I', 'I', 42, 0, -1, -1, -1, 127}, large), large);
     // APP payload contains JPEG-looking bytes and EOI; segment lengths must be respected.

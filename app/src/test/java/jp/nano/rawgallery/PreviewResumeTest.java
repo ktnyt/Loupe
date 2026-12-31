@@ -25,7 +25,8 @@ class PreviewResumeTest {
   @Test
   void onlyPipelinesOnACoolIdleDeviceWithCapacity() {
     assertEquals(3, PreviewResume.window(false, 0, false, 4));
-    assertEquals(1, PreviewResume.window(true, 0, false, 8));
+    assertEquals(2, PreviewResume.window(true, 0, false, 8));
+    assertEquals(1, PreviewResume.window(true, 2, false, 8));
     assertEquals(1, PreviewResume.window(false, 2, false, 8));
     assertEquals(1, PreviewResume.window(false, 0, true, 8));
     assertEquals(1, PreviewResume.window(false, 0, false, 2));

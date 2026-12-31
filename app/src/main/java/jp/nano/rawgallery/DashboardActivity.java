@@ -453,7 +453,7 @@ public final class DashboardActivity extends DiagnosticActivity {
           state.setText(observation.status());
           counts.setText(
               observation.known
-                  ? "対象 "
+                  ? (observation.old() ? "前回の対象 " : "対象 ")
                       + observation.count(observation.total)
                       + "枚"
                       + (observation.failed > 0

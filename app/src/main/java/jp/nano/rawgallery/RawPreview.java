@@ -95,7 +95,6 @@ public final class RawPreview {
   private boolean orientationKnown, repairPreviewHeader;
   private String model = "不明なカメラ", capturedText = "", capturedOffset = "";
   private final Set<String> visited = new HashSet<>();
-  private final List<Result> candidates = new ArrayList<>();
   private static final int MAX_JPEG = 32 * 1024 * 1024;
 
   private RawPreview(Source s) throws IOException {
@@ -117,11 +116,7 @@ public final class RawPreview {
     } catch (IOException ignored) {
       // The stream scan below still propagates source I/O failures and cancellation.
     }
-    p.scan();
-    Result best =
-        p.candidates.stream()
-            .max(Comparator.comparingLong(r -> (long) r.width * r.height))
-            .orElseThrow(NoPreview::new);
+    Result best = p.scan();
     p.jpegMetadata(best);
     return new Result(
         best.offset,
@@ -399,30 +394,18 @@ public final class RawPreview {
           orientationKnown = true;
         }
       }
-      if (entries.containsKey(513) && entries.containsKey(514))
-        candidate(base + num(entries, 513), num(entries, 514));
-      if (num(entries, 259) == 7
-          && (num(entries, 262) == 6 || num(entries, 262) == 2)
-          && entries.containsKey(273)
-          && entries.containsKey(279)) {
-        long[] offsets = entries.get(273).numbers(), lengths = entries.get(279).numbers();
-        if (offsets.length == 1 && lengths.length == 1) candidate(base + offsets[0], lengths[0]);
-      }
       if (entries.containsKey(330))
         for (long sub : entries.get(330).numbers()) directory(base + sub, base, 0, depth + 1);
       if (entries.containsKey(34665)) directory(base + num(entries, 34665), base, 0, depth + 1);
-      Entry maker = entries.get(37500);
-      if (maker != null && maker.count >= 12)
-        readMakerDirectory(maker.location(), maker.count, depth);
       long next = u32(block, count * 12);
       if (next != 0) directory(base + next, base, 0, depth + 1);
     } else if (kind == 1) {
       Entry settings = entries.get(0x2020);
-      if (settings != null && (!burstOnly || settings.isDirectoryPointer()))
+      if (settings != null && settings.isDirectoryPointer())
         directory(base + settings.number(), base, 2, depth + 1);
-    } else if (burstOnly) {
+    } else {
       burstFrame = readDriveMode(entries.get(0x0600));
-    } else if (num(entries, 0x100) == 1) candidate(base + num(entries, 0x101), num(entries, 0x102));
+    }
   }
 
   private void readMakerDirectory(long start, long length, int depth) throws IOException {
@@ -486,21 +469,18 @@ public final class RawPreview {
     return new BurstFrame((mode << 17) | shutter, (int) values[1]);
   }
 
-  private void candidate(long offset, long length) throws IOException {
-    if (offset < 0 || length < 16 || length > MAX_JPEG || offset > size - length) return;
-    // All candidates, including declared TIFF ranges, use the same complete-stream validator.
-    Result r = new JpegReader().parse(offset, offset + length);
-    if (r != null) candidates.add(r);
-  }
-
-  private void scan() throws IOException {
-    candidates.clear();
+  // Validate only while scanning. TIFF-declared ranges can omit a larger complete stream.
+  private Result scan() throws IOException {
+    Result best = null;
     JpegReader reader = new JpegReader();
     long pos = 0;
     int previous = -1;
     while (pos < size) {
       if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("RAW抽出を中断しました");
       byte[] block = bytes(pos, (int) Math.min(65536, size - pos));
+      reader.scanStart = pos;
+      reader.scanBlock = block;
+      reader.previous = previous;
       boolean found = false;
       for (int i = 0; i < block.length; i++) {
         int value = block[i] & 255;
@@ -510,13 +490,13 @@ public final class RawPreview {
         Result r = reader.parse(start, start + Math.min(size - start, MAX_JPEG));
         if (r != null) {
           // Retain only the largest complete stream, preserving first-on-tie ordering.
-          if (candidates.isEmpty()
-              || (long) r.width * r.height
-                  > (long) candidates.get(0).width * candidates.get(0).height) {
-            candidates.clear();
-            candidates.add(r);
+          if (best == null || (long) r.width * r.height > (long) best.width * best.height) best = r;
+          long end = r.offset + r.length;
+          if (end - pos <= block.length) {
+            i = (int) (end - pos) - 1;
+            continue;
           }
-          pos = r.offset + r.length;
+          pos = end;
           previous = 217; // The validated stream ends at EOI; resume after its payload.
           found = true;
           break;
@@ -527,12 +507,18 @@ public final class RawPreview {
         pos += block.length;
       }
     }
+    if (best == null) throw new NoPreview();
+    return best;
   }
 
   /** Buffered random access; JPEG payloads are never allocated during inspection. */
   private final class JpegReader {
     private byte[] buffer = new byte[0];
     private long start = -1;
+    // Reuse the scanner's bytes even for false SOI markers and split headers.
+    private long scanStart;
+    private byte[] scanBlock = new byte[0];
+    private int previous = -1;
     // Overlapping malformed candidates must not turn a linear scan into unbounded re-parsing.
     private long budget =
         size > Long.MAX_VALUE / 8 ? Long.MAX_VALUE : Math.max(1_048_576, size * 8);
@@ -540,6 +526,9 @@ public final class RawPreview {
     int at(long offset) throws IOException {
       if (--budget < 0) throw new IOException("JPEG探索の処理量上限を超えました");
       if (offset < 0 || offset >= size) throw new EOFException();
+      if (offset >= scanStart && offset - scanStart < scanBlock.length)
+        return scanBlock[(int) (offset - scanStart)] & 255;
+      if (offset == scanStart - 1 && previous >= 0) return previous;
       if (start < 0 || offset < start || offset - start >= buffer.length) {
         if (Thread.currentThread().isInterrupted())
           throw new InterruptedIOException("RAW抽出を中断しました");

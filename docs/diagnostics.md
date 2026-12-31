@@ -363,6 +363,8 @@ PERMISSION_REQUIRED means automatic entry could not check a supported USB reader
 
 診断 ZIP の名前には端末の日時を秒単位で付ける。`preview_preparation` は直近のプレビュー生成状況を保存済みの進捗から出力する。個別イベントが消えても失敗の内訳を確認できる。旧版で内訳を記録していない場合は原因を推定しない。
 
+`inventoryMs` は索引を開いた後の再確認時間、`absentPairs` はファイル一覧でプレビュー画像が見つからず個別確認を省いた行数。直近の正常に照合できた準備記録と今回の生成開始前の状態を、端末内で写真の版ごとに比較する。前回の準備済みのうち、再利用できた数を `previousReadyReused`、現在の一覧に同じ版がない数を `previousReadyOutsideIndex`、同じ版で準備済みと判定できなくなった数を `previousReadyMissing`、照合時のエラーを `previousReadyUnavailable` に記録する。今回初めて確認できた版は `newlyObservedReady` に数える。比較元がなければ -1。件数差だけで原本の削除とは判断できない。
+
 ### 写真の内容とセレクト・共有履歴の照合
 
 `records.indexed` には、照合の対象になった件数（`candidates`）、内容を確認できた件数（`verified`）、確認できなかった件数（`rejected`）を記録する。`selected` はセレクト済みの件数、`shared` は共有履歴がある件数を示す。`hashed` は写真を読み取ってハッシュを計算した件数、`reused` は保存済みのハッシュを再利用した件数。診断 ZIP に写真ごとの識別子、ファイル名、ハッシュ値、共有先は含めない。

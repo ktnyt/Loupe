@@ -291,16 +291,32 @@ public final class PhotoRepository {
     }
 
     public void read(long offset, byte[] dst) throws IOException {
+      readFully(offset, dst, dst.length);
+    }
+
+    private void readFully(long offset, byte[] dst, int length) throws IOException {
       try {
         int done = 0;
-        while (done < dst.length) {
-          int n =
-              Os.pread(descriptor.getFileDescriptor(), dst, done, dst.length - done, offset + done);
+        while (done < length) {
+          int n = Os.pread(descriptor.getFileDescriptor(), dst, done, length - done, offset + done);
           if (n <= 0) throw new EOFException();
           done += n;
         }
       } catch (ErrnoException e) {
         throw new IOException("この保存先はランダム読み取りに対応していません", e);
+      }
+    }
+
+    // Keep extraction memory bounded even when two 32 MiB previews are being prepared.
+    void copyPreview(RawPreview.Result result, OutputStream out) throws IOException {
+      byte[] block = new byte[Math.min(256 * 1024, result.length)];
+      for (int pos = 0; pos < result.length; pos += block.length) {
+        if (Thread.currentThread().isInterrupted())
+          throw new InterruptedIOException("RAW抽出を中断しました");
+        int count = Math.min(block.length, result.length - pos);
+        readFully(result.offset + pos, block, count);
+        if (pos == 0 && result.repairedHeader) block[0] = (byte) 255;
+        out.write(block, 0, count);
       }
     }
 
@@ -323,8 +339,8 @@ public final class PhotoRepository {
   private final File previews;
   private final File prepared;
   private static final PreviewGenerationSlots FOREGROUND = new PreviewGenerationSlots();
-  // Serialise original reads, but allow a different key to be compressed in parallel.
-  private static final Object BACKGROUND_SOURCE = new Object();
+  // The preparation job limits concurrency. Only large sampled bitmaps need exclusive decode.
+  private static final Object BACKGROUND_LARGE_JPEG = new Object();
   private static final Object[] BACKGROUND_KEYS = new Object[16];
 
   static {
@@ -1124,12 +1140,26 @@ public final class PhotoRepository {
     }
   }
 
+  // Only a negative filter. A concurrent publication still goes through preparePublication.
+  Set<String> preparedCandidates() {
+    String[] names = prepared.list((dir, name) -> name.length() == 69 && name.endsWith(".webp"));
+    if (names == null) return null;
+    Set<String> result = new HashSet<>();
+    for (String name : names) result.add(name.substring(0, 64));
+    return result;
+  }
+
   boolean prepared(Photo p) throws IOException {
-    String key = previewKey(p);
+    return prepared(p, previewKey(p), null);
+  }
+
+  // One ledger connection for an inventory, without caching a single proof across rows.
+  boolean prepared(Photo p, String key, PhotoMove mover) throws IOException {
     File image = new File(prepared, key + ".webp");
     File metadata = new File(prepared, key + ".webp.json");
     if (!image.isFile() || !metadata.isFile()) return false;
-    var proof = readProof(p);
+    requireReadableLibraryUri(p.uri);
+    var proof = mover != null && mayHaveStagedProof(p) ? mover.stagedRead(p) : readProof(p);
     synchronized (PUBLISH_LOCK) {
       return proof == null
           ? image.isFile() && metadata.isFile()
@@ -1709,12 +1739,8 @@ public final class PhotoRepository {
         Preview source;
         try (DiagnosticLog.Scope span = DiagnosticLog.span("repository.sourcePreview")) {
           try {
-            if (background) {
-              synchronized (BACKGROUND_SOURCE) {
-                checkPreparation(cancelled);
-                source = generateSource(p, proof, cancelled, jpg, meta);
-              }
-            } else source = generateSource(p, proof, cancelled, jpg, meta);
+            if (background) checkPreparation(cancelled);
+            source = generateSource(p, proof, cancelled, jpg, meta);
           } catch (IOException | RuntimeException e) {
             DiagnosticLog.event("repository.fail", span.id, "error", e.getClass().getSimpleName());
             throw e;
@@ -2036,13 +2062,13 @@ public final class PhotoRepository {
                   opened.witness().requireSame(opened.descriptor());
                 };
         return p.isJpeg()
-            ? jpegPreview(source::rewindStream, beforePublish, staged, jpg, meta)
+            ? jpegPreview(source::rewindStream, beforePublish, staged, jpg, meta, cancelled)
             : rawPreview(source, beforePublish, staged, jpg, meta);
       }
     }
     if (p.isJpeg()) {
       try (DiagnosticLog.Scope ignored = DiagnosticLog.span("jpeg.source")) {
-        return jpegPreview(() -> openJpegStream(p), () -> {}, null, jpg, meta);
+        return jpegPreview(() -> openJpegStream(p), () -> {}, null, jpg, meta, cancelled);
       }
     }
     try (DescriptorSource source =
@@ -2066,7 +2092,7 @@ public final class PhotoRepository {
     try {
       try (FileOutputStream f = new FileOutputStream(partial)) {
         try (DiagnosticLog.Scope ignored = DiagnosticLog.span("raw.extract")) {
-          f.write(r.jpeg(source));
+          source.copyPreview(r, f);
         }
       }
       beforePublish.check();
@@ -2196,7 +2222,7 @@ public final class PhotoRepository {
     return staged == null ? photo.uri : staged.uri();
   }
 
-  private static final int JPEG_BOUNDS_REWIND_BYTES = 64 * 1024;
+  private static final int JPEG_HEADER_REWIND_BYTES = 64 * 1024;
 
   private InputStream openJpegStream(Photo p) throws IOException {
     InputStream in = context.getContentResolver().openInputStream(p.uri);
@@ -2214,57 +2240,88 @@ public final class PhotoRepository {
     void check() throws IOException;
   }
 
+  // Keep normal JPEGs on one provider stream. Large APP segments can exceed the mark limit.
+  private static BufferedInputStream rewindJpeg(BufferedInputStream in, JpegStream stream)
+      throws IOException {
+    try {
+      in.reset();
+      return in;
+    } catch (IOException prefixTooLarge) {
+      in.close();
+      return new BufferedInputStream(stream.open());
+    }
+  }
+
+  private static BitmapFactory.Options jpegOptions(BufferedInputStream in) throws IOException {
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    in.mark(JPEG_HEADER_REWIND_BYTES);
+    BitmapFactory.decodeStream(in, null, options);
+    if (options.outWidth <= 0
+        || options.outHeight <= 0
+        || (long) options.outWidth * options.outHeight > 120_000_000L)
+      throw new IOException("JPEGの画素数を読み取れません");
+    options.inJustDecodeBounds = false;
+    options.inSampleSize = 1;
+    while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 2560)
+      options.inSampleSize *= 2;
+    return options;
+  }
+
+  private static void encodeJpeg(
+      BufferedInputStream in, JpegStream stream, BitmapFactory.Options options, File part)
+      throws IOException {
+    try (InputStream pixels = rewindJpeg(in, stream)) {
+      Bitmap bitmap = BitmapFactory.decodeStream(pixels, null, options);
+      if (bitmap == null) throw new IOException("JPEGを読み取れません");
+      try (FileOutputStream out = new FileOutputStream(part)) {
+        options.outWidth = bitmap.getWidth();
+        options.outHeight = bitmap.getHeight();
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out))
+          throw new IOException("プレビューを作れません");
+      } finally {
+        bitmap.recycle();
+      }
+    }
+  }
+
   private Preview jpegPreview(
       JpegStream stream,
       PreviewVerification beforePublish,
       PhotoMove.StagedRead staged,
       File jpg,
-      File meta)
+      File meta,
+      BooleanSupplier cancelled)
       throws IOException {
     String model;
     int orientation;
-    try (InputStream in = stream.open()) {
-      ExifInterface exif = new ExifInterface(in);
-      model = exif.getAttribute(ExifInterface.TAG_MODEL);
-      if (model == null) model = "JPEG";
-      orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
-      if (orientation < 1 || orientation > 8) orientation = 1;
-    }
-    BitmapFactory.Options options = new BitmapFactory.Options();
-    options.inJustDecodeBounds = true;
-    Bitmap bitmap = null;
-    boolean reopen;
-    try (BufferedInputStream in = new BufferedInputStream(stream.open())) {
-      in.mark(JPEG_BOUNDS_REWIND_BYTES);
-      BitmapFactory.decodeStream(in, null, options);
-      if (options.outWidth <= 0
-          || options.outHeight <= 0
-          || (long) options.outWidth * options.outHeight > 120_000_000L)
-        throw new IOException("JPEGの画素数を読み取れません");
-      options.inJustDecodeBounds = false;
-      options.inSampleSize = 1;
-      while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 2560)
-        options.inSampleSize *= 2;
-      try {
-        in.reset();
-        reopen = false;
-      } catch (IOException prefixTooLarge) {
-        reopen = true;
-      }
-      if (!reopen) bitmap = BitmapFactory.decodeStream(in, null, options);
-    }
-    if (reopen) {
-      try (InputStream in = stream.open()) {
-        bitmap = BitmapFactory.decodeStream(in, null, options);
-      }
-    }
-    if (bitmap == null) throw new IOException("JPEGを読み取れません");
     File part = new File(jpg.getPath() + ".part");
-    int width = bitmap.getWidth(), height = bitmap.getHeight();
+    int width, height;
     try {
-      try (FileOutputStream out = new FileOutputStream(part)) {
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out))
-          throw new IOException("プレビューを作れません");
+      try (BufferedInputStream header = new BufferedInputStream(stream.open())) {
+        header.mark(JPEG_HEADER_REWIND_BYTES);
+        // Keep the EXIF parser's own marks separate from the rewind point.
+        ExifInterface exif = new ExifInterface(new BufferedInputStream(header));
+        model = exif.getAttribute(ExifInterface.TAG_MODEL);
+        if (model == null) model = "JPEG";
+        orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+        if (orientation < 1 || orientation > 8) orientation = 1;
+        try (BufferedInputStream in = rewindJpeg(header, stream)) {
+          BitmapFactory.Options options = jpegOptions(in);
+          long sampledPixels =
+              (long) (options.outWidth / options.inSampleSize)
+                  * (options.outHeight / options.inSampleSize);
+          if (background && sampledPixels > 4_000_000L) {
+            synchronized (BACKGROUND_LARGE_JPEG) {
+              checkPreparation(cancelled);
+              encodeJpeg(in, stream, options, part);
+            }
+          } else {
+            encodeJpeg(in, stream, options, part);
+          }
+          width = options.outWidth;
+          height = options.outHeight;
+        }
       }
       beforePublish.check();
       if (!part.renameTo(jpg)) throw new IOException("プレビューを保存できません");
@@ -2281,7 +2338,6 @@ public final class PhotoRepository {
     } catch (JSONException e) {
       throw new IOException(e);
     } finally {
-      bitmap.recycle();
       part.delete();
     }
     trim(jpg);
