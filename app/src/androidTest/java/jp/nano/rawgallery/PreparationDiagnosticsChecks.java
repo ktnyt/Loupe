@@ -97,8 +97,13 @@ final class PreparationDiagnosticsChecks {
             if (power.isInteractive()) throw new AssertionError("AVD remained awake");
             throw new AssertionError("AVD remained unlocked");
           }
-          if (power.isInteractive() && now >= nextPress) {
-            shell(test, "input keyevent KEYCODE_SLEEP");
+          if (now >= nextPress) {
+            require(
+                test.getUiAutomation()
+                    .performGlobalAction(
+                        android.accessibilityservice.AccessibilityService
+                            .GLOBAL_ACTION_LOCK_SCREEN),
+                "AVD lock request rejected");
             nextPress = now + 2000;
           }
           SystemClock.sleep(150);
