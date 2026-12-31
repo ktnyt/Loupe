@@ -45,6 +45,7 @@ final class DashboardLayoutChecks {
         "running",
         "stages",
         "inventory",
+        "unavailable",
         "thermal",
         "space",
         "lost",
@@ -87,7 +88,12 @@ final class DashboardLayoutChecks {
                 () -> {
                   var scan = new GalleryProgress.Run(GalleryProgress.Stage.FOLDERS);
                   scan.update(GalleryProgress.Stage.FOLDERS, 19857, -1);
-                  a.scanSource = () -> kind.equals("running") ? scan : null;
+                  if (kind.equals("unavailable")) {
+                    scan.incomplete();
+                    scan.close();
+                  }
+                  a.scanSource =
+                      () -> kind.equals("running") || kind.equals("unavailable") ? scan : null;
                   var verification = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
                   verification.recovered(12, 3);
                   a.recoverySource =
@@ -181,7 +187,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 17 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 18 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -439,7 +445,7 @@ final class DashboardLayoutChecks {
     }
     boolean inventory = name.equals("inventory");
     boolean running = name.equals("stages") || inventory;
-    if (running || name.equals("thermal") || name.equals("space")) {
+    if (running || name.equals("unavailable") || name.equals("thermal") || name.equals("space")) {
       JobState.write(
               p.edit(),
               "p",
@@ -456,6 +462,7 @@ final class DashboardLayoutChecks {
           .putInt("analysisAdded", 10)
           .putLong("elapsedMs", 120000)
           .putInt("failed", 0)
+          .putBoolean("sourceUnavailable", name.equals("unavailable"))
           .putBoolean("lowSpace", name.equals("space"))
           .commit();
       return new DashboardObservation(
@@ -511,6 +518,7 @@ final class DashboardLayoutChecks {
           case "running", "stages" -> "準備中";
           case "inventory" -> "対象の写真を確認中";
           case "thermal" -> "発熱のため一時停止";
+          case "unavailable" -> "原本を開けないため一時停止";
           case "space" -> "空き容量不足で一時停止";
           case "waiting" -> "充電待ち";
           case "transfer" -> "取り込み・転送中のため一時停止";
@@ -530,6 +538,14 @@ final class DashboardLayoutChecks {
     String spoken = String.valueOf(status.getContentDescription());
     if (!visible.toString().contains(expected) || !spoken.contains(expected))
       throw new AssertionError("missing visual or accessible status: " + kind);
+    if (kind.equals("unavailable")) {
+      StringBuilder scan = new StringBuilder();
+      collectText(content.findViewWithTag("progress-scan"), scan);
+      if (!scan.toString().contains("更新を保留中")
+          || !scan.toString().contains("保存先の接続")
+          || scan.toString().contains("が完了"))
+        throw new AssertionError("missing incomplete scan notice");
+    }
     if (kind.equals("inventory")) {
       if (!visible.toString().contains("前回の対象 1,284枚")
           || !visible.toString().contains("前回の記録")

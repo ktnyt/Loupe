@@ -29,6 +29,34 @@ final class PreparationFailures {
     OTHER
   }
 
+  static final int SOURCE_LIMIT = 8;
+  private int consecutiveSourceFailures;
+  private int firstUnavailable;
+
+  // Only attempts to create a missing preview count. Cached frames and analysis
+  // can succeed while every original on the removable volume is inaccessible.
+  void previewFailed(int position, Exception error) {
+    add(Stage.PREVIEW, error);
+    if (error instanceof FileNotFoundException || error instanceof SecurityException) {
+      if (consecutiveSourceFailures == 0) firstUnavailable = position;
+      consecutiveSourceFailures++;
+    } else {
+      previewReady();
+    }
+  }
+
+  void previewReady() {
+    consecutiveSourceFailures = 0;
+  }
+
+  boolean sourceUnavailable() {
+    return consecutiveSourceFailures >= SOURCE_LIMIT;
+  }
+
+  int resumePosition(int next) {
+    return consecutiveSourceFailures > 0 ? firstUnavailable : next;
+  }
+
   private final Map<String, Integer> counts = new HashMap<>();
   private int total;
   private String encoded;

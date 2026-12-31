@@ -617,6 +617,15 @@ final class DiagnosticExport {
               }
             }
             if (!valid) continue;
+            if (indexed)
+              for (String key :
+                  List.of(
+                      "revision_changed",
+                      "file_missing",
+                      "access_denied",
+                      "identity_conflict",
+                      "other_failure"))
+                if (data.has(key)) scrollNumber(data, output, key, 0, Integer.MAX_VALUE);
             output.put(
                 "session", sessions.computeIfAbsent(session, ignored -> sessions.size() + 1));
             safe.append(output).append('\n');
