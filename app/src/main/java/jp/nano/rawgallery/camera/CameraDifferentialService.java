@@ -1080,6 +1080,7 @@ public final class CameraDifferentialService extends Service {
       SdImport importer,
       CameraCommitCheck fresh)
       throws IOException {
+    metrics.currentOrdinal = ordinal;
     metrics.itemPhase = retry ? SdItemFailure.Phase.INDEX_RETRY : SdItemFailure.Phase.SOURCE_CHECK;
     try {
       if (retry) fresh.check();
@@ -1305,7 +1306,10 @@ public final class CameraDifferentialService extends Service {
                   requireFreshSource.check();
                   runMetrics.itemPhase = SdItemFailure.Phase.COPY;
                   try (var fileProgress =
-                      new SdFileProgress(SdFileProgress.Phase.PHOTO, entry.file.bytes)) {
+                      new SdFileProgress(
+                          SdFileProgress.Phase.PHOTO,
+                          entry.file.bytes,
+                          runMetrics.currentOrdinal)) {
                     CameraDocumentSource.copy(
                         this,
                         entry,

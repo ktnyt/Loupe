@@ -140,7 +140,7 @@ final class CameraImportProgressChecks {
             require(!text.contains("読取"), "unknown bytes not zero");
           });
       capture(t, screen, dir, size + "-content-two");
-      try (var file = new SdFileProgress(SdFileProgress.Phase.VIDEO, 4L << 30)) {
+      try (var file = new SdFileProgress(SdFileProgress.Phase.VIDEO, 4L << 30, 1)) {
         file.advance(1L << 30);
         TagDetailChecks.ui(
             t,
@@ -148,7 +148,9 @@ final class CameraImportProgressChecks {
               refresh.run();
               var summary = ImportProgressPresentation.current();
               require(
-                  summary.primary.contains("動画を転送中")
+                  summary.filePercent == 25
+                      && summary.secondary.contains("1件目")
+                      && summary.primary.contains("動画を転送中")
                       && summary.primary.contains("25%")
                       && summary.secondary.contains("1024.0 MiB / 4096.0 MiB")
                       && summary.done == 0
@@ -172,7 +174,7 @@ final class CameraImportProgressChecks {
           p.removeListener(observer);
         }
       }
-      try (var file = new SdFileProgress(SdFileProgress.Phase.VERIFY, 4L << 30)) {
+      try (var file = new SdFileProgress(SdFileProgress.Phase.VERIFY, 4L << 30, 1)) {
         TagDetailChecks.ui(
             t,
             () -> {
@@ -183,6 +185,13 @@ final class CameraImportProgressChecks {
             });
         file.advance(3L << 30);
         TagDetailChecks.ui(t, refresh);
+        TagDetailChecks.ui(
+            t,
+            () -> {
+              android.widget.ProgressBar bar =
+                  activity.getWindow().getDecorView().findViewWithTag("sd-file-progress");
+              require(bar.isShown() && bar.getProgress() == 75, "verification progress bar");
+            });
         capture(t, screen, dir, "video-verify");
       }
       require(SdFileProgress.current() == null, "no stale file after scope exits");

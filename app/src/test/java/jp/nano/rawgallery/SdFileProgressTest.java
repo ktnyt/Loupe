@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 
 class SdFileProgressTest {
   private SdFileProgress.Snapshot progress(long bytes, long total, long seconds) {
-    return new SdFileProgress.Snapshot(SdFileProgress.Phase.VIDEO, bytes, total, seconds);
+    return new SdFileProgress.Snapshot(SdFileProgress.Phase.VIDEO, bytes, total, seconds, 1);
   }
 
   @Test

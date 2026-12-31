@@ -6,11 +6,17 @@ import jp.nano.rawgallery.camera.SdFileProgress;
 /** One stage vocabulary for the import screen, library band and navigation accessibility. */
 public final class ImportProgressPresentation {
   public final String primary, secondary;
-  public final int done, total;
+  public final int done, total, filePercent;
   public final boolean rich;
 
   private ImportProgressPresentation(
       String primary, String secondary, int done, int total, boolean rich) {
+    this(primary, secondary, done, total, rich, -1);
+  }
+
+  private ImportProgressPresentation(
+      String primary, String secondary, int done, int total, boolean rich, int filePercent) {
+    this.filePercent = filePercent;
     this.primary = primary;
     this.secondary = secondary;
     this.done = done;
@@ -76,7 +82,13 @@ public final class ImportProgressPresentation {
                   + (file.phase() == SdFileProgress.Phase.SYNC || file.percent() < 0
                       ? ""
                       : "　" + file.percent() + "%");
-          secondary = fileDetail(file) + "\n" + secondary;
+          secondary =
+              (file.ordinal() > 0 ? file.ordinal() + "件目 · " : "")
+                  + fileDetail(file)
+                  + "\n"
+                  + secondary;
+          return new ImportProgressPresentation(
+              primary, secondary, p.getProcessed(), p.getTotal(), true, file.percent());
         } else if (p.getSourceBytes() >= 0) secondary += " · 読取 " + bytes(p.getSourceBytes());
         break;
       case INDEX_PENDING:

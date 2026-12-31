@@ -21,17 +21,19 @@ public final class SdFileProgress implements AutoCloseable {
 
   private static final AtomicReference<SdFileProgress> active = new AtomicReference<>();
   private final Phase phase;
+  private final int ordinal;
   private final long total, start;
   private long done, updated;
 
-  public record Snapshot(Phase phase, long done, long total, long secondsSinceUpdate) {
+  public record Snapshot(Phase phase, long done, long total, long secondsSinceUpdate, int ordinal) {
     public int percent() {
       if (total <= 0) return -1;
       return done >= total ? 100 : Math.min(99, (int) (100d * done / total));
     }
   }
 
-  public SdFileProgress(Phase phase, long total) {
+  public SdFileProgress(Phase phase, long total, int ordinal) {
+    this.ordinal = ordinal;
     this.phase = phase;
     this.total = total;
     start = updated = SystemClock.elapsedRealtime();
@@ -51,7 +53,8 @@ public final class SdFileProgress implements AutoCloseable {
       long now = SystemClock.elapsedRealtime();
       // Avoid changing the layout for every photo in a fast burst.
       if (item.phase == Phase.PHOTO && now - item.start < 500) return null;
-      return new Snapshot(item.phase, item.done, item.total, (now - item.updated) / 1000);
+      return new Snapshot(
+          item.phase, item.done, item.total, (now - item.updated) / 1000, item.ordinal);
     }
   }
 

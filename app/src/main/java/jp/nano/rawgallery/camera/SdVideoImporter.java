@@ -162,7 +162,8 @@ final class SdVideoImporter {
       try (var output = new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
         copied = fingerprint(entry.uri, file.bytes, output, true, SdFileProgress.Phase.VIDEO);
         metrics.itemPhase = SdItemFailure.Phase.PREPARE;
-        try (var sync = new SdFileProgress(SdFileProgress.Phase.SYNC, file.bytes)) {
+        try (var sync =
+            new SdFileProgress(SdFileProgress.Phase.SYNC, file.bytes, metrics.currentOrdinal)) {
           sync.advance(file.bytes);
           output.getFD().sync();
         }
@@ -296,7 +297,7 @@ final class SdVideoImporter {
     }
     CameraImportStorage.checkCancellation(stopped);
     metrics.itemPhase = source ? SdItemFailure.Phase.VIDEO_COPY : SdItemFailure.Phase.VIDEO_VERIFY;
-    try (var progress = new SdFileProgress(phase, expected)) {
+    try (var progress = new SdFileProgress(phase, expected, metrics.currentOrdinal)) {
       InputStream input;
       try {
         input = openOriginal(uri);
