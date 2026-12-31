@@ -33,6 +33,8 @@ final class DashboardChecks {
                 PreviewPreparationJob.allowed(charging, browsing, transferring)
                     == (charging && !browsing && !transferring),
                 "charging=" + charging + " browsing=" + browsing + " transfer=" + transferring);
+      checkPeriod(p);
+      p.edit().clear().commit();
       DashboardObservation empty =
           new DashboardObservation(JobState.read(p, "p", false, true), true);
       require(empty.count(0).equals("—") && empty.time().equals("—"), "unknown isn't zero");
@@ -60,7 +62,7 @@ final class DashboardChecks {
           "lost runner retains overlapping counts");
       DashboardObservation live =
           new DashboardObservation(
-              JobState.read(p, "p", true, true), false, true, false, 12, 120_000);
+              JobState.read(p, "p", true, true), false, true, false, 12, 3456, 120_000);
       require(
           DashboardObservation.restore(live.save()).jobDescription().equals(live.jobDescription()),
           "restore current preparation conditions and rate");
@@ -75,6 +77,9 @@ final class DashboardChecks {
       require(
           restoredStages.unreadable().spokenValue(2, 0).equals("120、前回の観測値"),
           "analysis read failure preserves history");
+      require(restoredStages.periodStart == measured.periodStart
+              && restoredStages.stageProgress(1).equals(measured.stageProgress(1)),
+          "measurement interval survives recreation");
       DashboardObservation checking =
           new DashboardObservation(
               JobState.read(p, "p", true, true), false, true, false, false, p, true);
@@ -89,7 +94,7 @@ final class DashboardChecks {
         require(
             recreatedCheck.stage(index).equals(measured.stage(index))
                 && recreatedCheck.stageStatus(index).equals("前回の記録")
-                && recreatedCheck.stageProgress(index).startsWith("前回 +")
+                && recreatedCheck.stageProgress(index).contains("〜")
                 && !recreatedCheck.stageProgress(index).contains("残り")
                 && recreatedCheck.cardDescription(index, "検証").contains("前回の観測時刻"),
             "inventory keeps the previous stage without a current ETA: " + index);
@@ -325,6 +330,35 @@ final class DashboardChecks {
       p.edit().clear().commit();
       t.getTargetContext().deleteSharedPreferences(file);
     }
+  }
+
+  private static void checkPeriod(SharedPreferences prefs) {
+    var pass = PreparationPeriod.begin(prefs, 1000, 100, 80, 5, 4, 2);
+    var edit = JobState.write(prefs.edit(), "preparation", JobState.Kind.PAUSED, 9000);
+    pass.write(edit, 3000);
+    pass.write(edit, 8000);
+    edit.putBoolean("preparationCountsKnown", true)
+        .putInt("total", 100)
+        .putInt("analysisTotal", 80)
+        .putInt("placeholderReady", 8)
+        .putInt("ready", 6)
+        .putInt("analysisReady", 3)
+        .putInt("failed", 0)
+        .commit();
+    var resumed = PreparationPeriod.begin(prefs, 61000, 100, 80, 8, 6, 3);
+    require(resumed.start() == 1000 && resumed.activeMs() == 8000,
+        "repeated publications and paused time must not accumulate");
+    edit = JobState.write(prefs.edit(), "preparation", JobState.Kind.RUNNING, 65000);
+    resumed.write(edit, 4000);
+    edit.putInt("placeholderReady", 10).putInt("ready", 10).putInt("analysisReady", 6).commit();
+    var saved = new DashboardObservation(
+        JobState.read(prefs, "preparation", true, true), false, true, false, false, prefs);
+    require(saved.stage(0).added() == 5 && saved.stage(1).added() == 6 && saved.stage(2).added() == 4
+            && saved.stageProgress(1).contains("30.0枚/分") && saved.elapsedMs == 12000,
+        "all three stages continue across passes using active time");
+    require(PreparationPeriod.begin(prefs, 66000, 101, 80, 10, 10, 6).start() == 66000
+            && PreparationPeriod.begin(prefs, 66000, 100, 80, 10, 9, 6).start() == 66000,
+        "changed inventory or lost progress starts a new measurement");
   }
 
   private static DashboardObservation current(DashboardActivity a) {

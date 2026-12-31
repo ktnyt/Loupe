@@ -15,14 +15,14 @@ final class DashboardObservation {
   final long at;
 
   DashboardObservation(JobState state, boolean browsing) {
-    this(state, browsing, true, false, -1, 0);
+    this(state, browsing, true, false, -1, 0, 0);
   }
 
   final boolean charging, transferring;
   final boolean thermal, lowSpace, sourceUnavailable, inventory;
   final Stage placeholder, analysis;
   final int added;
-  final long elapsedMs;
+  final long periodStart, elapsedMs;
 
   DashboardObservation(
       JobState state,
@@ -30,6 +30,7 @@ final class DashboardObservation {
       boolean charging,
       boolean transferring,
       int added,
+      long periodStart,
       long elapsedMs) {
     this(
         state.kind,
@@ -43,6 +44,7 @@ final class DashboardObservation {
         charging,
         transferring,
         added,
+        periodStart,
         elapsedMs,
         false,
         false,
@@ -81,8 +83,9 @@ final class DashboardObservation {
         false,
         charging,
         transferring,
-        prefs.getInt("added", -1),
-        prefs.getLong("elapsedMs", 0),
+        delta(state.ready, prefs.getInt("periodPreviews", -1)),
+        prefs.getLong("periodStart", 0),
+        prefs.getLong("periodActiveMs", 0),
         thermal,
         prefs.getBoolean("lowSpace", false),
         prefs.getBoolean("sourceUnavailable", false),
@@ -90,11 +93,15 @@ final class DashboardObservation {
         new Stage(
             prefs.getInt("placeholderReady", -1),
             state.total,
-            prefs.getInt("placeholderAdded", -1)),
+            delta(prefs.getInt("placeholderReady", -1), prefs.getInt("periodPlaceholders", -1))),
         new Stage(
             prefs.getInt("analysisReady", -1),
             prefs.getInt("analysisTotal", -1),
-            prefs.getInt("analysisAdded", -1)));
+            delta(prefs.getInt("analysisReady", -1), prefs.getInt("periodAnalyses", -1))));
+  }
+
+  private static int delta(int current, int initial) {
+    return initial >= 0 && initial <= current ? current - initial : -1;
   }
 
   record Stage(int ready, int total, int added) {
@@ -118,6 +125,7 @@ final class DashboardObservation {
       boolean charging,
       boolean transferring,
       int added,
+      long periodStart,
       long elapsedMs,
       boolean thermal,
       boolean lowSpace,
@@ -136,6 +144,7 @@ final class DashboardObservation {
     this.charging = charging;
     this.transferring = transferring;
     this.added = known && added >= 0 && added <= ready ? added : -1;
+    this.periodStart = periodStart;
     this.elapsedMs = elapsedMs;
     this.thermal = thermal;
     this.lowSpace = lowSpace;
@@ -159,6 +168,7 @@ final class DashboardObservation {
         false,
         -1,
         0,
+        0,
         false,
         false,
         false,
@@ -180,6 +190,7 @@ final class DashboardObservation {
         charging,
         transferring,
         added,
+        periodStart,
         elapsedMs,
         thermal,
         lowSpace,
@@ -223,10 +234,18 @@ final class DashboardObservation {
     String s = name + "。" + stageStatus(index) + "。";
     String[] labels = fields(index);
     for (int n = 0; n < labels.length; n++) s += labels[n] + "、" + spokenValue(index, n) + "。";
-    String progress = stageProgress(index);
+    String progress = spokenProgress(index);
     return s
-        + (progress.isEmpty() ? "" : progress.replace("枚/分", "枚毎分") + "。")
+        + (progress.isEmpty() ? "" : progress + "。")
         + (stageTime(index) > 0 ? (old() ? "前回の観測時刻、" : "観測時刻、") + time() : "時刻の記録はありません");
+  }
+
+  String spokenProgress(int index) {
+    return spokenProgress(stageProgress(index));
+  }
+
+  static String spokenProgress(String progress) {
+    return progress.replace("枚/分", "枚毎分").replace("〜", "から").replace("\n", "まで、");
   }
 
   String spokenValue(int index, int field) {
@@ -263,8 +282,13 @@ final class DashboardObservation {
     };
   }
 
-  private String runLabel() {
-    return kind == JobState.Kind.RUNNING && !old() ? "今回" : "前回";
+  private String interval() {
+    var date = new SimpleDateFormat("M/d", Locale.JAPAN);
+    Date start = new Date(periodStart), end = new Date(at);
+    var clock = new SimpleDateFormat("HH:mm:ss", Locale.JAPAN);
+    String from = date.format(start) + " " + clock.format(start);
+    String until = date.format(start).equals(date.format(end)) ? "" : date.format(end) + " ";
+    return from + "〜" + until + clock.format(end);
   }
 
   private String rate(int added) {
@@ -296,18 +320,22 @@ final class DashboardObservation {
 
   String stageProgress(int index) {
     Stage stage = stage(index);
-    if (stage.added < 0 || stage.total == 0) return "";
-    String line = runLabel() + " +" + count(stage.added) + "枚";
-    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return line;
+    if (stage.total <= 0) return "";
+    if (stage.added < 0) return "処理枚数は未計測";
+    if (periodStart <= 0 || periodStart > at || elapsedMs < 0 || elapsedMs > at - periodStart)
+      return "計測期間は不明";
+    String line = interval() + "\n" + count(stage.added) + "枚処理";
     String speed = rate(stage.added);
     if (!speed.isEmpty()) line += "　" + speed.replace("枚", "枚/分");
-    if (!active() || stage.ready == stage.total) return line;
+    if (old() || stage.ready == stage.total) return line;
+    if (!active()) return line + "　残り時間は未定";
     long age = System.currentTimeMillis() - at;
-    if (failed > 0 || age < 0 || age >= 30000) return line + "　残り時間は未定";
+    if (age < 0 || age >= 30000) return line + "　残り時間は未定";
     if (elapsedMs < 10000 || stage.added < 3) return line + "　残り時間を計算中";
     return line
         + "　残り約"
-        + PhotoReviewTime.duration(stage.total - stage.ready, elapsedMs, stage.added);
+        + PhotoReviewTime.duration(stage.total - stage.ready, elapsedMs, stage.added)
+        + (failed > 0 ? "（再試行の時間は未定）" : "");
   }
 
   String timestamp() {
@@ -338,6 +366,7 @@ final class DashboardObservation {
     b.putBoolean("charging", charging);
     b.putBoolean("transferring", transferring);
     b.putInt("added", added);
+    b.putLong("periodStart", periodStart);
     b.putLong("elapsedMs", elapsedMs);
     b.putBoolean("thermal", thermal);
     b.putBoolean("lowSpace", lowSpace);
@@ -366,6 +395,7 @@ final class DashboardObservation {
           b.getBoolean("charging", true),
           b.getBoolean("transferring"),
           b.getInt("added", -1),
+          b.getLong("periodStart"),
           b.getLong("elapsedMs"),
           b.getBoolean("thermal"),
           b.getBoolean("lowSpace"),

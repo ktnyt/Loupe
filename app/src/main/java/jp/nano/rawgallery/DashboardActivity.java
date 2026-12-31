@@ -291,7 +291,7 @@ public final class DashboardActivity extends DiagnosticActivity {
       job();
       fixed("", ABOUT[detail]);
       fixed("技術名", TECH[detail]);
-      fixed("数値について", COUNTS[detail] + " 速度は今回の処理で増えた枚数から求めます。残り時間は、このペースで続いた場合の目安です。");
+      fixed("数値について", COUNTS[detail] + " 速度は、表示期間中にこの工程で処理した枚数を、写真の準備に使った時間で割った平均です。残り時間は同じ速さで処理を続けた場合の目安で、停止時間は含みません。");
       LinearLayout legend = column();
       fixedInto(legend, "印について", "時計に戻る矢印の印は、前回の観測値と時刻を表します。現在の進行状況を確かめた値ではありません。");
       content.addView(legend);
@@ -435,6 +435,7 @@ public final class DashboardActivity extends DiagnosticActivity {
           bar.setIndicatorColor(observation.old() ? GalleryUi.MUTED : GalleryUi.ACCENT);
           String progress = observation.stageProgress(index);
           speed.setText(progress.replace("　残り", "\n残り"));
+          speed.setContentDescription(DashboardObservation.spokenProgress(progress));
           speed.setVisibility(progress.isEmpty() ? View.GONE : View.VISIBLE);
         });
   }
