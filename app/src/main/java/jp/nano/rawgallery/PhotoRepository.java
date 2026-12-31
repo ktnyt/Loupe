@@ -476,13 +476,12 @@ public final class PhotoRepository {
                 () -> mediaState(volume),
                 observation -> scanMedia(volume, observation, mediaRows),
                 () -> storage == null ? null : storage.mediaQuery(volume));
-        if (read == null) {
+        if (read == null || !read.complete()) {
           unavailableMedia.add(volume);
           continue;
         }
         result.putAll(read.photos());
-        if (read.complete()) completedRemovableVolumes.add(volume);
-        else unavailableMedia.add(volume);
+        completedRemovableVolumes.add(volume);
       }
     } finally {
       recordScanTime(recorder, request, "index.scan_mediastore", mediaStarted);
