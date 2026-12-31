@@ -1426,7 +1426,10 @@ public final class CameraDifferentialService extends Service {
           || !ImportProgress.INSTANCE.getActive()
           || ImportProgress.INSTANCE.getStopRequested()) return;
       boolean current = SdFileProgress.current() != null;
-      if (current || showing) notifyProgress();
+      if (current || showing) {
+        ImportProgress.INSTANCE.fileProgressChanged();
+        notifyProgress();
+      }
       showing = current;
       handler.postDelayed(this, 1000);
     }

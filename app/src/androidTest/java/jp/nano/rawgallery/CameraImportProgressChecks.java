@@ -156,6 +156,21 @@ final class CameraImportProgressChecks {
                   "video advances independently of file count");
             });
         capture(t, screen, dir, "video-copy");
+        var updated = new AtomicBoolean();
+        Runnable observer =
+            () -> {
+              var progress = ImportProgressPresentation.current();
+              updated.set(
+                  progress.done == 0 && progress.total == 2 && progress.primary.contains("50%"));
+            };
+        p.addListener(observer);
+        try {
+          file.advance(1L << 30);
+          p.fileProgressChanged();
+          require(updated.get(), "gallery observes file progress without item completion");
+        } finally {
+          p.removeListener(observer);
+        }
       }
       try (var file = new SdFileProgress(SdFileProgress.Phase.VERIFY, 4L << 30)) {
         TagDetailChecks.ui(

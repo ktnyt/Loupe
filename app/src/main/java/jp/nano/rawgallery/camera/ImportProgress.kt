@@ -122,6 +122,9 @@ object ImportProgress {
         listeners.remove(listener)
     }
 
+    // File byte counts live outside PhotoState. Refresh observers at the notification cadence.
+    fun fileProgressChanged() = changed()
+
     private fun changed() {
         listeners.forEach(Runnable::run)
     }
