@@ -112,6 +112,33 @@ final class CloudVideo {
       hold("no known transfer volume",3100);
       ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,0,now));
       hold("checking remaining receipts",3100);
+      long stamp=SystemClock.elapsedRealtime();
+      var slow=new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),300_000_000_000L,0,stamp-80000);
+      slow.verified(300_000_000,4000,stamp-50000);
+      slow.verified(300_000_000,4000,stamp-20000);
+      var one=new E2AutoSync.Candidate(new PhotoRepository.Photo(android.net.Uri.parse("content://media/external/file/30101"),"example1.MP4","DCIM/",534_000_000,100,0),"external_primary","demo",30101);
+      var two=new E2AutoSync.Candidate(new PhotoRepository.Photo(android.net.Uri.parse("content://media/external/file/30102"),"example2.MP4","DCIM/",895_000_000,100,0),"external_primary","demo",30102);
+      var left=slow.observe(one,stamp-19000);
+      var right=slow.observe(two,stamp-17000);
+      state(prefs,JobState.Kind.RUNNING,8900,false,"");
+      prefs.edit().putInt("failed",2).commit();
+      ref.set(null,slow);
+      hold("two outstanding transfers, no recent bytes",2500);
+      left.startBytes(one.photo().size);
+      right.startBytes(two.photo().size);
+      for(int i=1;i<=6;i++){
+        left.bytesRead(250_000_000+i*8_000_000);
+        right.bytesRead(100_000_000+i*6_000_000);
+        hold("upload progress with stable item count "+i,1100);
+      }
+      left.bytesRead(one.photo().size);
+      right.bytesRead(154_000_000);
+      hold("transmitted, not confirmed",1900);
+      left.verifying();
+      right.bytesRead(170_000_000);
+      hold("waiting for verification",1900);
+      slow.finished(one);
+      slow.finished(two);
       long done=SystemClock.elapsedRealtime();
       var tail=new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),100_000_000L,0,done-4000);
       tail.startBatch(done-130000,2);

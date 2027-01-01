@@ -253,9 +253,9 @@ for n in $(seq 1 300); do
   if ! kill -0 "$runner"; then cat "$out/result.txt"; exit 1; fi
   sleep 0.5
 done
-phone shell screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 98 /sdcard/cloud-status.mp4 > "$out/recorder.txt" 2>&1 &
+phone shell screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 115 /sdcard/cloud-status.mp4 > "$out/recorder.txt" 2>&1 &
 rec=$!
-phone emu screenrecord start --time-limit 99 "$work/backup.webm" || true
+phone emu screenrecord start --time-limit 116 "$work/backup.webm" || true
 wait "$runner" || true
 cat "$out/result.txt"
 phone logcat -d -s LoupeVideo:I LoupeE2Flow:I > "$out/observations.txt"
