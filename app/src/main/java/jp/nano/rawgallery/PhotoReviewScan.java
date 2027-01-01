@@ -12,18 +12,41 @@ import jp.nano.rawgallery.PhotoRepository.Photo;
 final class PhotoReviewScan {
   static final int EDGE = 384;
 
-  record Member(Photo photo, String reason, float eyeX, float eyeY) {}
+  record Member(Photo photo, List<String> reasons, float eyeX, float eyeY) {
+    Member(Photo photo, String reason, float eyeX, float eyeY) {
+      this(photo, reason.isEmpty() ? List.of() : List.of(reason), eyeX, eyeY);
+    }
 
-  record Candidate(List<Member> members, int highlight) {
-    Candidate {
+    String reason() {
+      return String.join("・", reasons);
+    }
+
+    Member withReason(String reason) {
+      var result = new ArrayList<>(reasons);
+      result.add(reason);
+      return new Member(photo, List.copyOf(result), eyeX, eyeY);
+    }
+  }
+
+  record Candidate(List<Member> members, int highlight, String filter) {
+    Candidate(List<Member> members, int highlight) {
+      this(members, preferred(members, highlight), "");
+    }
+
+    private static int preferred(List<Member> members, int highlight) {
       if (BurstReview.SIMILAR.equals(members.get(highlight).reason())) {
-        for (int i = 0; i < members.size(); i++) {
-          if (!BurstReview.SIMILAR.equals(members.get(i).reason())) {
-            highlight = i;
-            break;
-          }
-        }
+        for (int i = 0; i < members.size(); i++)
+          if (!BurstReview.SIMILAR.equals(members.get(i).reason())) return i;
       }
+      return highlight;
+    }
+
+    List<Candidate> matching(String reason) {
+      var matches = new ArrayList<Candidate>();
+      for (int i = 0; i < members.size(); i++)
+        if (members.get(i).reasons().contains(reason))
+          matches.add(new Candidate(members, i, reason));
+      return matches;
     }
 
     Member featured() {
@@ -43,6 +66,14 @@ final class PhotoReviewScan {
     private final PhotoRepository repository;
     private final PhotoReviewSource photos;
     private final PhotoReviewBlocker blocker;
+
+    public Object stamp() {
+      return photos.stamp();
+    }
+
+    public boolean resume(Object key) {
+      return key instanceof PhotoReviewSource.Stamp stamp && photos.resume(stamp);
+    }
 
     public String blocker() {
       return blocker.describe();
@@ -138,16 +169,35 @@ final class PhotoReviewScan {
     return true;
   }
 
+  static final String MISSING_BIRD = "鳥が見当たらない";
+
+  // The caller splits sequences at protected, unreadable or unrelated frames. Only a
+  // successful negative detection counts. Ambiguous detections are not negatives.
+  static BitSet missingBirds(List<BurstReview.Frame> sequence) {
+    var missing = new BitSet();
+    boolean seen = false;
+    for (int i = 0; i < sequence.size(); i++) {
+      var frame = sequence.get(i);
+      if (frame == null || frame.scene() == null) continue;
+      if (frame.box() != null) seen = true;
+      else if (frame.absent()) missing.set(i);
+    }
+    if (!seen) missing.clear();
+    return missing;
+  }
+
   private void collect(List<Candidate> batch) {
     var grouped = new BitSet();
     if (frames.size() >= 2) {
+      var missing = missingBirds(frames);
+      for (int i = missing.nextSetBit(0); i >= 0; i = missing.nextSetBit(i + 1))
+        members.set(i, members.get(i).withReason(MISSING_BIRD));
       for (var group : BurstReview.groups(frames)) {
         List<Member> sequence = new ArrayList<>();
         for (int index : group.indices()) {
           Member item = members.get(index);
           String comparison = group.reasons().get(sequence.size());
-          String reason = item.reason().isEmpty() ? comparison : item.reason() + "・" + comparison;
-          sequence.add(new Member(item.photo(), reason, item.eyeX(), item.eyeY()));
+          sequence.add(item.withReason(comparison));
           grouped.set(index);
         }
         batch.add(new Candidate(List.copyOf(sequence), group.highlight()));

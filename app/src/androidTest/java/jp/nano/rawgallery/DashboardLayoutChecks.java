@@ -209,7 +209,7 @@ final class DashboardLayoutChecks {
       return "PASS "
           + measured
           + captures
-          + " synthetic real-device captures: 18 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
+          + " synthetic real-device captures: 18 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, filter choices, filtered and dense grids, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
           + output
           + "\n";
     } finally {
@@ -319,7 +319,7 @@ final class DashboardLayoutChecks {
         if (connected && width == 400) {
           storageFrame(t, scroll, false);
           PhotoReviewChecks.run(t, screen, output);
-          captures += 6;
+          captures += 10;
         }
       }
       return captures;

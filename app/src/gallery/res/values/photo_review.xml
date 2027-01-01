@@ -7,5 +7,8 @@
     <string name="review_position" translatable="false">見比べる　%1$d / %2$d枚</string>
     <string name="review_groups" translatable="false">%1$,d枚を確認　比較 %2$,d組・単独の候補 %3$,d枚</string>
     <string name="review_group_name" translatable="false">%1$d枚を比較　%2$s</string>
-    <string name="review_flagged" translatable="false">気になる点があるものだけ（%1$,d件）</string>
+    <string name="review_filter_count" translatable="false">%1$s（%2$,d件）</string>
+    <string name="review_tile_count" translatable="false">%1$,d枚</string>
+    <string name="review_filter_title" translatable="false">理由　%1$s</string>
+    <string name="review_previous" translatable="false">前回の結果（%1$s）　%2$s</string>
 </resources>

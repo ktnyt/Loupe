@@ -3,11 +3,11 @@ package jp.nano.rawgallery;
 import android.app.Instrumentation;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.view.View;
 import android.view.inspector.WindowInspector;
 import android.widget.ImageView;
+import android.widget.ListView;
 import java.io.File;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -39,33 +39,34 @@ final class PhotoReviewChecks {
           "three photo review reasons and loaded previews",
           () -> {
             var list = screen.list;
-            if (list.getCount() != 3 || list.getChildCount() != 3) return false;
-            for (int i = 0; i < 3; i++) {
-              View row = list.getChildAt(i);
-              ImageView image = ExpressiveUiChecks.find(row, ImageView.class);
-              if (image == null
-                  || !image.isShown()
-                  || !image.isLaidOut()
-                  || !(image.getDrawable() instanceof BitmapDrawable)) return false;
-            }
+            if (list.getCount() != 3 || list.getChildCount() != 3 || !loaded(screen)) return false;
             return SyncControlChecks.find(
                         screen.getWindow().getDecorView(),
                         screen.getString(R.string.photo_review_candidates, 4, 3))
                     != null
-                && SyncControlChecks.find(list, "暗すぎる") != null
-                && SyncControlChecks.find(list, "明るすぎる") != null
-                && SyncControlChecks.find(list, "ブレ・ピンボケの疑い") != null;
+                && describes(list.getChildAt(0), "dark.jpg", "暗すぎる")
+                && describes(list.getChildAt(1), "bright.jpg", "明るすぎる")
+                && describes(list.getChildAt(2), "soft.jpg", "ブレ・ピンボケの疑い");
           });
       ConsistencyLayoutChecks.frame(t, screen.list);
       DashboardLayoutChecks.capture(t, output, "photo-review-results.png");
+      chooseFilter(t, screen, "ブレ・ピンボケの疑い", 1, output);
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "only soft.jpg after filtering",
+          () ->
+              screen.list.getCount() == 1
+                  && screen.list.getChildCount() == 1
+                  && describes(screen.list.getChildAt(0), "soft.jpg", "ブレ・ピンボケの疑い")
+                  && loaded(screen));
+      ConsistencyLayoutChecks.frame(t, screen.list);
+      DashboardLayoutChecks.capture(t, output, "photo-review-filtered.png");
       TagDetailChecks.ui(
           t,
           () -> {
             var list = screen.list;
-            int position = list.getPositionForView(SyncControlChecks.find(list, "ブレ・ピンボケの疑い"));
-            View row = list.getChildAt(position - list.getFirstVisiblePosition());
-            if (!list.performItemClick(row, position, list.getItemIdAtPosition(position)))
-              throw new AssertionError("open photo review candidate");
+            if (!list.performItemClick(list.getChildAt(0), 0, list.getItemIdAtPosition(0)))
+              throw new AssertionError("open filtered candidate");
           });
       View[] dialog = {null};
       AlbumTagEntryChecks.waitFor(
@@ -89,7 +90,32 @@ final class PhotoReviewChecks {
       DashboardLayoutChecks.capture(t, output, "photo-review-zoom.png");
       TagDetailChecks.ui(t, () -> click(dialog[0], "閉じる"));
       AlbumTagEntryChecks.waitFor(
-          t, "return to results", () -> screen.hasWindowFocus() && screen.list.getCount() == 3);
+          t,
+          "return to filtered results",
+          () -> screen.hasWindowFocus() && screen.list.getCount() == 1);
+      int scans = samples.scans;
+      samples.allowRestore = true;
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            screen.leaveResults();
+            if (screen.list.getCount() != 0)
+              throw new AssertionError("hidden results retained by grid");
+            screen.restorePrevious();
+          });
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "previous filter restored without a new scan",
+          () ->
+              screen.list.getCount() == 1
+                  && loaded(screen)
+                  && describes(screen.list.getChildAt(0), "soft.jpg", "ブレ・ピンボケの疑い")
+                  && samples.scans == scans);
+      chooseFilter(t, screen, "すべて", 3, null);
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "restore all reasons",
+          () -> screen.list.getCount() == 3 && screen.list.getChildCount() == 3);
       samples.available = false;
       TagDetailChecks.ui(
           t,
@@ -116,6 +142,75 @@ final class PhotoReviewChecks {
         AlbumTagEntryChecks.waitFor(t, "return to storage", storage::hasWindowFocus);
       }
     }
+  }
+
+  private static boolean describes(View tile, String name, String reason) {
+    String description = String.valueOf(tile.getContentDescription());
+    return description.contains(name) && description.contains(reason);
+  }
+
+  private static boolean loaded(PhotoReviewActivity screen) {
+    var grid = screen.list;
+    if (grid.getNumColumns() < 2 || grid.getChildCount() == 0 || grid.isLayoutRequested())
+      return false;
+    for (int i = 0; i < grid.getChildCount(); i++) {
+      View tile = grid.getChildAt(i);
+      ImageView image = ExpressiveUiChecks.find(tile, ImageView.class);
+      if (image == null || !image.isShown() || !image.isLaidOut() || image.getDrawable() == null)
+        return false;
+    }
+    return true;
+  }
+
+  private static void chooseFilter(
+      Instrumentation t, PhotoReviewActivity screen, String reason, int count, File menuCapture)
+      throws Exception {
+    View root = screen.getWindow().getDecorView();
+    String option = screen.getString(R.string.review_filter_count, reason, count);
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          View filter = root.findViewWithTag("review-filter");
+          if (filter == null || !filter.isShown() || !filter.performClick())
+            throw new AssertionError("open reason filter");
+        });
+    ListView[] choices = {null};
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "filter choice " + option,
+        () -> {
+          for (View view : WindowInspector.getGlobalWindowViews()) {
+            if (view == root || !view.hasWindowFocus()) continue;
+            var list = ExpressiveUiChecks.find(view, ListView.class);
+            if (list != null && SyncControlChecks.find(list, option) != null) {
+              choices[0] = list;
+              return true;
+            }
+          }
+          return false;
+        });
+    var list = choices[0];
+    ConsistencyLayoutChecks.frame(t, list);
+    if (menuCapture != null)
+      DashboardLayoutChecks.capture(t, menuCapture, "photo-review-filter.png");
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          View row = SyncControlChecks.find(list, option);
+          int position = list.getPositionForView(row);
+          if (!list.performItemClick(row, position, list.getItemIdAtPosition(position)))
+            throw new AssertionError("select " + option);
+        });
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "applied " + option,
+        () ->
+            screen.hasWindowFocus()
+                && screen.list.getCount() == count
+                && ((android.widget.TextView) root.findViewWithTag("review-filter"))
+                    .getText()
+                    .toString()
+                    .contains(option));
   }
 
   private static Bitmap fixture(Instrumentation t, String name) throws java.io.IOException {
@@ -188,30 +283,22 @@ final class PhotoReviewChecks {
                       != null);
       ConsistencyLayoutChecks.frame(t, screen.list);
       DashboardLayoutChecks.capture(t, output, "photo-review-groups.png");
-      TagDetailChecks.ui(
+      chooseFilter(t, screen, "気になる点あり", 1, null);
+      AlbumTagEntryChecks.waitFor(
           t,
-          () -> {
-            View filter =
-                SyncControlChecks.find(root, screen.getString(R.string.review_flagged, 1));
-            if (!(filter instanceof android.widget.CheckBox checkbox)
-                || !checkbox.isShown()
-                || checkbox.isChecked())
-              throw new AssertionError("missing unchecked concern filter");
-            // CompoundButton toggles before dispatching the optional click listener.
-            checkbox.performClick();
-            if (!checkbox.isChecked()
-                || screen.list.getCount() != 1
-                || !(screen.list.getItemAtPosition(0) instanceof PhotoReviewScan.Candidate item)
-                || !item.photo().name.equals("dark.jpg"))
-              throw new AssertionError("expected only dark.jpg");
-            checkbox.performClick();
-            if (checkbox.isChecked() || screen.list.getCount() != 2)
-              throw new AssertionError("expected group and dark.jpg");
-          });
+          "only dark.jpg among concerns",
+          () ->
+              screen.list.getCount() == 1
+                  && screen.list.getChildCount() == 1
+                  && describes(screen.list.getChildAt(0), "dark.jpg", "暗すぎる"));
+      chooseFilter(t, screen, "すべて", 2, null);
       AlbumTagEntryChecks.waitFor(
           t,
           "comparison visible",
-          () -> screen.list.getChildCount() == 2 && SyncControlChecks.find(root, "似た構図") != null);
+          () ->
+              screen.list.getCount() == 2
+                  && screen.list.getChildCount() == 2
+                  && describes(screen.list.getChildAt(0), "bird-01.jpg", "似た構図"));
       TagDetailChecks.ui(t, () -> screen.list.performItemClick(screen.list.getChildAt(0), 0, 0));
       View first = awaitFrame(t, "bird-01.jpg");
       ConsistencyLayoutChecks.frame(t, first);
@@ -223,10 +310,144 @@ final class PhotoReviewChecks {
       View returned = awaitFrame(t, "bird-01.jpg");
       TagDetailChecks.ui(t, () -> click(returned, "閉じる"));
       AlbumTagEntryChecks.waitFor(t, "back to comparison list", screen::hasWindowFocus);
+      checkMissingBird(t, screen, bird);
+      checkMany(t, screen, output, bird, empty, box);
     } finally {
       bird.recycle();
       empty.recycle();
     }
+  }
+
+  private static void checkMissingBird(Instrumentation t, PhotoReviewActivity screen, Bitmap bird)
+      throws Exception {
+    var burst =
+        new Samples() {
+          int frame;
+
+          @Override
+          public List<Photo> eligible(BooleanSupplier stopped) {
+            return List.of(photo("seen"), photo("absent-1"), photo("absent-2"));
+          }
+
+          @Override
+          public boolean adjacent(Photo a, Photo b) {
+            return true;
+          }
+
+          @Override
+          public float[] bird(int[] pixels, int w, int h) {
+            return frame++ == 0 ? new float[] {.2f, .2f, .6f, .6f, .9f} : new float[0];
+          }
+
+          @Override
+          public Bitmap read(Photo p, int edge) {
+            // Hold composition constant so this case isolates detector results from scene grouping.
+            return Bitmap.createScaledBitmap(bird, edge, edge * 2 / 3, true);
+          }
+        };
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          screen.source = burst;
+          click(screen.getWindow().getDecorView(), "もう一度確認");
+        });
+    var grid = screen.list;
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "one burst with two missing birds",
+        () -> grid.getCount() == 1 && grid.getChildCount() == 1 && loaded(screen));
+    String reason = "鳥が見当たらない";
+    chooseFilter(t, screen, reason, 2, null);
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "one tile per absent frame",
+        () ->
+            grid.getChildCount() == 2
+                && loaded(screen)
+                && describes(grid.getChildAt(0), "absent-1.jpg", reason)
+                && describes(grid.getChildAt(1), "absent-2.jpg", reason)
+                && ((PhotoReviewScan.Candidate) grid.getItemAtPosition(1))
+                    .photo()
+                    .name
+                    .equals("absent-2.jpg"));
+    TagDetailChecks.ui(
+        t, () -> grid.performItemClick(grid.getChildAt(1), 1, grid.getItemIdAtPosition(1)));
+    View second = awaitFrame(t, "absent-2.jpg");
+    TagDetailChecks.ui(t, () -> click(second, "閉じる"));
+    AlbumTagEntryChecks.waitFor(t, "return to missing bird results", screen::hasWindowFocus);
+    chooseFilter(t, screen, "すべて", 1, null);
+  }
+
+  private static void checkMany(
+      Instrumentation t,
+      PhotoReviewActivity screen,
+      File output,
+      Bitmap bird,
+      Bitmap empty,
+      float[] box)
+      throws Exception {
+    int groups = 32;
+    var pairs =
+        new Samples() {
+          @Override
+          public List<Photo> eligible(BooleanSupplier stopped) {
+            var photos = new java.util.ArrayList<Photo>();
+            for (int i = 0; i < groups; i++) {
+              String prefix = (i % 3 == 1 ? "empty" : "bird") + i;
+              photos.add(photo(prefix + "-a"));
+              photos.add(photo(prefix + "-b"));
+            }
+            return photos;
+          }
+
+          @Override
+          public boolean adjacent(Photo a, Photo b) {
+            return a.name.endsWith("-a.jpg") && b.name.endsWith("-b.jpg");
+          }
+
+          @Override
+          public float[] bird(int[] pixels, int w, int h) {
+            return box;
+          }
+
+          @Override
+          public Bitmap read(Photo p, int edge) {
+            Bitmap original = p.name.startsWith("bird") ? bird : empty;
+            return Bitmap.createScaledBitmap(original, edge, edge * 2 / 3, true);
+          }
+        };
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          screen.source = pairs;
+          click(screen.getWindow().getDecorView(), "もう一度確認");
+        });
+    var grid = screen.list;
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "many comparison tiles",
+        () -> grid.getCount() == groups && grid.getChildCount() >= 4 && loaded(screen));
+    ConsistencyLayoutChecks.frame(t, grid);
+    DashboardLayoutChecks.capture(t, output, "photo-review-many.png");
+    TagDetailChecks.ui(
+        t,
+        () -> {
+          View column = (View) grid.getParent();
+          var params = column.getLayoutParams();
+          params.width = GalleryUi.dp(screen, 320);
+          column.setLayoutParams(params);
+          enlargeText(column);
+          grid.setSelection(groups - 1);
+        });
+    ConsistencyLayoutChecks.frame(t, grid);
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "last comparison after scrolling the narrow grid",
+        () ->
+            grid.getLastVisiblePosition() == groups - 1
+                && loaded(screen)
+                && describes(grid.getChildAt(grid.getChildCount() - 1), "empty31-a.jpg", "似た構図"));
+    DashboardLayoutChecks.capture(t, output, "photo-review-grid-narrow.png");
   }
 
   private static void checkNarrowComparison(Instrumentation t, View root, File output)
@@ -425,6 +646,17 @@ final class PhotoReviewChecks {
     volatile boolean valid = true, available = true, hold = true;
     volatile String blocker;
     volatile int scans;
+    volatile boolean allowRestore;
+
+    @Override
+    public Object stamp() {
+      return "synthetic";
+    }
+
+    @Override
+    public boolean resume(Object stamp) {
+      return allowRestore && valid && "synthetic".equals(stamp);
+    }
 
     @Override
     public boolean unchanged() {

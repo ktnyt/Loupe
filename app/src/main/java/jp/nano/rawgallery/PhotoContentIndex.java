@@ -28,11 +28,19 @@ final class PhotoContentIndex {
 
   private static final Map<String, Observed> observations = new ConcurrentHashMap<>();
 
+  private static volatile long revision;
+
+  static long publicationRevision() {
+    return revision;
+  }
+
   static synchronized boolean publishVerified(
       long mount, Map<String, PhotoContents.Identity> links) {
     var before = active;
     active = new Publication(mount, Map.copyOf(links));
-    return !before.equals(active) && (!links.isEmpty() || !before.links.isEmpty());
+    boolean changed = !before.equals(active) && (!links.isEmpty() || !before.links.isEmpty());
+    if (changed) revision++;
+    return changed;
   }
 
   static synchronized boolean invalidatePublication() {
