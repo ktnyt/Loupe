@@ -111,7 +111,7 @@ final class E2TransferDashboardChecks {
               E2TransferStatus.begin(E2TransferStatus.Kind.ORIGINAL_DOWNLOAD, bucket, 2_000_000)) {
         original.bytesRead(1_000_000);
         requireText(test, activity, "自動バックアップ · アップロード中", false);
-        requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 失敗 2件", false);
+        requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 原本の失敗 2件", false);
         requireText(test, activity, "復元一覧 · 取得中", false);
         requireText(test, activity, "オリジナル · 取得中 · ", false);
         capture(context, test, "e2-transfer-dashboard.png");
@@ -142,8 +142,13 @@ final class E2TransferDashboardChecks {
           .commit();
       record(upload, JobState.Kind.RUNNING, false);
       requireText(test, activity, "自動バックアップ · 対象を確認中", false);
-      requireText(test, activity, "前回の計測 · 確認済み 1,124 / 7,021件", false);
+      requireText(test, activity, "前回の計測 · 原本 · 確認済み 1,124 / 7,021件", false);
       worker.set(false);
+      upload.edit().putString("syncStep", "CATALOG_FAILED").commit();
+      record(upload, JobState.Kind.PARTIAL, true);
+      requireText(test, activity, "復元一覧の保存に失敗", false);
+      requireText(test, activity, "15分以降", false);
+      upload.edit().remove("syncStep").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);
@@ -268,13 +273,21 @@ final class E2TransferDashboardChecks {
 
   private static void checkPendingScreen(
       Context context, Instrumentation test, E2SyncActivity activity) throws Exception {
-    requireText(test, activity, "未同期の件数と容量を更新", false);
+    if (hasText(test, activity, "内訳だけを再集計", false))
+      throw new AssertionError("Details should start collapsed");
+    test.runOnMainSync(
+        () ->
+            AlbumTagEntryChecks.button(activity.getWindow().getDecorView(), "端末とSDカードの内訳")
+                .performClick());
+    requireText(test, activity, "内訳だけを再集計", false);
     requireText(test, activity, " 集計", false);
     test.runOnMainSync(
         () -> {
           var button = findUpdate(activity.getWindow().getDecorView());
           if (button == null || !button.isEnabled() || !button.performClick())
             throw new AssertionError("Pending inventory refresh is unavailable");
+          if (!hasText(activity.getWindow().getDecorView(), " 集計", false))
+            throw new AssertionError("Lost previous inventory");
           button.requestRectangleOnScreen(
               new android.graphics.Rect(0, 0, button.getWidth(), button.getHeight()), true);
         });
@@ -284,8 +297,8 @@ final class E2TransferDashboardChecks {
   }
 
   private static View findUpdate(View view) {
-    if (view instanceof android.widget.Button button
-        && "未同期の件数と容量を更新".contentEquals(button.getText())) return button;
+    if (view instanceof android.widget.Button button && "内訳だけを再集計".contentEquals(button.getText()))
+      return button;
     if (view instanceof ViewGroup group)
       for (int i = 0; i < group.getChildCount(); i++) {
         View found = findUpdate(group.getChildAt(i));

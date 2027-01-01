@@ -540,7 +540,7 @@ final class E2AutoSync {
     for (int shift = 56; shift >= 0; shift -= 8) digest.update((byte) (value >>> shift));
   }
 
-  private static String mediaStamp(Context context, String bucket) {
+  static String mediaStamp(Context context, String bucket) {
     try {
       List<String> volumes = new ArrayList<>(MediaStore.getExternalVolumeNames(context));
       if (volumes.isEmpty()) return null;

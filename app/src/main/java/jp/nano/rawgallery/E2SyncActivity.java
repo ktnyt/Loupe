@@ -63,6 +63,7 @@ public final class E2SyncActivity extends DiagnosticActivity {
   protected void onResume() {
     super.onResume();
     applySystemBarAppearance();
+    panel.resumeInventory();
     main.post(refresh);
   }
 
