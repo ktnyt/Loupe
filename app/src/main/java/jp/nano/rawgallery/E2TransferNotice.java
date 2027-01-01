@@ -36,20 +36,23 @@ final class E2TransferNotice implements Runnable {
         PendingIntent.getActivity(
             context, ID, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     boolean counted = state != null && state.countsKnown && state.total > 0;
+    boolean waiting = state != null && E2SourceVolumes.waiting(E2AutoSync.state(context));
     String detail =
-        publishing
-            ? "復元一覧に反映中"
-            : !counted
-                ? "対象を確認中"
-                : "原本を "
-                    + state.ready
-                    + " / "
-                    + state.total
-                    + " 件確認"
-                    + (state.failed > 0 ? " · 失敗 " + state.failed + "件" : "");
+        waiting
+            ? "外部ストレージの再接続待ち"
+            : publishing
+                ? "復元一覧に反映中"
+                : !counted
+                    ? "対象を確認中"
+                    : "原本を "
+                        + state.ready
+                        + " / "
+                        + state.total
+                        + " 件確認"
+                        + (state.failed > 0 ? " · 失敗 " + state.failed + "件" : "");
     return new Notification.Builder(context, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_upload)
-        .setContentTitle("クラウドに同期中")
+        .setContentTitle(waiting ? "クラウド同期を保留中" : "クラウドに同期中")
         .setContentText(detail)
         .setContentIntent(open)
         .setProgress(counted ? state.total : 0, counted ? state.ready : 0, !counted || publishing)

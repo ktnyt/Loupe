@@ -129,6 +129,7 @@ final class E2TransferDashboardChecks {
       requireText(test, activity, "オリジナル · 未実行", false);
 
       worker.set(true);
+      checkSourceWait(test, activity, context, bucket, upload, worker);
       record(upload, JobState.Kind.RUNNING, true);
       var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
       if (notice.contentIntent == null
@@ -381,6 +382,61 @@ final class E2TransferDashboardChecks {
         if (openDashboardLink(group.getChildAt(i))) return true;
     }
     return false;
+  }
+
+  private static void checkSourceWait(
+      Instrumentation test,
+      E2SyncActivity activity,
+      Context context,
+      String bucket,
+      SharedPreferences prefs,
+      AtomicBoolean worker)
+      throws Exception {
+    var absent = java.util.Set.of("abcd-1234");
+    var batch = new E2AutoSync.Batch(prefs, "test-volume", 7021);
+    batch.ready = batch.reportedReady = 1124;
+    batch.failed = batch.reportedFailed = 2;
+    var time = new java.util.concurrent.atomic.AtomicLong();
+    var probe =
+        new E2SourceVolumes(
+            () -> time.get() < 12_000 ? java.util.Set.of("9876-5432") : absent,
+            time::get,
+            ms -> {
+              if (time.get() == 0) {
+                requireText(test, activity, "自動バックアップ · 外部ストレージの再接続待ち", false);
+                requireText(test, activity, "再接続を確認中 · あと最大", false);
+                requireText(test, activity, "残り 5,895件 · 原本の失敗 2件", false);
+                if (hasText(test, activity, "転送速度を計測中", false)
+                    || hasText(test, activity, "同期の残り", false))
+                  throw new AssertionError("Do not present transfer ETA while waiting for storage");
+                var notice =
+                    E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
+                if (!"外部ストレージの再接続待ち"
+                    .contentEquals(
+                        notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)))
+                  throw new AssertionError("Notification did not identify the unavailable source");
+              }
+              time.addAndGet(ms);
+            });
+    var continuation =
+        E2AutoSync.waitForSource(
+            context, prefs, bucket, () -> false, probe, absent, absent, batch, 7021);
+    if (!bucket.equals(continuation.destination())
+        || prefs.getInt("batchReady", 0) != 1124
+        || prefs.getInt("batchFailed", 0) != 2)
+      throw new AssertionError(
+          "Short interruption lost progress or scheduled the wrong destination");
+    var gone = new E2SourceVolumes(() -> java.util.Set.of("9876-5432"), time::get, time::addAndGet);
+    if (E2AutoSync.waitForSource(
+                context, prefs, bucket, () -> false, gone, absent, absent, batch, 7021)
+            .destination()
+        != null) throw new AssertionError("Do not loop on a different card");
+    worker.set(false);
+    requireText(test, activity, "接続後に「今すぐ同期」で再確認できます", false);
+    var edit = prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep");
+    E2AutoSync.clearBatch(edit);
+    edit.commit();
+    worker.set(true);
   }
 
   private static void record(SharedPreferences upload, JobState.Kind kind, boolean known) {

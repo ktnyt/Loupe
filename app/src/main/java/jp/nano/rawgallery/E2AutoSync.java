@@ -84,6 +84,7 @@ final class E2AutoSync {
     int reportedReady, reportedFailed;
     String fallbackIdentity = "";
     boolean lowSpace;
+    String interruptedVolume;
 
     Batch(SharedPreferences preferences, String identity, int total) {
       this.identity = identity;
@@ -162,6 +163,7 @@ final class E2AutoSync {
 
   static void clearBatch(SharedPreferences.Editor editor) {
     editor
+        .remove(E2SourceVolumes.BATCH)
         .remove("batchIdentity")
         .remove("batchReady")
         .remove("batchFailed")
@@ -179,6 +181,8 @@ final class E2AutoSync {
     CONNECTION,
     INVENTORY,
     VALIDATE,
+    SOURCE_WAIT,
+    SOURCE_DEFERRED,
     CATALOG_BEFORE,
     TRANSFER,
     CATALOG_AFTER,
@@ -451,7 +455,7 @@ final class E2AutoSync {
           .putBoolean("publishingCatalog", false)
           .apply();
     SyncStep step = SyncStep.START;
-    preferences.edit().remove("syncStep").apply();
+    preferences.edit().remove("syncStep").remove(E2SourceVolumes.SINCE).apply();
     Batch batch = null;
     int total = 0;
     try (E2Photos e2 = new E2Photos(context, network)) {
@@ -484,6 +488,7 @@ final class E2AutoSync {
       String inventory = null;
       boolean reconciled = false;
       if (media != null
+          && preferences.getStringSet(E2SourceVolumes.DEFERRED, Set.of()).isEmpty()
           && !settledMedia.isEmpty()
           && !settledInventory.isEmpty()
           && snapshot(context, false).kind == JobState.Kind.COMPLETE
@@ -529,6 +534,32 @@ final class E2AutoSync {
         requireRunning(stopped);
         inventory = batchIdentity(bucket, photos);
       }
+      E2SourceVolumes volumes = new E2SourceVolumes(context);
+      var sources = volumes.inventory(preferences, photos);
+      if (!sources.newlyMissing().isEmpty()) {
+        step = SyncStep.SOURCE_WAIT;
+        return waitForSource(
+            context,
+            preferences,
+            bucket,
+            stopped,
+            volumes,
+            sources.missing(),
+            sources.newlyMissing(),
+            null,
+            0);
+      }
+      boolean deferred = !sources.missing().isEmpty();
+      if (deferred && photos.removeIf(photo -> sources.missing().contains(photo.volume())))
+        inventory = batchIdentity(bucket, photos);
+      synchronized (E2Settings.DESTINATION_LOCK) {
+        requireDestination(context, bucket, stopped);
+        if (!preferences
+            .edit()
+            .putStringSet(E2SourceVolumes.BATCH, sources.active())
+            .putStringSet(E2SourceVolumes.DEFERRED, sources.missing())
+            .commit()) throw new IOException("原本の接続状態を記録できません");
+      }
       total = photos.size();
       batch = new Batch(preferences, inventory, total);
       OriginalSource originals = photo -> PhotoRepository.original(context, photo.photo());
@@ -570,10 +601,26 @@ final class E2AutoSync {
           slots,
           context,
           bucket,
-          recent);
+          recent,
+          volumes);
       currentRate = null;
 
       requireDestination(context, bucket, stopped);
+      if (batch.interruptedVolume != null) {
+        step = SyncStep.SOURCE_WAIT;
+        Set<String> missing = new HashSet<>(sources.missing());
+        missing.add(batch.interruptedVolume);
+        return waitForSource(
+            context,
+            preferences,
+            bucket,
+            stopped,
+            volumes,
+            missing,
+            Set.of(batch.interruptedVolume),
+            batch,
+            total);
+      }
       boolean unfinished = batch.processed() < total;
       boolean resume = batch.shouldContinue(total, readyBefore);
       Log.i(
@@ -593,7 +640,7 @@ final class E2AutoSync {
       if (unfinished) checkpoint(context, preferences, batch, bucket, stopped);
       step = SyncStep.CATALOG_AFTER;
       E2Cleanup.Plan cleanup =
-          unfinished || batch.lowSpace
+          unfinished || batch.lowSpace || deferred
               ? null
               : E2Cleanup.plan(context, e2, photos, bucket, stopped);
       long catalogStart = SystemClock.elapsedRealtime();
@@ -601,7 +648,8 @@ final class E2AutoSync {
       long catalogElapsed = SystemClock.elapsedRealtime() - catalogStart;
       step = SyncStep.SAVE;
       boolean emptyOnly =
-          !catalogFailed
+          !deferred
+              && !catalogFailed
               && !preferences.getBoolean("catalogWaiting", false)
               && media != null
               && onlyEmptyFailures(
@@ -615,7 +663,8 @@ final class E2AutoSync {
               && media.equals(mediaStamp(context, bucket));
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
-          !catalogFailed
+          !deferred
+              && !catalogFailed
               && !unfinished
               && batch.failed == 0
               && cleanup == null
@@ -642,7 +691,10 @@ final class E2AutoSync {
       else if (unfinished) step = SyncStep.INCOMPLETE;
       else if (emptyOnly) step = SyncStep.EMPTY_SOURCE;
       else if (batch.failed != 0) step = SyncStep.ITEM_FAILED;
-      else step = SyncStep.DONE;
+      else if (deferred) {
+        kind = JobState.Kind.PAUSED;
+        step = SyncStep.SOURCE_DEFERRED;
+      } else step = SyncStep.DONE;
       preferences.edit().putString("syncStep", step.name()).apply();
       publish(preferences, kind, batch.reportedReady, total, batch.reportedFailed, true);
       Log.i(
@@ -688,6 +740,58 @@ final class E2AutoSync {
     } finally {
       currentRate = null;
     }
+  }
+
+  static FollowUp waitForSource(
+      Context context,
+      SharedPreferences prefs,
+      String bucket,
+      BooleanSupplier stopped,
+      E2SourceVolumes volumes,
+      Set<String> missing,
+      Set<String> newlyMissing,
+      Batch batch,
+      int total)
+      throws Exception {
+    long started = SystemClock.elapsedRealtime();
+    // A source may disappear between two sweeps, before this one's cursor exists.
+    boolean known = batch != null || bucket.equals(prefs.getString("lastCountBucket", ""));
+    int ready = batch != null ? batch.ready : prefs.getInt("lastReady", 0);
+    int failed = batch != null ? batch.failed : prefs.getInt("lastFailed", 0);
+    if (batch == null) total = prefs.getInt("lastTotal", 0);
+    synchronized (E2Settings.DESTINATION_LOCK) {
+      requireDestination(context, bucket, stopped);
+      var edit =
+          prefs
+              .edit()
+              .putStringSet(E2SourceVolumes.DEFERRED, missing)
+              .putString("syncStep", SyncStep.SOURCE_WAIT.name())
+              .putLong(E2SourceVolumes.SINCE, started);
+      if (batch != null) batch.save(edit);
+      if (!edit.commit()) throw new IOException("同期の進捗を保存できません");
+      publish(prefs, JobState.Kind.RUNNING, ready, total, failed, known);
+    }
+    Log.i(
+        "LoupeE2Flow",
+        "transfer source_wait ready=" + ready + " total=" + total + " failed=" + failed);
+    boolean back = volumes.await(newlyMissing, stopped);
+    synchronized (E2Settings.DESTINATION_LOCK) {
+      requireDestination(context, bucket, stopped);
+      prefs
+          .edit()
+          .remove(E2SourceVolumes.SINCE)
+          .putString("syncStep", back ? SyncStep.INCOMPLETE.name() : SyncStep.SOURCE_WAIT.name())
+          .apply();
+      publish(
+          prefs, back ? JobState.Kind.WAITING : JobState.Kind.PAUSED, ready, total, failed, known);
+    }
+    Log.i(
+        "LoupeE2Flow",
+        "transfer source_returned="
+            + back
+            + " elapsed_ms="
+            + (SystemClock.elapsedRealtime() - started));
+    return back ? new FollowUp(bucket, false) : FollowUp.NONE;
   }
 
   static void reportLowSpace(SharedPreferences preferences) {
@@ -796,6 +900,35 @@ final class E2AutoSync {
       String bucket,
       RecentTransfers recent)
       throws Exception {
+    transferBatch(
+        preferences,
+        photos,
+        batch,
+        stopped,
+        mayAdmit,
+        usableSpace,
+        transfer,
+        slots,
+        context,
+        bucket,
+        recent,
+        null);
+  }
+
+  static void transferBatch(
+      SharedPreferences preferences,
+      List<Candidate> photos,
+      Batch batch,
+      BooleanSupplier stopped,
+      BooleanSupplier mayAdmit,
+      LongSupplier usableSpace,
+      Function<Candidate, Transfer> transfer,
+      int slots,
+      Context context,
+      String bucket,
+      RecentTransfers recent,
+      E2SourceVolumes volumes)
+      throws Exception {
     if (batch.processed() >= photos.size() || stopped.getAsBoolean()) return;
     long checkpointAt = SystemClock.elapsedRealtime();
     int savedPrefix = batch.processed();
@@ -832,6 +965,15 @@ final class E2AutoSync {
         if (outcome.ready()
             && photos.get(index).generation() <= 0
             && outcome.fallbackHash() == null) outcome = new Transfer(false, null);
+        if (!outcome.ready()
+            && !outcome.lowSpace()
+            && volumes != null
+            && volumes.disconnected(photos.get(index), stopped)) {
+          // Never advance or count a disconnected row. Receipts beyond this gap are reusable.
+          batch.interruptedVolume = photos.get(index).volume();
+          break;
+        }
+        if (stopped.getAsBoolean()) break;
         batch.lowSpace |= outcome.lowSpace();
         if (outcome.ready()) batch.reportedReady++;
         else batch.reportedFailed++;

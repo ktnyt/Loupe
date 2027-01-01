@@ -26,6 +26,8 @@ final class E2BatchChecks {
     String name = "e2-batch-check-" + UUID.randomUUID();
     SharedPreferences preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE);
     try {
+      E2SourceVolumeChecks.run(preferences);
+      check(preferences.edit().clear().commit(), "Clear volume test fixtures");
       E2AutoSync.Candidate first = candidate(1, 11);
       E2AutoSync.Candidate second = candidate(2, 12);
       E2AutoSync.Candidate third = candidate(3, 13);
