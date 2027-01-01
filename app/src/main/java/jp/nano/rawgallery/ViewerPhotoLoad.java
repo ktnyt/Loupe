@@ -59,7 +59,7 @@ final class ViewerPhotoLoad {
           image -> display.preview(preview, image),
           trace,
           ViewerTrace.PREVIEW);
-      if (E2GalleryMetadata.digest(photo) != null) return;
+
     } catch (Exception missingPreview) {
       boolean aborted = cancelled(missingPreview, cancelled);
       if (trace != null)
@@ -73,6 +73,8 @@ final class ViewerPhotoLoad {
               display.previewUnavailable();
             });
     }
+    // A missing thumbnail is not consent to download a cloud original.
+    if (E2GalleryMetadata.digest(photo) != null) return;
     readOriginal(context, repository, photo, main, current, display, trace);
   }
 

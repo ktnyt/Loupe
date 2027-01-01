@@ -624,62 +624,71 @@ final class E2Cleanup {
     String key = record.getString("key");
     if (!OriginalCache.supportsSize(photo.size) || !allowed.getAsBoolean()) return false;
     remote.check(record);
+    File thumb = thumbnail(c, key);
     if (!allowed.getAsBoolean() || !E2SyncJob.ORIGINALS.tryLock()) return false;
     try {
-      verifyLocal(c, candidate, record);
-      File thumb = thumbnail(c, key);
-      Files.createDirectories(thumb.getParentFile().toPath());
-      var durable = new android.util.AtomicFile(thumb);
-      var stream = durable.startWrite();
+      boolean existing = thumb.exists();
       try {
-        stream.write(card.preview());
-        stream.getFD().sync();
-        durable.finishWrite(stream);
-      } catch (IOException error) {
-        durable.failWrite(stream);
-        throw error;
-      }
-      if (!java.util.Arrays.equals(durable.readFully(), card.preview()))
-        throw new IOException("プレビューの保存に失敗しました");
-      synchronized (E2Settings.DESTINATION_LOCK) {
-        var latest = records.get(key);
-        if (latest == null
-            || !"verified".equals(latest.optString("state"))
-            || !E2RecoveryCatalog.sameOriginal(record, latest)
-            || recentlyRestored(c, record.getString("sha"), retention)
-            || PhotoMove.protectsStaged(c, card.gallery().uri)
-            || PhotoMove.protectsStaged(c, photo.uri)
-            || !allowed.getAsBoolean()) return false;
-        E2AutoSync.requireCurrentRevision(c, candidate);
-        var uri =
-            android.content.ContentUris.withAppendedId(
-                MediaStore.Files.getContentUri(candidate.volume()),
-                android.content.ContentUris.parseId(photo.uri));
-        records.put(record, RELEASING);
-        if (!allowed.getAsBoolean()) {
-          records.put(record, "verified");
-          return false;
+        verifyLocal(c, candidate, record);
+        Files.createDirectories(thumb.getParentFile().toPath());
+        var durable = new android.util.AtomicFile(thumb);
+        var stream = durable.startWrite();
+        try {
+          stream.write(card.preview());
+          stream.getFD().sync();
+          durable.finishWrite(stream);
+        } catch (IOException error) {
+          durable.failWrite(stream);
+          throw error;
         }
-        int changed =
-            c.getContentResolver()
-                .delete(
-                    uri,
-                    "generation_modified=? AND _size=? AND volume_name=? AND _display_name=? AND relative_path=? AND date_modified=?",
-                    new String[] {
-                      Long.toString(candidate.generation()),
-                      Long.toString(photo.size),
-                      candidate.volume(),
-                      photo.name,
-                      photo.folder,
-                      Long.toString(photo.modified)
-                    });
-        if (changed != 1) {
-          if (changed == 0) records.put(record, "verified");
-          throw new IOException("保存先の原本が変わりました");
+        if (!java.util.Arrays.equals(durable.readFully(), card.preview()))
+          throw new IOException("プレビューの保存に失敗しました");
+        synchronized (E2Settings.DESTINATION_LOCK) {
+          var latest = records.get(key);
+          if (latest == null
+              || !"verified".equals(latest.optString("state"))
+              || !E2RecoveryCatalog.sameOriginal(record, latest)
+              || recentlyRestored(c, record.getString("sha"), retention)
+              || PhotoMove.protectsStaged(c, card.gallery().uri)
+              || PhotoMove.protectsStaged(c, photo.uri)
+              || !allowed.getAsBoolean()) return false;
+          E2AutoSync.requireCurrentRevision(c, candidate);
+          var uri =
+              android.content.ContentUris.withAppendedId(
+                  MediaStore.Files.getContentUri(candidate.volume()),
+                  android.content.ContentUris.parseId(photo.uri));
+          records.put(record, RELEASING);
+          if (!allowed.getAsBoolean()) {
+            records.put(record, "verified");
+            return false;
+          }
+          int changed =
+              c.getContentResolver()
+                  .delete(
+                      uri,
+                      "generation_modified=? AND _size=? AND volume_name=? AND _display_name=? AND relative_path=? AND date_modified=?",
+                      new String[] {
+                        Long.toString(candidate.generation()),
+                        Long.toString(photo.size),
+                        candidate.volume(),
+                        photo.name,
+                        photo.folder,
+                        Long.toString(photo.modified)
+                      });
+          if (changed != 1) {
+            if (changed == 0) records.put(record, "verified");
+            throw new IOException("保存先の原本が変わりました");
+          }
+          records.put(record, RELEASED);
         }
-        records.put(record, RELEASED);
+        return true;
+      } finally {
+        if (!existing && thumb.exists()) {
+          var stored = records.get(key);
+          if (stored != null && "verified".equals(stored.optString("state")))
+            Files.deleteIfExists(thumb.toPath());
+        }
       }
-      return true;
     } finally {
       E2SyncJob.ORIGINALS.unlock();
     }

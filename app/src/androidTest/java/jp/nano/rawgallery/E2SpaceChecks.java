@@ -126,6 +126,9 @@ final class E2SpaceChecks {
               row -> require(VERSION.equals(row.getString("version")), "remote version")),
           "A changed backup version invalidates the earlier download");
       require(Arrays.equals(original, f.read(source)), "Version change keeps the local card file");
+      require(
+          !new File(context.getFilesDir(), "e2-previews/" + key + "-thumb.webp").exists(),
+          "No private preview for a rejected release");
       records.put(receipt, "verified");
       require(
           E2Cleanup.commitCard(
@@ -203,6 +206,43 @@ final class E2SpaceChecks {
               Files.write(partial.toPath(), original);
             });
     File restored = new File(recovered.uri.getPath());
+    // An already cached file makes any unintended automatic original stage observable without
+    // networking.
+    Files.delete(preview.file.toPath());
+    var main = new android.os.Handler(android.os.Looper.getMainLooper());
+    var steps = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    ViewerPhotoLoad.read(
+        context,
+        new PhotoRepository(context),
+        archived,
+        main,
+        () -> true,
+        new ViewerPhotoLoad.Display() {
+          public void preview(PhotoRepository.Preview source, Bitmap bitmap) {
+            steps.add("preview");
+            bitmap.recycle();
+          }
+
+          public void previewUnavailable() {
+            steps.add("missing");
+          }
+
+          public void original(PhotoRepository.Preview source, Bitmap bitmap) {
+            steps.add("original");
+            bitmap.recycle();
+          }
+
+          public void originalUnavailable(boolean legacy) {
+            steps.add("failed");
+          }
+        });
+    var rendered = new java.util.concurrent.CountDownLatch(1);
+    main.post(rendered::countDown);
+    require(
+        rendered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            && steps.equals(java.util.List.of("missing")),
+        "Missing preview waits for user action");
+
     try {
       require(
           Arrays.equals(original, Files.readAllBytes(restored.toPath())),

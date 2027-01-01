@@ -3244,6 +3244,11 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void showPhoto(int position, boolean fromRanking, String origin) {
+    showPhoto(position, fromRanking, origin, null);
+  }
+
+  private void showPhoto(
+      int position, boolean fromRanking, String origin, android.net.Uri requestedOriginal) {
     rebindRecordKeys(position);
     PhotoRepository.Photo photo =
         position >= 0 && position < photos.size() ? photos.get(position) : null;
@@ -3450,6 +3455,7 @@ public final class MainActivity extends DiagnosticActivity {
           @Override
           public void previewUnavailable() {
             model.setText("");
+            if (onZoom) originalUnavailable(false, "プレビューを表示できません");
           }
 
           @Override
@@ -3488,6 +3494,14 @@ public final class MainActivity extends DiagnosticActivity {
                 legacy
                     ? () -> showLegacyRestoreGuidance("")
                     : () -> showPhoto(position, fromRanking);
+            if (onZoom && activePreview == null) {
+              action = "クラウドから原本を取得";
+              recover =
+                  () -> {
+                    if (current.getAsBoolean())
+                      showPhoto(position, fromRanking, ViewerTrace.OTHER, photo.uri);
+                  };
+            }
             if (onZoom && activePreview != null) {
               viewer.requestOriginal = recoverOriginal;
               recover = recoverOriginal;
@@ -3530,7 +3544,12 @@ public final class MainActivity extends DiagnosticActivity {
         };
     viewing =
         actions.submit(
-            () -> ViewerPhotoLoad.read(this, repository, photo, main, current, display, trace));
+            () -> {
+              if (onZoom && photo.uri.equals(requestedOriginal))
+                ViewerPhotoLoad.readOriginal(
+                    this, repository, photo, main, current, display, trace);
+              else ViewerPhotoLoad.read(this, repository, photo, main, current, display, trace);
+            });
   }
 
   private void endViewerTrace(String reason) {
