@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
@@ -71,6 +72,10 @@ final class E2AutoSync {
 
   interface OriginalSource {
     InputStream open(Candidate candidate) throws IOException;
+  }
+
+  interface RevisionCheck {
+    void check(Candidate candidate) throws IOException;
   }
 
   static final class Batch {
@@ -170,6 +175,7 @@ final class E2AutoSync {
     CATALOG_FAILED,
     INCOMPLETE,
     ITEM_FAILED,
+    EMPTY_SOURCE,
     DONE,
     UNKNOWN
   }
@@ -482,6 +488,19 @@ final class E2AutoSync {
       boolean catalogFailed = E2CatalogSync.finish(context, e2, bucket, stopped, cleanup, resume);
       long catalogElapsed = SystemClock.elapsedRealtime() - catalogStart;
       step = SyncStep.SAVE;
+      boolean emptyOnly =
+          !catalogFailed
+              && !preferences.getBoolean("catalogWaiting", false)
+              && media != null
+              && onlyEmptyFailures(
+                  batch,
+                  photos,
+                  bucket,
+                  e2.settings.records::verifiedKeys,
+                  originals,
+                  photo -> requireCurrentRevision(context, photo),
+                  stopped)
+              && media.equals(mediaStamp(context, bucket));
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
           !catalogFailed
@@ -509,6 +528,7 @@ final class E2AutoSync {
       if (batch.lowSpace) step = SyncStep.LOW_SPACE;
       else if (catalogFailed) step = SyncStep.CATALOG_FAILED;
       else if (unfinished) step = SyncStep.INCOMPLETE;
+      else if (emptyOnly) step = SyncStep.EMPTY_SOURCE;
       else if (batch.failed != 0) step = SyncStep.ITEM_FAILED;
       else step = SyncStep.DONE;
       preferences.edit().putString("syncStep", step.name()).apply();
@@ -531,7 +551,7 @@ final class E2AutoSync {
         recent.remember(inventory, catalogElapsed);
         return new FollowUp(bucket, false);
       }
-      return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
+      return emptyOnly || (kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket))
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
     } catch (Exception e) {
@@ -571,6 +591,46 @@ final class E2AutoSync {
 
   private static JobState.Kind failureKind(Batch batch) {
     return batch != null && batch.reportedReady > 0 ? JobState.Kind.PARTIAL : JobState.Kind.FAILED;
+  }
+
+  // Older checkpoints store only counts. Reconstruct the missing set from current receipts,
+  // including the saved prefix, before changing the retry policy for the whole sweep.
+  static boolean onlyEmptyFailures(
+      Batch batch,
+      List<Candidate> photos,
+      String bucket,
+      Supplier<Set<String>> verifiedKeys,
+      OriginalSource originals,
+      RevisionCheck revisions,
+      BooleanSupplier stopped) {
+    if (batch.failed <= 0
+        || batch.lowSpace
+        || batch.processed() != photos.size()
+        || batch.reportedFailed != batch.failed
+        || batch.reportedReady != batch.ready) return false;
+    try {
+      requireRunning(stopped);
+      Set<String> verified = verifiedKeys.get();
+      int empty = 0;
+      for (int i = 0; i < photos.size(); i++) {
+        if (i % 64 == 0) requireRunning(stopped);
+        Candidate photo = photos.get(i);
+        if (photo.generation() <= 0) return false;
+        if (verified.contains(key(photo, bucket, Long.toString(photo.generation())))) continue;
+        if (photo.photo().size != 0 || ++empty > batch.failed) return false;
+        requireRunning(stopped);
+        revisions.check(photo);
+        try (InputStream in = originals.open(photo)) {
+          if (in.read() != -1) return false;
+        }
+        requireRunning(stopped);
+        revisions.check(photo);
+      }
+      requireRunning(stopped);
+      return empty == batch.failed;
+    } catch (IOException | RuntimeException unavailable) {
+      return false;
+    }
   }
 
   static void transferBatch(

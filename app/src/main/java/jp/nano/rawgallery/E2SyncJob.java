@@ -412,6 +412,7 @@ public final class E2SyncJob extends JobService {
                         }
                         if (requested
                             && !cancel.get()
+                            && !result.retryUnnecessary()
                             && kind != JobState.Kind.COMPLETE
                             && (destination != null
                                 || kind == JobState.Kind.PAUSED
@@ -424,17 +425,18 @@ public final class E2SyncJob extends JobService {
                         }
                         boolean rearmed = media && enabled(this) && scheduleMediaJob(this);
                         if (!rearmed) jobFinished(params, media && enabled(this));
-                        if (!cancel.get()
-                            && result.retryUnnecessary()
-                            && kind == JobState.Kind.COMPLETE
-                            && enabled(this)) {
+                        boolean recovery = ensureRecoverySchedule(this);
+                        if (!recovery) Log.w("LoupeE2Sync", "Recovery scheduling declined");
+                        if (!cancel.get() && result.retryUnnecessary() && ready(this, target)) {
                           JobScheduler scheduler = getSystemService(JobScheduler.class);
-                          if (rearmed || (!media && scheduler.getPendingJob(MEDIA_CHANGED) != null))
+                          boolean observing =
+                              rearmed || (!media && scheduler.getPendingJob(MEDIA_CHANGED) != null);
+                          if (mayClearRetry(kind, result, observing, recovery)) {
                             cancelDeferredRetries(scheduler, params.getJobId());
+                            return;
+                          }
                         }
                       }
-                      if (!ensureRecoverySchedule(this))
-                        Log.w("LoupeE2Sync", "Recovery scheduling declined");
                       if (cancel.get()) return;
                       long delay = nextDelayMillis(kind, destination);
                       if (delay >= 0)
@@ -449,6 +451,16 @@ public final class E2SyncJob extends JobService {
           }
         });
     return true;
+  }
+
+  static boolean mayClearRetry(
+      JobState.Kind kind, E2AutoSync.FollowUp result, boolean observing, boolean recovery) {
+    return result.retryUnnecessary()
+        && observing
+        && recovery
+        && (kind == JobState.Kind.COMPLETE
+            || kind == JobState.Kind.PARTIAL
+            || kind == JobState.Kind.FAILED);
   }
 
   static long nextDelayMillis(JobState.Kind kind, String destination) {

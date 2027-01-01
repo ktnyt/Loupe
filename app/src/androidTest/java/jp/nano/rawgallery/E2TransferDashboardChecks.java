@@ -263,6 +263,12 @@ final class E2TransferDashboardChecks {
       upload.edit().putBoolean("catalogWaiting", true).commit();
       requireText(test, activity, "復元一覧に未反映の原本があります", false);
       upload.edit().remove("catalogWaiting").remove("syncStep").remove("failureReason").commit();
+      record(upload, JobState.Kind.PARTIAL, true);
+      upload.edit().putString("syncStep", "EMPTY_SOURCE").putInt("ready", 7019).commit();
+      requireText(test, activity, "残り 0件 · 原本の失敗 2件", false);
+      requireText(test, activity, "0バイトの原本は保管できません", false);
+      requireText(test, activity, "「今すぐ同期」で再確認します", false);
+      upload.edit().remove("syncStep").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);

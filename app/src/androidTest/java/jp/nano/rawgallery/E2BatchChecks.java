@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -140,6 +141,7 @@ final class E2BatchChecks {
       check(
           cleared.commit() && new E2AutoSync.Batch(preferences, identity, total).processed() == 0,
           "Reset must discard the old cursor");
+      emptyOriginals(preferences);
       fallback(preferences);
       outOfOrder(preferences);
       lowSpace(preferences);
@@ -280,6 +282,143 @@ final class E2BatchChecks {
             && E2SyncJob.nextDelayMillis(JobState.Kind.PARTIAL, "fixture") == retry
             && E2SyncJob.nextDelayMillis(JobState.Kind.COMPLETE, null) < 0,
         "Partial backup must use a delayed retry, and completion must stop retries");
+  }
+
+  private static void emptyOriginals(SharedPreferences preferences) throws Exception {
+    var first = candidate(10, 1, 0);
+    var second = candidate(11, 2, 0);
+    var saved = candidate(12, 3);
+    var photos = List.of(first, second, saved);
+    String identity = E2AutoSync.batchIdentity("fixture", photos);
+    // Simulate the old app's checkpoint with no per-item failure information.
+    check(
+        preferences
+            .edit()
+            .putString("batchIdentity", identity)
+            .putInt("batchReady", 0)
+            .putInt("batchFailed", 2)
+            .commit(),
+        "Could not save legacy failures");
+    var batch = new E2AutoSync.Batch(preferences, identity, photos.size());
+    E2AutoSync.transferBatch(
+        preferences,
+        photos,
+        batch,
+        () -> false,
+        () -> true,
+        ENOUGH_SPACE,
+        photo -> {
+          check(photo == saved, "A legacy checkpoint must resume at the tail");
+          return new E2AutoSync.Transfer(true, null);
+        });
+    String savedKey = E2AutoSync.key(saved, "fixture", "3");
+    String firstKey = E2AutoSync.key(first, "fixture", "1");
+    Set<String> verified = Set.of(savedKey);
+    var checked = new ArrayList<E2AutoSync.Candidate>();
+    E2AutoSync.OriginalSource empty = photo -> new ByteArrayInputStream(new byte[0]);
+    check(
+        E2AutoSync.onlyEmptyFailures(
+                batch, photos, "fixture", () -> verified, empty, checked::add, () -> false)
+            && checked.equals(List.of(first, first, second, second))
+            && E2AutoSync.resultKind(batch, false, false, false) == JobState.Kind.PARTIAL,
+        "Check both revisions of each missing original and keep the failure count");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            photo -> new ByteArrayInputStream(new byte[] {1}),
+            checked::add,
+            () -> false),
+        "Zero size in MediaStore must not hide nonempty bytes");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            photo -> {
+              throw new IOException();
+            },
+            checked::add,
+            () -> false),
+        "An inaccessible original must still be retried");
+    AtomicInteger revisions = new AtomicInteger();
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            empty,
+            photo -> {
+              if (revisions.incrementAndGet() == 2) throw new IOException();
+            },
+            () -> false),
+        "Replaced originals must invalidate the EOF observation");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> Set.of(), empty, checked::add, () -> false),
+        "A missing nonempty receipt must preserve retries");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> Set.of(firstKey, savedKey),
+            empty,
+            checked::add,
+            () -> false),
+        "The number of missing receipts must match the failure count");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            List.of(candidate(10, 0, 0), second, saved),
+            "fixture",
+            () -> verified,
+            empty,
+            checked::add,
+            () -> false),
+        "A missing generation must preserve retries");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> verified, empty, checked::add, () -> true),
+        "An interrupted scan must preserve retries");
+    var allFailed = new E2AutoSync.Batch(preferences, "empty", 2);
+    allFailed.failed = allFailed.reportedFailed = 2;
+    check(
+        E2AutoSync.onlyEmptyFailures(
+                allFailed,
+                List.of(first, second),
+                "fixture",
+                () -> Set.of(),
+                empty,
+                checked::add,
+                () -> false)
+            && E2AutoSync.resultKind(allFailed, false, false, false) == JobState.Kind.FAILED,
+        "A sweep with only empty originals must stay failed");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            allFailed, photos, "fixture", () -> verified, empty, checked::add, () -> false),
+        "An incomplete sweep must keep its continuation");
+    batch.lowSpace = true;
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> verified, empty, checked::add, () -> false),
+        "Low space must preserve retries");
+    for (JobState.Kind kind : List.of(JobState.Kind.PARTIAL, JobState.Kind.FAILED)) {
+      var clear = E2AutoSync.FollowUp.CLEAR_RETRY;
+      check(
+          E2SyncJob.mayClearRetry(kind, clear, true, true)
+              && !E2SyncJob.mayClearRetry(kind, clear, false, true)
+              && !E2SyncJob.mayClearRetry(kind, clear, true, false)
+              && !E2SyncJob.mayClearRetry(kind, E2AutoSync.FollowUp.NONE, true, true),
+          "Only confirmed empty failures with observation and recovery can skip the retry");
+    }
+    var reset = preferences.edit();
+    E2AutoSync.clearBatch(reset);
+    check(reset.commit(), "Could not reset empty original fixture");
   }
 
   private static void fallback(SharedPreferences preferences) throws Exception {
