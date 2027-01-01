@@ -95,11 +95,15 @@ final class CloudVideo {
       hold("measuring",3300);
       requested.setBoolean(null,true);
       prefs.edit().putBoolean("catalogWaiting",true).commit();
-      for(int j=0;j<7;j++) {
+      for(int j=6;j>=0;j--) {
         recent.verified(80_000_000,2300,SystemClock.elapsedRealtime()-1000*j);
       }
-      hold("user transfer and partial ETA",4200);
+      prefs.edit().putInt("failed",2).commit();
+      hold("user transfer and partial ETA",3100);
+      E2CatalogSync.saved(prefs,BUCKET,137000,90500,true);
+      hold("estimate with publication time",3200);
       state(prefs,JobState.Kind.RUNNING,5859,true,"");
+      prefs.edit().putInt("failed",2).putLong("publicationStarted",SystemClock.elapsedRealtime()-32000L).commit();
       hold("catalog update",3000);
       ref.set(null,null);
       state(prefs,JobState.Kind.RUNNING,5860,false,"");
@@ -125,6 +129,10 @@ final class CloudVideo {
       requested.setBoolean(null,false);
       worker.set(false);
       prefs.edit().remove("catalogWaiting").commit();
+      state(prefs,JobState.Kind.PARTIAL,29998,false,"");
+      prefs.edit().putString("syncStep","EMPTY_SOURCE").putInt("failed",2).commit();
+      hold("only empty originals left",4200);
+      prefs.edit().remove("syncStep").commit();
       state(prefs,JobState.Kind.COMPLETE,30000,false,"");
       hold("previous result",2000);
       prefs.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
@@ -140,6 +148,35 @@ final class CloudVideo {
       hold("job submission without credentials",6200);
       note("requested="+prefs.contains("explicitBackupRequest")+" scheduled="+prefs.contains("scheduledAt")+" state="+E2SyncJob.snapshot(c).kind);
       if(!prefs.contains("explicitBackupRequest"))throw new AssertionError("request token was not issued");
+      var panel=(E2Panel)screen.get(a);
+      var load=(View)AlbumTagEntryChecks.field(panel,"catalogLoad");
+      var scroll=(ScrollView)AlbumTagEntryChecks.field(panel,"scroll");
+      try (E2TransferStatus catalog=E2TransferStatus.begin(E2TransferStatus.Kind.CATALOG_DOWNLOAD,BUCKET,-1)){
+        t.runOnMainSync(()->{android.graphics.Rect rect=new android.graphics.Rect(); load.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(load,rect);scroll.scrollTo(0,rect.top-390);});
+        hold("download control and elapsed",5400);
+        catalog.complete(141000);
+      }
+      var rows=new E2RecoveryCatalog.Rows(BUCKET);
+      for(int i=1;i<=44;i++)rows.add(E2CatalogChecks.row(i,"Photo-"+i+".JPG","sample").put("bucket",BUCKET).put("size",8300000).put("verifiedAt",System.currentTimeMillis()));
+      var show=E2Panel.class.getDeclaredMethod("showSaved",String.class,E2RecoveryCatalog.SavedRows.class);show.setAccessible(true);
+      var reveal=E2Panel.class.getDeclaredMethod("revealRecoveryList");reveal.setAccessible(true);
+      var search=(EditText)AlbumTagEntryChecks.field(panel,"searchInput");
+      t.runOnMainSync(()->{
+        try{show.invoke(panel,BUCKET,rows.sorted());reveal.invoke(panel);}
+        catch(Exception e){throw new AssertionError(e);}
+      });
+      hold("loaded rows",2200);
+      t.runOnMainSync(()->{search.requestFocusFromTouch();
+        c.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(search,0);});
+      hold("start search",1750);
+      for(String query:new String[]{"p","photo-","photo-2","photo-27","photo-27.jpg","photo-27.jpgX"}) {
+        t.runOnMainSync(()->search.setText(query));
+        hold("filter length "+query.length(),query.length()>6?2200:600);
+      }
+      t.runOnMainSync(()->search.setText("photo-27.jpg"));
+      hold("matching after miss",1800);
+      ViewGroup list=(ViewGroup)AlbumTagEntryChecks.field(panel,"list");
+      t.runOnMainSync(()->{ if(list.getChildCount()!=1 || !list.getChildAt(0).getGlobalVisibleRect(new android.graphics.Rect()))throw new AssertionError("row not visible");});
       note("end");
       if(E2Pending.starts.get()!=0) throw new AssertionError("unexpected scan");
       t.runOnMainSync(d::finish);
