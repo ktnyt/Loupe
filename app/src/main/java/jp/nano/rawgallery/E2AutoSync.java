@@ -107,17 +107,29 @@ final class E2AutoSync {
         OriginalSource originals,
         BooleanSupplier stopped)
         throws Exception {
+      validateFallback(preferences, photos, originals, stopped, null);
+    }
+
+    void validateFallback(
+        SharedPreferences preferences,
+        List<Candidate> photos,
+        OriginalSource originals,
+        BooleanSupplier stopped,
+        RecentTransfers recent)
+        throws Exception {
       int prefix = processed();
       for (int i = 0; i < prefix; i++) {
         Candidate photo = photos.get(i);
         if (photo.generation() > 0) continue;
         String hash = null;
         try {
-          hash = readFallback(photo, originals, stopped);
+          hash = readFallback(photo, originals, stopped, recent);
         } catch (InterruptedIOException interrupted) {
           throw interrupted;
         } catch (IOException | RuntimeException unavailable) {
           requireRunning(stopped);
+        } finally {
+          if (recent != null) recent.finished(photo);
         }
         extendFallback(hash);
       }
@@ -197,7 +209,24 @@ final class E2AutoSync {
       long nextBoundarySeconds,
       boolean allAdmitted,
       boolean previous,
-      List<E2UploadProgress.Snapshot> uploads) {}
+      long measuredAt,
+      List<E2UploadProgress.Snapshot> uploads) {
+    long syncSeconds(long last, long duration, long now) {
+      // Age out old measurements, but price catalog work at the same instant as the byte balance.
+      if (now < last
+          || now - last > 4 * E2CatalogSync.PUBLISH_INTERVAL_MS
+          || measuredAt <= 0
+          || now < measuredAt) return -1;
+      return E2CatalogSync.estimatedSyncSeconds(
+          remainingSeconds,
+          last,
+          duration,
+          Math.max(last, measuredAt),
+          batchSeconds,
+          nextBoundarySeconds,
+          allAdmitted);
+    }
+  }
 
   private record Sample(long time, long bytes) {}
 
@@ -213,6 +242,7 @@ final class E2AutoSync {
     long started;
     private long batchMs = ADMISSION_MS;
     private long batchDeadline;
+    private long measuredAt;
     private volatile boolean allAdmitted;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
@@ -244,6 +274,7 @@ final class E2AutoSync {
       if (started - previous.get(previous.size() - 1).time() > FRESH_MS) return;
       started = history.started();
       samples.addAll(previous);
+      measuredAt = System.currentTimeMillis();
     }
 
     synchronized void remember(String inventory, long catalogMs) {
@@ -277,6 +308,7 @@ final class E2AutoSync {
       if (putMs <= 0 || bytes <= 0) return;
       trim(now - WINDOW_MS);
       samples.addLast(new Sample(now, bytes));
+      measuredAt = System.currentTimeMillis();
       Log.i("LoupeE2Rate", "verified bytes=" + bytes + " put_ms=" + putMs + " elapsed_ms=" + now);
     }
 
@@ -294,7 +326,9 @@ final class E2AutoSync {
         }
       }
       boolean partial = unknownCount != 0;
-      long nextBoundary = (Math.max(0, batchDeadline - now) + 999) / 1000;
+      long sampleTime = samples.isEmpty() ? now : samples.getLast().time();
+      long nextBoundary =
+          Math.min(batchMs / 1000, (Math.max(0, batchDeadline - sampleTime) + 999) / 1000);
       Rate measuring =
           new Rate(
               0,
@@ -305,6 +339,7 @@ final class E2AutoSync {
               nextBoundary,
               allAdmitted,
               false,
+              0,
               visible);
       if (samples.size() < 2) return measuring;
       // Measure between completions so the estimate does not sawtooth on each UI refresh.
@@ -331,6 +366,7 @@ final class E2AutoSync {
           nextBoundary,
           allAdmitted,
           previous,
+          measuredAt,
           visible);
     }
 
@@ -491,7 +527,11 @@ final class E2AutoSync {
       batch = new Batch(preferences, inventory, total);
       OriginalSource originals = photo -> PhotoRepository.original(context, photo.photo());
       step = SyncStep.VALIDATE;
-      batch.validateFallback(preferences, photos, originals, stopped);
+      var checking =
+          new RecentTransfers(bucket, new HashSet<>(), 0, -1, SystemClock.elapsedRealtime());
+      currentRate = checking;
+      batch.validateFallback(preferences, photos, originals, stopped, checking);
+      currentRate = null;
       int readyBefore = batch.ready;
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       int slots = parallelism(context);
@@ -975,7 +1015,8 @@ final class E2AutoSync {
     try {
       requireRunning(cancelled);
       requireCurrentRevision(context, candidate);
-      if (candidate.generation() <= 0) fallbackHash = readFallback(candidate, originals, cancelled);
+      if (candidate.generation() <= 0)
+        fallbackHash = readFallback(candidate, originals, cancelled, recent);
       saveIfNeeded(e2, candidate, bucket, fallbackHash, cancelled, recent);
       return new Transfer(true, fallbackHash);
     } catch (Exception e) {
@@ -992,12 +1033,19 @@ final class E2AutoSync {
   }
 
   private static String readFallback(
-      Candidate candidate, OriginalSource originals, BooleanSupplier stopped) throws Exception {
+      Candidate candidate,
+      OriginalSource originals,
+      BooleanSupplier stopped,
+      RecentTransfers recent)
+      throws Exception {
     requireRunning(stopped);
     long size = candidate.photo().size;
     if (size <= 0 || size > E2Archive.ORIGINAL_LIMIT) throw new IOException("オリジナルのサイズが対応範囲外です");
+    E2UploadProgress progress =
+        recent == null ? null : recent.observe(candidate, SystemClock.elapsedRealtime());
+    if (progress != null) progress.fingerprint();
     try (InputStream input = originals.open(candidate)) {
-      String hash = E2Archive.readHash(input, null, size);
+      String hash = E2Archive.readHash(input, null, size, progress);
       requireRunning(stopped);
       return hash;
     }

@@ -5,6 +5,8 @@ import android.os.SystemClock;
 /** One automatic upload. No file identifier or filename crosses into the dashboard. */
 final class E2UploadProgress implements E2Archive.ByteProgress {
   enum Stage {
+    FINGERPRINT,
+    LOOKUP,
     READING,
     PREPARING,
     SENDING,
@@ -24,6 +26,10 @@ final class E2UploadProgress implements E2Archive.ByteProgress {
     started = updated = now;
   }
 
+  synchronized void fingerprint() {
+    stage = Stage.FINGERPRINT;
+  }
+
   @Override
   public synchronized void startBytes(long size) {
     stage = stage == Stage.VERIFYING ? Stage.CHECKING_BYTES : Stage.SENDING;
@@ -38,6 +44,7 @@ final class E2UploadProgress implements E2Archive.ByteProgress {
     if (bytes == total) {
       stage =
           switch (stage) {
+            case FINGERPRINT -> Stage.LOOKUP;
             case READING -> Stage.PREPARING;
             case SENDING -> Stage.WAITING;
             default -> Stage.VERIFYING;

@@ -211,6 +211,29 @@ final class E2BatchChecks {
         "Do not carry byte counts across concurrent originals");
     active.finished(second);
     check(active.estimate(now + 6000).uploads().isEmpty(), "No stale progress on exit");
+
+    // With 80s of transfers and a 90s catalog save, time alone must not add a second save.
+    var boundary =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 800_000_000, 0, now - 55_000);
+    boundary.startBatch(now - 55_000, 2);
+    boundary.verified(175_000_000, 3000, now - 30_000);
+    boundary.verified(175_000_000, 3000, now - 20_000);
+    var original = boundary.estimate(now - 20_000);
+    long last = original.measuredAt() - 905_000;
+    var moving = boundary.observe(first, now - 19_000);
+    moving.startBytes(first.photo().size);
+    moving.bytesRead(1);
+    var previous = boundary.estimate(now);
+    check(
+        previous.previous()
+            && original.remainingSeconds() == 80
+            && original.syncSeconds(last, 90_000, original.measuredAt()) == 170
+            && previous.syncSeconds(last, 90_000, original.measuredAt() + 20_000) == 170,
+        "Reusing a verified sample must not move the admission boundary");
+    check(
+        previous.syncSeconds(last, 90_000, last + 3_600_001) == -1,
+        "Expired catalog measurements must not contribute to remaining time");
   }
 
   private static void transferEstimates() throws Exception {
@@ -525,6 +548,9 @@ final class E2BatchChecks {
     check(editor.commit(), "Could not persist the fallback content identity");
 
     E2AutoSync.Batch same = new E2AutoSync.Batch(preferences, identity, photos.size());
+    var observing =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 0, -1, android.os.SystemClock.elapsedRealtime());
     same.validateFallback(
         preferences,
         photos,
@@ -532,9 +558,30 @@ final class E2BatchChecks {
           check(
               candidate.equals(fallback),
               "Only the processed fallback prefix should open originals");
-          return new ByteArrayInputStream(original);
+          return new ByteArrayInputStream(original) {
+            @Override
+            public synchronized int read(byte[] data, int offset, int length) {
+              var observed = observing.estimate(android.os.SystemClock.elapsedRealtime() + 6000);
+              check(
+                  observed.uploads().size() == 1 && observed.remainingSeconds() < 0,
+                  "Show only the active fallback check");
+              var item = observed.uploads().get(0);
+              check(
+                  item.bytes() == pos
+                      && item.stage()
+                          == (pos == original.length
+                              ? E2UploadProgress.Stage.LOOKUP
+                              : E2UploadProgress.Stage.FINGERPRINT),
+                  "Fallback content checks report bytes separately from upload and verification");
+              return super.read(data, offset, Math.min(50, length));
+            }
+          };
         },
-        () -> false);
+        () -> false,
+        observing);
+    check(
+        observing.estimate(android.os.SystemClock.elapsedRealtime() + 6000).uploads().isEmpty(),
+        "Remove progress after validating the prefix");
     check(same.ready == 1, "Identical fallback bytes should keep the cursor");
     E2AutoSync.Batch drift = new E2AutoSync.Batch(preferences, identity, photos.size());
     drift.validateFallback(

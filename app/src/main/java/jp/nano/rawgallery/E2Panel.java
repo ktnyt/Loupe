@@ -531,8 +531,11 @@ final class E2Panel {
     }
     if (known && failed > 0 && (state.kind == JobState.Kind.RUNNING || continuing))
       counts += "\n失敗した原本は保管を確認できていません";
+    E2AutoSync.Rate rate =
+        current && running && state.kind == JobState.Kind.RUNNING && !publishing
+            ? E2AutoSync.rate(target)
+            : null;
     if (canEstimate) {
-      E2AutoSync.Rate rate = E2AutoSync.rate(target);
       if (publishing || !known || rate == null || continuing) {
         if (lastEstimate != null) counts += "\n直前の目安 · " + lastEstimate.text();
         if (publishing) counts += "\n残り時間は原本の転送再開後に再計算します";
@@ -546,14 +549,10 @@ final class E2Panel {
       } else if (rate.remainingSeconds() > 0) {
         long syncSeconds =
             catalogSaved && !catalogFailure
-                ? E2CatalogSync.estimatedSyncSeconds(
-                    rate.remainingSeconds(),
+                ? rate.syncSeconds(
                     preferences.getLong("catalogAt", 0),
                     preferences.getLong("catalogMs", 0),
-                    System.currentTimeMillis(),
-                    rate.batchSeconds(),
-                    rate.nextBoundarySeconds(),
-                    rate.allAdmitted())
+                    System.currentTimeMillis())
                 : -1;
         String label =
             syncSeconds > 0
@@ -575,9 +574,8 @@ final class E2Panel {
                 : new Estimate(
                     target, total, ready, failed, SystemClock.elapsedRealtime(), label + note);
       }
-      if (known && rate != null && !publishing && !continuing)
-        for (var item : rate.uploads()) counts += "\n" + progressText(item);
     }
+    if (rate != null) for (var item : rate.uploads()) counts += "\n" + progressText(item);
     if (current
         && !E2SyncJob.running()
         && state.kind != JobState.Kind.COMPLETE
@@ -701,6 +699,8 @@ final class E2Panel {
         android.text.format.Formatter.formatShortFileSize(activity, item.bytes()) + " / " + size;
     String stage =
         switch (item.stage()) {
+          case FINGERPRINT -> "内容を確認中 · " + amount;
+          case LOOKUP -> "保管記録を確認中 · " + size;
           case READING -> "読み出し中 · " + amount;
           case PREPARING -> "送信準備中 · " + size;
           case SENDING -> "送信中 · " + amount;
