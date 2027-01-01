@@ -294,6 +294,37 @@ final class E2CatalogChecks {
     check(order.matchingFilename("raw-version").isEmpty(), "Search matched non-filename metadata");
   }
 
+  private static void checkFragmentedIndex() throws Exception {
+    Bucket bucket = new Bucket();
+    JSONArray refs = new JSONArray();
+    for (int i = 1; i <= 512; i++) {
+      byte[] body =
+          new JSONArray().put(row(i, "short.jpg", "a")).toString().getBytes(StandardCharsets.UTF_8);
+      String sha = E2Archive.sha256(body);
+      String version = bucket.seed("loupe/catalog/parts/" + sha + ".json", body).version();
+      refs.put(new JSONObject().put("sha256", sha).put("version", version).put("count", 1));
+    }
+    bucket.seed(
+        INDEX,
+        envelope(
+            new JSONObject()
+                .put("schema", 2)
+                .put("created", 1234)
+                .put("bucket", BUCKET)
+                .put("count", 512)
+                .put("parts", refs)));
+    var added = new ArrayList<JSONObject>();
+    for (int i = 513; i <= 767; i++) added.add(row(i, "写".repeat(250) + ".jpg", "v".repeat(512)));
+    E2RecoveryCatalog.Snapshot published = E2RecoveryCatalog.publish(bucket, BUCKET, added);
+    E2RecoveryCatalog.confirmLatest(bucket, published);
+    var loaded = E2RecoveryCatalog.latest(bucket, BUCKET);
+    check(
+        loaded.records().size() == 767
+            && loaded.records().containsKey(added.get(254).getString("key"))
+            && loaded.parts().size() < 10,
+        "Long names prevented a compact lossless repack");
+  }
+
   private static void checkMigrationParts() throws Exception {
     Bucket bucket = new Bucket();
     JSONObject first = row(1, "first.ORF", "original-1");
@@ -347,6 +378,7 @@ final class E2CatalogChecks {
   private static String exercise(Context context) throws Exception {
     checkFilenameSearch();
     checkMigrationParts();
+    checkFragmentedIndex();
     E2RecoveryCatalog.Rows wrongBucket = new E2RecoveryCatalog.Rows(BUCKET);
     wrongBucket.add(row(998, "bucket.jpg", "version-a"));
     Bucket isolated = new Bucket();

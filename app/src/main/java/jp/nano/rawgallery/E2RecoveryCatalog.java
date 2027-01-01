@@ -345,30 +345,15 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
 
       List<Row> rows = new ArrayList<>(all.rows.values());
       List<Part> parts = new ArrayList<>();
-      int pending = 0;
-      if (current != null) {
-        // Merging replaces values in place and appends new keys. Compare normalized rows in
-        // index order: a verified migration part may omit mime or use a different JSON encoding.
-        Iterator<Row> before = current.records().rows.values().iterator();
-        int end = 0;
-        for (Part part : current.parts()) {
-          boolean unchanged = true;
-          int start = end;
-          for (int i = 0; i < part.count(); i++) {
-            if (!before.next().equals(rows.get(end++))) unchanged = false;
-          }
-          // Pack additions with a short tail so repeated single-row backups don't consume
-          // one index entry each. Keep room for the remaining rows in a fragmented catalog.
-          if (!before.hasNext() && end < rows.size() && part.count() < PART_ROWS) break;
-          int needed = parts.size() + minParts(start - pending) + 1 + minParts(rows.size() - end);
-          if (unchanged && needed <= MAX_PARTS) {
-            appendRows(archive, bucket, parts, rows.subList(pending, start));
-            parts.add(part);
-            pending = end;
-          }
-        }
+      try {
+        appendParts(archive, bucket, rows, current, parts);
+      } catch (TooManyParts exhausted) {
+        // Fragmented indexes and long UTF-8 rows may exceed the byte limit before the row
+        // limit. Repack without the old boundaries, still publishing the root last.
+        if (current == null) throw exhausted;
+        parts.clear();
+        appendRows(archive, bucket, parts, rows);
       }
-      appendRows(archive, bucket, parts, rows.subList(pending, rows.size()));
       if (current != null && current.parts().equals(parts)) return current;
       JSONArray refs = new JSONArray();
       for (Part part : parts) {
@@ -392,6 +377,42 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
           archive.writeCatalog(INDEX, encoded, current == null ? null : current.index());
       return new Snapshot(bucket, created, all, false, saved, parts);
     }
+  }
+
+  private static final class TooManyParts extends IOException {
+    TooManyParts() {
+      super("復元一覧の分割数が対応範囲外です");
+    }
+  }
+
+  private static void appendParts(
+      Storage archive, String bucket, List<Row> rows, Snapshot current, List<Part> parts)
+      throws Exception {
+    int pending = 0;
+    if (current != null) {
+      // Merging replaces values in place and appends new keys. Compare normalized rows in
+      // index order: a verified migration part may omit mime or use a different JSON encoding.
+      Iterator<Row> before = current.records().rows.values().iterator();
+      int end = 0;
+      for (Part part : current.parts()) {
+        boolean unchanged = true;
+        int start = end;
+        for (int i = 0; i < part.count(); i++) {
+          if (!before.next().equals(rows.get(end++))) unchanged = false;
+        }
+        // Pack additions with a short tail so repeated single-row backups don't consume
+        // one index entry each. Keep room for the remaining rows in a fragmented catalog.
+        if (!before.hasNext() && end < rows.size() && part.count() < PART_ROWS) break;
+        int needed = parts.size() + minParts(start - pending) + 1 + minParts(rows.size() - end);
+        if (unchanged && needed <= MAX_PARTS) {
+          appendRows(archive, bucket, parts, rows.subList(pending, start));
+          if (parts.size() >= MAX_PARTS) throw new TooManyParts();
+          parts.add(part);
+          pending = end;
+        }
+      }
+    }
+    appendRows(archive, bucket, parts, rows.subList(pending, rows.size()));
   }
 
   private static int minParts(int rows) {
@@ -422,7 +443,8 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
       Storage archive, List<Part> parts, ByteArrayOutputStream buffer, int count) throws Exception {
     buffer.write(']');
     byte[] body = buffer.toByteArray();
-    if (count < 1 || count > PART_ROWS || body.length > PART_BYTES || parts.size() >= MAX_PARTS)
+    if (parts.size() >= MAX_PARTS) throw new TooManyParts();
+    if (count < 1 || count > PART_ROWS || body.length > PART_BYTES)
       throw new IOException("復元一覧の分割サイズが対応範囲外です");
     String sha = E2Archive.sha256(body);
     String key = partKey(sha);

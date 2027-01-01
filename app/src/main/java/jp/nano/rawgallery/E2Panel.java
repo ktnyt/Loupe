@@ -423,14 +423,15 @@ final class E2Panel {
         && (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity)))
       recount(false);
     boolean sameCatalog = current && target.equals(preferences.getString("catalogDestination", ""));
+    boolean catalogSaved = sameCatalog && preferences.getInt("catalogRows", 0) > 0;
     boolean catalogFailure =
         current
             && (sameCatalog && preferences.contains("catalogError")
-                || "CATALOG_FAILED".equals(preferences.getString("syncStep", ""))
+                || !catalogSaved
+                    && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""))
                     && (state.kind == JobState.Kind.FAILED || state.kind == JobState.Kind.PARTIAL));
-    boolean catalogOnly =
-        catalogFailure && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
-    if (current && reason.isEmpty() && !catalogOnly) reason = E2Pending.reason(activity, state);
+    boolean catalogOnly = current && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
+    if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state, !catalogOnly);
     boolean retry =
         current
             && !E2SyncJob.running()
@@ -535,6 +536,11 @@ final class E2Panel {
           "復元一覧の最終保存 "
               + android.text.format.DateFormat.format(
                   "M/d HH:mm", preferences.getLong("catalogAt", 0));
+    if (current
+        && !publishing
+        && !catalogFailure
+        && preferences.getBoolean("catalogWaiting", false))
+      publication = "復元一覧に未反映の原本があります" + (publication.isEmpty() ? "" : "\n" + publication);
     updateText(publicationStatus, publication);
     publicationStatus.setTextColor(catalogFailure ? 0xffffb4a8 : GalleryUi.TEXT);
     publicationStatus.setVisibility(publication.isEmpty() ? View.GONE : View.VISIBLE);

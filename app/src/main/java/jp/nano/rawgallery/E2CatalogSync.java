@@ -20,6 +20,20 @@ final class E2CatalogSync {
     return !continuing || last <= 0 || now < last || now - last >= PUBLISH_INTERVAL_MS;
   }
 
+  static void saved(
+      SharedPreferences prefs, String bucket, int rows, long elapsed, boolean pending) {
+    if (!bucket.equals(prefs.getString("destination", ""))) return;
+    prefs
+        .edit()
+        .putString("catalogDestination", bucket)
+        .putLong("catalogAt", System.currentTimeMillis())
+        .putInt("catalogRows", rows)
+        .putLong("catalogMs", elapsed)
+        .remove("catalogError")
+        .putBoolean("catalogWaiting", pending)
+        .apply();
+  }
+
   static boolean finish(
       Context context,
       E2Photos e2,
@@ -37,7 +51,7 @@ final class E2CatalogSync {
     // Throttle only intermediate snapshots. Never bypass the last publication or a cleanup guard.
     if (cleanup == null && !due(last, System.currentTimeMillis(), continuing)) return false;
     if (!needsCatalog(e2, bucket, cleanup != null, null)) {
-      prefs.edit().remove("catalogError").apply();
+      prefs.edit().remove("catalogError").remove("catalogWaiting").apply();
       return false;
     }
     requireDestination(context, bucket, stopped);
@@ -49,15 +63,7 @@ final class E2CatalogSync {
       requireDestination(context, bucket, stopped);
       long elapsed = SystemClock.elapsedRealtime() - start;
       int count = snapshot == null ? 0 : snapshot.records().size();
-      prefs
-          .edit()
-          .putString("catalogDestination", bucket)
-          .putLong("catalogAt", System.currentTimeMillis())
-          .putLong("catalogMs", elapsed)
-          .putInt("catalogRows", count)
-          .remove("catalogError")
-          .remove("failureReason")
-          .apply();
+      if (snapshot == null) prefs.edit().remove("catalogError").remove("catalogWaiting").apply();
       Log.i("LoupeE2Flow", "catalog published rows=" + count + " elapsed_ms=" + elapsed);
     } catch (Exception failure) {
       requireDestination(context, bucket, stopped);

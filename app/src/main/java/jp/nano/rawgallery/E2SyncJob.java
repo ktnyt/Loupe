@@ -77,6 +77,7 @@ public final class E2SyncJob extends JobService {
     setting
         .remove("scheduledAt")
         .remove("catalogDestination")
+        .remove("catalogWaiting")
         .remove("catalogError")
         .remove("catalogAt")
         .remove("catalogMs")

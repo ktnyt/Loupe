@@ -169,7 +169,19 @@ final class E2TransferDashboardChecks {
       upload.edit().putString("failureReason", E2Archive.LOW_SPACE_MESSAGE).commit();
       requireText(test, activity, E2Archive.LOW_SPACE_MESSAGE, false);
       requireText(test, activity, "15分以降", false);
-      upload.edit().remove("syncStep").remove("failureReason").commit();
+      upload
+          .edit()
+          .remove("failureReason")
+          .putString("catalogError", "IO")
+          .putString("catalogDestination", bucket)
+          .commit();
+      E2CatalogSync.saved(upload, "other", 1024, 5, false);
+      requireText(test, activity, "復元一覧の保存に失敗", false);
+      E2CatalogSync.saved(upload, bucket, 1024, 5, false);
+      requireText(test, activity, "復元一覧の最終保存", false);
+      upload.edit().putBoolean("catalogWaiting", true).commit();
+      requireText(test, activity, "復元一覧に未反映の原本があります", false);
+      upload.edit().remove("catalogWaiting").remove("syncStep").remove("failureReason").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);
