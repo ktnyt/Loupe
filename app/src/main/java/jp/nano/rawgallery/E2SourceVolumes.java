@@ -29,6 +29,7 @@ final class E2SourceVolumes {
   private final LongSupplier elapsed;
   private final Sleep delay;
   private final Predicate<String> indexed;
+  private final Set<String> missingVersions = new HashSet<>();
 
   E2SourceVolumes(Context context) {
     this(
@@ -81,25 +82,52 @@ final class E2SourceVolumes {
     Set<String> present = new HashSet<>();
     for (var candidate : photos)
       if (!PhotoStorage.PRIMARY.equals(candidate.volume())) present.add(candidate.volume());
+    missing.addAll(missingVersions);
     missing.addAll(present);
     if (!missing.isEmpty()) present.retainAll(readable.get());
+    present.removeAll(missingVersions);
     missing.removeAll(present);
     Set<String> fresh = new HashSet<>(missing);
     fresh.removeAll(prior);
     return new Inventory(present, missing, fresh);
   }
 
+  boolean incompleteIndex() {
+    return !missingVersions.isEmpty();
+  }
+
+  String indexedVersion(String volume, Supplier<String> read, BooleanSupplier stopped)
+      throws java.io.IOException, InterruptedException {
+    if (missingVersions.contains(volume)) return null;
+    try {
+      String version = read.get();
+      if (version == null || version.isEmpty()) throw new java.io.IOException("写真の変更履歴を取得できません");
+      return version;
+    } catch (java.io.IOException | RuntimeException unavailable) {
+      if (!disconnected(volume, true, stopped)) throw unavailable;
+      // The cursor can outlive the volume. Do not reuse it even if the card returns
+      // while the other rows are being read.
+      missingVersions.add(volume);
+      return null;
+    }
+  }
+
   boolean disconnected(E2AutoSync.Candidate candidate, BooleanSupplier stopped)
       throws InterruptedException {
-    if (PhotoStorage.PRIMARY.equals(candidate.volume()) || stopped.getAsBoolean()) return false;
-    if (!readable.get().contains(candidate.volume())) return true;
-    if (candidate.photo().size <= 0 || candidate.photo().size > E2Archive.ORIGINAL_LIMIT)
-      return false;
+    long size = candidate.photo().size;
+    return disconnected(candidate.volume(), size > 0 && size <= E2Archive.ORIGINAL_LIMIT, stopped);
+  }
+
+  private boolean disconnected(String volume, boolean allowLag, BooleanSupplier stopped)
+      throws InterruptedException {
+    if (PhotoStorage.PRIMARY.equals(volume) || stopped.getAsBoolean()) return false;
+    if (!readable.get().contains(volume)) return true;
+    if (!allowLag) return false;
     // A failed read can precede Android's unmount event. Each unexpected failure must
     // bound new admissions, even if an earlier item also failed on this volume.
     for (int i = 0; i < 12 && !stopped.getAsBoolean(); i++) {
       delay.waitMillis(250);
-      if (!readable.get().contains(candidate.volume())) return true;
+      if (!readable.get().contains(volume)) return true;
     }
     return false;
   }

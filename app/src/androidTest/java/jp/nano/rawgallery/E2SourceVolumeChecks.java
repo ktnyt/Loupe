@@ -21,6 +21,45 @@ final class E2SourceVolumeChecks {
     recoveryDeadline();
     ordinaryFailures(preferences);
     inventory(preferences);
+    missingVersions(preferences);
+  }
+
+  private static void missingVersions(SharedPreferences prefs) throws Exception {
+    var clock = new Clock();
+    var volumes =
+        clock.volumes(ms -> ms < 500 || ms >= 1000 ? Set.of(PRIMARY, CARD) : Set.of(PRIMARY));
+    prefs.edit().remove(E2SourceVolumes.BATCH).remove(E2SourceVolumes.DEFERRED).commit();
+    check(
+        volumes.indexedVersion(
+                CARD,
+                () -> {
+                  throw new IllegalArgumentException();
+                },
+                () -> false)
+            == null,
+        "Check for removal while reading a stale cursor");
+    clock.ms = 2000;
+    check(
+        volumes.indexedVersion(CARD, () -> "new", () -> false) == null
+            && volumes.incompleteIndex()
+            && volumes
+                .inventory(prefs, List.of(candidate(1, PRIMARY)))
+                .newlyMissing()
+                .equals(Set.of(CARD)),
+        "A returned card must be read again with a fresh cursor");
+    var connected = clock.volumes(ms -> Set.of(PRIMARY, CARD));
+    try {
+      connected.indexedVersion(CARD, () -> "", () -> false);
+      throw new AssertionError("Never accept an empty version on a readable card");
+    } catch (java.io.IOException expected) {
+      check(
+          !connected.incompleteIndex(),
+          "Unknown revision on a connected card must not report removal");
+    }
+    var removed = clock.volumes(ms -> Set.of(PRIMARY));
+    check(
+        removed.indexedVersion(CARD, () -> null, () -> false) == null && removed.incompleteIndex(),
+        "Missing revision on detached card must hold the source");
   }
 
   private static void inventory(SharedPreferences preferences) {

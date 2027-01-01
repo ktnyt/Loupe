@@ -403,7 +403,7 @@ final class E2TransferDashboardChecks {
             time::get,
             ms -> {
               if (time.get() == 0) {
-                requireText(test, activity, "自動バックアップ · 外部ストレージの再接続待ち", false);
+                requireText(test, activity, "自動バックアップ · 再接続待ち", false);
                 requireText(test, activity, "再接続を確認中 · あと最大", false);
                 requireText(test, activity, "残り 5,895件 · 原本の失敗 2件", false);
                 if (hasText(test, activity, "転送速度を計測中", false)
@@ -439,6 +439,15 @@ final class E2TransferDashboardChecks {
         || prefs.getInt("batchFailed", 0) != 2)
       throw new AssertionError(
           "Short interruption lost progress or scheduled the wrong destination");
+    worker.set(false);
+    requireText(test, activity, "次の転送を待機中", false);
+    if (!prefs.getStringSet(E2SourceVolumes.DEFERRED, java.util.Set.of()).isEmpty()
+        || !prefs.getStringSet(E2SourceVolumes.BATCH, java.util.Set.of()).containsAll(absent)
+        || hasText(test, activity, "外れたストレージ", false)
+        || hasText(test, activity, "接続後に「今すぐ同期」", false))
+      throw new AssertionError(
+          "Do not request a second connection while waiting for the follow-up");
+    worker.set(true);
     var gone =
         new E2SourceVolumes(
             () -> java.util.Set.of("9876-5432"), time::get, time::addAndGet, volume -> true);

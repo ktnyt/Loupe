@@ -512,7 +512,7 @@ final class E2Panel {
                     > (publishing ? 180_000 : 15_000)))) lastEstimate = null;
     String backupState =
         sourceWait && !publishing
-            ? "外部ストレージの再接続待ち"
+            ? "再接続待ち"
             : continuing
                 ? "次の転送を待機中"
                 : catalogOnly && known && ready == total && failed == 0
@@ -534,11 +534,12 @@ final class E2Panel {
                               default -> "待機中";
                             };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
+    boolean connectedDone = connectedOnly && known && ready == total;
     backup.render(
         backupState,
         current && state.kind == JobState.Kind.RUNNING && !known && lastEstimate == null,
         known || lastEstimate != null ? ready : 0,
-        known || lastEstimate != null ? total : 0);
+        !connectedDone && (known || lastEstimate != null) ? total : 0);
     String counts = "";
     if (known || previous) {
       counts =
@@ -553,6 +554,7 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
+    if (connectedDone) counts = "接続中の原本は" + number(ready) + "件すべて確認済み";
     if (sourceWait && publishing) {
       counts += "\n転送は保留し、確認済みの原本を復元一覧に反映します";
     } else if (sourceWait && running && state.kind == JobState.Kind.RUNNING) {
