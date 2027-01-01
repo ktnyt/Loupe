@@ -82,6 +82,16 @@ final class ImportedPhotoPreviewChecks {
               && capture.taken == RawPreview.captureTime("2025:02:03 04:05:06", "+09:00")
               && RawPreview.BurstFrame.NONE.equals(capture.burstFrame),
           "relocated row reuses the local JPEG capture time, model and burst probe");
+      try (var store = new ArchiveStore(context)) {
+        var archiveKey = movedPhoto.archiveKey();
+        store.writeIndexMetadata(
+            java.util.List.of(
+                new ArchiveStore.IndexMetadata(archiveKey, capture, true, capture.burstFrame)),
+            () -> false);
+        require(
+            capture.burstFrame.equals(store.readMetadata(archiveKey).burstFrame),
+            "imported burst probe survives a new index read");
+      }
       ImportedPhotoPreviews.bindPrepared(
           context, saved, data.length, sha, epoch, initial.added(), initial.modified(), false);
       require(

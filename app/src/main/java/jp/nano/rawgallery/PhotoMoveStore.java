@@ -470,6 +470,9 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   @Override
   public void onCreate(SQLiteDatabase db) {
+    // Another helper can commit the schema between SQLiteOpenHelper reading user_version
+    // and acquiring the write transaction for this callback.
+    if (db.getVersion() == VERSION) return;
     db.execSQL(
         "CREATE TABLE batch (id INTEGER PRIMARY KEY CHECK(id=1), volume TEXT NOT NULL, "
             + "total INTEGER NOT NULL, skipped INTEGER NOT NULL)");
@@ -515,6 +518,7 @@ final class PhotoMoveStore extends SQLiteOpenHelper {
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
+    if (to == VERSION && db.getVersion() == VERSION) return;
     if (from < 1 || from >= VERSION || to != VERSION)
       throw new IllegalStateException("Unsupported move journal upgrade");
     if (from == 1) upgradeIdentities(db);

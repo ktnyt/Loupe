@@ -413,7 +413,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
       CameraImportLedger ledger,
       Runnable oriFullRead)
       throws Exception {
-    return rebuild(context, force, cancelled, ledger, oriFullRead, ArchiveStore::inspectMetadata);
+    var imported = new ImportedPhotoPreviews(context);
+    return rebuild(
+        context,
+        force,
+        cancelled,
+        ledger,
+        oriFullRead,
+        (store, photo) -> {
+          var capture = photo.isVideo() ? null : imported.captureMetadata(photo);
+          return capture != null ? capture : store.inspectMetadata(photo);
+        });
   }
 
   @FunctionalInterface
@@ -684,7 +694,6 @@ final class GalleryIndex extends SQLiteOpenHelper {
       int inspected = 0, writes = 0;
       if (sdRebuild != null) sdRebuild.metadataStarted();
       try (ArchiveStore store = new ArchiveStore(c)) {
-        ImportedPhotoPreviews imported = new ImportedPhotoPreviews(c);
         metadata = store.metadataSnapshot();
         Map<String, ArchiveStore.RawMetadata> e2Metadata =
             E2Cleanup.localIndexMetadata(c, photos, metadata, cancelled);
@@ -710,18 +719,12 @@ final class GalleryIndex extends SQLiteOpenHelper {
               } else {
                 // A concurrent producer can fill the cache after the initial snapshot.
                 if (!p.isVideo()) meta = store.readMetadata(key);
-                if (meta == null && !p.isVideo()) {
-                  meta = imported.captureMetadata(p);
-                  if (meta != null) {
-                    insert = true;
-                    frame = meta.burstFrame;
-                  }
-                }
                 if (meta == null) {
                   try {
                     long started = android.os.SystemClock.elapsedRealtimeNanos();
                     try {
                       meta = inspectMetadata.inspect(store, p);
+                      if (meta != null) frame = meta.burstFrame;
                     } finally {
                       inspectNs += android.os.SystemClock.elapsedRealtimeNanos() - started;
                       inspected++;
