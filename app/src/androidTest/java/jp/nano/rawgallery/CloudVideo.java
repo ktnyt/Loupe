@@ -46,6 +46,7 @@ final class CloudVideo {
     var prefs = E2AutoSync.state(c);
     if (!"ranchu".equals(Build.HARDWARE) || !conn.getAll().isEmpty() || !prefs.getAll().isEmpty())
       throw new AssertionError("fresh AVD only");
+    note(E2BatchChecks.run(c));
     var data = new ArrayList<E2AutoSync.Candidate>();
     var receipts = new HashSet<String>();
     for (int i = 1; i <= 30000; i++) {
@@ -119,6 +120,9 @@ final class CloudVideo {
       values.clear();
       values.put("is_pending",0);
       resolver.update(dummy,values,null,null);
+      byte[] initial;
+      try(var in=resolver.openInputStream(dummy)) { initial=in.readAllBytes(); }
+      if (initial.length<100)throw new AssertionError("Could not read the original fixture");
       if (!E2AutoSync.hasIndexedSource(c,card)) throw new AssertionError("No sample media in emulator index");
       var cardRows=new ArrayList<E2AutoSync.Candidate>();
       for(int n=0;n<30000;n++)cardRows.add(new E2AutoSync.Candidate(data.get(n).photo(),card,"demo",1));
@@ -157,14 +161,34 @@ final class CloudVideo {
       var restored=guard.inventory(prefs,cardRows);
       if(!restored.missing().isEmpty())throw new AssertionError("Expected same volume after reattach");
       manager.cancel(2061);
-      prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep").commit();
+      if(!prefs.getStringSet(E2SourceVolumes.DEFERRED,Set.of()).isEmpty()) throw new AssertionError("Stale reconnect reminder");
+      c.getSystemService(android.app.job.JobScheduler.class).cancel(80);
+      worker.set(false);
+      hold("waiting for the next job after a successful remount",3000);
+      worker.set(true);
+      prefs.edit().remove("syncStep").commit();
       state(prefs,JobState.Kind.RUNNING,5850,false,"");
       prefs.edit().putInt("failed",2).commit();
       var continuing=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),357_000_000_000L,0,SystemClock.elapsedRealtime());
       ref.set(null,continuing);
       hold("same volume; resuming with same prefix",3300);
-      state(prefs,JobState.Kind.RUNNING,5858,false,"");
-      prefs.edit().putInt("failed",2).commit();
+      var resumed=new E2AutoSync.Batch(prefs,"synthetic",30000);
+      var budget=new java.util.concurrent.atomic.AtomicInteger(7);
+      if (resumed.ready!=5850||resumed.failed!=2)throw new AssertionError("Progress not saved");
+      var images = android.provider.MediaStore.Images.Media.getContentUri(card);
+      android.net.Uri returned;
+      try(var rows=resolver.query(images,new String[]{"_id"},"_display_name=?",new String[]{"test-sync.jpg"},null)){
+        if(!rows.moveToFirst())throw new AssertionError("Fixture absent after remount");
+        returned=android.content.ContentUris.withAppendedId(images,rows.getLong(0));
+      }
+      E2AutoSync.transferBatch(prefs,cardRows,resumed,()->false,()->budget.getAndDecrement()>0,()->Long.MAX_VALUE,row->{
+        try(var in=resolver.openInputStream(returned)) {
+          if (!java.util.Arrays.equals(initial,in.readAllBytes())) throw new AssertionError("Fixture changed during remount");
+        } catch(java.io.IOException e) { throw new AssertionError(e); }
+        return new E2AutoSync.Transfer(true,null);
+      },2,null,null,null,guard);
+      if(resumed.ready!=5858||resumed.failed!=2)throw new AssertionError("Unexpected progress after remount");
+      note("JPEG bytes match after re-query and remount");
       hold("upload advancing",3100);
       worker.set(false);
       requested.setBoolean(null,false);
