@@ -198,6 +198,36 @@ final class E2TransferDashboardChecks {
           rateField.set(
               null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 0, now));
           requireText(test, activity, "残りの原本の保管状況を確認中", false);
+          long clock = SystemClock.elapsedRealtime();
+          var slow =
+              new E2AutoSync.RecentTransfers(
+                  bucket, new java.util.HashSet<>(), 895_000_000, 0, clock - 80000);
+          slow.verified(300_000_000, 4000, clock - 50000);
+          slow.verified(300_000_000, 4000, clock - 20000);
+          var large = fixture("film.mp4", "abcd-0123", 102, 895_000_000);
+          var moving = slow.observe(large, clock - 12000);
+          rateField.set(null, slow);
+          requireText(test, activity, "進捗更新から", false);
+          moving.startBytes(large.photo().size);
+          moving.bytesRead(200_000_000);
+          requireText(
+              test,
+              activity,
+              "送信中 · "
+                  + android.text.format.Formatter.formatShortFileSize(context, 200_000_000)
+                  + " / ",
+              false);
+          requireText(test, activity, "直前の目安 · 原本の転送残り", false);
+          moving.bytesRead(large.photo().size);
+          requireText(test, activity, "応答待ち · ", false);
+          moving.verifying();
+          requireText(
+              test,
+              activity,
+              "照合中 · "
+                  + android.text.format.Formatter.formatShortFileSize(context, large.photo().size),
+              false);
+          slow.finished(large);
         } finally {
           rateField.set(null, null);
         }

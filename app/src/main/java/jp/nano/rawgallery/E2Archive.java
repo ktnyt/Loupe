@@ -39,6 +39,19 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
   private static final String SCOPE_SUFFIX = "/" + E2Endpoint.REGION + "/s3/aws4_request";
   private static final String EMPTY_SHA =
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+  /** Display only. A byte count never marks an original as backed up. */
+  interface ByteProgress {
+    void startBytes(long total);
+
+    void bytesRead(long value);
+
+    // Manual uploads already report the confirmation phase separately.
+    default ByteProgress verifying() {
+      return null;
+    }
+  }
+
   static final long LIMIT = 512L * 1024 * 1024;
   // IDrive e2 publishes a 50 TB size limit for a single PUT.
   static final long ORIGINAL_LIMIT = 50_000_000_000_000L;
@@ -136,12 +149,13 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     return save(null, source, new JSONObject().put("name", name).put("mime", mime), observation);
   }
 
-  synchronized long saveIndexed(String id, E2Photos.IndexedStage staged, JSONObject metadata)
+  synchronized long saveIndexed(
+      String id, E2Photos.IndexedStage staged, JSONObject metadata, ByteProgress progress)
       throws Exception {
     if (Thread.currentThread().isInterrupted() || staged.file().length() != staged.size())
       throw new IOException("オリジナルの転送を中止しました");
     checkSize(staged.size());
-    return save(id, staged.file(), metadata, null, staged.size(), staged.sha());
+    return save(id, staged.file(), metadata, progress, staged.size(), staged.sha());
   }
 
   private long save(String id, File source, JSONObject metadata, E2TransferStatus observation)
@@ -156,12 +170,7 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
   }
 
   private long save(
-      String id,
-      File source,
-      JSONObject metadata,
-      E2TransferStatus observation,
-      long size,
-      String sha)
+      String id, File source, JSONObject metadata, ByteProgress observation, long size, String sha)
       throws Exception {
     if (id == null) {
       id =
@@ -210,7 +219,8 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
       putMillis = millis(start);
     }
 
-    verifySavedVersion(path, version, size, sha, checksum);
+    verifySavedVersion(
+        path, version, size, sha, checksum, observation == null ? null : observation.verifying());
     store.put(
         record.put("version", version).put("verifiedAt", System.currentTimeMillis()), "verified");
     return putMillis;
@@ -428,7 +438,7 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
       long size,
       String sha,
       OutputStream out,
-      E2TransferStatus observation)
+      ByteProgress observation)
       throws Exception {
     HttpsURLConnection conn = open("GET", path, "versionId=" + checkedVersion(version), EMPTY_SHA);
     try (TransferWatch progress = new TransferWatch(conn, size)) {
@@ -456,11 +466,18 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
         record.getString("version"),
         size,
         sha,
-        base64Hash(sha));
+        base64Hash(sha),
+        null);
   }
 
   private void verifySavedVersion(
-      String path, String savedVersion, long size, String sha, String checksum) throws Exception {
+      String path,
+      String savedVersion,
+      long size,
+      String sha,
+      String checksum,
+      ByteProgress progress)
+      throws Exception {
     HttpsURLConnection head =
         open(
             "HEAD",
@@ -482,7 +499,7 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
       head.disconnect();
     }
     // Originals stored before checksum uploads may have no SHA-256 header.
-    get(path, savedVersion, size, sha, null);
+    get(path, savedVersion, size, sha, null, progress);
   }
 
   private static String base64Hash(String hex) {
@@ -620,12 +637,13 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     return readHash(in, out, size, null, null);
   }
 
+  static String readHash(InputStream in, OutputStream out, long size, ByteProgress observation)
+      throws Exception {
+    return readHash(in, out, size, null, observation);
+  }
+
   private static String readHash(
-      InputStream in,
-      OutputStream out,
-      long size,
-      TransferWatch watch,
-      E2TransferStatus observation)
+      InputStream in, OutputStream out, long size, TransferWatch watch, ByteProgress observation)
       throws Exception {
     MessageDigest digest = MessageDigest.getInstance("SHA-256");
     byte[] buffer = new byte[65536];

@@ -542,7 +542,7 @@ final class E2Panel {
         counts += rate.partial() ? "\n転送量が未確定のため、残り時間は未定です" : "\n残りの原本の保管状況を確認中";
       } else if (rate.bytesPerSecond() <= 0) {
         lastEstimate = null;
-        counts += "\n原本の転送速度を計測中";
+        counts += rate.uploads().isEmpty() ? "\n原本の転送速度を計測中" : "\n次の照合後に残り時間を再計算します";
       } else if (rate.remainingSeconds() > 0) {
         long syncSeconds =
             catalogSaved && !catalogFailure
@@ -563,12 +563,20 @@ final class E2Panel {
         if (rate.partial() && failed > 0) note = "\n容量や転送の要否が不明な原本、失敗分を除く";
         else if (rate.partial()) note = "\n容量や転送の要否が不明な原本を除く";
         else if (failed > 0) note = "\n失敗分を除く";
-        counts += "\n" + label + " · " + transferSpeed(rate.bytesPerSecond());
+        counts +=
+            rate.previous()
+                ? "\n直前の目安 · " + label
+                : "\n" + label + " · " + transferSpeed(rate.bytesPerSecond());
         if (syncSeconds > 0) counts += "\n復元一覧の更新時間を含む";
         counts += note;
         lastEstimate =
-            new Estimate(target, total, ready, failed, SystemClock.elapsedRealtime(), label + note);
+            rate.previous()
+                ? null
+                : new Estimate(
+                    target, total, ready, failed, SystemClock.elapsedRealtime(), label + note);
       }
+      if (known && rate != null && !publishing && !continuing)
+        for (var item : rate.uploads()) counts += "\n" + progressText(item);
     }
     if (current
         && !E2SyncJob.running()
@@ -685,6 +693,22 @@ final class E2Panel {
               + " · 転送残り "
               + estimate((long) Math.ceil((total - bytes) / item.bytesPerSecond()));
     row.render(label, active && (total <= 0 || verifying), bytes, active && !verifying ? total : 0);
+  }
+
+  private String progressText(E2UploadProgress.Snapshot item) {
+    String size = android.text.format.Formatter.formatShortFileSize(activity, item.total());
+    String amount =
+        android.text.format.Formatter.formatShortFileSize(activity, item.bytes()) + " / " + size;
+    String stage =
+        switch (item.stage()) {
+          case READING -> "読み出し中 · " + amount;
+          case PREPARING -> "送信準備中 · " + size;
+          case SENDING -> "送信中 · " + amount;
+          case WAITING -> "応答待ち · " + size;
+          case VERIFYING -> "照合中 · " + size;
+          case CHECKING_BYTES -> "読み戻し中 · " + amount;
+        };
+    return item.idleSeconds() < 10 ? stage : stage + "（進捗更新から" + number(item.idleSeconds()) + "秒）";
   }
 
   private String transferSpeed(double bytesPerSecond) {

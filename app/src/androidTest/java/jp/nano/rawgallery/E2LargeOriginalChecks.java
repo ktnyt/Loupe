@@ -290,9 +290,17 @@ final class E2LargeOriginalChecks {
     original[0] = 1;
     original[65536] = 2;
     String sha = E2Archive.sha256(original);
+    var observation =
+        new E2UploadProgress(original.length, android.os.SystemClock.elapsedRealtime() - 6000);
     E2Photos.IndexedStage staged =
-        photos.stageIndexed(() -> new ByteArrayInputStream(original), original.length, sha);
+        photos.stageIndexed(
+            () -> new ByteArrayInputStream(original), original.length, sha, observation);
     try {
+      var loaded = observation.snapshot(android.os.SystemClock.elapsedRealtime());
+      if (loaded == null
+          || loaded.stage() != E2UploadProgress.Stage.PREPARING
+          || loaded.bytes() != original.length)
+        throw new AssertionError("Staged byte observation lost");
       if (staged.size() != original.length
           || !sha.equals(staged.sha())
           || !java.util.Arrays.equals(original, Files.readAllBytes(staged.file().toPath())))
@@ -304,7 +312,7 @@ final class E2LargeOriginalChecks {
     original[65536] = 3;
     for (int expected : new int[] {original.length, original.length - 1, original.length + 1}) {
       try {
-        photos.stageIndexed(() -> new ByteArrayInputStream(original), expected, sha);
+        photos.stageIndexed(() -> new ByteArrayInputStream(original), expected, sha, null);
         throw new AssertionError("Changed indexed original was accepted");
       } catch (java.io.IOException rejected) {
         // Same-size changes must fail the fallback hash, other changes must fail the size check.
