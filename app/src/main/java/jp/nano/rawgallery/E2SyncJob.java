@@ -96,6 +96,8 @@ public final class E2SyncJob extends JobService {
         .remove("catalogAt")
         .remove("catalogMs")
         .remove("catalogRows")
+        .remove(E2SourceVolumes.DEFERRED)
+        .remove(E2SourceVolumes.SINCE)
         .remove("syncStep")
         .remove("failureReason");
     E2AutoSync.clearBatch(setting);
@@ -415,7 +417,8 @@ public final class E2SyncJob extends JobService {
                             && !result.retryUnnecessary()
                             && kind != JobState.Kind.COMPLETE
                             && (destination != null
-                                || kind == JobState.Kind.PAUSED
+                                || (kind == JobState.Kind.PAUSED
+                                    && !E2SourceVolumes.waiting(E2AutoSync.state(this)))
                                 || !E2Archive.unmetered(this, assigned))
                             && ready(this, target)) {
                           // Preserve the explicit transfer request instead of falling back to
