@@ -198,14 +198,15 @@ final class E2AutoSync {
     long started;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
-    private final boolean partial;
+    // Negative when the receipt lookup itself failed; never present that inventory as complete.
+    private int unknownCount;
     private long remainingBytes;
 
-    RecentTransfers(String bucket, Set<Candidate> pending, long bytes, boolean partial, long now) {
+    RecentTransfers(String bucket, Set<Candidate> pending, long bytes, int unknownCount, long now) {
       this.bucket = bucket;
       this.pending = pending;
       this.remainingBytes = bytes;
-      this.partial = partial;
+      this.unknownCount = unknownCount;
       started = now;
     }
 
@@ -225,13 +226,14 @@ final class E2AutoSync {
     }
 
     long jobBytes() {
-      return partial ? -1 : remainingBytes;
+      return unknownCount != 0 ? -1 : remainingBytes;
     }
 
     synchronized void finished(Candidate candidate) {
       // Failed originals leave this sweep too. A fallback upload or a pre-existing receipt
       // must never consume bytes assigned to another original.
       if (pending.remove(candidate)) remainingBytes -= candidate.photo().size;
+      else if (unknownCount > 0 && unknownTransfer(candidate)) unknownCount--;
     }
 
     synchronized void verified(long bytes, long putMs, long now) {
@@ -242,6 +244,7 @@ final class E2AutoSync {
     }
 
     synchronized Rate estimate(long now) {
+      boolean partial = unknownCount != 0;
       long from = Math.max(started, now - WINDOW_MS);
       trim(from);
       long elapsed = now - from;
@@ -278,8 +281,14 @@ final class E2AutoSync {
     try {
       return remainingTransfers(store.verifiedKeys(), candidates, processed, bucket, stopped);
     } catch (Exception unavailable) {
-      return new RecentTransfers(bucket, new HashSet<>(), 0, true, SystemClock.elapsedRealtime());
+      return new RecentTransfers(bucket, new HashSet<>(), 0, -1, SystemClock.elapsedRealtime());
     }
+  }
+
+  private static boolean unknownTransfer(Candidate candidate) {
+    // Without a generation, only the transfer worker can hash the original to find its key.
+    long size = candidate.photo().size;
+    return candidate.generation() <= 0 || size <= 0 || size > E2Archive.ORIGINAL_LIMIT;
   }
 
   static RecentTransfers remainingTransfers(
@@ -291,20 +300,18 @@ final class E2AutoSync {
       throws IOException {
     Set<Candidate> pending = new HashSet<>();
     long bytes = 0;
-    boolean partial = false;
+    int unknownCount = 0;
     for (int i = processed; i < candidates.size(); i++) {
       if ((i - processed) % 64 == 0) requireRunning(stopped);
       Candidate candidate = candidates.get(i);
-      // Without a generation, only the transfer worker may hash the original to find its key.
-      long size = candidate.photo().size;
-      if (candidate.generation() <= 0 || size <= 0 || size > E2Archive.ORIGINAL_LIMIT) {
-        partial = true;
+      if (unknownTransfer(candidate)) {
+        unknownCount++;
         continue;
       }
       if (!verified.contains(key(candidate, bucket, Long.toString(candidate.generation())))
-          && pending.add(candidate)) bytes = Math.addExact(bytes, size);
+          && pending.add(candidate)) bytes = Math.addExact(bytes, candidate.photo().size);
     }
-    return new RecentTransfers(bucket, pending, bytes, partial, SystemClock.elapsedRealtime());
+    return new RecentTransfers(bucket, pending, bytes, unknownCount, SystemClock.elapsedRealtime());
   }
 
   record FollowUp(String destination, boolean retryUnnecessary) {

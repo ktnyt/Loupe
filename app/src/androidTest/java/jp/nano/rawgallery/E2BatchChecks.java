@@ -170,11 +170,15 @@ final class E2BatchChecks {
     recent.finished(first);
     check(recent.estimate(start + 2000).remainingSeconds() < 0, "Wait for two verified uploads");
     recent.verified(250, 400, start + 2000);
-    recent.finished(fallback);
     var rate = recent.estimate(start + 2000);
     check(
         rate.partial() && rate.bytesPerSecond() == 250 && rate.remainingSeconds() == 2,
         "An unknown size or fallback must not suppress the ETA or consume another file's bytes");
+    recent.finished(fallback);
+    var afterUnknown = recent.estimate(start + 2000);
+    check(
+        !afterUnknown.partial() && afterUnknown.remainingSeconds() == 2,
+        "Do not exclude completed unknown originals from the remaining estimate");
     recent.finished(failed);
     check(recent.estimate(start + 2000).remainingSeconds() == 1, "Exclude failed transfers");
     check(recent.estimate(start + 17001).remainingSeconds() < 0, "Stale samples must expire");
