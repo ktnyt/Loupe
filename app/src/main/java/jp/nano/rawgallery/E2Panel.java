@@ -515,6 +515,8 @@ final class E2Panel {
         counts += "\n残り時間は原本の転送再開後に再計算します";
       } else if (rate == null) {
         counts += "\n残り時間の計算に必要な転送量を確認中";
+      } else if (!rate.hasKnownBytes()) {
+        counts += rate.partial() ? "\n転送量が未確定のため、残り時間は未定です" : "\n残りの原本の保管状況を確認中";
       } else if (rate.bytesPerSecond() <= 0) {
         counts += "\n原本の転送速度を計測中";
       } else if (rate.remainingSeconds() > 0) {
@@ -526,9 +528,6 @@ final class E2Panel {
         if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
         else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
         else if (failed > 0) counts += "\n失敗分を除く";
-      } else {
-        counts += "\n実効速度 " + transferSpeed(rate.bytesPerSecond());
-        counts += "\n転送量が未確定のため、残り時間は未定です";
       }
     }
     if (current

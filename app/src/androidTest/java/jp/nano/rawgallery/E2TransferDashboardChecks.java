@@ -164,6 +164,14 @@ final class E2TransferDashboardChecks {
           requireText(test, activity, "原本の転送残り 約", false);
           requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
           capture(context, test, "e2-transfer-dashboard.png");
+          rateField.set(
+              null,
+              new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, true, now));
+          requireText(test, activity, "転送量が未確定のため、残り時間は未定です", false);
+          rateField.set(
+              null,
+              new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, false, now));
+          requireText(test, activity, "残りの原本の保管状況を確認中", false);
         } finally {
           rateField.set(null, null);
         }
