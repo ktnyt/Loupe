@@ -369,7 +369,8 @@ public final class E2SyncJob extends JobService {
                         if (requested
                             && !cancel.get()
                             && kind != JobState.Kind.COMPLETE
-                            && (kind == JobState.Kind.PAUSED
+                            && (destination != null
+                                || kind == JobState.Kind.PAUSED
                                 || !E2Archive.unmetered(this, assigned))
                             && ready(this, target)) {
                           // Preserve the explicit transfer request instead of falling back to
