@@ -38,6 +38,7 @@ final class E2Pending {
                   : "";
           if (!previous.isEmpty()) show.accept(previous, false);
           String before = stamp(context, bucket, volume);
+          android.util.Log.i("LoupeVideo","stamp available="+(before!=null)+" unchanged="+java.util.Objects.equals(before,cache.getString("stamp",""))+" generation="+MediaStore.getGeneration(context,"external_primary")+" force="+force);
           if (!force
               && !previous.isEmpty()
               && before != null
