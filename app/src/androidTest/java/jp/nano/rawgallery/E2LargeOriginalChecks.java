@@ -3,6 +3,7 @@ package jp.nano.rawgallery;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.net.Uri;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
@@ -130,6 +131,7 @@ final class E2LargeOriginalChecks {
       } catch (java.io.IOException expected) {
         if (!"オリジナルのサイズが変わりました".equals(expected.getMessage())) throw expected;
       }
+      verifyIndexedStage(photos);
       checkStagingSpace(photos);
       E2Photos.discardInterruptedStaging(
           cache, System.currentTimeMillis() + java.util.concurrent.TimeUnit.DAYS.toMillis(1));
@@ -279,6 +281,33 @@ final class E2LargeOriginalChecks {
         throw new AssertionError("Altered staged restore was accepted");
       } catch (java.io.IOException expected) {
         // The verified original must be checked before opening the SAF destination.
+      }
+    }
+  }
+
+  private static void verifyIndexedStage(E2Photos photos) throws Exception {
+    byte[] original = new byte[65537];
+    original[0] = 1;
+    original[65536] = 2;
+    String sha = E2Archive.sha256(original);
+    E2Photos.IndexedStage staged =
+        photos.stageIndexed(() -> new ByteArrayInputStream(original), original.length, sha);
+    try {
+      if (staged.size() != original.length
+          || !sha.equals(staged.sha())
+          || !java.util.Arrays.equals(original, Files.readAllBytes(staged.file().toPath())))
+        throw new AssertionError("Indexed staging did not hash and copy the same bytes");
+    } finally {
+      Files.deleteIfExists(staged.file().toPath());
+    }
+
+    original[65536] = 3;
+    for (int expected : new int[] {original.length, original.length - 1, original.length + 1}) {
+      try {
+        photos.stageIndexed(() -> new ByteArrayInputStream(original), expected, sha);
+        throw new AssertionError("Changed indexed original was accepted");
+      } catch (java.io.IOException rejected) {
+        // Same-size changes must fail the fallback hash, other changes must fail the size check.
       }
     }
   }

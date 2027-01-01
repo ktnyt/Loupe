@@ -100,6 +100,7 @@ final class E2BatchChecks {
           failed.ready == 1 && failed.failed == 1 && !failed.shouldContinue(total, 1),
           "Failure alone must not trigger a rapid retry");
       verifyDelayedRetry();
+      chargingBackup(preferences);
       E2AutoSync.Batch warmedUp = new E2AutoSync.Batch(preferences, identity, total);
       AtomicInteger admittedAfterDeadline = new AtomicInteger();
       E2AutoSync.transferBatch(
@@ -147,6 +148,43 @@ final class E2BatchChecks {
     } finally {
       context.deleteSharedPreferences(name);
     }
+  }
+
+  private static void chargingBackup(SharedPreferences prefs) throws Exception {
+    var items = List.of(candidate(1, 1), candidate(2, 2), candidate(3, 3), candidate(4, 4));
+    var batch = new E2AutoSync.Batch(prefs, "four", items.size());
+    var started = new CountDownLatch(4);
+    E2AutoSync.transferBatch(
+        prefs,
+        items,
+        batch,
+        () -> false,
+        () -> true,
+        ENOUGH_SPACE,
+        photo -> {
+          started.countDown();
+          await(started);
+          return new E2AutoSync.Transfer(true, null);
+        },
+        4,
+        null,
+        null);
+    check(
+        batch.ready == 4 && batch.processed() == 4, "Expected four concurrent verified transfers");
+    boolean resume = batch.shouldContinue(5, 0);
+    check(
+        E2AutoSync.resultKind(batch, resume, true, true) == JobState.Kind.WAITING
+            && E2AutoSync.resultKind(batch, false, true, false) == JobState.Kind.PARTIAL
+            && E2AutoSync.resultKind(batch, false, false, false) == JobState.Kind.COMPLETE,
+        "Catalog failures must preserve a continuation and must prevent final success");
+    long now = E2CatalogSync.PUBLISH_INTERVAL_MS + 100;
+    check(
+        !E2CatalogSync.due(now - 1, now, true)
+            && E2CatalogSync.due(now - 1, now, false)
+            && E2CatalogSync.due(100, now, true)
+            && E2CatalogSync.due(now + 1, now, true)
+            && E2CatalogSync.due(0, now, true),
+        "Limit intermediate attempts only");
   }
 
   private static void verifyDelayedRetry() {

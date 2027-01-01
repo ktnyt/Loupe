@@ -92,14 +92,17 @@ final class E2CatalogChecks {
   }
 
   private static byte[] legacy(JSONObject... rows) throws Exception {
-    String payload =
+    return envelope(
         new JSONObject()
             .put("schema", 1)
             .put("created", 1234)
             .put("bucket", BUCKET)
             .put("count", rows.length)
-            .put("photos", new JSONArray(Arrays.asList(rows)))
-            .toString();
+            .put("photos", new JSONArray(Arrays.asList(rows))));
+  }
+
+  private static byte[] envelope(JSONObject doc) throws Exception {
+    String payload = doc.toString();
     return new JSONObject()
         .put("payload", payload)
         .put("sha256", E2Archive.sha256(payload.getBytes(StandardCharsets.UTF_8)))
@@ -186,7 +189,7 @@ final class E2CatalogChecks {
     long afterCorruptTailCheck;
     long afterReopen;
     long filenameSearchMs;
-    String tail = partKey(published, published.partVersions().size() - 1);
+    String tail = partKey(published, published.parts().size() - 1);
     try {
       try (E2RecoveryCatalog receiver = new E2RecoveryCatalog(context, database)) {
         E2RecoveryCatalog.Snapshot loaded = receiver.load(bucket, bucketName, List.of());
@@ -291,8 +294,59 @@ final class E2CatalogChecks {
     check(order.matchingFilename("raw-version").isEmpty(), "Search matched non-filename metadata");
   }
 
+  private static void checkMigrationParts() throws Exception {
+    Bucket bucket = new Bucket();
+    JSONObject first = row(1, "first.ORF", "original-1");
+    JSONObject second = row(2, "second.jpg", "original-2");
+    JSONObject third = row(3, "third.MOV", "original-3");
+    // Migration writes independent boundaries and omits derived fields such as MIME.
+    JSONArray refs = new JSONArray();
+    for (JSONArray rows :
+        List.of(new JSONArray().put(first).put(second), new JSONArray().put(third))) {
+      byte[] body = rows.toString(2).getBytes(StandardCharsets.UTF_8);
+      String sha = E2Archive.sha256(body);
+      String key = "loupe/catalog/parts/" + sha + ".json";
+      String version = bucket.seed(key, body).version();
+      bucket.seed(key, new byte[] {'?'});
+      refs.put(
+          new JSONObject().put("sha256", sha).put("version", version).put("count", rows.length()));
+    }
+    bucket.seed(
+        INDEX,
+        envelope(
+            new JSONObject()
+                .put("schema", 2)
+                .put("created", 1234)
+                .put("bucket", BUCKET)
+                .put("count", 3)
+                .put("parts", refs)));
+    E2RecoveryCatalog.Snapshot original =
+        E2RecoveryCatalog.publish(bucket, BUCKET, List.of(first, second, third));
+    check(bucket.writes == 0, "Identical migration rows were rewritten");
+    JSONObject extra = row(4, "fourth.dng", "original-4");
+    E2RecoveryCatalog.Snapshot appended = E2RecoveryCatalog.publish(bucket, BUCKET, List.of(extra));
+    check(
+        bucket.writes == 2
+            && partKey(original, 0).equals(partKey(appended, 0))
+            && appended.parts().size() == 2,
+        "Appending did not reuse the migration prefix and pack the short tail");
+    E2RecoveryCatalog.confirmLatest(bucket, appended);
+    first.put("taken", 12345);
+    E2RecoveryCatalog.Snapshot changed = E2RecoveryCatalog.publish(bucket, BUCKET, List.of(first));
+    check(
+        bucket.writes == 4 && partKey(appended, 1).equals(partKey(changed, 1)),
+        "A metadata change rewrote an unrelated part");
+    E2RecoveryCatalog.Snapshot loaded = E2RecoveryCatalog.latest(bucket, BUCKET);
+    check(
+        loaded.records().get(first.getString("key")).getLong("taken") == 12345
+            && loaded.records().size() == 4
+            && loaded.records().containsKey(extra.getString("key")),
+        "Changed or appended migration rows were lost");
+  }
+
   private static String exercise(Context context) throws Exception {
     checkFilenameSearch();
+    checkMigrationParts();
     E2RecoveryCatalog.Rows wrongBucket = new E2RecoveryCatalog.Rows(BUCKET);
     wrongBucket.add(row(998, "bucket.jpg", "version-a"));
     Bucket isolated = new Bucket();
@@ -324,8 +378,7 @@ final class E2CatalogChecks {
     for (int i = 1; i <= 2500; i++)
       rows.add(row(i, "sample-" + i + (i % 2 == 0 ? ".MOV" : ".jpg"), "media-version"));
     E2RecoveryCatalog.Snapshot first = E2RecoveryCatalog.publish(bucket, BUCKET, rows);
-    check(
-        first.records().size() == 2501 && first.partVersions().size() > 1, "Not all rows migrated");
+    check(first.records().size() == 2501 && first.parts().size() > 1, "Not all rows migrated");
     check(
         bucket.originals.contains("original-v1")
             && first
@@ -385,7 +438,7 @@ final class E2CatalogChecks {
     check(
         E2RecoveryCatalog.latest(bucket, BUCKET).records().size() == 2503,
         "Strict roundtrip failed");
-    String tail = partKey(second, second.partVersions().size() - 1);
+    String tail = partKey(second, second.parts().size() - 1);
     bucket.corrupt = tail;
     rejected(() -> E2RecoveryCatalog.confirmLatest(bucket, second));
     check(E2RecoveryCatalog.remote(bucket, BUCKET).previous(), "Corrupt latest part accepted");

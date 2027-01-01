@@ -74,6 +74,15 @@ public final class E2SyncJob extends JobService {
     String observed = enabled ? bucket : state.getString("destination", "");
     android.content.SharedPreferences.Editor setting =
         state.edit().putBoolean("enabled", enabled).putString("destination", enabled ? bucket : "");
+    setting
+        .remove("scheduledAt")
+        .remove("catalogDestination")
+        .remove("catalogError")
+        .remove("catalogAt")
+        .remove("catalogMs")
+        .remove("catalogRows")
+        .remove("syncStep")
+        .remove("failureReason");
     E2AutoSync.clearBatch(setting);
     E2AutoSync.clearSettled(setting);
     if (!observed.isEmpty()) setting.putString("observationBucket", observed);
@@ -216,7 +225,14 @@ public final class E2SyncJob extends JobService {
       ComponentName service = new ComponentName(context, E2SyncJob.class);
       try {
         if (scheduler.schedule(job(jobId, service).setMinimumLatency(delay).build())
-            == JobScheduler.RESULT_SUCCESS) return true;
+            == JobScheduler.RESULT_SUCCESS) {
+          E2AutoSync.state(context)
+              .edit()
+              .putLong("scheduledAt", System.currentTimeMillis() + delay)
+              .apply();
+          Log.i("LoupeE2Flow", "job scheduled delay_ms=" + delay);
+          return true;
+        }
         Log.w("LoupeE2Sync", "Continuation scheduling declined");
       } catch (IllegalStateException unavailable) {
         Log.w("LoupeE2Sync", "Continuation scheduler unavailable");
@@ -253,6 +269,8 @@ public final class E2SyncJob extends JobService {
       new Handler(Looper.getMainLooper()).post(() -> jobFinished(params, enabled(this)));
       return true;
     }
+    E2AutoSync.state(this).edit().remove("scheduledAt").apply();
+    Log.i("LoupeE2Flow", "job start id=" + params.getJobId());
     current = params;
     AtomicBoolean cancel = new AtomicBoolean();
     stopped = cancel;
@@ -328,6 +346,12 @@ public final class E2SyncJob extends JobService {
   @Override
   public boolean onStopJob(JobParameters params) {
     if (current != null && current.getJobId() == params.getJobId()) {
+      Log.i(
+          "LoupeE2Flow",
+          "job interrupted id="
+              + params.getJobId()
+              + " reason="
+              + (android.os.Build.VERSION.SDK_INT >= 31 ? params.getStopReason() : -1));
       current = null;
       interrupt();
     }

@@ -694,6 +694,8 @@ final class DiagnosticExportChecks {
               .putInt("total", 1616)
               .putInt("failed", failures.total())
               .putString("syncStep", SECRET)
+              .putString("catalogError", SECRET)
+              .putString("itemError", PATH)
               .putString(PreparationFailures.KEY, stored.toString())
               .commit());
       var files = unzip(DiagnosticExport.capture(isolated));
@@ -701,7 +703,18 @@ final class DiagnosticExportChecks {
       String report = files.get(DiagnosticReportContext.FILE);
       require(!report.contains(SECRET) && !report.contains(PATH));
       var cloud = new JSONObject(report).getJSONObject("cloud_sync");
-      require(cloud.has("state") && !cloud.has("step"));
+      require(
+          cloud.has("state")
+              && !cloud.has("step")
+              && !cloud.has("catalogError")
+              && !cloud.has("itemError"));
+      var failure = new java.io.IOException(SECRET);
+      failure.setStackTrace(
+          new StackTraceElement[] {
+            new StackTraceElement("jp.nano.rawgallery.E2Archive", "request", PATH, 87),
+            new StackTraceElement("jp.nano.rawgallery." + SECRET, "test", PATH, 1)
+          });
+      require("IO_E2Archive_87".equals(E2SyncDiagnostics.reason(failure)));
       require(prefs.edit().putString("syncStep", "CATALOG_FAILED").commit());
       require(
           "CATALOG_FAILED"

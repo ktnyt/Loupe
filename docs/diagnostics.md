@@ -387,4 +387,4 @@ PERMISSION_REQUIRED means automatic entry could not check a supported USB reader
 診断記録では、同じセッションの `storage.volume` の mounted 通知、`storage.usb` の scan_before、`index.mounted_ready`（先行表示する写真数）、`screen.mounted_albums`（先行表示を含むアルバム一覧の反映、全アルバム数）、`index.published`（全体の確定）を区別する。アルバムの自動オープン時は `screen.index_applied` を確認する。画面への反映と画像の描画は別なので、表示時間を評価するときはサムネイルのフレーム記録まで確認する。
 
 
-`report-context.json` の `cloud_sync` はクラウド同期の状態と記録時刻、計測済みの件数を示す。`step` は直近の同期で例外が起きた工程、または終了時の判定（空き容量不足、カタログ更新失敗、残件あり、個別の転送失敗、完了）を示す。保存先や写真の情報は含めない。
+`report-context.json` の `cloud_sync` はクラウド同期の状態と記録時刻、計測済みの件数を示す。`step` は直近の同期で例外が起きた工程、または終了時の判定（空き容量不足、カタログ更新失敗、残件あり、個別の転送失敗、完了）を示す。`itemError` と `catalogError` は原本と復元一覧それぞれの失敗分類、許可したクラス名と行番号を示す。`itemErrorAt` と `catalogAt` は記録時刻、`catalogMs` は一覧保存の所要時間、`catalogRows` は保存成功時の件数を示す。時刻と所要時間の単位はミリ秒。保存先や写真の情報、例外本文は含めない。

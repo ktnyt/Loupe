@@ -69,6 +69,7 @@ final class DiagnosticReportContext {
       String step = prefs.getString("syncStep", "");
       for (var known : E2AutoSync.SyncStep.values())
         if (known.name().equals(step)) summary.put("step", step);
+      E2SyncDiagnostics.append(prefs, summary);
       report.put("cloud_sync", summary);
     } catch (RuntimeException unavailable) {
       report.put("cloud_sync", JSONObject.NULL);

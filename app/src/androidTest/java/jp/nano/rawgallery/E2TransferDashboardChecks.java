@@ -53,7 +53,7 @@ final class E2TransferDashboardChecks {
                 }
                 : context;
         try {
-          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, null);
+          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, false);
           throw new AssertionError("cancelled or disabled sync must not reach cleanup");
         } catch (java.io.IOException expected) {
           if (!"同期を中断したか、保存先が変わりました".equals(expected.getMessage())) throw expected;
@@ -144,7 +144,25 @@ final class E2TransferDashboardChecks {
       requireText(test, activity, "自動バックアップ · 対象を確認中", false);
       requireText(test, activity, "前回の計測 · 原本 · 確認済み 1,124 / 7,021件", false);
       worker.set(false);
-      upload.edit().putString("syncStep", "CATALOG_FAILED").commit();
+      upload
+          .edit()
+          .putString("syncStep", "CATALOG_FAILED")
+          .putString("catalogDestination", bucket)
+          .putLong("catalogAt", System.currentTimeMillis())
+          .putString("catalogError", "IO")
+          .putLong("scheduledAt", System.currentTimeMillis() + 60000)
+          .commit();
+      record(upload, JobState.Kind.WAITING, true);
+      requireText(test, activity, "次の転送を待機中", false);
+      requireText(test, activity, "次の実行は", false);
+      requireText(test, activity, "原本の転送を優先", false);
+      upload
+          .edit()
+          .remove("scheduledAt")
+          .remove("catalogError")
+          .remove("catalogDestination")
+          .remove("catalogAt")
+          .commit();
       record(upload, JobState.Kind.PARTIAL, true);
       requireText(test, activity, "復元一覧の保存に失敗", false);
       requireText(test, activity, "15分以降", false);
