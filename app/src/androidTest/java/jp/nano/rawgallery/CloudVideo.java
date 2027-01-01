@@ -116,7 +116,11 @@ final class CloudVideo {
       prefs.edit().remove("catalogError").remove("syncStep").putInt("catalogRows",75000)
           .putLong("catalogAt",System.currentTimeMillis()).commit();
       state(prefs, JobState.Kind.RUNNING, 5958, false, "");
-      hold("published", 2000);
+      hold("published", 2300);
+      prefs.edit().putBoolean("catalogWaiting",true).commit();
+      state(prefs, JobState.Kind.RUNNING, 5961, false, "");
+      hold("additional originals", 2700);
+      prefs.edit().remove("catalogWaiting").commit();
       note(
           "same activity focused="
               + a.hasWindowFocus()
