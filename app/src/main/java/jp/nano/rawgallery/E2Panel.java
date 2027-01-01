@@ -445,14 +445,16 @@ final class E2Panel {
                     && (state.kind == JobState.Kind.FAILED || state.kind == JobState.Kind.PARTIAL));
     boolean catalogOnly = current && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
     if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state, !catalogOnly);
+    boolean running = E2SyncJob.running();
     boolean retry =
         current
-            && !E2SyncJob.running()
             && E2SyncJob.fullMediaConsent(activity)
             && E2Settings.hasMediaAccess(activity)
             && (target.equals(activeBucket) || photos.settings.configured());
     retryBackup.setVisibility(retry ? View.VISIBLE : View.GONE);
-    retryBackup.setEnabled(retry && (!busy || loadingRecords) && !retrying);
+    updateText(
+        retryBackup, !running ? "今すぐ同期" : E2SyncJob.requestedTransfer() ? "長時間転送中" : "自動同期中");
+    retryBackup.setEnabled(retry && !running && (!busy || loadingRecords) && !retrying);
     boolean publishing =
         current
             && state.kind == JobState.Kind.RUNNING
@@ -510,9 +512,20 @@ final class E2Panel {
     if (known && state.kind == JobState.Kind.RUNNING && !publishing && ready + failed < total) {
       E2AutoSync.Rate rate = E2AutoSync.rate(target);
       if (rate != null) {
-        counts += "\n実効速度 " + transferSpeed(rate.bytesPerSecond());
-        if (failed == 0 && rate.remainingSeconds() >= 0)
-          counts += " · 転送残り " + estimate(rate.remainingSeconds());
+        if (rate.bytesPerSecond() <= 0) {
+          counts += "\n原本の転送速度を計測中";
+        } else if (rate.remainingSeconds() > 0) {
+          counts +=
+              "\n原本の転送残り "
+                  + estimate(rate.remainingSeconds())
+                  + " · "
+                  + transferSpeed(rate.bytesPerSecond());
+          if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
+          else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
+          else if (failed > 0) counts += "\n失敗分を除く";
+        } else {
+          counts += "\n実効速度 " + transferSpeed(rate.bytesPerSecond());
+        }
       }
     }
     if (current
@@ -1001,26 +1014,28 @@ final class E2Panel {
                 save ? photos.publishCatalog(bucket) : photos.loadCatalog(bucket);
             if (!cancelled)
               transfer.complete(save ? -1 : result == null ? 0 : result.records().size());
-            if (result != null) refresh();
+            int rows = result == null ? 0 : result.records().size();
+            long created = result == null ? 0 : result.created();
+            boolean previous = result != null && result.previous();
+            // Reuse the validated download instead of decoding every SQLite row again.
+            if (result != null) refresh(save ? null : result);
             post(
                 () -> {
                   String outcome = "クラウドに復元一覧がありません";
-                  if (result != null) {
+                  if (rows > 0) {
                     String time =
                         java.text.DateFormat.getDateTimeInstance()
-                            .format(new java.util.Date(result.created()));
+                            .format(new java.util.Date(created));
                     outcome =
-                        (save
-                                ? "復元一覧を保存しました"
-                                : result.previous() ? "前の復元一覧を読み込みました" : "復元一覧を読み込みました")
+                        (save ? "復元一覧を保存しました" : previous ? "前の復元一覧を読み込みました" : "復元一覧を読み込みました")
                             + "\n"
-                            + result.records().size()
-                            + "枚 · "
+                            + rows
+                            + "件 · "
                             + time;
                   }
                   showCatalogStatus(outcome);
                   message(outcome, GalleryUi.TEXT);
-                  if (!save && result != null) revealRecoveryList();
+                  if (!save && rows > 0) revealRecoveryList();
                 });
           } catch (Exception failure) {
             post(() -> showCatalogStatus(save ? "復元一覧を保存できませんでした" : "復元一覧を取得できませんでした"));
@@ -1076,8 +1091,12 @@ final class E2Panel {
   }
 
   private void refresh() throws Exception {
+    refresh(null);
+  }
+
+  private void refresh(E2RecoveryCatalog.Snapshot loaded) throws Exception {
     String name = photos.settings.configuration().getString("bucket");
-    E2RecoveryCatalog.SavedRows rows = photos.saved(name);
+    E2RecoveryCatalog.SavedRows rows = photos.saved(name, loaded);
     boolean pending = photos.catalogPending(name);
     post(
         () -> {
