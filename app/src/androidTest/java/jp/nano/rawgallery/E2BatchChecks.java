@@ -212,6 +212,21 @@ final class E2BatchChecks {
     active.finished(second);
     check(active.estimate(now + 6000).uploads().isEmpty(), "No stale progress on exit");
 
+    var fallback = candidate(9, 0, 86_000_000);
+    var checking = active.observe(fallback, now - 4000);
+    checking.fingerprint();
+    checking.bytesRead(fallback.photo().size);
+    var staged = active.observe(fallback, now);
+    var duringStaging = active.estimate(now + 1200).uploads();
+    check(
+        staged == checking
+            && duringStaging.size() == 1
+            && duringStaging.get(0).stage() == E2UploadProgress.Stage.READING
+            && duringStaging.get(0).bytes() == 0
+            && duringStaging.get(0).idleSeconds() == 1,
+        "Content check and staging share one visibility timer but not stage progress");
+    active.finished(fallback);
+
     // With 80s of transfers and a 90s catalog save, time alone must not add a second save.
     var boundary =
         new E2AutoSync.RecentTransfers(

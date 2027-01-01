@@ -26,6 +26,12 @@ final class E2UploadProgress implements E2Archive.ByteProgress {
     started = updated = now;
   }
 
+  synchronized void reading(long now) {
+    stage = Stage.READING;
+    bytes = 0;
+    updated = now;
+  }
+
   synchronized void fingerprint() {
     stage = Stage.FINGERPRINT;
   }
