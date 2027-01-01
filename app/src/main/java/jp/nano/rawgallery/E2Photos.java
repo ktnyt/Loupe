@@ -83,13 +83,19 @@ final class E2Photos implements AutoCloseable {
     }
   }
 
-  long saveIndexed(E2AutoSync.Candidate candidate, String id, String bucket, String fallbackHash)
+  long saveIndexed(
+      E2AutoSync.Candidate candidate,
+      String id,
+      String bucket,
+      String fallbackHash,
+      E2Archive.ByteProgress progress)
       throws Exception {
     PhotoRepository.Photo photo = candidate.photo();
     if (mime(photo.name) == null) throw new IOException("オリジナルのファイル名を確認できません");
     E2AutoSync.requireCurrentRevision(context, candidate);
     IndexedStage staged =
-        stageIndexed(() -> PhotoRepository.original(context, photo), photo.size, fallbackHash);
+        stageIndexed(
+            () -> PhotoRepository.original(context, photo), photo.size, fallbackHash, progress);
     try {
       E2AutoSync.requireCurrentRevision(context, candidate);
       // Original backup does not depend on a RAW decoder or video preview.
@@ -110,7 +116,7 @@ final class E2Photos implements AutoCloseable {
               .put("model", inspected.model)
               .put("taken", inspected.taken > 0 ? inspected.taken : photo.taken);
       // The automatic sweep submits each indexed ID only once. Manual saves have separate IDs.
-      long duration = settings.archive(bucket).saveIndexed(id, staged, metadata);
+      long duration = settings.archive(bucket).saveIndexed(id, staged, metadata, progress);
       SharedPreferences state = E2AutoSync.state(context);
       if (!state.getBoolean("catalogWaiting", false)
           && bucket.equals(state.getString("destination", "")))
@@ -176,7 +182,9 @@ final class E2Photos implements AutoCloseable {
 
   record IndexedStage(File file, long size, String sha) {}
 
-  IndexedStage stageIndexed(Source source, long expected, String fallbackHash) throws Exception {
+  IndexedStage stageIndexed(
+      Source source, long expected, String fallbackHash, E2Archive.ByteProgress progress)
+      throws Exception {
     File staged = stagingFile(expected);
     boolean complete = false;
     try {
@@ -184,7 +192,7 @@ final class E2Photos implements AutoCloseable {
       try (InputStream in = source.open();
           FileOutputStream out = new E2Archive.TemporaryOutput(staged)) {
         if (in == null) throw new IOException("オリジナルを読み込めません");
-        sha = E2Archive.readHash(in, out, expected);
+        sha = E2Archive.readHash(in, out, expected, progress);
       }
       if (fallbackHash != null && !fallbackHash.equals(sha))
         throw new IOException("オリジナルが変わりました。次回の同期で確認します");

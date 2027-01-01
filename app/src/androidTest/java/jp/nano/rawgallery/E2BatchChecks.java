@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -140,6 +141,7 @@ final class E2BatchChecks {
       check(
           cleared.commit() && new E2AutoSync.Batch(preferences, identity, total).processed() == 0,
           "Reset must discard the old cursor");
+      emptyOriginals(preferences);
       fallback(preferences);
       outOfOrder(preferences);
       lowSpace(preferences);
@@ -151,7 +153,106 @@ final class E2BatchChecks {
     }
   }
 
+  private static void longUploads() {
+    long now = android.os.SystemClock.elapsedRealtime();
+    var first = candidate(7, 17, 534_000_000);
+    var second = candidate(8, 18, 895_000_000);
+    var active =
+        new E2AutoSync.RecentTransfers(
+            "fixture",
+            new java.util.HashSet<>(List.of(first, second)),
+            1_429_000_000,
+            0,
+            now - 80000);
+    active.verified(300_000_000, 3200, now - 50000);
+    active.verified(300_000_000, 3200, now - 20000);
+    var a = active.observe(first, now - 6_000);
+    var b = active.observe(second, now);
+    a.bytesRead(100_000_000);
+    var reading = active.estimate(now);
+    check(
+        reading.uploads().size() == 1
+            && reading.uploads().get(0).stage() == E2UploadProgress.Stage.READING
+            && reading.remainingSeconds() < 0,
+        "Hide fast items and stale rates before network progress");
+    a.bytesRead(first.photo().size);
+    a.startBytes(first.photo().size);
+    a.bytesRead(120_000_000);
+    var sending = active.estimate(now);
+    check(
+        sending.previous()
+            && sending.remainingSeconds() == 143
+            && sending.uploads().get(0).stage() == E2UploadProgress.Stage.SENDING,
+        "Keep last verified estimate only during moving bytes");
+    var idle = active.estimate(now + 12000);
+    check(
+        idle.remainingSeconds() < 0
+            && idle.uploads().size() == 2
+            && idle.uploads().get(0).idleSeconds() >= 10,
+        "Idle upload must show age instead of stale speed");
+    a.bytesRead(first.photo().size);
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.WAITING
+            && active.jobBytes() == 1_429_000_000L,
+        "Sending all the bytes must not confirm an original");
+    var version = a.verifying();
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.VERIFYING,
+        "Check the uploaded version");
+    version.startBytes(first.photo().size);
+    version.bytesRead(50_000_000);
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.CHECKING_BYTES,
+        "Read-back progress must not appear to be another upload");
+    active.finished(first);
+    check(
+        active.jobBytes() == 895_000_000
+            && active.estimate(now + 6000).uploads().get(0).total() == 895_000_000,
+        "Do not carry byte counts across concurrent originals");
+    active.finished(second);
+    check(active.estimate(now + 6000).uploads().isEmpty(), "No stale progress on exit");
+
+    var fallback = candidate(9, 0, 86_000_000);
+    var checking = active.observe(fallback, now - 4000);
+    checking.fingerprint();
+    checking.bytesRead(fallback.photo().size);
+    var staged = active.observe(fallback, now);
+    var duringStaging = active.estimate(now + 1200).uploads();
+    check(
+        staged == checking
+            && duringStaging.size() == 1
+            && duringStaging.get(0).stage() == E2UploadProgress.Stage.READING
+            && duringStaging.get(0).bytes() == 0
+            && duringStaging.get(0).idleSeconds() == 1,
+        "Content check and staging share one visibility timer but not stage progress");
+    active.finished(fallback);
+
+    // With 80s of transfers and a 90s catalog save, time alone must not add a second save.
+    var boundary =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 800_000_000, 0, now - 55_000);
+    boundary.startBatch(now - 55_000, 2);
+    boundary.verified(175_000_000, 3000, now - 30_000);
+    boundary.verified(175_000_000, 3000, now - 20_000);
+    var original = boundary.estimate(now - 20_000);
+    long last = original.measuredAt() - 905_000;
+    var moving = boundary.observe(first, now - 19_000);
+    moving.startBytes(first.photo().size);
+    moving.bytesRead(1);
+    var previous = boundary.estimate(now);
+    check(
+        previous.previous()
+            && original.remainingSeconds() == 80
+            && original.syncSeconds(last, 90_000, original.measuredAt()) == 170
+            && previous.syncSeconds(last, 90_000, original.measuredAt() + 20_000) == 170,
+        "Reusing a verified sample must not move the admission boundary");
+    check(
+        previous.syncSeconds(last, 90_000, last + 3_600_001) == -1,
+        "Expired catalog measurements must not contribute to remaining time");
+  }
+
   private static void transferEstimates() throws Exception {
+    longUploads();
     var first = candidate(1, 11);
     var second = candidate(2, 12);
     var unknown = candidate(3, 13, 0);
@@ -185,6 +286,58 @@ final class E2BatchChecks {
     recent.finished(second);
     check(recent.estimate(start + 17002).remainingSeconds() < 0, "Never show a final time");
 
+    var longRun =
+        new E2AutoSync.RecentTransfers("fixture", new java.util.HashSet<>(), 360000000000L, 0, 0);
+    longRun.verified(20_000_000, 3000, 4000);
+    longRun.verified(20_000_000, 2800, 6000);
+    check(longRun.estimate(6000).remainingSeconds() < 0, "Do not extrapolate hours from startup");
+    longRun.verified(260_000_000, 22000, 30000);
+    check(
+        longRun.estimate(30000).remainingSeconds() == 36000
+            && longRun.estimate(38000).remainingSeconds() == 36000,
+        "An idle UI tick must not change throughput");
+    longRun.remember("same", 90_000);
+    var resumed =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 90000000000L, 0, 122_000);
+    resumed.resume("same", 1);
+    check(
+        resumed.estimate(122_000).remainingSeconds() == 9000,
+        "Reuse throughput across catalog work but not the old remaining bytes");
+    resumed.verified(700_000_000, 40000, 190000);
+    check(
+        resumed.estimate(190000).remainingSeconds() == 9000,
+        "Use the longer history, not just the last minute");
+    resumed.remember("same", 0);
+    var changed =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 90000000000L, 0, 191000);
+    changed.resume("changed", 100);
+    check(changed.estimate(191000).remainingSeconds() < 0, "Never mix different inventories");
+    long at = 4_000_000;
+    check(
+        E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at, 120, 120, false) == 990
+            && E2CatalogSync.estimatedSyncSeconds(1800, at, 90_000, at, 120, 120, false) == 1980
+            && E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at + 70_000, 120, 120, false)
+                == 1080
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 200_000, 120, 120, false)
+                == 100
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 40, false)
+                == 100
+            && E2CatalogSync.estimatedSyncSeconds(40, at, 90_000, at + 900_000, 120, 40, false)
+                == 130
+            && E2CatalogSync.estimatedSyncSeconds(41, at, 90_000, at + 900_000, 120, 40, false)
+                == 221
+            && E2CatalogSync.estimatedSyncSeconds(2070, at, 90_000, at + 901_000, 240, 150, false)
+                == 2340
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 0, true) == 100
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 0, false)
+                == 190
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 3600_001, 120, 120, false)
+                < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 90_000, at - 1, 120, 120, false) < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 0, at, 120, 120, false) < 0,
+        "Budget intermediate and final publications only with usable measurements");
     var known =
         E2AutoSync.remainingTransfers(
             verified, List.of(first, second, receipt), 1, "fixture", () -> false);
@@ -199,6 +352,8 @@ final class E2BatchChecks {
   private static void chargingBackup(SharedPreferences prefs) throws Exception {
     var items = List.of(candidate(1, 1), candidate(2, 2), candidate(3, 3), candidate(4, 4));
     var batch = new E2AutoSync.Batch(prefs, "four", items.size());
+    var recent =
+        new E2AutoSync.RecentTransfers("fixture", new java.util.HashSet<>(), 1_000_000, 0, 0);
     var started = new CountDownLatch(4);
     E2AutoSync.transferBatch(
         prefs,
@@ -214,7 +369,11 @@ final class E2BatchChecks {
         },
         4,
         null,
-        null);
+        null,
+        recent);
+    check(
+        recent.estimate(250_000).allAdmitted(),
+        "The last in-flight group needs just one publication");
     check(
         batch.ready == 4 && batch.processed() == 4, "Expected four concurrent verified transfers");
     boolean resume = batch.shouldContinue(5, 0);
@@ -244,6 +403,143 @@ final class E2BatchChecks {
         "Partial backup must use a delayed retry, and completion must stop retries");
   }
 
+  private static void emptyOriginals(SharedPreferences preferences) throws Exception {
+    var first = candidate(10, 1, 0);
+    var second = candidate(11, 2, 0);
+    var saved = candidate(12, 3);
+    var photos = List.of(first, second, saved);
+    String identity = E2AutoSync.batchIdentity("fixture", photos);
+    // Simulate the old app's checkpoint with no per-item failure information.
+    check(
+        preferences
+            .edit()
+            .putString("batchIdentity", identity)
+            .putInt("batchReady", 0)
+            .putInt("batchFailed", 2)
+            .commit(),
+        "Could not save legacy failures");
+    var batch = new E2AutoSync.Batch(preferences, identity, photos.size());
+    E2AutoSync.transferBatch(
+        preferences,
+        photos,
+        batch,
+        () -> false,
+        () -> true,
+        ENOUGH_SPACE,
+        photo -> {
+          check(photo == saved, "A legacy checkpoint must resume at the tail");
+          return new E2AutoSync.Transfer(true, null);
+        });
+    String savedKey = E2AutoSync.key(saved, "fixture", "3");
+    String firstKey = E2AutoSync.key(first, "fixture", "1");
+    Set<String> verified = Set.of(savedKey);
+    var checked = new ArrayList<E2AutoSync.Candidate>();
+    E2AutoSync.OriginalSource empty = photo -> new ByteArrayInputStream(new byte[0]);
+    check(
+        E2AutoSync.onlyEmptyFailures(
+                batch, photos, "fixture", () -> verified, empty, checked::add, () -> false)
+            && checked.equals(List.of(first, first, second, second))
+            && E2AutoSync.resultKind(batch, false, false, false) == JobState.Kind.PARTIAL,
+        "Check both revisions of each missing original and keep the failure count");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            photo -> new ByteArrayInputStream(new byte[] {1}),
+            checked::add,
+            () -> false),
+        "Zero size in MediaStore must not hide nonempty bytes");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            photo -> {
+              throw new IOException();
+            },
+            checked::add,
+            () -> false),
+        "An inaccessible original must still be retried");
+    AtomicInteger revisions = new AtomicInteger();
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> verified,
+            empty,
+            photo -> {
+              if (revisions.incrementAndGet() == 2) throw new IOException();
+            },
+            () -> false),
+        "Replaced originals must invalidate the EOF observation");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> Set.of(), empty, checked::add, () -> false),
+        "A missing nonempty receipt must preserve retries");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            photos,
+            "fixture",
+            () -> Set.of(firstKey, savedKey),
+            empty,
+            checked::add,
+            () -> false),
+        "The number of missing receipts must match the failure count");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch,
+            List.of(candidate(10, 0, 0), second, saved),
+            "fixture",
+            () -> verified,
+            empty,
+            checked::add,
+            () -> false),
+        "A missing generation must preserve retries");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> verified, empty, checked::add, () -> true),
+        "An interrupted scan must preserve retries");
+    var allFailed = new E2AutoSync.Batch(preferences, "empty", 2);
+    allFailed.failed = allFailed.reportedFailed = 2;
+    check(
+        E2AutoSync.onlyEmptyFailures(
+                allFailed,
+                List.of(first, second),
+                "fixture",
+                () -> Set.of(),
+                empty,
+                checked::add,
+                () -> false)
+            && E2AutoSync.resultKind(allFailed, false, false, false) == JobState.Kind.FAILED,
+        "A sweep with only empty originals must stay failed");
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            allFailed, photos, "fixture", () -> verified, empty, checked::add, () -> false),
+        "An incomplete sweep must keep its continuation");
+    batch.lowSpace = true;
+    check(
+        !E2AutoSync.onlyEmptyFailures(
+            batch, photos, "fixture", () -> verified, empty, checked::add, () -> false),
+        "Low space must preserve retries");
+    for (JobState.Kind kind : List.of(JobState.Kind.PARTIAL, JobState.Kind.FAILED)) {
+      var clear = E2AutoSync.FollowUp.CLEAR_RETRY;
+      check(
+          E2SyncJob.mayClearRetry(kind, clear, true, true)
+              && !E2SyncJob.mayClearRetry(kind, clear, false, true)
+              && !E2SyncJob.mayClearRetry(kind, clear, true, false)
+              && !E2SyncJob.mayClearRetry(kind, E2AutoSync.FollowUp.NONE, true, true),
+          "Only confirmed empty failures with observation and recovery can skip the retry");
+    }
+    var reset = preferences.edit();
+    E2AutoSync.clearBatch(reset);
+    check(reset.commit(), "Could not reset empty original fixture");
+  }
+
   private static void fallback(SharedPreferences preferences) throws Exception {
     E2AutoSync.Candidate fallback = candidate(1, 0);
     List<E2AutoSync.Candidate> photos = List.of(fallback, candidate(2, 11), candidate(3, 0));
@@ -267,6 +563,9 @@ final class E2BatchChecks {
     check(editor.commit(), "Could not persist the fallback content identity");
 
     E2AutoSync.Batch same = new E2AutoSync.Batch(preferences, identity, photos.size());
+    var observing =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 0, -1, android.os.SystemClock.elapsedRealtime());
     same.validateFallback(
         preferences,
         photos,
@@ -274,9 +573,30 @@ final class E2BatchChecks {
           check(
               candidate.equals(fallback),
               "Only the processed fallback prefix should open originals");
-          return new ByteArrayInputStream(original);
+          return new ByteArrayInputStream(original) {
+            @Override
+            public synchronized int read(byte[] data, int offset, int length) {
+              var observed = observing.estimate(android.os.SystemClock.elapsedRealtime() + 6000);
+              check(
+                  observed.uploads().size() == 1 && observed.remainingSeconds() < 0,
+                  "Show only the active fallback check");
+              var item = observed.uploads().get(0);
+              check(
+                  item.bytes() == pos
+                      && item.stage()
+                          == (pos == original.length
+                              ? E2UploadProgress.Stage.LOOKUP
+                              : E2UploadProgress.Stage.FINGERPRINT),
+                  "Fallback content checks report bytes separately from upload and verification");
+              return super.read(data, offset, Math.min(50, length));
+            }
+          };
         },
-        () -> false);
+        () -> false,
+        observing);
+    check(
+        observing.estimate(android.os.SystemClock.elapsedRealtime() + 6000).uploads().isEmpty(),
+        "Remove progress after validating the prefix");
     check(same.ready == 1, "Identical fallback bytes should keep the cursor");
     E2AutoSync.Batch drift = new E2AutoSync.Batch(preferences, identity, photos.size());
     drift.validateFallback(

@@ -147,7 +147,9 @@ final class E2TransferDashboardChecks {
         original.bytesRead(1_000_000);
         requireText(test, activity, "自動バックアップ · アップロード中", false);
         requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 原本の失敗 2件", false);
-        requireText(test, activity, "復元一覧 · 取得中", false);
+        requireText(test, activity, "復元一覧 · 取得中 · ", false);
+        requireText(test, activity, "復元一覧を取得中 · ", false);
+        requireText(test, activity, "失敗した原本は保管を確認できていません", false);
         requireText(test, activity, "オリジナル · 取得中 · ", false);
         var rateField = E2AutoSync.class.getDeclaredField("currentRate");
         rateField.setAccessible(true);
@@ -164,12 +166,68 @@ final class E2TransferDashboardChecks {
           requireText(test, activity, "原本の転送残り 約", false);
           requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
           capture(context, test, "e2-transfer-dashboard.png");
+          upload
+              .edit()
+              .putString("catalogDestination", bucket)
+              .putLong("catalogAt", System.currentTimeMillis())
+              .putLong("catalogMs", 90000)
+              .putInt("catalogRows", 135000)
+              .commit();
+          requireText(test, activity, "同期の残り 約", false);
+          requireText(test, activity, "復元一覧の更新時間を含む", false);
+          upload
+              .edit()
+              .putBoolean("publishingCatalog", true)
+              .putLong("publicationStarted", SystemClock.elapsedRealtime() - 3_000L)
+              .commit();
+          requireText(test, activity, "復元一覧を保存中 · ", false);
+          requireText(test, activity, "前回の保存は90秒", false);
+          requireText(test, activity, "直前の目安 · 同期の残り 約", false);
+          upload
+              .edit()
+              .putBoolean("publishingCatalog", false)
+              .remove("publicationStarted")
+              .remove("catalogDestination")
+              .remove("catalogMs")
+              .remove("catalogRows")
+              .remove("catalogAt")
+              .commit();
           rateField.set(
               null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 1, now));
           requireText(test, activity, "転送量が未確定のため、残り時間は未定です", false);
           rateField.set(
               null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 0, now));
           requireText(test, activity, "残りの原本の保管状況を確認中", false);
+          long clock = SystemClock.elapsedRealtime();
+          var slow =
+              new E2AutoSync.RecentTransfers(
+                  bucket, new java.util.HashSet<>(), 895_000_000, 0, clock - 80000);
+          slow.verified(300_000_000, 4000, clock - 50000);
+          slow.verified(300_000_000, 4000, clock - 20000);
+          var large = fixture("film.mp4", "abcd-0123", 102, 895_000_000);
+          var moving = slow.observe(large, clock - 12000);
+          rateField.set(null, slow);
+          requireText(test, activity, "進捗更新から", false);
+          moving.startBytes(large.photo().size);
+          moving.bytesRead(200_000_000);
+          requireText(
+              test,
+              activity,
+              "送信中 · "
+                  + android.text.format.Formatter.formatShortFileSize(context, 200_000_000)
+                  + " / ",
+              false);
+          requireText(test, activity, "直前の目安 · 原本の転送残り", false);
+          moving.bytesRead(large.photo().size);
+          requireText(test, activity, "応答待ち · ", false);
+          moving.verifying();
+          requireText(
+              test,
+              activity,
+              "照合中 · "
+                  + android.text.format.Formatter.formatShortFileSize(context, large.photo().size),
+              false);
+          slow.finished(large);
         } finally {
           rateField.set(null, null);
         }
@@ -186,6 +244,7 @@ final class E2TransferDashboardChecks {
       upload.edit().putBoolean("publishingCatalog", false).commit();
       requireText(test, activity, "残り時間の計算に必要な転送量を確認中", false);
       requireText(test, activity, "復元一覧 · 取得済み · 50,001件", false);
+      requireText(test, activity, "クラウドから復元一覧を取得", false);
       requireText(test, activity, "オリジナル · 取得済み", false);
       try (E2TransferStatus original =
           E2TransferStatus.begin(E2TransferStatus.Kind.ORIGINAL_DOWNLOAD, bucket, 2_000_000)) {
@@ -244,6 +303,12 @@ final class E2TransferDashboardChecks {
       upload.edit().putBoolean("catalogWaiting", true).commit();
       requireText(test, activity, "復元一覧に未反映の原本があります", false);
       upload.edit().remove("catalogWaiting").remove("syncStep").remove("failureReason").commit();
+      record(upload, JobState.Kind.PARTIAL, true);
+      upload.edit().putString("syncStep", "EMPTY_SOURCE").putInt("ready", 7019).commit();
+      requireText(test, activity, "残り 0件 · 原本の失敗 2件", false);
+      requireText(test, activity, "0バイトの原本は保管できません", false);
+      requireText(test, activity, "「今すぐ同期」で再確認します", false);
+      upload.edit().remove("syncStep").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);
@@ -265,6 +330,7 @@ final class E2TransferDashboardChecks {
       requireText(test, activity, "手動保存 · オリジナル保存済み · 復元一覧の反映に失敗", false);
 
       checkPendingScreen(context, test, activity);
+      checkSearch(test, activity, bucket);
       connection.edit().putString("bucket", "another-test-bucket").commit();
       requireText(test, activity, "IDrive e2 · another-test-bucket", false);
       requireText(test, activity, "復元一覧 · 未実行", false);
@@ -406,6 +472,85 @@ final class E2TransferDashboardChecks {
     requireText(test, activity, " 集計", false);
     test.waitForIdleSync();
     capture(context, test, "e2-pending-dashboard.png");
+  }
+
+  private static void checkSearch(Instrumentation test, E2SyncActivity activity, String bucket)
+      throws Exception {
+    var panel = (E2Panel) AlbumTagEntryChecks.field(activity, "panel");
+    var input = (android.widget.EditText) AlbumTagEntryChecks.field(panel, "searchInput");
+    var count = (TextView) AlbumTagEntryChecks.field(panel, "searchCount");
+    var list = (ViewGroup) AlbumTagEntryChecks.field(panel, "list");
+    var rows = new E2RecoveryCatalog.Rows(bucket);
+    for (int i = 1; i <= 30; i++)
+      rows.add(E2CatalogChecks.row(i, "photo-" + i + ".JPG", "test").put("bucket", bucket));
+    var show =
+        E2Panel.class.getDeclaredMethod(
+            "showSaved", String.class, E2RecoveryCatalog.SavedRows.class);
+    show.setAccessible(true);
+    test.runOnMainSync(
+        () -> {
+          try {
+            show.invoke(panel, bucket, rows.sorted());
+          } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+          }
+          if (!input.requestFocusFromTouch())
+            throw new AssertionError("Cannot focus catalog search");
+          input.getWindowInsetsController().show(android.view.WindowInsets.Type.ime());
+        });
+    long deadline = SystemClock.elapsedRealtime() + 7000;
+    boolean[] showing = {false};
+    do {
+      test.runOnMainSync(() -> showing[0] = keyboardInset(input) > 0);
+      if (showing[0]) break;
+      SystemClock.sleep(100);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    if (!showing[0]) throw new AssertionError("Expected on-screen keyboard for catalog search");
+    test.runOnMainSync(
+        () -> {
+          input.setText("photo-");
+          input.setText("photo-27.jpg");
+          if (!"検索中…".contentEquals(count.getText()) || list.getChildCount() != 0)
+            throw new AssertionError("Stale photos are actionable during filtering");
+        });
+    requireText(test, activity, "photo-27.JPG", false);
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (list.getChildCount() != 1 || !"1件".contentEquals(count.getText()))
+            throw new AssertionError("Expected one match");
+          var result = ((ViewGroup) list.getChildAt(0)).getChildAt(1);
+          if (!"photo-27.JPGを復元".contentEquals(result.getContentDescription())
+              || !result.isEnabled()
+              || !fullyVisible(input)
+              || !fullyVisible(result))
+            throw new AssertionError("Catalog search or restore action left the viewport");
+          input.setText("missing.jpg");
+        });
+    requireText(test, activity, "一致するファイル名はありません（0件）", false);
+    test.waitForIdleSync();
+    test.runOnMainSync(
+        () -> {
+          if (!fullyVisible(input) || !fullyVisible(count) || list.getChildCount() != 0)
+            throw new AssertionError("Empty result must remain next to search");
+          input.getWindowInsetsController().hide(android.view.WindowInsets.Type.ime());
+        });
+  }
+
+  private static int keyboardInset(View view) {
+    var insets = view.getRootWindowInsets();
+    int ime = android.view.WindowInsets.Type.ime();
+    return insets != null && insets.isVisible(ime) ? insets.getInsets(ime).bottom : 0;
+  }
+
+  private static boolean fullyVisible(View view) {
+    android.graphics.Rect visible = new android.graphics.Rect();
+    int keyboard = keyboardInset(view);
+    return keyboard > 0
+        && view.getGlobalVisibleRect(visible)
+        && visible.bottom <= view.getRootView().getHeight() - keyboard
+        && visible.height() >= view.getHeight()
+        && view.getHeight() > 0;
   }
 
   private static View findUpdate(View view) {

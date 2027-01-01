@@ -81,7 +81,7 @@ final class E2CatalogChecks {
     }
   }
 
-  private static JSONObject row(int i, String name, String version) throws Exception {
+  static JSONObject row(int i, String name, String version) throws Exception {
     return new JSONObject()
         .put("key", String.format(Locale.ROOT, "%032x", i))
         .put("sha", String.format(Locale.ROOT, "%064x", i))

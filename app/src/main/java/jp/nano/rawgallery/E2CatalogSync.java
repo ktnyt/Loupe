@@ -20,6 +20,44 @@ final class E2CatalogSync {
     return !continuing || last <= 0 || now < last || now - last >= PUBLISH_INTERVAL_MS;
   }
 
+  // A sweep publishes at transfer boundaries after the interval, and once at the end.
+  // Only use timings measured for a recent, successful publication at this destination.
+  static long estimatedSyncSeconds(
+      long transferSeconds,
+      long last,
+      long duration,
+      long now,
+      long batchSeconds,
+      long nextBoundary,
+      boolean allAdmitted) {
+    if (transferSeconds <= 0
+        || batchSeconds <= 0
+        || batchSeconds > PUBLISH_INTERVAL_MS / 1000
+        || nextBoundary < 0
+        || nextBoundary > batchSeconds
+        || last <= 0
+        || now < last
+        || now - last > 4 * PUBLISH_INTERVAL_MS
+        || duration <= 0
+        || duration > PUBLISH_INTERVAL_MS) return -1;
+    long interval = PUBLISH_INTERVAL_MS / 1000;
+    // A publication can start only at the end of a batch. If that is also the
+    // end of the sweep we publish once, even when the interval has already expired.
+    long dueIn = Math.max(0, interval - (now - last) / 1000);
+    long first =
+        nextBoundary
+            + ((Math.max(0, dueIn - nextBoundary) + batchSeconds - 1) / batchSeconds)
+                * batchSeconds;
+    long cadence = ((interval + batchSeconds - 1) / batchSeconds) * batchSeconds;
+    try {
+      long writes =
+          allAdmitted || transferSeconds <= first ? 1 : 2 + (transferSeconds - first - 1) / cadence;
+      return Math.addExact(transferSeconds, Math.multiplyExact(writes, (duration + 999) / 1000));
+    } catch (ArithmeticException tooLong) {
+      return -1;
+    }
+  }
+
   static void saved(
       SharedPreferences prefs, String bucket, int rows, long elapsed, boolean pending) {
     if (!bucket.equals(prefs.getString("destination", ""))) return;
@@ -61,7 +99,11 @@ final class E2CatalogSync {
     long start = SystemClock.elapsedRealtime();
     E2RecoveryCatalog.Snapshot snapshot;
     try {
-      prefs.edit().putBoolean("publishingCatalog", true).apply();
+      prefs
+          .edit()
+          .putBoolean("publishingCatalog", true)
+          .putLong("publicationStarted", start)
+          .apply();
       snapshot = e2.publishCatalogIfAny(bucket);
       requireDestination(context, bucket, stopped);
       long elapsed = SystemClock.elapsedRealtime() - start;
@@ -84,7 +126,7 @@ final class E2CatalogSync {
       if (E2Archive.isLowSpace(failure)) reportLowSpace(prefs);
       return true;
     } finally {
-      prefs.edit().putBoolean("publishingCatalog", false).apply();
+      prefs.edit().remove("publicationStarted").putBoolean("publishingCatalog", false).apply();
     }
     requireDestination(context, bucket, stopped);
     if (cleanup != null && snapshot != null)
