@@ -7,15 +7,22 @@ import jp.nano.rawgallery.camera.SdFileProgress;
 public final class ImportProgressPresentation {
   public final String primary, secondary;
   public final int done, total, filePercent;
-  public final boolean rich;
+  public final boolean rich, reserveFileBar;
 
   private ImportProgressPresentation(
       String primary, String secondary, int done, int total, boolean rich) {
-    this(primary, secondary, done, total, rich, -1);
+    this(primary, secondary, done, total, rich, -1, false);
   }
 
   private ImportProgressPresentation(
-      String primary, String secondary, int done, int total, boolean rich, int filePercent) {
+      String primary,
+      String secondary,
+      int done,
+      int total,
+      boolean rich,
+      int filePercent,
+      boolean reserveFileBar) {
+    this.reserveFileBar = reserveFileBar;
     this.filePercent = filePercent;
     this.primary = primary;
     this.secondary = secondary;
@@ -75,22 +82,35 @@ public final class ImportProgressPresentation {
         if (p.getIndexPending() > 0) secondary += " · 登録待ち " + p.getIndexPending() + "件";
         if (p.getKnown() >= 0) secondary += " · " + known(p);
         if (p.getSaved() >= 0) secondary += " · 新規保存 " + p.getSaved() + "件";
-        var file = state.getActive() && !state.getStopRequested() ? SdFileProgress.current() : null;
+        String detail = p.getSourceBytes() >= 0 ? "読取 " + bytes(p.getSourceBytes()) : "";
+        if (!state.getActive() || state.getStopRequested()) {
+          if (!detail.isEmpty()) secondary += " · " + detail;
+          break;
+        }
+        // Keep the heading, byte row and bar space stable between consecutive photos.
+        var file = SdFileProgress.current();
         if (file != null) {
-          primary =
-              file.phase().label
-                  + (file.phase() == SdFileProgress.Phase.SYNC || file.percent() < 0
-                      ? ""
-                      : "　" + file.percent() + "%");
-          secondary =
-              (file.ordinal() > 0 ? file.ordinal() + "件目 · " : "")
-                  + fileDetail(file)
-                  + "\n"
-                  + secondary;
-          return new ImportProgressPresentation(
-              primary, secondary, p.getProcessed(), p.getTotal(), true, file.percent());
-        } else if (p.getSourceBytes() >= 0) secondary += " · 読取 " + bytes(p.getSourceBytes());
-        break;
+          String ordinal = file.ordinal() > 0 ? file.ordinal() + "件目 · " : "";
+          String percent = file.percent() < 0 ? "" : file.percent() + "%";
+          if (file.phase() == SdFileProgress.Phase.PHOTO) {
+            detail = ordinal + (percent.isEmpty() ? "" : percent + " · ") + fileDetail(file);
+          } else {
+            primary =
+                file.phase().label
+                    + (file.phase() == SdFileProgress.Phase.SYNC || percent.isEmpty()
+                        ? ""
+                        : "　" + percent);
+            detail = ordinal + fileDetail(file);
+          }
+        }
+        return new ImportProgressPresentation(
+            primary,
+            (detail.isEmpty() ? "転送量は不明" : detail) + "\n" + secondary,
+            p.getProcessed(),
+            p.getTotal(),
+            true,
+            file == null ? -1 : file.percent(),
+            true);
       case INDEX_PENDING:
         primary = "Androidへの登録待ち";
         secondary = summary(p) + "\n" + state.getLastMessage();

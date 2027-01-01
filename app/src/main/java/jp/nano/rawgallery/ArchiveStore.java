@@ -140,6 +140,10 @@ final class ArchiveStore extends SQLiteOpenHelper {
     values.put("key", key);
     values.put("model", metadata.model);
     values.put("taken", metadata.taken);
+    if (metadata.burstFrame != null) {
+      values.put("burst_mode", metadata.burstFrame.mode());
+      values.put("burst_frame", metadata.burstFrame.number());
+    }
     return db.insertWithOnConflict("metadata", null, values, SQLiteDatabase.CONFLICT_IGNORE);
   }
 

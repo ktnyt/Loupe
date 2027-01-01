@@ -15,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.ToLongFunction;
+import jp.nano.rawgallery.ImportPreparation;
 import jp.nano.rawgallery.ImportedPhotoPreviews;
 
 /** A single best-effort preview worker with bounded ownership of local camera copies. */
@@ -106,17 +107,32 @@ final class CameraImportPreviewQueue {
         local,
         bytes,
         bytes,
-        descriptor ->
-            ImportedPhotoPreviews.prepareAssets(
-                context,
-                descriptor,
-                name,
-                bytes,
-                sha,
-                () -> whenPublished(receipt, bind),
-                () ->
-                    Thread.currentThread().isInterrupted()
-                        || receipt.isDone() && receipt.getNow(null) == null));
+        descriptor -> {
+          ImportedPhotoPreviews.prepareAssets(
+              context,
+              descriptor,
+              name,
+              bytes,
+              sha,
+              () -> whenPublished(receipt, bind),
+              () ->
+                  Thread.currentThread().isInterrupted()
+                      || receipt.isDone() && receipt.getNow(null) == null);
+          // Both viewer and publication must be complete. Only enqueue on the publisher thread.
+          receipt.thenAccept(
+              photo -> {
+                if (photo != null)
+                  ImportPreparation.enqueue(
+                      context,
+                      photo.uri(),
+                      photo.bytes(),
+                      photo.sha(),
+                      photo.epoch(),
+                      photo.added(),
+                      photo.modified(),
+                      staged);
+              });
+        });
     return receipt;
   }
 

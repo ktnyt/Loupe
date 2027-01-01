@@ -413,7 +413,17 @@ final class GalleryIndex extends SQLiteOpenHelper {
       CameraImportLedger ledger,
       Runnable oriFullRead)
       throws Exception {
-    return rebuild(context, force, cancelled, ledger, oriFullRead, ArchiveStore::inspectMetadata);
+    var imported = new ImportedPhotoPreviews(context);
+    return rebuild(
+        context,
+        force,
+        cancelled,
+        ledger,
+        oriFullRead,
+        (store, photo) -> {
+          var capture = photo.isVideo() ? null : imported.captureMetadata(photo);
+          return capture != null ? capture : store.inspectMetadata(photo);
+        });
   }
 
   @FunctionalInterface
@@ -699,6 +709,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
             String key = p.archiveKey();
             ArchiveStore.RawMetadata meta = metadata.get(key);
             boolean insert = false;
+            RawPreview.BurstFrame frame = null;
             if (meta == null) {
               if (p.isArchived()) {
                 meta =
@@ -713,6 +724,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
                     long started = android.os.SystemClock.elapsedRealtimeNanos();
                     try {
                       meta = inspectMetadata.inspect(store, p);
+                      if (meta != null) frame = meta.burstFrame;
                     } finally {
                       inspectNs += android.os.SystemClock.elapsedRealtimeNanos() - started;
                       inspected++;
@@ -728,7 +740,6 @@ final class GalleryIndex extends SQLiteOpenHelper {
               }
             }
             if (meta == null) continue;
-            RawPreview.BurstFrame frame = null;
             if (meta.burstFrame == null
                 && burstGapMillis > 0
                 && meta.taken > 0

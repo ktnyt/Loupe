@@ -126,6 +126,8 @@ public final class ImportedPhotoPreviews {
         sha,
         () -> bindPrepared(context, published, bytes, sha, epoch, added, modified, staged),
         cancelled);
+    if (!cancelled.getAsBoolean())
+      ImportPreparation.enqueue(context, published, bytes, sha, epoch, added, modified, staged);
   }
 
   /** Build content-keyed assets from the verified local copy, without assigning a row alias. */
@@ -159,6 +161,7 @@ public final class ImportedPhotoPreviews {
       long added,
       long modified) {
     bindPrepared(context, target, bytes, sha, epoch, added, modified, true);
+    ImportPreparation.enqueue(context, target, bytes, sha, epoch, added, modified, true);
   }
 
   /** Register an alias only after saved bytes and publication revision have been verified. */
@@ -191,7 +194,8 @@ public final class ImportedPhotoPreviews {
     File tile = new File(content, "tile.jpg");
     File viewer = new File(content, "viewer.jpg");
     File info = new File(content, "viewer.json");
-    if (imageExists(tile) && imageExists(viewer) && info.isFile()) {
+    File capture = new File(content, "capture.json");
+    if (imageExists(tile) && imageExists(viewer) && info.isFile() && capture.isFile()) {
       tileReady.run();
       return;
     }
@@ -203,10 +207,17 @@ public final class ImportedPhotoPreviews {
       if (budget == null || !assets.equals(budget.directory)) budget = new AssetBudget(assets);
       if (new StatFs(assets.getPath()).getAvailableBytes() < FREE_SPACE_RESERVE) return;
       boolean needsTile = !imageExists(tile);
-      if (!budget.reserve(content, needsTile ? MAX_IMAGE_BYTES : 0, true)) return;
+      if (!budget.reserve(content, (needsTile ? MAX_IMAGE_BYTES : 0) + MAX_METADATA_BYTES, true))
+        return;
       ensureDirectory(content);
       try {
         ImageSource image = loadSource(source, name, cancelled);
+        // Keep capture metadata even if the optional viewer is skipped or later evicted.
+        try {
+          writeMetadata(capture, image.capture(key));
+        } catch (IOException unavailable) {
+          // An oversized EXIF model or full cache must not block tile preparation.
+        }
         if (needsTile) {
           Bitmap bitmap = image.decode(TILE_EDGE);
           try {
@@ -215,8 +226,8 @@ public final class ImportedPhotoPreviews {
           } finally {
             bitmap.recycle();
           }
-          budget.record(content);
         }
+        budget.record(content);
         tileReady.run();
         PreviewGenerationSlots.checkCancellation(cancelled);
         if (!budget.reserve(content, MAX_IMAGE_BYTES + MAX_METADATA_BYTES, false)) return;
@@ -295,27 +306,104 @@ public final class ImportedPhotoPreviews {
     String volume = PhotoStorage.volumeOf(alias.canonical());
     try (Cursor row =
         context.getContentResolver().query(alias.canonical(), ROW_FIELDS, new Bundle(), signal)) {
-      if (!MediaStoreRow.moveToOnlyRow(row)
-          || row.isNull(6)
-          || row.isNull(7)
-          || row.isNull(8)
-          || row.isNull(9)) return false;
-      return row.getLong(0) == ContentUris.parseId(alias.canonical())
-          && context.getPackageName().equals(row.getString(1))
-          && photo.name.equals(row.getString(2))
-          && (document
-              ? documentPath.equals(row.getString(3) + row.getString(2))
-              : photo.folder.equals(row.getString(3)) && photo.modified == row.getLong(5))
-          && alias.bytes() == row.getLong(4)
-          && alias.added() == row.getLong(6)
-          && alias.modified() == row.getLong(7)
-          && row.getInt(8) == 0
-          && row.getInt(9) == 0
-          && alias.epoch().equals(MediaStore.getVersion(context, volume));
+      return MediaStoreRow.moveToOnlyRow(row)
+          && matchesRow(photo, alias, row, documentPath, volume);
     } catch (android.os.OperationCanceledException cancelled) {
       throw cancelled;
     } catch (IOException | RuntimeException unavailable) {
       return false;
+    }
+  }
+
+  private boolean matchesRow(
+      PhotoRepository.Photo photo, Alias alias, Cursor row, String documentPath, String volume)
+      throws IOException {
+    boolean document = documentPath != null;
+    if (row.isNull(6) || row.isNull(7) || row.isNull(8) || row.isNull(9)) return false;
+    return row.getLong(0) == ContentUris.parseId(alias.canonical())
+        && context.getPackageName().equals(row.getString(1))
+        && photo.name.equals(row.getString(2))
+        && (document
+            ? documentPath.equals(row.getString(3) + row.getString(2))
+            : photo.folder.equals(row.getString(3)) && photo.modified == row.getLong(5))
+        && alias.bytes() == row.getLong(4)
+        && alias.added() == row.getLong(6)
+        && alias.modified() == row.getLong(7)
+        && row.getInt(8) == 0
+        && row.getInt(9) == 0
+        && alias.epoch().equals(MediaStore.getVersion(context, volume));
+  }
+
+  String verifiedContentKey(PhotoRepository.Photo photo) {
+    Alias alias = candidate(photo);
+    if (alias == null) return null;
+    try {
+      var revision = photo.shareSourceRevision;
+      if (revision != null
+          && (!alias.epoch().equals(revision.epoch())
+              || alias.added() != revision.added()
+              || alias.modified() != revision.modified())) return null;
+      PhotoRepository.requireReadableLibraryUri(photo.uri);
+      if (!current(photo, alias, null)) return null;
+      if (alias.staged()) {
+        var proof = PhotoRepository.stagedRead(context, photo);
+        // A fresh destination has no retained read proof. Its current row was checked above.
+        if (proof != null && !alias.contentKey().equals(contentKey(proof.bytes(), proof.sha())))
+          return null;
+      }
+      return alias.contentKey();
+    } catch (IOException | RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  ArchiveStore.RawMetadata captureMetadata(PhotoRepository.Photo photo) {
+    String key = verifiedContentKey(photo);
+    if (key == null) return null;
+    try {
+      JSONObject value = readMetadata(asset(key, "capture.json"));
+      if (!key.equals(value.get("key"))
+          || !Boolean.valueOf(photo.isJpeg()).equals(value.get("jpeg"))
+          || !(value.get("model") instanceof String model)
+          || !(value.get("taken") instanceof Number taken)) return null;
+      RawPreview.BurstFrame frame =
+          value.has("mode") && value.has("number")
+              ? new RawPreview.BurstFrame(value.getInt("mode"), value.getInt("number"))
+              : null;
+      return new ArchiveStore.RawMetadata(model, taken.longValue(), frame);
+    } catch (IOException | JSONException | RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  PhotoRepository.Photo snapshot(Alias alias) throws IOException {
+    Uri uri = alias.canonical();
+    try (Cursor row = context.getContentResolver().query(uri, ROW_FIELDS, new Bundle(), null)) {
+      if (!MediaStoreRow.moveToOnlyRow(row) || row.isNull(5)) return null;
+      String name = row.getString(2), folder = row.getString(3);
+      if (!RawFormats.accepts(name) || folder == null || !folder.startsWith("Pictures/CameraSync/"))
+        return null;
+      boolean shared =
+          PhotoStorage.PRIMARY.equals(PhotoStorage.volumeOf(uri))
+              && !jp.nano.rawgallery.camera.MediaTypes.INSTANCE.isOri(name);
+      var photo =
+          new PhotoRepository.Photo(
+              EarlyPublication.galleryUri(uri),
+              name,
+              folder,
+              alias.bytes(),
+              row.getLong(5),
+              0,
+              0,
+              0,
+              null,
+              shared
+                  ? null
+                  : new MediaRevision(uri, alias.epoch(), alias.added(), alias.modified()),
+              shared
+                  ? new ShareSourceRevision(alias.epoch(), alias.added(), alias.modified())
+                  : null);
+      return matchesRow(photo, alias, row, null, PhotoStorage.volumeOf(uri)) ? photo : null;
     }
   }
 
@@ -588,7 +676,23 @@ public final class ImportedPhotoPreviews {
     Bitmap decode(BitmapFactory.Options options) throws IOException;
   }
 
-  private record ImageSource(String model, int orientation, Decoder decoder) {
+  private record ImageSource(
+      String model,
+      long taken,
+      boolean jpeg,
+      RawPreview.BurstFrame frame,
+      int orientation,
+      Decoder decoder) {
+    JSONObject capture(String key) throws IOException {
+      return object(
+          "key", key,
+          "jpeg", jpeg,
+          "model", model,
+          "taken", taken,
+          "mode", frame == null ? null : frame.mode(),
+          "number", frame == null ? null : frame.number());
+    }
+
     Bitmap decode(int edge) throws IOException {
       BitmapFactory.Options options = new BitmapFactory.Options();
       options.inJustDecodeBounds = true;
@@ -607,6 +711,19 @@ public final class ImportedPhotoPreviews {
     }
   }
 
+  private static RawPreview.BurstFrame localFrame(
+      PhotoRepository.DescriptorSource source, boolean jpeg) {
+    try {
+      if (!jpeg) return RawPreview.readBurstFrame(source);
+      try (InputStream input = source.rewindStream()) {
+        return ArchiveStore.readJpegBurstFrame(input);
+      }
+    } catch (IOException | RuntimeException unavailable) {
+      // Leave failed probes retryable in the index.
+      return null;
+    }
+  }
+
   private static ImageSource loadSource(
       PhotoRepository.DescriptorSource source, String name, BooleanSupplier cancelled)
       throws IOException {
@@ -618,6 +735,11 @@ public final class ImportedPhotoPreviews {
       }
       return new ImageSource(
           Objects.requireNonNullElse(exif.getAttribute(ExifInterface.TAG_MODEL), "JPEG"),
+          RawPreview.captureTime(
+              exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL),
+              exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)),
+          true,
+          localFrame(source, true),
           exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1),
           options -> {
             try (InputStream input = source.rewindStream()) {
@@ -642,6 +764,9 @@ public final class ImportedPhotoPreviews {
     byte[] jpeg = result.jpeg(cancellable);
     return new ImageSource(
         result.model,
+        result.taken,
+        false,
+        lower.endsWith(".orf") ? localFrame(source, false) : null,
         result.orientation,
         options -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options));
   }

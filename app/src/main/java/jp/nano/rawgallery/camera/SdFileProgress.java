@@ -19,6 +19,8 @@ public final class SdFileProgress implements AutoCloseable {
     }
   }
 
+  // Suppress short photo passes across two one-second notification ticks.
+  private static final long PHOTO_DETAIL_DELAY_MS = 2000;
   private static final AtomicReference<SdFileProgress> active = new AtomicReference<>();
   private final Phase phase;
   private final int ordinal;
@@ -52,7 +54,7 @@ public final class SdFileProgress implements AutoCloseable {
     synchronized (item) {
       long now = SystemClock.elapsedRealtime();
       // Avoid changing the layout for every photo in a fast burst.
-      if (item.phase == Phase.PHOTO && now - item.start < 500) return null;
+      if (item.phase == Phase.PHOTO && now - item.start < PHOTO_DETAIL_DELAY_MS) return null;
       return new Snapshot(
           item.phase, item.done, item.total, (now - item.updated) / 1000, item.ordinal);
     }

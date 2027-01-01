@@ -936,6 +936,18 @@ final class PhotoStorageChecks {
               && fixture.secondary.equals(PhotoStorage.selected(context)),
           "Select the isolated fixture's SD destination");
       var plan = move.plan(fixture.secondary);
+      // Reproduce callbacks queued on an older schema version after another opener committed.
+      try (var journal = new PhotoMoveStore(context)) {
+        var db = journal.getWritableDatabase();
+        db.beginTransaction();
+        try {
+          journal.onCreate(db);
+          journal.onUpgrade(db, PhotoMoveStore.VERSION - 1, PhotoMoveStore.VERSION);
+          require(journal.batch() == null, "late schema callback preserves the move journal");
+        } finally {
+          db.endTransaction();
+        }
+      }
       require(
           plan.items().size() == 1
               && plan.items().get(0).source().equals(saved.uri.toString())
