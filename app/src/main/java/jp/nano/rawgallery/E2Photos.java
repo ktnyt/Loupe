@@ -110,7 +110,12 @@ final class E2Photos implements AutoCloseable {
               .put("model", inspected.model)
               .put("taken", inspected.taken > 0 ? inspected.taken : photo.taken);
       // The automatic sweep submits each indexed ID only once. Manual saves have separate IDs.
-      return settings.archive(bucket).saveIndexed(id, staged, metadata);
+      long duration = settings.archive(bucket).saveIndexed(id, staged, metadata);
+      SharedPreferences state = E2AutoSync.state(context);
+      if (!state.getBoolean("catalogWaiting", false)
+          && bucket.equals(state.getString("destination", "")))
+        state.edit().putBoolean("catalogWaiting", true).apply();
+      return duration;
     } finally {
       staged.file().delete();
     }
@@ -364,6 +369,7 @@ final class E2Photos implements AutoCloseable {
   private E2RecoveryCatalog.Snapshot publishCatalog(String bucket, boolean allowEmpty)
       throws Exception {
     synchronized (CATALOG_PUBLICATION_LOCK) {
+      long started = android.os.SystemClock.elapsedRealtime();
       long revision = settings.records.indexRevision();
       E2RecoveryCatalog.Rows local = localSaved(settings.records, bucket);
       if (allowEmpty && local.isEmpty()) return null;
@@ -378,6 +384,12 @@ final class E2Photos implements AutoCloseable {
             .putString(catalogIdentityKey(bucket), fingerprint)
             .commit()) throw new IOException("復元一覧の公開結果を端末に保存できません");
       }
+      E2CatalogSync.saved(
+          E2AutoSync.state(context),
+          bucket,
+          result.records().size(),
+          android.os.SystemClock.elapsedRealtime() - started,
+          revision != settings.records.indexRevision());
       return result;
     }
   }
