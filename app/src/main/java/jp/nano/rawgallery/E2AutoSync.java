@@ -182,7 +182,8 @@ final class E2AutoSync {
     return JobState.read(state(context), "", running, true);
   }
 
-  record Rate(double bytesPerSecond, long remainingSeconds, boolean partial) {}
+  record Rate(
+      double bytesPerSecond, long remainingSeconds, boolean partial, boolean hasKnownBytes) {}
 
   private record Sample(long time, long bytes) {}
 
@@ -245,12 +246,15 @@ final class E2AutoSync {
       trim(from);
       long elapsed = now - from;
       if (samples.size() < 2 || elapsed < 2000 || now - samples.getLast().time() > FRESH_MS)
-        return new Rate(0, -1, partial);
+        return new Rate(0, -1, partial, remainingBytes > 0);
       long bytes = 0;
       for (Sample sample : samples) bytes += sample.bytes();
       double speed = bytes * 1000.0 / elapsed;
       return new Rate(
-          speed, remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1, partial);
+          speed,
+          remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1,
+          partial,
+          remainingBytes > 0);
     }
 
     private void trim(long from) {
