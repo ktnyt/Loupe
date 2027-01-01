@@ -105,6 +105,21 @@ final class CloudVideo {
       ref.set(null,null);
       if (card==null||!card.matches("[0-9a-f]{4}-[0-9a-f]{4}"))throw new AssertionError("Invalid emulator disk");
       var guard=new E2SourceVolumes(c);
+      ContentValues values = new ContentValues();
+      values.put("_display_name","test-sync.jpg");
+      values.put("mime_type","image/jpeg");
+      values.put("relative_path","Pictures/LoupeFixture/");
+      values.put("is_pending",1);
+      var resolver = c.getContentResolver();
+      android.net.Uri dummy = resolver.insert(android.provider.MediaStore.Images.Media.getContentUri(card),values);
+      try(var stream = resolver.openOutputStream(dummy)) {
+        var image=android.graphics.Bitmap.createBitmap(32,20,android.graphics.Bitmap.Config.ARGB_8888);
+        if (!image.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,stream)) throw new AssertionError();
+      }
+      values.clear();
+      values.put("is_pending",0);
+      resolver.update(dummy,values,null,null);
+      if (!E2AutoSync.hasIndexedSource(c,card)) throw new AssertionError("No sample media in emulator index");
       var cardRows=new ArrayList<E2AutoSync.Candidate>();
       for(int n=0;n<30000;n++)cardRows.add(new E2AutoSync.Candidate(data.get(n).photo(),card,"demo",1));
       var ready=guard.inventory(prefs,cardRows);
@@ -130,7 +145,13 @@ final class CloudVideo {
       manager.createNotificationChannel(new NotificationChannel(channel,"クラウドへの転送",NotificationManager.IMPORTANCE_LOW));
       var notifier=new Handler(Looper.getMainLooper());
       notifier.postDelayed(()->manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),false)),1750);
-      var result=E2AutoSync.waitForSource(c,prefs,BUCKET,()->false,guard,Set.of(card),Set.of(card),batch,30000);
+      var result=E2AutoSync.waitForSource(c,prefs,BUCKET,()->false,guard,Set.of(card),Set.of(card),batch,30000,continuingSweep -> {
+        if (!continuingSweep) throw new AssertionError("Did not recover card and media index in time");
+        prefs.edit().putBoolean("publishingCatalog",true).putLong("publicationStarted",SystemClock.elapsedRealtime()).apply();
+        manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),true));
+        hold("finalizing receipts before continuation",3300);
+        prefs.edit().putBoolean("publishingCatalog",false).remove("publicationStarted").apply();
+      });
       note("wait ended; elapsed since detach requested "+(SystemClock.elapsedRealtime()-requestedDrop));
       if (!BUCKET.equals(result.destination())||batch.ready!=5850||batch.failed!=2)throw new AssertionError("Volume retry lost confirmed prefix");
       var restored=guard.inventory(prefs,cardRows);
