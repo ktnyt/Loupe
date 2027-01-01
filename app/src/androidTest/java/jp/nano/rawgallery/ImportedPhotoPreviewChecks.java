@@ -211,11 +211,18 @@ final class ImportedPhotoPreviewChecks {
       try (var input = instrumentation.getContext().getAssets().open("paired-raw.dng")) {
         Files.copy(input, copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
       }
-      // Keep the content key unique so cleanup cannot evict another copy of the fixture.
-      Files.write(
-          copy.toPath(),
-          name.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-          java.nio.file.StandardOpenOption.APPEND);
+      // The paired DNG contains sensor data only. Supply a unique full JPEG stream
+      // for the same embedded-image scan used by the RAW viewer.
+      File embedded = File.createTempFile("embedded-", ".jpg", context.getCacheDir());
+      try {
+        makeJpeg(embedded, name);
+        Files.write(
+            copy.toPath(),
+            Files.readAllBytes(embedded.toPath()),
+            java.nio.file.StandardOpenOption.APPEND);
+      } finally {
+        embedded.delete();
+      }
       byte[] data = Files.readAllBytes(copy.toPath());
       String sha = jp.nano.rawgallery.camera.StagedLedgerChecks.hash(data);
       saved = publish(context, folder, name, data);
