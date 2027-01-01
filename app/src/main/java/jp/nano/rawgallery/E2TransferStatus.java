@@ -8,7 +8,7 @@ import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
 
 /** In-process observations of user-facing transfers. The backup job persists its own counters. */
-final class E2TransferStatus implements AutoCloseable {
+final class E2TransferStatus implements AutoCloseable, E2Archive.ByteProgress {
   enum Kind {
     MANUAL_UPLOAD,
     CATALOG_DOWNLOAD,
@@ -104,12 +104,14 @@ final class E2TransferStatus implements AutoCloseable {
         state, received, totalBytes, count, publishing, originalSaved, rate, (now - began) / 1000);
   }
 
-  void startBytes(long total) {
+  @Override
+  public void startBytes(long total) {
     totalBytes = total;
     startedAt = SystemClock.elapsedRealtime();
   }
 
-  void bytesRead(long value) {
+  @Override
+  public void bytesRead(long value) {
     lastBytesAt = SystemClock.elapsedRealtime();
     bytes = value;
   }

@@ -195,7 +195,9 @@ final class E2AutoSync {
       boolean hasKnownBytes,
       long batchSeconds,
       long nextBoundarySeconds,
-      boolean allAdmitted) {}
+      boolean allAdmitted,
+      boolean previous,
+      List<E2UploadProgress.Snapshot> uploads) {}
 
   private record Sample(long time, long bytes) {}
 
@@ -214,6 +216,7 @@ final class E2AutoSync {
     private volatile boolean allAdmitted;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
+    private final Map<Candidate, E2UploadProgress> uploads = new java.util.LinkedHashMap<>();
     // Negative when the receipt lookup itself failed; never present that inventory as complete.
     private int unknownCount;
     private long remainingBytes;
@@ -256,7 +259,14 @@ final class E2AutoSync {
       return unknownCount != 0 ? -1 : remainingBytes;
     }
 
+    synchronized E2UploadProgress observe(Candidate candidate, long now) {
+      var task = new E2UploadProgress(candidate.photo().size, now);
+      uploads.put(candidate, task);
+      return task;
+    }
+
     synchronized void finished(Candidate candidate) {
+      uploads.remove(candidate);
       // Failed originals leave this sweep too. A fallback upload or a pre-existing receipt
       // must never consume bytes assigned to another original.
       if (pending.remove(candidate)) remainingBytes -= candidate.photo().size;
@@ -271,14 +281,38 @@ final class E2AutoSync {
     }
 
     synchronized Rate estimate(long now) {
+      List<E2UploadProgress.Snapshot> visible = new ArrayList<>(uploads.size());
+      boolean moving = false;
+      for (E2UploadProgress upload : uploads.values()) {
+        var item = upload.snapshot(now);
+        if (item != null) {
+          visible.add(item);
+          if (item.idleSeconds() < 5
+              && item.bytes() > 0
+              && (item.stage() == E2UploadProgress.Stage.SENDING
+                  || item.stage() == E2UploadProgress.Stage.CHECKING_BYTES)) moving = true;
+        }
+      }
       boolean partial = unknownCount != 0;
       long nextBoundary = (Math.max(0, batchDeadline - now) + 999) / 1000;
       Rate measuring =
-          new Rate(0, -1, partial, remainingBytes > 0, batchMs / 1000, nextBoundary, allAdmitted);
+          new Rate(
+              0,
+              -1,
+              partial,
+              remainingBytes > 0,
+              batchMs / 1000,
+              nextBoundary,
+              allAdmitted,
+              false,
+              visible);
       if (samples.size() < 2) return measuring;
       // Measure between completions so the estimate does not sawtooth on each UI refresh.
       long end = samples.getLast().time();
-      if (now - end > FRESH_MS || now < end) return measuring;
+      boolean previous = now - end > FRESH_MS;
+      // A long upload can have no recent receipts. Only retain an explicitly historical
+      // estimate while its byte count is moving. Never infer a receipt from a network write.
+      if (now < end || (previous && (!moving || now - end > 180_000))) return measuring;
       long from = Math.max(started, end - WINDOW_MS);
       trim(from);
       long elapsed = end - from;
@@ -289,7 +323,15 @@ final class E2AutoSync {
       long seconds = remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1;
       if (seconds >= 900 && elapsed < WARM_UP_MS) return measuring;
       return new Rate(
-          speed, seconds, partial, remainingBytes > 0, batchMs / 1000, nextBoundary, allAdmitted);
+          speed,
+          seconds,
+          partial,
+          remainingBytes > 0,
+          batchMs / 1000,
+          nextBoundary,
+          allAdmitted,
+          previous,
+          visible);
     }
 
     private void trim(long from) {
@@ -993,8 +1035,12 @@ final class E2AutoSync {
     JSONObject record = e2.settings.records.get(key);
     boolean verified = record != null && "verified".equals(record.optString("state"));
     if (!verified && !stopped.getAsBoolean()) {
-      long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash);
-      recent.verified(photo.size, putMs, SystemClock.elapsedRealtime());
+      E2UploadProgress progress =
+          recent == null || photo.size <= 0
+              ? null
+              : recent.observe(candidate, SystemClock.elapsedRealtime());
+      long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash, progress);
+      if (recent != null) recent.verified(photo.size, putMs, SystemClock.elapsedRealtime());
     }
     requireRunning(stopped);
   }

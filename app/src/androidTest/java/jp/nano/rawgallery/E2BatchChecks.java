@@ -153,7 +153,68 @@ final class E2BatchChecks {
     }
   }
 
+  private static void longUploads() {
+    long now = android.os.SystemClock.elapsedRealtime();
+    var first = candidate(7, 17, 534_000_000);
+    var second = candidate(8, 18, 895_000_000);
+    var active =
+        new E2AutoSync.RecentTransfers(
+            "fixture",
+            new java.util.HashSet<>(List.of(first, second)),
+            1_429_000_000,
+            0,
+            now - 80000);
+    active.verified(300_000_000, 3200, now - 50000);
+    active.verified(300_000_000, 3200, now - 20000);
+    var a = active.observe(first, now - 6_000);
+    var b = active.observe(second, now);
+    a.bytesRead(100_000_000);
+    var reading = active.estimate(now);
+    check(
+        reading.uploads().size() == 1
+            && reading.uploads().get(0).stage() == E2UploadProgress.Stage.READING
+            && reading.remainingSeconds() < 0,
+        "Hide fast items and stale rates before network progress");
+    a.bytesRead(first.photo().size);
+    a.startBytes(first.photo().size);
+    a.bytesRead(120_000_000);
+    var sending = active.estimate(now);
+    check(
+        sending.previous()
+            && sending.remainingSeconds() == 143
+            && sending.uploads().get(0).stage() == E2UploadProgress.Stage.SENDING,
+        "Keep last verified estimate only during moving bytes");
+    var idle = active.estimate(now + 12000);
+    check(
+        idle.remainingSeconds() < 0
+            && idle.uploads().size() == 2
+            && idle.uploads().get(0).idleSeconds() >= 10,
+        "Idle upload must show age instead of stale speed");
+    a.bytesRead(first.photo().size);
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.WAITING
+            && active.jobBytes() == 1_429_000_000L,
+        "Sending all the bytes must not confirm an original");
+    var version = a.verifying();
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.VERIFYING,
+        "Check the uploaded version");
+    version.startBytes(first.photo().size);
+    version.bytesRead(50_000_000);
+    check(
+        active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.CHECKING_BYTES,
+        "Read-back progress must not appear to be another upload");
+    active.finished(first);
+    check(
+        active.jobBytes() == 895_000_000
+            && active.estimate(now + 6000).uploads().get(0).total() == 895_000_000,
+        "Do not carry byte counts across concurrent originals");
+    active.finished(second);
+    check(active.estimate(now + 6000).uploads().isEmpty(), "No stale progress on exit");
+  }
+
   private static void transferEstimates() throws Exception {
+    longUploads();
     var first = candidate(1, 11);
     var second = candidate(2, 12);
     var unknown = candidate(3, 13, 0);
