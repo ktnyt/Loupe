@@ -124,6 +124,9 @@ final class CloudVideo {
       prefs.edit().putInt("failed",2).commit();
       ref.set(null,slow);
       hold("two outstanding transfers, no recent bytes",2500);
+      left.fingerprint();
+      left.bytesRead(28_000_000);
+      hold("fallback content read",2300);
       left.startBytes(one.photo().size);
       right.startBytes(two.photo().size);
       for(int i=1;i<=6;i++){
