@@ -246,6 +246,15 @@ public final class E2SyncJob extends JobService {
         && bucket.equals(E2Settings.configuredBucket(context));
   }
 
+  // Keep a pending job valid on repeated taps. Changing consent invalidates this generation.
+  static String requestToken(Context context) {
+    var state = E2AutoSync.state(context);
+    String token = state.getString(REQUEST_TOKEN, "");
+    if (!token.isEmpty()) return token;
+    token = java.util.UUID.randomUUID().toString();
+    return state.edit().putString(REQUEST_TOKEN, token).commit() ? token : null;
+  }
+
   // Only an explicit action in the visible cloud screen may create a user-initiated job.
   static boolean retry(Context context, String bucket) {
     synchronized (E2Settings.DESTINATION_LOCK) {
@@ -253,9 +262,13 @@ public final class E2SyncJob extends JobService {
       if (android.os.Build.VERSION.SDK_INT >= 34) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         try {
-          String token = java.util.UUID.randomUUID().toString();
-          if (scheduler.canRunUserInitiatedJobs()
-              && E2AutoSync.state(context).edit().putString(REQUEST_TOKEN, token).commit()
+          JobInfo pending = scheduler.getPendingJob(REQUESTED);
+          if (pending != null
+              && pending.isUserInitiated()
+              && currentRequest(context, pending.getId(), pending.getExtras())) return true;
+          String token = requestToken(context);
+          if (token != null
+              && scheduler.canRunUserInitiatedJobs()
               && scheduler.schedule(requestedJob(context, token)) == JobScheduler.RESULT_SUCCESS) {
             E2AutoSync.state(context)
                 .edit()

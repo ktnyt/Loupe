@@ -103,6 +103,9 @@ final class E2TransferDashboardChecks {
       upload.edit().putBoolean("quotaStopped", true).commit();
       requireText(test, activity, "バックグラウンド実行時間の上限", false);
       upload.edit().remove("quotaStopped").commit();
+      String firstToken = E2SyncJob.requestToken(context);
+      if (firstToken == null || !firstToken.equals(E2SyncJob.requestToken(context)))
+        throw new AssertionError("Repeat tap revoked a pending job");
       var request = E2SyncJob.requestedJob(context, "fixture-id");
       upload.edit().putString("explicitBackupRequest", "fixture-id").commit();
       if (!E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
