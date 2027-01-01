@@ -12,7 +12,32 @@ import java.util.Set;
 final class E2Pending {
   private E2Pending() {}
 
+  // Temporary recording harness. The UI and aggregation use the current release implementation.
+  static volatile List<E2AutoSync.Candidate> sample;
+  static volatile Set<String> receipts;
+  static final java.util.concurrent.atomic.AtomicInteger starts =
+      new java.util.concurrent.atomic.AtomicInteger();
+
   static String read(Context context, String bucket) {
+    if (sample != null
+        && "ranchu".equals(android.os.Build.HARDWARE)
+        && "sample-photos".equals(bucket)) {
+      int n = starts.incrementAndGet();
+      long start = android.os.SystemClock.elapsedRealtime();
+      android.util.Log.i("LoupeVideo", "inventory start " + n);
+      try {
+        return summary(context, sample, receipts, bucket, "abcd-1234", "SDカード", true);
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      } finally {
+        android.util.Log.i(
+            "LoupeVideo",
+            "inventory end "
+                + n
+                + " elapsed ms "
+                + (android.os.SystemClock.elapsedRealtime() - start));
+      }
+    }
     if (bucket.isEmpty()) return "IDrive e2 に接続すると未同期の件数と容量を確認できます";
     if (!E2Settings.hasMediaAccess(context)) return "集計には写真・動画とオリジナルの読み取り許可が必要です";
     try (ArchiveStore records = E2Settings.openRecords(context)) {

@@ -61,6 +61,7 @@ public final class E2SyncActivity extends DiagnosticActivity {
 
   @Override
   protected void onResume() {
+    android.util.Log.i("LoupeVideo", "onResume " + System.identityHashCode(this));
     super.onResume();
     applySystemBarAppearance();
     main.post(refresh);
@@ -83,6 +84,7 @@ public final class E2SyncActivity extends DiagnosticActivity {
 
   @Override
   protected void onPause() {
+    android.util.Log.i("LoupeVideo", "onPause " + System.identityHashCode(this));
     main.removeCallbacks(refresh);
     super.onPause();
   }
@@ -111,6 +113,7 @@ public final class E2SyncActivity extends DiagnosticActivity {
 
   @Override
   protected void onDestroy() {
+    android.util.Log.i("LoupeVideo", "onDestroy " + System.identityHashCode(this));
     panel.close();
     super.onDestroy();
   }
