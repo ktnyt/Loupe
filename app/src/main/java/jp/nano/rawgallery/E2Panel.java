@@ -106,7 +106,7 @@ final class E2Panel {
     publicationStatus = text("", 14);
     publicationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     add(backup.container, publicationStatus);
-    retryBackup = button(dashboard, "自動バックアップを再試行", 48, this::retryBackup);
+    retryBackup = button(dashboard, "今すぐ同期", 48, this::retryBackup);
     manualUpload = new TransferRow(dashboard, "手動保存");
     addHeading(dashboard, "ダウンロード");
     catalogDownload = new TransferRow(dashboard, "復元一覧");
@@ -288,9 +288,7 @@ final class E2Panel {
                       if (activity.isDestroyed()) return;
                       retrying = false;
                       String result =
-                          Boolean.TRUE.equals(scheduled)
-                              ? "自動バックアップを予約しました"
-                              : "予約できません。設定と実行状況を確認してください";
+                          Boolean.TRUE.equals(scheduled) ? "同期を予約しました" : "予約できません。設定と実行状況を確認してください";
                       android.widget.Toast.makeText(
                               activity, result, android.widget.Toast.LENGTH_SHORT)
                           .show();
@@ -308,7 +306,7 @@ final class E2Panel {
       reason = "復元一覧の更新が必要な場合があります。「復元一覧をクラウドに保存」で更新できます";
     refreshTransfers(enabled, state, reason);
     autoToggle.setText(enabled ? "一時停止" : backupObserved() ? "再開" : "開始");
-    autoToggle.setEnabled(!busy && (enabled || activeBucket != null));
+    autoToggle.setEnabled(enabled && loadingRecords || !busy && (enabled || activeBucket != null));
     connect.setEnabled(!busy && !enabled && !E2SyncJob.running());
     String retentionLabel = "端末に写真を残す期間 · " + E2Cleanup.days(activity) + "日";
     if (!retentionLabel.contentEquals(retentionButton.getText())) {
@@ -437,7 +435,7 @@ final class E2Panel {
             && !E2SyncJob.running()
             && E2SyncJob.fullMediaConsent(activity)
             && E2Settings.hasMediaAccess(activity)
-            && (target.equals(activeBucket) || loadingRecords && photos.settings.configured());
+            && (target.equals(activeBucket) || photos.settings.configured());
     retryBackup.setVisibility(retry ? View.VISIBLE : View.GONE);
     retryBackup.setEnabled(retry && (!busy || loadingRecords) && !retrying);
     boolean publishing =
@@ -513,6 +511,12 @@ final class E2Panel {
               + (scheduled > System.currentTimeMillis()
                   ? "次の実行は" + android.text.format.DateFormat.format("HH:mm:ss", scheduled) + "以降"
                   : "実行条件が整い次第、再開します");
+    }
+    if (current
+        && !E2SyncJob.running()
+        && preferences.getBoolean("quotaStopped", false)
+        && state.kind != JobState.Kind.COMPLETE) {
+      counts += (counts.isEmpty() ? "" : "\n") + "Androidのバックグラウンド実行時間の上限で中断しました。";
     }
     String publication = "";
     if (catalogFailure && !publishing) {
