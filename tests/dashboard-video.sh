@@ -192,7 +192,7 @@ case ",$abi," in
   *,arm64-v8a,*) ;;
   *) echo "The emulator cannot install the arm64-v8a Loupe APK (ABIs: $abi)." >&2; exit 1 ;;
 esac
-if [[ "$segment" =~ ^(all|camera-onward|camera|settings|move)$ ]]; then
+if [[ "$segment" =~ ^(all|camera-onward|camera|settings|move|ranking)$ ]]; then
   # Only the new loop disk of this invocation's fresh emulator may be partitioned.
   hardware=$("$adb" -s "$serial" shell getprop ro.hardware | tr -d '\r')
   case "$hardware" in
@@ -246,7 +246,10 @@ phone shell pm grant jp.nano.rawgallery android.permission.POST_NOTIFICATIONS
 phone shell svc power stayon true
 phone shell dumpsys battery set ac 1
 phone shell dumpsys battery set status 2
-phone shell am instrument -w -r -e mode dashboard jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation > "$out/result.txt" &
+[[ "$virtual_volume" =~ ^public:7,[0-9]+$ ]]
+demo_card=$(phone shell sm list-volumes public | tr -d '\r' | awk -v v="$virtual_volume" '$1==v && $2=="mounted"{print tolower($3)}')
+[[ "$demo_card" =~ ^[0-9a-f]{4}-[0-9a-f]{4}$ ]]
+phone shell am instrument -w -r -e mode dashboard -e demoCard "$demo_card" jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation > "$out/result.txt" &
 runner=$!
 for n in $(seq 1 300); do
   if phone shell run-as jp.nano.rawgallery ls files/record-ready >/dev/null 2>&1; then break; fi
@@ -256,7 +259,27 @@ done
 phone shell screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 130 /sdcard/cloud-status.mp4 > "$out/recorder.txt" 2>&1 &
 rec=$!
 phone emu screenrecord start --time-limit 131 "$work/backup.webm" || true
+(
+  for n in $(seq 1 160);do
+    if phone shell run-as jp.nano.rawgallery ls files/eject-ready >/dev/null 2>&1;then
+      [[ "$virtual_volume" =~ ^public:7,[0-9]+$ ]] || exit 1
+      phone shell sm unmount "$virtual_volume"
+      sleep 5
+      phone shell cmd statusbar expand-notifications
+      sleep 4
+      phone shell cmd statusbar collapse
+      sleep 3
+      phone shell sm mount "$virtual_volume"
+      exit 0
+    fi
+    kill -0 "$runner" 2>/dev/null || exit 1
+    sleep .4
+  done
+  exit 1
+) &
+remount=$!
 wait "$runner" || true
+wait "$remount" || echo "No card event"
 cat "$out/result.txt"
 phone logcat -d -s LoupeVideo:I LoupeE2Flow:I > "$out/observations.txt"
 phone shell 'kill -2 $(pidof screenrecord)' || true

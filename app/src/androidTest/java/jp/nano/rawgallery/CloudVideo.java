@@ -40,7 +40,7 @@ final class CloudVideo {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   }
 
-  static String run(Instrumentation t) throws Exception {
+  static String run(Instrumentation t, String card) throws Exception {
     Context c = t.getTargetContext();
     var conn = c.getSharedPreferences("e2_connection", 0);
     var prefs = E2AutoSync.state(c);
@@ -102,146 +102,67 @@ final class CloudVideo {
       hold("user transfer and partial ETA",3100);
       E2CatalogSync.saved(prefs,BUCKET,137000,90500,true);
       hold("estimate with publication time",3200);
-      state(prefs,JobState.Kind.RUNNING,5859,true,"");
-      prefs.edit().putInt("failed",2).putLong("publicationStarted",SystemClock.elapsedRealtime()-32000L).commit();
-      hold("catalog update",3000);
       ref.set(null,null);
-      state(prefs,JobState.Kind.RUNNING,5860,false,"");
-      hold("next transfer",2300);
-      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,1,now));
-      hold("no known transfer volume",3100);
-      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,0,now));
-      hold("checking remaining receipts",3100);
-      long stamp=SystemClock.elapsedRealtime();
-      var slow=new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),300_000_000_000L,0,stamp-80000);
-      slow.verified(300_000_000,4000,stamp-50000);
-      slow.verified(300_000_000,4000,stamp-20000);
-      var one=new E2AutoSync.Candidate(new PhotoRepository.Photo(android.net.Uri.parse("content://media/external/file/30101"),"example1.MP4","DCIM/",534_000_000,100,0),"external_primary","demo",30101);
-      var two=new E2AutoSync.Candidate(new PhotoRepository.Photo(android.net.Uri.parse("content://media/external/file/30102"),"example2.MP4","DCIM/",895_000_000,100,0),"external_primary","demo",30102);
-      var left=slow.observe(one,stamp-19000);
-      var right=slow.observe(two,stamp-17000);
-      state(prefs,JobState.Kind.RUNNING,8900,false,"");
-      prefs.edit().putInt("failed",2).commit();
-      ref.set(null,slow);
-      hold("two outstanding transfers, no recent bytes",2500);
-      left.fingerprint();
-      left.bytesRead(28_000_000);
-      hold("fallback content read",2300);
-      left.bytesRead(one.photo().size);
-      if (slow.observe(one,SystemClock.elapsedRealtime())!=left) throw new AssertionError("Progress timer restarted after content check");
-      left.bytesRead(42_000_000);
-      hold("reading the same original without hiding the row",2200);
-      left.startBytes(one.photo().size);
-      right.startBytes(two.photo().size);
-      for(int i=1;i<=6;i++){
-        left.bytesRead(250_000_000+i*8_000_000);
-        right.bytesRead(100_000_000+i*6_000_000);
-        hold("upload progress with stable item count "+i,1100);
+      if (card==null||!card.matches("[0-9a-f]{4}-[0-9a-f]{4}"))throw new AssertionError("Invalid emulator disk");
+      var guard=new E2SourceVolumes(c);
+      var cardRows=new ArrayList<E2AutoSync.Candidate>();
+      for(int n=0;n<30000;n++)cardRows.add(new E2AutoSync.Candidate(data.get(n).photo(),card,"demo",1));
+      var ready=guard.inventory(prefs,cardRows);
+      if (!ready.active().contains(card))throw new AssertionError("Virtual storage not mounted before test");
+      prefs.edit().putStringSet(E2SourceVolumes.BATCH,Set.of(card)).commit();
+      var batch = new E2AutoSync.Batch(prefs,"synthetic",30000);
+      batch.ready=batch.reportedReady=5850;
+      batch.failed=batch.reportedFailed=2;
+      if(!new java.io.File(c.getFilesDir(),"eject-ready").createNewFile())throw new AssertionError();
+      long requestedDrop=SystemClock.elapsedRealtime();
+      while(guard.inventory(prefs,cardRows).missing().isEmpty()){
+        if(SystemClock.elapsedRealtime()-requestedDrop>14000)throw new AssertionError("Virtual unmount was not detected");
+        SystemClock.sleep(200);
       }
-      left.bytesRead(one.photo().size);
-      right.bytesRead(154_000_000);
-      hold("transmitted, not confirmed",1900);
-      left.verifying();
-      right.bytesRead(170_000_000);
-      hold("waiting for verification",1900);
-      slow.finished(one);
-      slow.finished(two);
-      long done=SystemClock.elapsedRealtime();
-      var tail=new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),100_000_000L,0,done-4000);
-      tail.startBatch(done-130000,2);
-      tail.verified(20000000,1500,done-2000);
-      tail.verified(20000000,1500,done);
-      var admitted=E2AutoSync.RecentTransfers.class.getDeclaredField("allAdmitted");
-      admitted.setAccessible(true);
-      admitted.setBoolean(tail,true);
-      state(prefs,JobState.Kind.RUNNING,29997,false,"");
-      E2CatalogSync.saved(prefs,BUCKET,150000,90000,true);
-      prefs.edit().putLong("catalogAt",System.currentTimeMillis()-950000).putInt("failed",2).commit();
-      ref.set(null,tail);
-      hold("last items admitted, original ETA 10 seconds, 90 seconds finalization",3500);
-      TextView counts=(TextView)AlbumTagEntryChecks.field(screen.get(a),"uploadCounts");
-      t.runOnMainSync(()->{if(!counts.getText().toString().contains("同期の残り 約2分")) throw new AssertionError("Expected one publication including the last group");});
-      state(prefs,JobState.Kind.RUNNING,29998,true,"");
-      prefs.edit().putInt("failed",2).putLong("publicationStarted",SystemClock.elapsedRealtime()-26000).commit();
-      hold("final catalog update",2500);
-      E2CatalogSync.saved(prefs,BUCKET,150001,90000,false);
-      state(prefs,JobState.Kind.RUNNING,29998,false,"");
-      prefs.edit().putInt("failed",2).commit();
-      ref.set(null,null);
-      var d = a;
+      var attempts=new java.util.concurrent.atomic.AtomicInteger();
+      E2AutoSync.transferBatch(prefs,cardRows,batch,()->false,()->true,()->Long.MAX_VALUE,
+         row->{attempts.incrementAndGet();return new E2AutoSync.Transfer(false,null);},
+         2,null,null,null,guard);
+      if(!card.equals(batch.interruptedVolume)||batch.failed!=2||attempts.get()>2)throw new AssertionError("Second device slot escaped source hold");
+      note("owned emulator volume detached; admissions="+attempts.get());
       var manager=c.getSystemService(NotificationManager.class);
       String channel="e2_requested_backup";
       manager.createNotificationChannel(new NotificationChannel(channel,"クラウドへの転送",NotificationManager.IMPORTANCE_LOW));
-      manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),false));
-      hold("allow notification to post",2500);
-      note("notice permission="+manager.areNotificationsEnabled()+" count="+manager.getActiveNotifications().length);
-      if(manager.getActiveNotifications().length<1) throw new AssertionError("No pending notification");
-      t.getUiAutomation().executeShellCommand("cmd statusbar expand-notifications").close();
-      hold("notification",5700);
-      t.getUiAutomation().executeShellCommand("cmd statusbar collapse").close();
-      hold("back to transfer",3100);
+      var notifier=new Handler(Looper.getMainLooper());
+      notifier.postDelayed(()->manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),false)),1750);
+      var result=E2AutoSync.waitForSource(c,prefs,BUCKET,()->false,guard,Set.of(card),Set.of(card),batch,30000);
+      note("wait ended; elapsed since detach requested "+(SystemClock.elapsedRealtime()-requestedDrop));
+      if (!BUCKET.equals(result.destination())||batch.ready!=5850||batch.failed!=2)throw new AssertionError("Volume retry lost confirmed prefix");
+      var restored=guard.inventory(prefs,cardRows);
+      if(!restored.missing().isEmpty())throw new AssertionError("Expected same volume after reattach");
       manager.cancel(2061);
+      prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep").commit();
+      state(prefs,JobState.Kind.RUNNING,5850,false,"");
+      prefs.edit().putInt("failed",2).commit();
+      var continuing=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),357_000_000_000L,0,SystemClock.elapsedRealtime());
+      ref.set(null,continuing);
+      hold("same volume; resuming with same prefix",3300);
+      state(prefs,JobState.Kind.RUNNING,5858,false,"");
+      prefs.edit().putInt("failed",2).commit();
+      hold("upload advancing",3100);
+      worker.set(false);
       requested.setBoolean(null,false);
+      prefs.edit().putString("syncStep","SOURCE_WAIT").putStringSet(E2SourceVolumes.DEFERRED,Set.of(card)).putLong("scheduledAt",System.currentTimeMillis()+900000).commit();
+      state(prefs,JobState.Kind.PAUSED,5858,false,"");
+      prefs.edit().putInt("failed",2).commit();
+      hold("longer interruption after timeout",4500);
+      worker.set(true);
+      prefs.edit().remove("syncStep").remove("scheduledAt").commit();
+      state(prefs,JobState.Kind.RUNNING,240,false,"");
+      prefs.edit().putInt("total",660).commit();
+      hold("connected subset only",3600);
       worker.set(false);
-      prefs.edit().remove("catalogWaiting").commit();
-      state(prefs,JobState.Kind.PARTIAL,29998,false,"");
-      prefs.edit().putString("syncStep","EMPTY_SOURCE").putInt("failed",2).commit();
-      hold("only empty originals left",4200);
-      prefs.edit().remove("syncStep").commit();
-      state(prefs,JobState.Kind.COMPLETE,30000,false,"");
-      hold("previous result",2000);
-      prefs.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
-      hold("new request after completion",4200);
-      prefs.edit().remove("scheduledAt").commit();
-      note("request button");
-      worker.set(false);
-      field.set(screen.get(d),BUCKET);
-      prefs.edit().putBoolean("quotaStopped",true).commit();
-      state(prefs,JobState.Kind.WAITING,5961,false,"");
-      hold("explicit action",2000);
-      t.runOnMainSync(()->AlbumTagEntryChecks.button(d.getWindow().getDecorView(),"今すぐ同期").performClick());
-      hold("job submission without credentials",6200);
-      note("requested="+prefs.contains("explicitBackupRequest")+" scheduled="+prefs.contains("scheduledAt")+" state="+E2SyncJob.snapshot(c).kind);
-      if(!prefs.contains("explicitBackupRequest"))throw new AssertionError("request token was not issued");
-      var panel=(E2Panel)screen.get(a);
-      var load=(View)AlbumTagEntryChecks.field(panel,"catalogLoad");
-      var scroll=(ScrollView)AlbumTagEntryChecks.field(panel,"scroll");
-      try (E2TransferStatus catalog=E2TransferStatus.begin(E2TransferStatus.Kind.CATALOG_DOWNLOAD,BUCKET,-1)){
-        t.runOnMainSync(()->{android.graphics.Rect rect=new android.graphics.Rect(); load.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(load,rect);scroll.scrollTo(0,rect.top-390);});
-        hold("download control and elapsed",5400);
-        catalog.complete(141000);
-      }
-      var rows=new E2RecoveryCatalog.Rows(BUCKET);
-      for(int i=1;i<=44;i++)rows.add(E2CatalogChecks.row(i,"Photo-"+i+".JPG","sample").put("bucket",BUCKET).put("size",8300000).put("verifiedAt",System.currentTimeMillis()));
-      var show=E2Panel.class.getDeclaredMethod("showSaved",String.class,E2RecoveryCatalog.SavedRows.class);show.setAccessible(true);
-      var reveal=E2Panel.class.getDeclaredMethod("revealRecoveryList");reveal.setAccessible(true);
-      var search=(EditText)AlbumTagEntryChecks.field(panel,"searchInput");
-      t.runOnMainSync(()->{
-        try{show.invoke(panel,BUCKET,rows.sorted());reveal.invoke(panel);}
-        catch(Exception e){throw new AssertionError(e);}
-      });
-      hold("loaded rows",2200);
-      t.runOnMainSync(()->{search.requestFocusFromTouch();
-        c.getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(search,0);});
-      hold("start search",1750);
-      for(String query:new String[]{"p","photo-","photo-2","photo-27","photo-27.jpg","photo-27.jpgX"}) {
-        t.runOnMainSync(()->search.setText(query));
-        hold("filter length "+query.length(),query.length()>6?2200:600);
-      }
-      t.runOnMainSync(()->search.setText("photo-27.jpg"));
-      hold("matching after miss",1800);
-      ViewGroup list=(ViewGroup)AlbumTagEntryChecks.field(panel,"list");
-      t.runOnMainSync(()->{ if(list.getChildCount()!=1 || !list.getChildAt(0).getGlobalVisibleRect(new android.graphics.Rect()))throw new AssertionError("row not visible");});
-      t.runOnMainSync(()->{
-        int ime=search.getRootWindowInsets().getInsets(WindowInsets.Type.ime()).bottom;
-        android.graphics.Rect rect=new android.graphics.Rect();
-        if(ime==0 || !list.getChildAt(0).getGlobalVisibleRect(rect) || rect.bottom > search.getRootView().getHeight()-ime)throw new AssertionError("Expected match above keyboard");
-        note("search visibility checked");
-      });
+      state(prefs,JobState.Kind.PAUSED,660,false,"");
+      prefs.edit().putInt("total",660).putString("syncStep","SOURCE_DEFERRED").putLong("scheduledAt",System.currentTimeMillis()+900000).commit();
+      hold("connected subset finished, missing source remains",4300);
+      t.runOnMainSync(a::finish);
       note("end");
-      if(E2Pending.starts.get()!=0) throw new AssertionError("unexpected scan");
-      t.runOnMainSync(d::finish);
-      return "PASS dashboard video, counts=" + E2Pending.starts.get();
+      return "PASS dashboard video, actual emulator remount, counts="+E2Pending.starts.get();
     } finally {
       worker.set(false);
       prefs.edit().clear().commit();

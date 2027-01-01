@@ -906,7 +906,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
       }
       if (dashboardTest) {
         PhotoContentsChecks.run(getTargetContext());
-        results.putString("stream", CloudVideo.run(this));
+        results.putString("stream", CloudVideo.run(this, cameraPilotArguments.getString("demoCard")));
         finish(-1, results);
         return;
       }
