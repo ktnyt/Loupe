@@ -28,6 +28,7 @@ final class E2TransferStatus implements AutoCloseable {
   final Kind kind;
   private final Phase phase;
   final String bucket;
+  private final long began = SystemClock.elapsedRealtime();
   private volatile long totalBytes;
   private volatile long bytes, startedAt, lastBytesAt;
   private State state = State.RUNNING;
@@ -41,7 +42,8 @@ final class E2TransferStatus implements AutoCloseable {
       int count,
       boolean publishing,
       boolean originalSaved,
-      double bytesPerSecond) {}
+      double bytesPerSecond,
+      long elapsedSeconds) {}
 
   private E2TransferStatus(Kind kind, String bucket, long totalBytes) {
     this.kind = kind;
@@ -98,7 +100,8 @@ final class E2TransferStatus implements AutoCloseable {
         startedAt > 0 && elapsed >= 1000 && now - lastBytesAt <= 5000
             ? 1000.0 * received / elapsed
             : 0;
-    return new Snapshot(state, received, totalBytes, count, publishing, originalSaved, rate);
+    return new Snapshot(
+        state, received, totalBytes, count, publishing, originalSaved, rate, (now - began) / 1000);
   }
 
   void startBytes(long total) {

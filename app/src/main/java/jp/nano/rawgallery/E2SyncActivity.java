@@ -35,7 +35,10 @@ public final class E2SyncActivity extends DiagnosticActivity {
     scroll.setOnApplyWindowInsetsListener(
         (view, insets) -> {
           Insets safe =
-              insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+              insets.getInsets(
+                  WindowInsets.Type.systemBars()
+                      | WindowInsets.Type.displayCutout()
+                      | WindowInsets.Type.ime());
           view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
           return insets;
         });

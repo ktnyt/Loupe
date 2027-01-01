@@ -236,6 +236,8 @@ final class E2Pending {
             case "CATALOG_BEFORE", "CATALOG_AFTER", "CATALOG_FAILED" ->
                 "復元一覧を更新できません。通信と保存先を確認してください";
             case "LOW_SPACE" -> E2Archive.LOW_SPACE_MESSAGE;
+            case "EMPTY_SOURCE" ->
+                "0バイトの原本は保管できません。元のカードや別の保存先を確認してください。写真・動画の変更時、定期確認時、または「今すぐ同期」で再確認します。";
             case "SAVE" -> "進捗を保存できません。端末の空き容量を確認してください";
             default -> "バックアップに失敗しました。オリジナルを開けるか、通信と空き容量を確認してください";
           };

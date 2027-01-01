@@ -56,6 +56,10 @@ final class E2Panel {
   private int countRequest;
   private boolean retrying, loadingRecords;
   private boolean countedAccess;
+
+  private record Estimate(String bucket, int total, int ready, int failed, long at, String text) {}
+
+  private Estimate lastEstimate;
   private final TransferRow backup, manualUpload, catalogDownload, originalDownload;
   private final Button connect,
       save,
@@ -197,6 +201,8 @@ final class E2Panel {
           @Override
           public void afterTextChanged(Editable value) {
             searchSaved(value.toString());
+            if (searchInput.hasFocus() && searchBox.getVisibility() == View.VISIBLE)
+              revealRecoveryList();
           }
         });
     add(card, searchBox);
@@ -470,6 +476,20 @@ final class E2Panel {
     int total = scopedCounts ? state.total : preferences.getInt("lastTotal", 0);
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
     boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
+    boolean canEstimate =
+        current
+            && running
+            && (state.kind == JobState.Kind.RUNNING || continuing)
+            && (known || previous)
+            && ready + failed < total;
+    if (!canEstimate
+        || (lastEstimate != null
+            && (!target.equals(lastEstimate.bucket())
+                || lastEstimate.total() != total
+                || ready < lastEstimate.ready()
+                || failed != lastEstimate.failed()
+                || SystemClock.elapsedRealtime() - lastEstimate.at()
+                    > (publishing ? 180_000 : 15_000)))) lastEstimate = null;
     String backupState =
         continuing
             ? "次の転送を待機中"
@@ -492,9 +512,9 @@ final class E2Panel {
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     backup.render(
         backupState,
-        current && state.kind == JobState.Kind.RUNNING && !known,
-        known ? ready : 0,
-        known ? total : 0);
+        current && state.kind == JobState.Kind.RUNNING && !known && lastEstimate == null,
+        known || lastEstimate != null ? ready : 0,
+        known || lastEstimate != null ? total : 0);
     String counts = "";
     if (known || previous) {
       counts =
@@ -509,25 +529,42 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
-    if (known && state.kind == JobState.Kind.RUNNING && ready + failed < total) {
+    if (known && failed > 0 && (state.kind == JobState.Kind.RUNNING || continuing))
+      counts += "\n失敗した原本は保管を確認できていません";
+    if (canEstimate) {
       E2AutoSync.Rate rate = E2AutoSync.rate(target);
-      if (publishing) {
-        counts += "\n残り時間は原本の転送再開後に再計算します";
-      } else if (rate == null) {
-        counts += "\n残り時間の計算に必要な転送量を確認中";
+      if (publishing || !known || rate == null || continuing) {
+        if (lastEstimate != null) counts += "\n直前の目安 · " + lastEstimate.text();
+        if (publishing) counts += "\n残り時間は原本の転送再開後に再計算します";
+        else if (known && !continuing && lastEstimate == null) counts += "\n残り時間の計算に必要な転送量を確認中";
       } else if (!rate.hasKnownBytes()) {
+        lastEstimate = null;
         counts += rate.partial() ? "\n転送量が未確定のため、残り時間は未定です" : "\n残りの原本の保管状況を確認中";
       } else if (rate.bytesPerSecond() <= 0) {
+        lastEstimate = null;
         counts += "\n原本の転送速度を計測中";
       } else if (rate.remainingSeconds() > 0) {
-        counts +=
-            "\n原本の転送残り "
-                + estimate(rate.remainingSeconds())
-                + " · "
-                + transferSpeed(rate.bytesPerSecond());
-        if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
-        else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
-        else if (failed > 0) counts += "\n失敗分を除く";
+        long syncSeconds =
+            catalogSaved && !catalogFailure
+                ? E2CatalogSync.estimatedSyncSeconds(
+                    rate.remainingSeconds(),
+                    preferences.getLong("catalogAt", 0),
+                    preferences.getLong("catalogMs", 0),
+                    System.currentTimeMillis())
+                : -1;
+        String label =
+            syncSeconds > 0
+                ? "同期の残り " + syncEstimate(syncSeconds)
+                : "原本の転送残り " + syncEstimate(rate.remainingSeconds());
+        String note = "";
+        if (rate.partial() && failed > 0) note = "\n容量や転送の要否が不明な原本、失敗分を除く";
+        else if (rate.partial()) note = "\n容量や転送の要否が不明な原本を除く";
+        else if (failed > 0) note = "\n失敗分を除く";
+        counts += "\n" + label + " · " + transferSpeed(rate.bytesPerSecond());
+        if (syncSeconds > 0) counts += "\n復元一覧の更新時間を含む";
+        counts += note;
+        lastEstimate =
+            new Estimate(target, total, ready, failed, SystemClock.elapsedRealtime(), label + note);
       }
     }
     if (current
@@ -548,7 +585,16 @@ final class E2Panel {
       counts += (counts.isEmpty() ? "" : "\n") + "Androidのバックグラウンド実行時間の上限で中断しました。";
     }
     String publication = "";
-    if (catalogFailure && !publishing) {
+    if (publishing) {
+      long start = preferences.getLong("publicationStarted", 0);
+      long elapsed = SystemClock.elapsedRealtime() - start;
+      if (start > 0 && elapsed >= 0) {
+        publication = "復元一覧を保存中 · " + number(elapsed / 1000) + "秒経過";
+        long duration = preferences.getLong("catalogMs", 0);
+        if (catalogSaved && !catalogFailure && duration > 0)
+          publication += "\n前回の保存は" + number(Math.max(1, Math.round(duration / 1000.0))) + "秒";
+      }
+    } else if (catalogFailure) {
       publication = "復元一覧の保存に失敗";
       if (sameCatalog && preferences.getLong("catalogAt", 0) > 0)
         publication +=
@@ -575,7 +621,7 @@ final class E2Panel {
         && preferences.getBoolean("catalogWaiting", false))
       publication = "復元一覧に未反映の原本があります" + (publication.isEmpty() ? "" : "\n" + publication);
     updateText(publicationStatus, publication);
-    publicationStatus.setTextColor(catalogFailure ? 0xffffb4a8 : GalleryUi.TEXT);
+    publicationStatus.setTextColor(catalogFailure && !publishing ? 0xffffb4a8 : GalleryUi.TEXT);
     publicationStatus.setVisibility(publication.isEmpty() ? View.GONE : View.VISIBLE);
     if (!reason.isEmpty()) counts = counts.isEmpty() ? reason : counts + "\n" + reason;
     updateText(uploadCounts, counts);
@@ -593,6 +639,13 @@ final class E2Panel {
       String running,
       String completed) {
     E2TransferStatus.Snapshot item = E2TransferStatus.snapshot(kind, target);
+    if (kind == E2TransferStatus.Kind.CATALOG_DOWNLOAD) {
+      updateText(
+          catalogLoad,
+          item != null && item.state() == E2TransferStatus.State.RUNNING
+              ? "復元一覧を取得中 · " + number(item.elapsedSeconds()) + "秒経過"
+              : "クラウドから復元一覧を取得");
+    }
     if (item == null) {
       row.render("未実行", false, 0, 0);
       return;
@@ -613,6 +666,8 @@ final class E2Panel {
         };
     if (item.originalSaved() && item.state() != E2TransferStatus.State.COMPLETE)
       label = "オリジナル保存済み · " + label;
+    if (active && kind == E2TransferStatus.Kind.CATALOG_DOWNLOAD)
+      label += " · " + number(item.elapsedSeconds()) + "秒経過";
     if (active && total > 0) {
       label +=
           " · "
@@ -634,6 +689,11 @@ final class E2Panel {
         + "/s";
   }
 
+  private String syncEstimate(long seconds) {
+    // Long transfers are approximate; avoid suggesting minute-level accuracy.
+    return estimate(seconds < 3600 ? seconds : ((seconds - 1) / 300 + 1) * 300);
+  }
+
   private String estimate(long seconds) {
     if (seconds < 60) return "1分未満";
     long minutes = (seconds + 59) / 60;
@@ -642,7 +702,7 @@ final class E2Panel {
     return "約" + minutes / 60 + "時間" + (remainder == 0 ? "" : remainder + "分");
   }
 
-  private String number(int value) {
+  private String number(long value) {
     return java.text.NumberFormat.getIntegerInstance(
             activity.getResources().getConfiguration().getLocales().get(0))
         .format(value);
@@ -1127,14 +1187,17 @@ final class E2Panel {
     pendingSearch = null;
     savedPage = 0;
     E2RecoveryCatalog.SavedRows source = savedRows;
+    // A short result or the empty list between keystrokes must not clamp the scroll
+    // position to the settings above it. Leave a viewport for the results while filtering.
+    list.setMinimumHeight(query.isEmpty() ? 0 : Math.max(0, scroll.getHeight() - dp(144)));
     if (source == null || source.isEmpty() || query.isEmpty()) {
       showSearchResults(source == null ? Collections.emptyList() : source);
       return;
     }
     // Keep previous matches out of the restore flow while their replacement is being computed.
     list.removeAllViews();
-    searchCount.setVisibility(View.GONE);
-    searchCount.setText("");
+    searchCount.setVisibility(View.VISIBLE);
+    searchCount.setText("検索中…");
     pendingSearch =
         () -> {
           pendingSearch = null;

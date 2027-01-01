@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import jp.nano.rawgallery.OperationBreadcrumbs.Phase;
 import jp.nano.rawgallery.OperationBreadcrumbs.Result;
@@ -71,6 +72,10 @@ final class E2AutoSync {
 
   interface OriginalSource {
     InputStream open(Candidate candidate) throws IOException;
+  }
+
+  interface RevisionCheck {
+    void check(Candidate candidate) throws IOException;
   }
 
   static final class Batch {
@@ -170,6 +175,7 @@ final class E2AutoSync {
     CATALOG_FAILED,
     INCOMPLETE,
     ITEM_FAILED,
+    EMPTY_SOURCE,
     DONE,
     UNKNOWN
   }
@@ -191,7 +197,8 @@ final class E2AutoSync {
   private record RateHistory(String inventory, long started, List<Sample> samples) {}
 
   static final class RecentTransfers {
-    private static final long WINDOW_MS = 60_000;
+    private static final long WINDOW_MS = 10 * 60_000L;
+    private static final long WARM_UP_MS = 30_000;
     private static final long FRESH_MS = 15_000;
 
     final String bucket;
@@ -220,9 +227,13 @@ final class E2AutoSync {
       samples.addAll(previous);
     }
 
-    synchronized void remember(String inventory) {
-      if (!samples.isEmpty())
-        continuation = new RateHistory(inventory, started, new ArrayList<>(samples));
+    synchronized void remember(String inventory, long catalogMs) {
+      // The catalog is budgeted separately. Preserve transfer speed across this known pause only.
+      if (samples.isEmpty() || catalogMs < 0 || catalogMs > WINDOW_MS) return;
+      List<Sample> previous = new ArrayList<>(samples.size());
+      for (Sample sample : samples)
+        previous.add(new Sample(sample.time() + catalogMs, sample.bytes()));
+      continuation = new RateHistory(inventory, started + catalogMs, previous);
     }
 
     long jobBytes() {
@@ -245,19 +256,21 @@ final class E2AutoSync {
 
     synchronized Rate estimate(long now) {
       boolean partial = unknownCount != 0;
-      long from = Math.max(started, now - WINDOW_MS);
+      Rate measuring = new Rate(0, -1, partial, remainingBytes > 0);
+      if (samples.size() < 2) return measuring;
+      // Measure between completions so the estimate does not sawtooth on each UI refresh.
+      long end = samples.getLast().time();
+      if (now - end > FRESH_MS || now < end) return measuring;
+      long from = Math.max(started, end - WINDOW_MS);
       trim(from);
-      long elapsed = now - from;
-      if (samples.size() < 2 || elapsed < 2000 || now - samples.getLast().time() > FRESH_MS)
-        return new Rate(0, -1, partial, remainingBytes > 0);
+      long elapsed = end - from;
+      if (samples.size() < 2 || elapsed < 2000) return measuring;
       long bytes = 0;
       for (Sample sample : samples) bytes += sample.bytes();
       double speed = bytes * 1000.0 / elapsed;
-      return new Rate(
-          speed,
-          remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1,
-          partial,
-          remainingBytes > 0);
+      long seconds = remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1;
+      if (seconds >= 900 && elapsed < WARM_UP_MS) return measuring;
+      return new Rate(speed, seconds, partial, remainingBytes > 0);
     }
 
     private void trim(long from) {
@@ -328,7 +341,12 @@ final class E2AutoSync {
     long started = SystemClock.elapsedRealtime();
     SharedPreferences preferences = state(context);
     if (preferences.contains("failureReason") || preferences.getBoolean("publishingCatalog", false))
-      preferences.edit().remove("failureReason").putBoolean("publishingCatalog", false).apply();
+      preferences
+          .edit()
+          .remove("failureReason")
+          .remove("publicationStarted")
+          .putBoolean("publishingCatalog", false)
+          .apply();
     SyncStep step = SyncStep.START;
     preferences.edit().remove("syncStep").apply();
     Batch batch = null;
@@ -471,8 +489,23 @@ final class E2AutoSync {
           unfinished || batch.lowSpace
               ? null
               : E2Cleanup.plan(context, e2, photos, bucket, stopped);
+      long catalogStart = SystemClock.elapsedRealtime();
       boolean catalogFailed = E2CatalogSync.finish(context, e2, bucket, stopped, cleanup, resume);
+      long catalogElapsed = SystemClock.elapsedRealtime() - catalogStart;
       step = SyncStep.SAVE;
+      boolean emptyOnly =
+          !catalogFailed
+              && !preferences.getBoolean("catalogWaiting", false)
+              && media != null
+              && onlyEmptyFailures(
+                  batch,
+                  photos,
+                  bucket,
+                  e2.settings.records::verifiedKeys,
+                  originals,
+                  photo -> requireCurrentRevision(context, photo),
+                  stopped)
+              && media.equals(mediaStamp(context, bucket));
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
           !catalogFailed
@@ -500,6 +533,7 @@ final class E2AutoSync {
       if (batch.lowSpace) step = SyncStep.LOW_SPACE;
       else if (catalogFailed) step = SyncStep.CATALOG_FAILED;
       else if (unfinished) step = SyncStep.INCOMPLETE;
+      else if (emptyOnly) step = SyncStep.EMPTY_SOURCE;
       else if (batch.failed != 0) step = SyncStep.ITEM_FAILED;
       else step = SyncStep.DONE;
       preferences.edit().putString("syncStep", step.name()).apply();
@@ -519,10 +553,10 @@ final class E2AutoSync {
               + " elapsed_ms="
               + (SystemClock.elapsedRealtime() - started));
       if (resume) {
-        recent.remember(inventory);
+        recent.remember(inventory, catalogElapsed);
         return new FollowUp(bucket, false);
       }
-      return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
+      return emptyOnly || (kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket))
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
     } catch (Exception e) {
@@ -562,6 +596,46 @@ final class E2AutoSync {
 
   private static JobState.Kind failureKind(Batch batch) {
     return batch != null && batch.reportedReady > 0 ? JobState.Kind.PARTIAL : JobState.Kind.FAILED;
+  }
+
+  // Older checkpoints store only counts. Reconstruct the missing set from current receipts,
+  // including the saved prefix, before changing the retry policy for the whole sweep.
+  static boolean onlyEmptyFailures(
+      Batch batch,
+      List<Candidate> photos,
+      String bucket,
+      Supplier<Set<String>> verifiedKeys,
+      OriginalSource originals,
+      RevisionCheck revisions,
+      BooleanSupplier stopped) {
+    if (batch.failed <= 0
+        || batch.lowSpace
+        || batch.processed() != photos.size()
+        || batch.reportedFailed != batch.failed
+        || batch.reportedReady != batch.ready) return false;
+    try {
+      requireRunning(stopped);
+      Set<String> verified = verifiedKeys.get();
+      int empty = 0;
+      for (int i = 0; i < photos.size(); i++) {
+        if (i % 64 == 0) requireRunning(stopped);
+        Candidate photo = photos.get(i);
+        if (photo.generation() <= 0) return false;
+        if (verified.contains(key(photo, bucket, Long.toString(photo.generation())))) continue;
+        if (photo.photo().size != 0 || ++empty > batch.failed) return false;
+        requireRunning(stopped);
+        revisions.check(photo);
+        try (InputStream in = originals.open(photo)) {
+          if (in.read() != -1) return false;
+        }
+        requireRunning(stopped);
+        revisions.check(photo);
+      }
+      requireRunning(stopped);
+      return empty == batch.failed;
+    } catch (IOException | RuntimeException unavailable) {
+      return false;
+    }
   }
 
   static void transferBatch(
