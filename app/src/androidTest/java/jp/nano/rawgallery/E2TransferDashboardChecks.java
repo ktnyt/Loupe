@@ -154,7 +154,7 @@ final class E2TransferDashboardChecks {
         long now = SystemClock.elapsedRealtime();
         var recent =
             new E2AutoSync.RecentTransfers(
-                bucket, new java.util.HashSet<>(), 8_000_000, true, now - 3000);
+                bucket, new java.util.HashSet<>(), 8_000_000, 1, now - 3000);
         rateField.set(null, recent);
         try {
           requireText(test, activity, "原本の転送速度を計測中", false);
@@ -165,12 +165,10 @@ final class E2TransferDashboardChecks {
           requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
           capture(context, test, "e2-transfer-dashboard.png");
           rateField.set(
-              null,
-              new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, true, now));
+              null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 1, now));
           requireText(test, activity, "転送量が未確定のため、残り時間は未定です", false);
           rateField.set(
-              null,
-              new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, false, now));
+              null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 0, now));
           requireText(test, activity, "残りの原本の保管状況を確認中", false);
         } finally {
           rateField.set(null, null);
