@@ -88,15 +88,10 @@ final class E2Photos implements AutoCloseable {
     PhotoRepository.Photo photo = candidate.photo();
     if (mime(photo.name) == null) throw new IOException("オリジナルのファイル名を確認できません");
     E2AutoSync.requireCurrentRevision(context, candidate);
-    File staged = stage(() -> PhotoRepository.original(context, photo), photo.size);
+    IndexedStage staged =
+        stageIndexed(() -> PhotoRepository.original(context, photo), photo.size, fallbackHash);
     try {
       E2AutoSync.requireCurrentRevision(context, candidate);
-      if (fallbackHash != null) {
-        try (InputStream in = Files.newInputStream(staged.toPath())) {
-          if (!fallbackHash.equals(E2Archive.readHash(in, null, photo.size)))
-            throw new IOException("オリジナルが変わりました。次回の同期で確認します");
-        }
-      }
       // Original backup does not depend on a RAW decoder or video preview.
       ArchiveStore.RawMetadata inspected =
           new ArchiveStore.RawMetadata(
@@ -115,9 +110,14 @@ final class E2Photos implements AutoCloseable {
               .put("model", inspected.model)
               .put("taken", inspected.taken > 0 ? inspected.taken : photo.taken);
       // The automatic sweep submits each indexed ID only once. Manual saves have separate IDs.
-      return settings.archive(bucket).saveIndexed(id, staged, metadata);
+      long duration = settings.archive(bucket).saveIndexed(id, staged, metadata);
+      SharedPreferences state = E2AutoSync.state(context);
+      if (!state.getBoolean("catalogWaiting", false)
+          && bucket.equals(state.getString("destination", "")))
+        state.edit().putBoolean("catalogWaiting", true).apply();
+      return duration;
     } finally {
-      staged.delete();
+      staged.file().delete();
     }
   }
 
@@ -174,12 +174,37 @@ final class E2Photos implements AutoCloseable {
     }
   }
 
-  File stage(Source source, long expected) throws IOException {
+  record IndexedStage(File file, long size, String sha) {}
+
+  IndexedStage stageIndexed(Source source, long expected, String fallbackHash) throws Exception {
+    File staged = stagingFile(expected);
+    boolean complete = false;
+    try {
+      String sha;
+      try (InputStream in = source.open();
+          FileOutputStream out = new E2Archive.TemporaryOutput(staged)) {
+        if (in == null) throw new IOException("オリジナルを読み込めません");
+        sha = E2Archive.readHash(in, out, expected);
+      }
+      if (fallbackHash != null && !fallbackHash.equals(sha))
+        throw new IOException("オリジナルが変わりました。次回の同期で確認します");
+      complete = true;
+      return new IndexedStage(staged, expected, sha);
+    } finally {
+      if (!complete) staged.delete();
+    }
+  }
+
+  private File stagingFile(long expected) throws IOException {
     if (expected > E2Archive.ORIGINAL_LIMIT) throw new IOException("オリジナルのサイズが対応範囲外です");
     File cache = context.getCacheDir();
     discardInterruptedStaging(cache, System.currentTimeMillis());
     E2Archive.requireTemporarySpace(cache, expected);
-    File staged = File.createTempFile("e2-save-", ".part", cache);
+    return File.createTempFile("e2-save-", ".part", cache);
+  }
+
+  File stage(Source source, long expected) throws IOException {
+    File staged = stagingFile(expected);
     boolean complete = false;
     try {
       long size = 0;
@@ -344,6 +369,7 @@ final class E2Photos implements AutoCloseable {
   private E2RecoveryCatalog.Snapshot publishCatalog(String bucket, boolean allowEmpty)
       throws Exception {
     synchronized (CATALOG_PUBLICATION_LOCK) {
+      long started = android.os.SystemClock.elapsedRealtime();
       long revision = settings.records.indexRevision();
       E2RecoveryCatalog.Rows local = localSaved(settings.records, bucket);
       if (allowEmpty && local.isEmpty()) return null;
@@ -358,6 +384,12 @@ final class E2Photos implements AutoCloseable {
             .putString(catalogIdentityKey(bucket), fingerprint)
             .commit()) throw new IOException("復元一覧の公開結果を端末に保存できません");
       }
+      E2CatalogSync.saved(
+          E2AutoSync.state(context),
+          bucket,
+          result.records().size(),
+          android.os.SystemClock.elapsedRealtime() - started,
+          revision != settings.records.indexRevision());
       return result;
     }
   }

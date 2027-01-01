@@ -47,13 +47,14 @@ final class E2Panel {
       searchCount,
       transferBucket,
       uploadCounts,
+      publicationStatus,
       pendingSummary;
   private final Button recount, retryBackup, details;
   private final LinearLayout inventory;
   private boolean expanded;
   private String countedBucket;
   private int countRequest;
-  private boolean retrying;
+  private boolean retrying, loadingRecords;
   private boolean countedAccess;
   private final TransferRow backup, manualUpload, catalogDownload, originalDownload;
   private final Button connect,
@@ -102,7 +103,10 @@ final class E2Panel {
     backup = new TransferRow(dashboard, "自動バックアップ");
     uploadCounts = text("", 14);
     add(backup.container, uploadCounts);
-    retryBackup = button(dashboard, "自動バックアップを再試行", 48, this::retryBackup);
+    publicationStatus = text("", 14);
+    publicationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    add(backup.container, publicationStatus);
+    retryBackup = button(dashboard, "今すぐ同期", 48, this::retryBackup);
     manualUpload = new TransferRow(dashboard, "手動保存");
     addHeading(dashboard, "ダウンロード");
     catalogDownload = new TransferRow(dashboard, "復元一覧");
@@ -272,21 +276,27 @@ final class E2Panel {
   }
 
   private void retryBackup() {
-    String target = activeBucket;
+    String target = E2Settings.configuredBucket(activity);
     retrying = true;
     retryBackup.setEnabled(false);
-    worker.execute(
-        () -> {
-          boolean scheduled = E2SyncJob.retry(activity, target);
-          post(
-              () -> {
-                retrying = false;
-                String result = scheduled ? "自動バックアップを予約しました" : "予約できません。設定と実行状況を確認してください";
-                android.widget.Toast.makeText(activity, result, android.widget.Toast.LENGTH_SHORT)
-                    .show();
-                refreshAuto();
-              });
-        });
+    java.util.concurrent.CompletableFuture.supplyAsync(
+            () -> E2SyncJob.retry(activity.getApplicationContext(), target))
+        .whenComplete(
+            (scheduled, error) ->
+                main.post(
+                    () -> {
+                      if (activity.isDestroyed()) return;
+                      retrying = false;
+                      // A request may already be running or have failed before this callback.
+                      // The live status carries that result without a stale success message.
+                      if (!Boolean.TRUE.equals(scheduled))
+                        android.widget.Toast.makeText(
+                                activity,
+                                "予約できません。設定と実行状況を確認してください",
+                                android.widget.Toast.LENGTH_SHORT)
+                            .show();
+                      refreshAuto();
+                    }));
   }
 
   void refreshAuto() {
@@ -299,7 +309,7 @@ final class E2Panel {
       reason = "復元一覧の更新が必要な場合があります。「復元一覧をクラウドに保存」で更新できます";
     refreshTransfers(enabled, state, reason);
     autoToggle.setText(enabled ? "一時停止" : backupObserved() ? "再開" : "開始");
-    autoToggle.setEnabled(!busy && (enabled || activeBucket != null));
+    autoToggle.setEnabled(enabled && loadingRecords || !busy && (enabled || activeBucket != null));
     connect.setEnabled(!busy && !enabled && !E2SyncJob.running());
     String retentionLabel = "端末に写真を残す期間 · " + E2Cleanup.days(activity) + "日";
     if (!retentionLabel.contentEquals(retentionButton.getText())) {
@@ -413,21 +423,42 @@ final class E2Panel {
     if (expanded
         && (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity)))
       recount(false);
-    if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state);
+    long scheduled = current ? preferences.getLong("scheduledAt", 0) : 0;
+    boolean queuedAfterCompletion =
+        state.kind == JobState.Kind.COMPLETE && scheduled > 0 && scheduled >= state.updatedAt;
+    if (queuedAfterCompletion)
+      state =
+          JobState.observed(
+              JobState.Kind.WAITING,
+              state.updatedAt,
+              state.countsKnown,
+              state.ready,
+              state.total,
+              state.failed);
+    boolean sameCatalog = current && target.equals(preferences.getString("catalogDestination", ""));
+    boolean catalogSaved = sameCatalog && preferences.getInt("catalogRows", 0) > 0;
+    boolean catalogFailure =
+        current
+            && (sameCatalog && preferences.contains("catalogError")
+                || !catalogSaved
+                    && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""))
+                    && (state.kind == JobState.Kind.FAILED || state.kind == JobState.Kind.PARTIAL));
+    boolean catalogOnly = current && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
+    if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state, !catalogOnly);
     boolean retry =
         current
             && !E2SyncJob.running()
             && E2SyncJob.fullMediaConsent(activity)
             && E2Settings.hasMediaAccess(activity)
-            && target.equals(activeBucket);
+            && (target.equals(activeBucket) || photos.settings.configured());
     retryBackup.setVisibility(retry ? View.VISIBLE : View.GONE);
-    retryBackup.setEnabled(retry && !busy && !retrying);
+    retryBackup.setEnabled(retry && (!busy || loadingRecords) && !retrying);
     boolean publishing =
         current
             && state.kind == JobState.Kind.RUNNING
             && preferences.getBoolean("publishingCatalog", false);
     boolean scopedCounts = current && state.countsKnown;
-    boolean known = scopedCounts && state.kind != JobState.Kind.UNKNOWN;
+    boolean known = scopedCounts && !queuedAfterCompletion && state.kind != JobState.Kind.UNKNOWN;
     boolean previous =
         !known
             && (scopedCounts
@@ -436,35 +467,32 @@ final class E2Panel {
     int ready = scopedCounts ? state.ready : preferences.getInt("lastReady", 0);
     int total = scopedCounts ? state.total : preferences.getInt("lastTotal", 0);
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
-    boolean catalogFailure =
-        current
-            && (state.kind == JobState.Kind.PARTIAL || state.kind == JobState.Kind.FAILED)
-            && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
+    boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
     String backupState =
-        catalogFailure
-            ? "復元一覧の保存に失敗"
-            : publishing
-                ? "復元一覧に反映中"
-                : !current
-                    ? (backupObserved() ? "一時停止中" : "未開始")
-                    : switch (state.kind) {
-                      case RUNNING ->
-                          !known ? "対象を確認中" : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
-                      case PAUSED -> "中断 · 再開待ち";
-                      case COMPLETE -> "完了";
-                      case PARTIAL -> "一部失敗";
-                      case FAILED -> "失敗";
-                      case AUTH_REQUIRED -> "設定の確認が必要";
-                      default -> "待機中";
-                    };
+        continuing
+            ? "次の転送を待機中"
+            : catalogOnly && known && ready == total && failed == 0
+                ? "原本の確認完了"
+                : publishing
+                    ? "復元一覧に反映中"
+                    : !current
+                        ? (backupObserved() ? "一時停止中" : "未開始")
+                        : switch (state.kind) {
+                          case RUNNING ->
+                              !known ? "対象を確認中" : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
+                          case PAUSED -> "中断 · 再開待ち";
+                          case COMPLETE -> "完了";
+                          case PARTIAL -> "一部失敗";
+                          case FAILED -> "失敗";
+                          case AUTH_REQUIRED -> "設定の確認が必要";
+                          default -> "待機中";
+                        };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     backup.render(
         backupState,
-        current
-            && state.kind == JobState.Kind.RUNNING
-            && (!known || publishing || ready + failed >= total),
+        current && state.kind == JobState.Kind.RUNNING && !known,
         known ? ready : 0,
-        known && !publishing ? total : 0);
+        known ? total : 0);
     String counts = "";
     if (known || previous) {
       counts =
@@ -487,13 +515,53 @@ final class E2Panel {
           counts += " · 転送残り " + estimate(rate.remainingSeconds());
       }
     }
-    if (catalogFailure
-        && E2Settings.hasMediaAccess(activity)
-        && E2SyncJob.fullMediaConsent(activity)) {
-      reason =
-          (E2Archive.LOW_SPACE_MESSAGE.equals(reason) ? reason + "\n" : "")
-              + "端末の原本は残しています。失敗から15分以降、Wi-Fiなどの非従量制回線に接続し、空き容量が十分なときに再試行します。";
+    if (current
+        && !E2SyncJob.running()
+        && state.kind != JobState.Kind.COMPLETE
+        && scheduled >= state.updatedAt
+        && scheduled > 0) {
+      counts +=
+          "\n"
+              + (scheduled > System.currentTimeMillis()
+                  ? "次の実行は" + android.text.format.DateFormat.format("HH:mm:ss", scheduled) + "以降"
+                  : "実行条件が整い次第、再開します");
     }
+    if (current
+        && !E2SyncJob.running()
+        && preferences.getBoolean("quotaStopped", false)
+        && state.kind != JobState.Kind.COMPLETE) {
+      counts += (counts.isEmpty() ? "" : "\n") + "Androidのバックグラウンド実行時間の上限で中断しました。";
+    }
+    String publication = "";
+    if (catalogFailure && !publishing) {
+      publication = "復元一覧の保存に失敗";
+      if (sameCatalog && preferences.getLong("catalogAt", 0) > 0)
+        publication +=
+            "（"
+                + android.text.format.DateFormat.format(
+                    "HH:mm", preferences.getLong("catalogAt", 0))
+                + "）";
+      publication += "\n端末の原本は残しています。";
+      if (state.kind == JobState.Kind.RUNNING || continuing)
+        publication += "原本の転送を優先します。一覧は失敗から15分以降の区切りか、転送完了時に再試行します。";
+      else if (E2Settings.hasMediaAccess(activity) && E2SyncJob.fullMediaConsent(activity))
+        publication += "失敗から15分以降、非従量制回線と空き容量の条件が整えば再試行します。";
+    } else if (sameCatalog
+        && !publishing
+        && preferences.contains("catalogRows")
+        && preferences.getInt("catalogRows", 0) > 0)
+      publication =
+          "復元一覧の最終保存 "
+              + android.text.format.DateFormat.format(
+                  "M/d HH:mm", preferences.getLong("catalogAt", 0));
+    if (current
+        && !publishing
+        && !catalogFailure
+        && preferences.getBoolean("catalogWaiting", false))
+      publication = "復元一覧に未反映の原本があります" + (publication.isEmpty() ? "" : "\n" + publication);
+    updateText(publicationStatus, publication);
+    publicationStatus.setTextColor(catalogFailure ? 0xffffb4a8 : GalleryUi.TEXT);
+    publicationStatus.setVisibility(publication.isEmpty() ? View.GONE : View.VISIBLE);
     if (!reason.isEmpty()) counts = counts.isEmpty() ? reason : counts + "\n" + reason;
     updateText(uploadCounts, counts);
     uploadCounts.setVisibility(counts.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1154,6 +1222,8 @@ final class E2Panel {
 
   private void start(String label, Task task) {
     cancelled = false;
+    loadingRecords = label.equals("保存先を読み込んでいます");
+    cancel.setText(loadingRecords ? "一覧の読み込みを中止" : "中止");
     setBusy(true);
     message(label, GalleryUi.TEXT);
     worker.execute(
@@ -1177,7 +1247,9 @@ final class E2Panel {
                 () -> {
                   if (activity.isDestroyed()) return;
                   connecting = false;
-                  if (cancelled) message("中止しました", GalleryUi.TEXT);
+                  if (cancelled)
+                    message(loadingRecords ? "一覧の読み込みを中止しました" : "中止しました", GalleryUi.TEXT);
+                  loadingRecords = false;
                   if (!restorePicker.isWaiting()) {
                     setBusy(false);
                     consumePick();

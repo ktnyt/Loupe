@@ -136,8 +136,12 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     return save(null, source, new JSONObject().put("name", name).put("mime", mime), observation);
   }
 
-  synchronized long saveIndexed(String id, File source, JSONObject metadata) throws Exception {
-    return save(id, source, metadata, null);
+  synchronized long saveIndexed(String id, E2Photos.IndexedStage staged, JSONObject metadata)
+      throws Exception {
+    if (Thread.currentThread().isInterrupted() || staged.file().length() != staged.size())
+      throw new IOException("オリジナルの転送を中止しました");
+    checkSize(staged.size());
+    return save(id, staged.file(), metadata, null, staged.size(), staged.sha());
   }
 
   private long save(String id, File source, JSONObject metadata, E2TransferStatus observation)
@@ -148,6 +152,17 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     try (InputStream in = new FileInputStream(source)) {
       sha = readHash(in, null, size);
     }
+    return save(id, source, metadata, observation, size, sha);
+  }
+
+  private long save(
+      String id,
+      File source,
+      JSONObject metadata,
+      E2TransferStatus observation,
+      long size,
+      String sha)
+      throws Exception {
     if (id == null) {
       id =
           hex(MessageDigest.getInstance("SHA-256")

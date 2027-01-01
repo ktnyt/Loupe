@@ -53,7 +53,7 @@ final class E2TransferDashboardChecks {
                 }
                 : context;
         try {
-          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, null);
+          E2CatalogSync.finish(guarded, photos, bucket, () -> cancelled, plan, false);
           throw new AssertionError("cancelled or disabled sync must not reach cleanup");
         } catch (java.io.IOException expected) {
           if (!"同期を中断したか、保存先が変わりました".equals(expected.getMessage())) throw expected;
@@ -100,11 +100,46 @@ final class E2TransferDashboardChecks {
           .putInt("fullMediaConsent", consent.getInt(null))
           .commit();
       requireText(test, activity, "自動バックアップ · 待機中", false);
+      upload.edit().putBoolean("quotaStopped", true).commit();
+      requireText(test, activity, "バックグラウンド実行時間の上限", false);
+      upload.edit().remove("quotaStopped").commit();
+      String firstToken = E2SyncJob.requestToken(context);
+      if (firstToken == null || !firstToken.equals(E2SyncJob.requestToken(context)))
+        throw new AssertionError("Repeat tap revoked a pending job");
+      var request = E2SyncJob.requestedJob(context, "fixture-id");
+      upload.edit().putString("explicitBackupRequest", "fixture-id").commit();
+      if (!E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Current transfer rejected");
+      upload.edit().remove("explicitBackupRequest").commit();
+      if (E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Revoked request was reused");
+      upload.edit().putString("explicitBackupRequest", "replacement").commit();
+      if (E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Reconfigured request was reused");
+      if (!request.isRequireStorageNotLow()
+          || request.getRequiredNetwork() == null
+          || !request
+              .getRequiredNetwork()
+              .hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+          || (android.os.Build.VERSION.SDK_INT >= 34 && !request.isUserInitiated()))
+        throw new AssertionError("Explicit backup lost its network, storage or user requirements");
+      if (E2SyncJob.retry(context, "different"))
+        throw new AssertionError("A changed destination must never start a transfer");
       requireText(test, activity, "復元一覧 · 未実行", false);
       requireText(test, activity, "オリジナル · 未実行", false);
 
       worker.set(true);
       record(upload, JobState.Kind.RUNNING, true);
+      var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
+      if (notice.contentIntent == null
+          || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS) != 1124
+          || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) != 7021
+          || notice
+              .extras
+              .getCharSequence(android.app.Notification.EXTRA_TEXT)
+              .toString()
+              .contains(bucket))
+        throw new AssertionError("Transfer notification must show scoped counts only");
       try (E2TransferStatus catalog =
               E2TransferStatus.begin(E2TransferStatus.Kind.CATALOG_DOWNLOAD, bucket, -1);
           E2TransferStatus original =
@@ -144,19 +179,56 @@ final class E2TransferDashboardChecks {
       requireText(test, activity, "自動バックアップ · 対象を確認中", false);
       requireText(test, activity, "前回の計測 · 原本 · 確認済み 1,124 / 7,021件", false);
       worker.set(false);
-      upload.edit().putString("syncStep", "CATALOG_FAILED").commit();
+      upload
+          .edit()
+          .putString("syncStep", "CATALOG_FAILED")
+          .putString("catalogDestination", bucket)
+          .putLong("catalogAt", System.currentTimeMillis())
+          .putString("catalogError", "IO")
+          .putLong("scheduledAt", System.currentTimeMillis() + 60000)
+          .commit();
+      record(upload, JobState.Kind.WAITING, true);
+      requireText(test, activity, "次の転送を待機中", false);
+      requireText(test, activity, "次の実行は", false);
+      requireText(test, activity, "原本の転送を優先", false);
+      upload
+          .edit()
+          .remove("scheduledAt")
+          .remove("catalogError")
+          .remove("catalogDestination")
+          .remove("catalogAt")
+          .commit();
       record(upload, JobState.Kind.PARTIAL, true);
       requireText(test, activity, "復元一覧の保存に失敗", false);
       requireText(test, activity, "15分以降", false);
       upload.edit().putString("failureReason", E2Archive.LOW_SPACE_MESSAGE).commit();
       requireText(test, activity, E2Archive.LOW_SPACE_MESSAGE, false);
       requireText(test, activity, "15分以降", false);
-      upload.edit().remove("syncStep").remove("failureReason").commit();
+      upload
+          .edit()
+          .remove("failureReason")
+          .putString("catalogError", "IO")
+          .putString("catalogDestination", bucket)
+          .commit();
+      E2CatalogSync.saved(upload, "other", 1024, 5, false);
+      requireText(test, activity, "復元一覧の保存に失敗", false);
+      E2CatalogSync.saved(upload, bucket, 1024, 5, false);
+      requireText(test, activity, "復元一覧の最終保存", false);
+      upload.edit().putBoolean("catalogWaiting", true).commit();
+      requireText(test, activity, "復元一覧に未反映の原本があります", false);
+      upload.edit().remove("catalogWaiting").remove("syncStep").remove("failureReason").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);
       requireText(test, activity, "自動バックアップ · 完了", false);
       requireText(test, activity, "確認済み 7,021 / 7,021件", false);
+      upload.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
+      requireText(test, activity, "自動バックアップ · 待機中", false);
+      requireText(test, activity, "前回の計測 · 原本 · 確認済み 7,021 / 7,021件", false);
+      requireText(test, activity, "実行条件が整い次第", false);
+      upload.edit().putLong("scheduledAt", 1).commit();
+      requireText(test, activity, "自動バックアップ · 完了", false);
+      upload.edit().remove("scheduledAt").commit();
       try (E2TransferStatus manual =
           E2TransferStatus.begin(E2TransferStatus.Kind.MANUAL_UPLOAD, bucket, -1)) {
         manual.publishing(true);
