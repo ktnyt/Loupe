@@ -33,6 +33,14 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
     boolean unchanged();
 
+    default Object stamp() {
+      return null;
+    }
+
+    default boolean resume(Object stamp) {
+      return false;
+    }
+
     default boolean adjacent(Photo before, Photo after) {
       return false;
     }
@@ -49,14 +57,14 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   }
 
   Source source;
-  ListView list;
+  GridView list;
   private final DiagnosticExecutor scans = new DiagnosticExecutor("PhotoReview.scan", 1);
   private final DiagnosticExecutor images = new DiagnosticExecutor("PhotoReview.display", 1);
   private final Rows rows = new Rows();
   private TextView status, detail;
   private LinearProgressIndicator progress;
   private Button action;
-  private android.widget.CheckBox flagged;
+  private Button filter;
   private volatile int generation;
   private Future<?> task;
   private volatile AlertDialog dialog;
@@ -64,6 +72,22 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   private long started, settleUntil;
   private PhotoReviewTime timing;
   private String hintsText = "";
+
+  // Main-thread handoff. Only metadata for one finished result, never Views, bitmaps or an
+  // Activity.
+  private record Previous(
+      Object stamp,
+      PhotoReviewScan.Progress result,
+      String selected,
+      int position,
+      int top,
+      long at) {}
+
+  private static Previous previous;
+  private Object completedStamp;
+  private PhotoReviewScan.Progress completed;
+  private long completedAt;
+  private boolean restored;
 
   private static long now() {
     return android.os.SystemClock.elapsedRealtime();
@@ -159,16 +183,12 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
         });
     var heading = text(root, "写真を見直す", 22, GalleryUi.TEXT);
     heading.setAccessibilityHeading(true);
-    status = text(root, "連写の比較と、露出・ピントの確認", 16, GalleryUi.ACCENT);
+    status = text(root, "連写の中の鳥、露出、ピントを確認", 16, GalleryUi.ACCENT);
     progress = new LinearProgressIndicator(this);
     progress.setVisibility(View.GONE);
     root.addView(progress, new LinearLayout.LayoutParams(-1, -2));
     detail =
-        text(
-            root,
-            "端末内のプレビューで似た構図をまとめ、鳥のフレームアウトやピントの差を推定します。セレクト済み・共有済みの写真は除きます。写真は削除されません。",
-            14,
-            GalleryUi.MUTED);
+        text(root, "鳥が写った連写で、鳥が見当たらないコマも探します。セレクト済み・共有済みの写真は除きます。写真は削除されません。", 14, GalleryUi.MUTED);
     action =
         new SyncSettingsUi.ActionButton(
             this,
@@ -179,15 +199,25 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
             });
     action.setMinimumHeight(dp(48));
     root.addView(action, new LinearLayout.LayoutParams(-1, -2));
-    flagged = new androidx.appcompat.widget.AppCompatCheckBox(this);
-    flagged.setText("気になる点があるものだけ表示");
-    flagged.setMinHeight(dp(48));
-    flagged.setVisibility(View.GONE);
-    flagged.setOnCheckedChangeListener((button, checked) -> rows.filter(checked));
-    root.addView(flagged, new LinearLayout.LayoutParams(-1, -2));
-    list = new ListView(this);
-    list.setDivider(null);
-    list.setDividerHeight(dp(8));
+    var choose =
+        new com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+    choose.setIconResource(R.drawable.ic_filter);
+    choose.setOnClickListener(v -> rows.choose());
+    choose.setTag("review-filter");
+    choose.setMinHeight(dp(48));
+    choose.setVisibility(View.GONE);
+    root.addView(choose, new LinearLayout.LayoutParams(-1, -2));
+    filter = choose;
+    list = new GridView(this);
+    list.setNumColumns(GridView.AUTO_FIT);
+    list.setColumnWidth(
+        dp(Math.round(104 * Math.max(1f, getResources().getConfiguration().fontScale))));
+    list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+    list.setHorizontalSpacing(dp(6));
+    list.setVerticalSpacing(dp(8));
+    list.setPadding(0, dp(6), 0, dp(8));
+    list.setClipToPadding(false);
     list.setAdapter(rows);
     list.setOnItemClickListener((parent, view, position, id) -> open(rows.getItem(position)));
     root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -200,7 +230,10 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override
         public void onChange(boolean selfChange) {
+          previous = null;
+          completed = null;
           // MediaStore can deliver the change after the writing job has already finished.
+          if (task == null) generation++;
           if (task != null) {
             settleUntil = now() + 1000;
             waitForWork();
@@ -216,6 +249,60 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
         .registerContentObserver(MediaStore.Files.getContentUri(volume), true, mediaChanges);
     getContentResolver()
         .registerContentObserver(MediaStore.Images.Media.getContentUri(volume), true, mediaChanges);
+    restorePrevious();
+  }
+
+  void restorePrevious() {
+    var saved = previous;
+    if (saved == null || task != null) return;
+    int token = ++generation;
+    var input = source;
+    status.setText("前回の結果を確認中…");
+    scans.execute(
+        () -> {
+          boolean valid = input.resume(saved.stamp());
+          runOnUiThread(
+              () -> {
+                if (isDestroyed() || token != generation || source != input) return;
+                if (previous != saved) return;
+                previous = null;
+                if (!valid || input.busy() || !input.unchanged()) {
+                  status.setText("前回の結果を使えません。もう一度確認してください。");
+                  return;
+                }
+                restored = true;
+                completedStamp = saved.stamp();
+                completedAt = saved.at();
+                showProgress(saved.result());
+                if (completed == null) return;
+                rows.select(saved.selected());
+                list.setSelectionFromTop(saved.position(), saved.top());
+                var time =
+                    new java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.JAPAN)
+                        .format(new java.util.Date(saved.at()));
+                status.setText(getString(R.string.review_previous, time, status.getText()));
+              });
+        });
+  }
+
+  void leaveResults() {
+    generation++;
+    if (completed != null && completedStamp != null && !source.busy() && source.unchanged()) {
+      previous =
+          new Previous(
+              completedStamp,
+              completed,
+              rows.selected,
+              list.getFirstVisiblePosition(),
+              list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop() - list.getPaddingTop(),
+              completedAt);
+    }
+    completed = null;
+    if (dialog != null) dialog.dismiss();
+    if (task != null || rows.hasItems()) {
+      rows.reset();
+      finishScan("最新の状態でもう一度確認してください");
+    }
   }
 
   // Check for background handoffs and imports even after the last batch has been displayed.
@@ -235,12 +322,17 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   }
 
   private void discard(String message) {
+    completed = null;
     if (dialog != null) dialog.dismiss();
     rows.reset();
     finishScan(message);
   }
 
   private void start() {
+    previous = null;
+    completed = null;
+    completedStamp = null;
+    restored = false;
     waiting = false;
     timing = null;
     started = now();
@@ -268,13 +360,20 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
               String failure = "写真や履歴を確認できません。保存先を確かめてください。";
               try {
                 if (!stopped.getAsBoolean()) {
+                  var stamp = input.stamp();
                   if (new PhotoReviewScan(input)
                       .run(
                           stopped,
                           update ->
                               runOnUiThread(
                                   () -> {
-                                    if (token == generation) showProgress(update);
+                                    if (token == generation) {
+                                      if (update.done()) {
+                                        completedStamp = stamp;
+                                        completedAt = System.currentTimeMillis();
+                                      }
+                                      showProgress(update);
+                                    }
                                   }))) return;
                 }
                 failure = CHANGED;
@@ -309,6 +408,14 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                   ? "写真を確認できませんでした"
                   : !rows.hasItems() ? "候補は見つかりませんでした" : rows.summary(reviewed);
       finishScan(result);
+      if (completedStamp != null)
+        completed =
+            new PhotoReviewScan.Progress(
+                update.visited(),
+                update.total(),
+                update.unavailable(),
+                List.copyOf(rows.items),
+                true);
     } else {
       if (timing == null) timing = new PhotoReviewTime();
       timing.update(now(), update.visited(), update.total());
@@ -397,6 +504,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
       Photo photo, int edge, BooleanSupplier current, java.util.function.Consumer<Bitmap> display) {
     Source input = source;
     int token = displayGeneration;
+    boolean recheck = restored || edge == CompactPreview.EDGE;
     images.execute(
         () -> {
           android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
@@ -412,10 +520,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           }
           Bitmap result;
           try {
-            result =
-                edge == CompactPreview.EDGE && !input.current(photo)
-                    ? null
-                    : input.read(photo, edge);
+            result = recheck && !input.current(photo) ? null : input.read(photo, edge);
           } catch (IOException | RuntimeException missing) {
             result = null;
           }
@@ -565,8 +670,10 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   private final class Rows extends BaseAdapter {
     private final List<Candidate> items = new ArrayList<>();
-    private final List<Candidate> concerns = new ArrayList<>();
+    private static final String ALL = "すべて", CONCERNS = "気になる点あり";
+    private final java.util.Map<String, List<Candidate>> groups = new java.util.LinkedHashMap<>();
     private List<Candidate> visible = items;
+    private String selected = ALL;
     private int groupCount, memberCount;
 
     boolean hasItems() {
@@ -579,20 +686,62 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           : getString(R.string.review_groups, reviewed, groupCount, items.size() - groupCount);
     }
 
-    void filter(boolean onlyConcerns) {
-      visible = onlyConcerns ? concerns : items;
+    private String choice(String key) {
+      int count = ALL.equals(key) ? items.size() : groups.get(key).size();
+      return getString(R.string.review_filter_count, key, count);
+    }
+
+    private void updateFilter() {
+      filter.setText(getString(R.string.review_filter_title, choice(selected)));
+      filter.setVisibility(View.VISIBLE);
+    }
+
+    void select(String key) {
+      selected = key;
+      visible = ALL.equals(selected) ? items : groups.get(selected);
+      if (hasItems()) updateFilter();
       notifyDataSetChanged();
-      list.setSelection(0);
+    }
+
+    void choose() {
+      if (!canDisplay() || !hasItems()) return;
+      var keys = new ArrayList<String>();
+      keys.add(ALL);
+      if (groups.containsKey(CONCERNS) && groups.get(CONCERNS).size() < items.size())
+        keys.add(CONCERNS);
+      for (String key : groups.keySet()) if (!key.equals(CONCERNS)) keys.add(key);
+      var options = keys.stream().map(this::choice).toArray(String[]::new);
+      var shown =
+          new GalleryUi.Sheet(PhotoReviewActivity.this)
+              .setTitle("理由で絞り込む")
+              .setSingleChoiceItems(
+                  options,
+                  keys.indexOf(selected),
+                  (d, index) -> {
+                    d.dismiss();
+                    if (!canDisplay() || !hasItems()) return;
+                    select(keys.get(index));
+                    list.setSelectionFromTop(0, 0);
+                    filter.announceForAccessibility(filter.getText());
+                  })
+              .setNegativeButton("閉じる", null)
+              .show();
+      dialog = shown;
+      shown.setOnDismissListener(
+          d -> {
+            if (dialog == shown) dialog = null;
+          });
     }
 
     void reset() {
       displayGeneration++;
       list.removeCallbacks(checkDisplay);
       items.clear();
-      concerns.clear();
+      groups.clear();
+      visible = items;
+      selected = ALL;
       groupCount = memberCount = 0;
-      flagged.setChecked(false);
-      flagged.setVisibility(View.GONE);
+      filter.setVisibility(View.GONE);
       images.getQueue().clear();
       notifyDataSetChanged();
     }
@@ -603,15 +752,15 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
         int count = item.members().size();
         memberCount += count;
         if (count > 1) groupCount++;
-        if (count == 1
-            || item.members().stream().anyMatch(m -> !m.reason().equals(BurstReview.SIMILAR)))
-          concerns.add(item);
+        var keys = new java.util.LinkedHashSet<String>();
+        for (Member member : item.members()) keys.addAll(member.reasons());
+        if (keys.stream().anyMatch(key -> !BurstReview.SIMILAR.equals(key)))
+          groups.computeIfAbsent(CONCERNS, ignored -> new ArrayList<>()).add(item);
+        for (String key : keys)
+          groups.computeIfAbsent(key, ignored -> new ArrayList<>()).addAll(item.matching(key));
       }
       items.addAll(batch);
-      if (groupCount > 0 && !concerns.isEmpty() && concerns.size() < items.size()) {
-        flagged.setText(getString(R.string.review_flagged, concerns.size()));
-        flagged.setVisibility(View.VISIBLE);
-      }
+      updateFilter();
       notifyDataSetChanged();
     }
 
@@ -640,42 +789,70 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   private final class Row extends LinearLayout {
     final ImageView image = new ImageView(PhotoReviewActivity.this);
-    final TextView reason, name;
+    final TextView reason, count;
     volatile Candidate bound;
 
     Row() {
       super(PhotoReviewActivity.this);
-      setGravity(Gravity.CENTER_VERTICAL);
-      setPadding(dp(8), dp(8), dp(10), dp(8));
-      setBackground(GalleryUi.shape(getContext(), GalleryUi.PANEL, 16));
+      setOrientation(VERTICAL);
+      setBackground(GalleryUi.shape(getContext(), GalleryUi.PANEL, 10));
+      setClipToOutline(true);
+      setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+      var preview =
+          new FrameLayout(getContext()) {
+            @Override
+            protected void onMeasure(int width, int height) {
+              super.onMeasure(
+                  width,
+                  MeasureSpec.makeMeasureSpec(
+                      MeasureSpec.getSize(width) * 3 / 4, MeasureSpec.EXACTLY));
+            }
+          };
       image.setScaleType(ImageView.ScaleType.FIT_CENTER);
       image.setBackgroundColor(0xff000000);
-      addView(image, new LinearLayout.LayoutParams(dp(104), dp(86)));
-      var labels = column();
-      labels.setPadding(dp(12), 0, 0, 0);
-      addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-      reason = text(labels, "", 16, GalleryUi.TEXT);
-      name = text(labels, "", 13, GalleryUi.MUTED);
-      name.setMaxLines(2);
-      name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+      preview.addView(image, new FrameLayout.LayoutParams(-1, -1));
+      count = new TextView(getContext());
+      count.setTextColor(0xffffffff);
+      count.setTextSize(12);
+      count.setBackground(GalleryUi.shape(getContext(), 0xcc101116, 6));
+      count.setPadding(dp(5), dp(2), dp(5), dp(2));
+      var badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+      badge.setMargins(dp(4), dp(4), dp(4), dp(4));
+      preview.addView(count, badge);
+      addView(preview, new LinearLayout.LayoutParams(-1, -2));
+      reason = text(this, "", 13, GalleryUi.TEXT);
+      reason.setPadding(dp(6), dp(4), dp(6), dp(5));
+      reason.setLines(2);
+      reason.setEllipsize(TextUtils.TruncateAt.END);
+      reason.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      count.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
     void bind(Candidate candidate) {
       if (bound == candidate) return;
       bound = candidate;
-      reason.setText(label(candidate));
-      name.setText(
-          candidate.members().size() == 1
+      reason.setText(
+          candidate.filter().isEmpty()
+              ? candidate.featured().reasons().get(0)
+              : candidate.filter());
+      int size = candidate.members().size();
+      count.setVisibility(size > 1 ? View.VISIBLE : View.GONE);
+      count.setText(getString(R.string.review_tile_count, size));
+      String name =
+          size == 1
               ? candidate.photo().name
-              : getString(
-                  R.string.review_group_name, candidate.members().size(), candidate.photo().name));
+              : getString(R.string.review_group_name, size, candidate.photo().name);
+      setContentDescription(label(candidate) + "、" + name);
       image.setImageDrawable(null);
       read(
           candidate.photo(),
           320,
           () -> bound == candidate,
           bitmap -> {
-            if (bitmap == null) reason.setText("プレビューを表示できません");
+            if (bitmap == null) {
+              reason.setText("表示できません");
+              setContentDescription("表示できません、" + name);
+            }
             image.setImageBitmap(bitmap);
           });
     }
@@ -704,11 +881,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
   @Override
   protected void onStop() {
     getContentResolver().unregisterContentObserver(mediaChanges);
-    if (dialog != null) dialog.dismiss();
-    if (task != null || rows.hasItems()) {
-      rows.reset();
-      finishScan("最新の状態でもう一度確認してください");
-    }
+    leaveResults();
     super.onStop();
   }
 

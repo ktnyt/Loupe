@@ -41,11 +41,93 @@ final class PhotoReviewSource {
     }
   }
 
+  // A process-local result is reusable only for the same gallery, media and protection state.
+  record Stamp(
+      String volume,
+      String epoch,
+      long generation,
+      long mount,
+      GalleryRemount.Access access,
+      long published,
+      long identities,
+      RankingStore.Snapshot ranks,
+      long shares,
+      long moves) {}
+
+  static boolean canReuse(GalleryRemount.Access access) {
+    // The set of user-selected photos may change without changing permission flags.
+    return !access.selected() || access.images() || access.retain();
+  }
+
+  Stamp stamp() {
+    try {
+      String selected = PhotoStorage.selected(context);
+      long mount = GalleryRemount.state.stableGeneration();
+      if (busy(context) || mount < 0) return null;
+      var ranks = new RankingStore(context).awaitReady();
+      ranks.requireReady();
+      var status = context.getSharedPreferences(ShareHistoryReceiver.PREFS, 0);
+      if (status.getBoolean("write_failed", false)) return null;
+      long shares = status.getLong("revision", 0);
+      var ledger = CameraImportLedger.get(context);
+      if (ledger.hasStagedPublication() || !ledger.stagedPhotoLocations().isEmpty()) return null;
+      var file = context.getDatabasePath(GalleryIndex.FILE_NAME);
+      if (!file.isFile()) return null;
+      try (var moves = new PhotoMoveStore(context);
+          var db =
+              SQLiteDatabase.openDatabase(
+                  file.getPath(), null, SQLiteDatabase.OPEN_READONLY, ignored -> {});
+          var row = db.rawQuery("SELECT updated FROM state WHERE id=1", null)) {
+        if (moves.batch() != null
+            || moves.stagedId() != null
+            || !row.moveToFirst()
+            || row.isNull(0)) return null;
+        String epoch = MediaStore.getVersion(context, selected);
+        if (epoch == null || epoch.isEmpty()) return null;
+        var access = GalleryRemount.Access.read(context);
+        if (!canReuse(access)) return null;
+        return new Stamp(
+            selected,
+            epoch,
+            MediaStore.getGeneration(context, selected),
+            mount,
+            access,
+            row.getLong(0),
+            PhotoContentIndex.publicationRevision(),
+            ranks,
+            shares,
+            moves.revision());
+      }
+    } catch (IOException | RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  boolean resume(Stamp before) {
+    if (before == null || !before.equals(stamp())) return false;
+    volume = before.volume();
+    var store = new RankingStore(context);
+    var status = context.getSharedPreferences(ShareHistoryReceiver.PREFS, 0);
+    unchanged =
+        () ->
+            store.snapshot() == before.ranks()
+                && status.getLong("revision", 0) == before.shares()
+                && !status.getBoolean("write_failed", false)
+                && before.mount() == GalleryRemount.state.stableGeneration()
+                && before.identities() == PhotoContentIndex.publicationRevision()
+                && before.volume().equals(PhotoStorage.selected(context));
+    restored = true;
+    return unchanged();
+  }
+
+  private boolean restored;
+
   volatile String stage = "セレクトと共有履歴を照合中";
 
   List<PhotoRepository.Photo> eligible(BooleanSupplier stopped) throws IOException {
     check(stopped);
     stage = "セレクトと共有履歴を照合中";
+    restored = false;
     live = Set.of();
     next.clear();
     try {
@@ -180,7 +262,7 @@ final class PhotoReviewSource {
         || !photo.recordsCurrent()
         || !PhotoStorage.selected(context).equals(volume)
         || GalleryRemount.pending(photo.uri)
-        || !verified(photo)) return false;
+        || (!restored && !verified(photo))) return false;
     try {
       PhotoRepository.requireReadableLibraryUri(photo.uri);
       var expected = revision(photo);

@@ -10,6 +10,49 @@ import org.junit.jupiter.api.Test;
 
 class BurstReviewTest {
   @Test
+  void selectedPhotoGrantsCannotEstablishThatAllSavedMembersRemainReadable() {
+    assertFalse(
+        PhotoReviewSource.canReuse(
+            new GalleryRemount.Access(false, true, true, false, java.util.Set.of())));
+    assertTrue(
+        PhotoReviewSource.canReuse(
+            new GalleryRemount.Access(true, false, true, false, java.util.Set.of())));
+  }
+
+  @Test
+  void requiresBirdEvidenceInTheSameBurstAndExplicitAbsence() {
+    var pixels = scene(false);
+    var seen = BurstReview.analyze(pixels, W, H, BIRD);
+    var unknown = BurstReview.analyze(pixels, W, H, null);
+    var weak = BurstReview.analyze(pixels, W, H, new float[] {.1f, .1f, .5f, .5f, .3f});
+    var empty = BurstReview.analyze(pixels, W, H, new float[0]);
+    assertTrue(PhotoReviewScan.missingBirds(List.of(empty)).isEmpty());
+    assertTrue(PhotoReviewScan.missingBirds(List.of(weak, empty, unknown, empty)).isEmpty());
+    var missing = PhotoReviewScan.missingBirds(List.of(empty, seen, unknown, weak, empty));
+    assertArrayEquals(new int[] {0, 4}, missing.stream().toArray());
+    var a = new PhotoReviewScan.Member(null, PhotoReviewScan.MISSING_BIRD, -1, -1);
+    var b = new PhotoReviewScan.Member(null, BurstReview.SIMILAR, -1, -1);
+    var matches =
+        new PhotoReviewScan.Candidate(List.of(a, b, a), 0).matching(PhotoReviewScan.MISSING_BIRD);
+    assertEquals(
+        List.of(0, 2), matches.stream().map(PhotoReviewScan.Candidate::highlight).toList());
+  }
+
+  @Test
+  void reasonFiltersKeepComparisonContextAndOpenTheMatchingFrame() {
+    var first = new PhotoReviewScan.Member(null, BurstReview.SIMILAR, -1, -1);
+    var second = new PhotoReviewScan.Member(null, "ブレ・ピンボケの疑い", -1, -1).withReason("ほかのコマより鳥が不鮮明");
+    var group = new PhotoReviewScan.Candidate(List.of(first, second), 0);
+    assertSame(second, group.featured());
+    assertSame(first, group.matching(BurstReview.SIMILAR).get(0).featured());
+    assertEquals(2, group.matching(BurstReview.SIMILAR).get(0).members().size());
+    assertSame(second, group.matching("ブレ・ピンボケの疑い").get(0).featured());
+    assertSame(second, group.matching("ほかのコマより鳥が不鮮明").get(0).featured());
+    assertTrue(group.matching("ブレ").isEmpty());
+    assertTrue(group.matching("明るすぎる").isEmpty());
+  }
+
+  @Test
   void featuresTheFlaggedMemberWhenComparisonAloneFindsNoDifference() {
     var clear = new PhotoReviewScan.Member(null, BurstReview.SIMILAR, -1, -1);
     var blurred = new PhotoReviewScan.Member(null, "ブレ・ピンボケの疑い・似た構図", -1, -1);
