@@ -417,20 +417,51 @@ final class E2TransferDashboardChecks {
                   throw new AssertionError("Notification did not identify the unavailable source");
               }
               time.addAndGet(ms);
-            });
+            },
+            volume -> time.get() >= 18_000);
+    var publication = new java.util.ArrayList<Boolean>();
     var continuation =
         E2AutoSync.waitForSource(
-            context, prefs, bucket, () -> false, probe, absent, absent, batch, 7021);
-    if (!bucket.equals(continuation.destination())
+            context,
+            prefs,
+            bucket,
+            () -> false,
+            probe,
+            absent,
+            absent,
+            batch,
+            7021,
+            publication::add);
+    if (time.get() != 18_000
+        || !publication.equals(java.util.List.of(true))
+        || !bucket.equals(continuation.destination())
         || prefs.getInt("batchReady", 0) != 1124
         || prefs.getInt("batchFailed", 0) != 2)
       throw new AssertionError(
           "Short interruption lost progress or scheduled the wrong destination");
-    var gone = new E2SourceVolumes(() -> java.util.Set.of("9876-5432"), time::get, time::addAndGet);
+    var gone =
+        new E2SourceVolumes(
+            () -> java.util.Set.of("9876-5432"), time::get, time::addAndGet, volume -> true);
     if (E2AutoSync.waitForSource(
-                context, prefs, bucket, () -> false, gone, absent, absent, batch, 7021)
+                context,
+                prefs,
+                bucket,
+                () -> false,
+                gone,
+                absent,
+                absent,
+                batch,
+                7021,
+                continuing -> {
+                  publication.add(continuing);
+                  prefs.edit().putBoolean("publishingCatalog", true).commit();
+                  requireText(test, activity, "転送は保留し、確認済みの原本を復元一覧に反映します", false);
+                  prefs.edit().putBoolean("publishingCatalog", false).commit();
+                })
             .destination()
         != null) throw new AssertionError("Do not loop on a different card");
+    if (!publication.equals(java.util.List.of(true, false)) || prefs.getInt("failed", 0) != 2)
+      throw new AssertionError("Timeout must publish the catalog without another item failure");
     worker.set(false);
     requireText(test, activity, "接続後に「今すぐ同期」で再確認できます", false);
     var edit = prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep");

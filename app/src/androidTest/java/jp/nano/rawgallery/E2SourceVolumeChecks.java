@@ -17,6 +17,7 @@ final class E2SourceVolumeChecks {
 
   static void run(SharedPreferences preferences) throws Exception {
     interruptedBatch(preferences);
+    delayedUnmount(preferences);
     recoveryDeadline();
     ordinaryFailures(preferences);
     inventory(preferences);
@@ -119,6 +120,41 @@ final class E2SourceVolumeChecks {
     check(resumed.ready == 2 && resumed.failed == 0, "Retain the prefix on recovery");
   }
 
+  private static void delayedUnmount(SharedPreferences prefs) throws Exception {
+    var clock = new Clock();
+    var card = clock.volumes(ms -> ms < 5000 ? Set.of(PRIMARY, CARD) : Set.of(PRIMARY));
+    check(
+        !card.disconnected(candidate(1, CARD), () -> false),
+        "A single broken original must be counted");
+    var photos = new ArrayList<E2AutoSync.Candidate>();
+    for (int i = 0; i < 3000; i++) photos.add(candidate(i + 2, CARD));
+    var batch = new E2AutoSync.Batch(prefs, "slow-unmount", photos.size());
+    var attempts = new AtomicInteger();
+    E2AutoSync.transferBatch(
+        prefs,
+        photos,
+        batch,
+        () -> false,
+        () -> true,
+        () -> Long.MAX_VALUE,
+        photo -> {
+          check(
+              attempts.incrementAndGet() <= 2, "Do not refill on a second failure during unmount");
+          return new E2AutoSync.Transfer(false, null);
+        },
+        2,
+        null,
+        null,
+        null,
+        card);
+    check(
+        CARD.equals(batch.interruptedVolume) && batch.processed() == 0 && batch.reportedFailed == 0,
+        "Late unmount notification must protect the first missing row, even after an independent error");
+    check(
+        card.disconnected(candidate(1, CARD, 0), () -> false),
+        "Do not count stale zero sizes on an absent volume");
+  }
+
   private static void recoveryDeadline() throws Exception {
     var clock = new Clock();
     var missing = clock.volumes(ms -> Set.of(PRIMARY));
@@ -129,6 +165,13 @@ final class E2SourceVolumeChecks {
         !missing.await(Set.of(CARD), () -> false) && clock.ms == 45_000,
         "A permanently missing card must time out");
 
+    clock.ms = 0;
+    var unindexed =
+        new E2SourceVolumes(
+            () -> Set.of(PRIMARY, CARD), () -> clock.ms, ms -> clock.ms += ms, volume -> false);
+    check(
+        !unindexed.await(Set.of(CARD), () -> false) && clock.ms == 45_000,
+        "Do not finish waiting when the card is still absent from the combined media index");
     clock.ms = 0;
     var swapped = clock.volumes(ms -> ms < 12_000 ? Set.of(PRIMARY) : Set.of(PRIMARY, "9876-5432"));
     check(!swapped.await(Set.of(CARD), () -> false), "A different card cannot resume this sweep");
@@ -176,13 +219,18 @@ final class E2SourceVolumeChecks {
           delay -> {
             check(delay > 0 && ms < 60_000, "Volume polling must be bounded");
             ms += delay;
-          });
+          },
+          volume -> true);
     }
   }
 
   private static E2AutoSync.Candidate candidate(int id, String volume) {
+    return candidate(id, volume, 250);
+  }
+
+  private static E2AutoSync.Candidate candidate(int id, String volume, long size) {
     var uri = Uri.parse("content://media/" + volume + "/file/" + id);
-    var photo = new PhotoRepository.Photo(uri, id + ".jpg", "Pictures/Fixture/", 250, 100, 0);
+    var photo = new PhotoRepository.Photo(uri, id + ".jpg", "Pictures/Fixture/", size, 100, 0);
     return new E2AutoSync.Candidate(photo, volume, "fixture-version", id);
   }
 

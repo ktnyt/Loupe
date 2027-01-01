@@ -452,6 +452,10 @@ final class E2Panel {
     boolean catalogOnly = current && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
     if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state, !catalogOnly);
     boolean running = E2SyncJob.running();
+    boolean publishing =
+        current
+            && state.kind == JobState.Kind.RUNNING
+            && preferences.getBoolean("publishingCatalog", false);
     boolean sourceWait =
         current
             && E2SourceVolumes.waiting(preferences)
@@ -476,12 +480,10 @@ final class E2Panel {
         retryBackup,
         !running
             ? "今すぐ同期"
-            : sourceWait ? "再接続を確認中" : E2SyncJob.requestedTransfer() ? "長時間転送中" : "自動同期中");
+            : sourceWait
+                ? (publishing ? "復元一覧を保存中" : "再接続を確認中")
+                : E2SyncJob.requestedTransfer() ? "長時間転送中" : "自動同期中");
     retryBackup.setEnabled(retry && !running && (!busy || loadingRecords) && !retrying);
-    boolean publishing =
-        current
-            && state.kind == JobState.Kind.RUNNING
-            && preferences.getBoolean("publishingCatalog", false);
     boolean scopedCounts = current && state.countsKnown;
     boolean known = scopedCounts && !queuedAfterCompletion && state.kind != JobState.Kind.UNKNOWN;
     boolean previous =
@@ -509,7 +511,7 @@ final class E2Panel {
                 || SystemClock.elapsedRealtime() - lastEstimate.at()
                     > (publishing ? 180_000 : 15_000)))) lastEstimate = null;
     String backupState =
-        sourceWait
+        sourceWait && !publishing
             ? "外部ストレージの再接続待ち"
             : continuing
                 ? "次の転送を待機中"
@@ -551,7 +553,9 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
-    if (sourceWait && running && state.kind == JobState.Kind.RUNNING) {
+    if (sourceWait && publishing) {
+      counts += "\n転送は保留し、確認済みの原本を復元一覧に反映します";
+    } else if (sourceWait && running && state.kind == JobState.Kind.RUNNING) {
       long since = preferences.getLong(E2SourceVolumes.SINCE, 0);
       long remaining = E2SourceVolumes.GRACE_MS - (SystemClock.elapsedRealtime() - since);
       counts += "\n元の外部ストレージが戻ると自動で再開します";
