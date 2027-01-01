@@ -85,7 +85,25 @@ final class CloudVideo {
       field.set(screen.get(a), BUCKET);
       var start = new java.io.File(c.getFilesDir(), "record-ready");
       if (!start.createNewFile()) throw new AssertionError();
-      hold("upload", 2800);
+      var ref=E2AutoSync.class.getDeclaredField("currentRate");
+      ref.setAccessible(true);
+      var requested=E2SyncJob.class.getDeclaredField("requestedTransfer");
+      requested.setAccessible(true);
+      long now=SystemClock.elapsedRealtime();
+      var recent = new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),357_000_000_000L,true,now-60_000);
+      ref.set(null,recent);
+      hold("measuring",3300);
+      requested.setBoolean(null,true);
+      prefs.edit().putBoolean("catalogWaiting",true).commit();
+      for(int j=0;j<7;j++) {
+        recent.verified(80_000_000,2300,SystemClock.elapsedRealtime()-1000*j);
+      }
+      hold("user transfer and partial ETA",4200);
+      state(prefs,JobState.Kind.RUNNING,5859,true,"");
+      hold("catalog update",3000);
+      ref.set(null,null);
+      state(prefs,JobState.Kind.RUNNING,5860,false,"");
+      hold("next transfer",1800);
       var d = a;
       var manager=c.getSystemService(NotificationManager.class);
       String channel="e2_requested_backup";
@@ -99,6 +117,9 @@ final class CloudVideo {
       t.getUiAutomation().executeShellCommand("cmd statusbar collapse").close();
       hold("back to transfer",3100);
       manager.cancel(2061);
+      requested.setBoolean(null,false);
+      worker.set(false);
+      prefs.edit().remove("catalogWaiting").commit();
       state(prefs,JobState.Kind.COMPLETE,30000,false,"");
       hold("previous result",2000);
       prefs.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
