@@ -385,6 +385,7 @@ final class PhotoContentIndex {
       }
       observations.values().removeIf(o -> o.mount != mount);
       var candidates = new LinkedHashMap<String, PhotoRepository.Photo>();
+      var links = new HashMap<String, PhotoContents.Identity>();
       var priority = new HashSet<String>();
       for (var o : observations.values())
         if (o.mount == mount) {
@@ -402,8 +403,17 @@ final class PhotoContentIndex {
             if (rows.getLong(0) != updated) return;
             after = rows.getInt(1);
             var photo = GalleryIndex.photo(rows, 3);
-            if (photo.size <= 0 || photo.isVideo() || photo.isArchived()) continue;
+            if (photo.size <= 0 || photo.isVideo()) continue;
             String snapshot = photo.snapshotCacheKey();
+            if (photo.isArchived()) {
+              // A released receipt has already passed local and remote content verification.
+              // Resolve existing aliases without opening a provider or downloading the RAW.
+              String digest = E2GalleryMetadata.digest(photo);
+              var prior = digest == null ? null : old.get(digest);
+              if (prior != null && prior.bytes() == photo.size && !conflicts.contains(digest))
+                links.put(snapshot, prior);
+              continue;
+            }
             if (priority.contains(snapshot)
                 || files.containsKey(snapshot)
                 || sizes.contains(photo.size)
@@ -413,8 +423,8 @@ final class PhotoContentIndex {
           } while (rows.moveToNext());
         }
       }
+      int archivedCount = links.size();
       var live = currentRows(app, candidates.values(), stopped);
-      var links = new HashMap<String, PhotoContents.Identity>();
       var changes = new HashMap<String, PhotoContents.FileKey>();
       var additions = new ArrayList<PhotoContents.Identity>();
       int selected = 0, sharedCount = 0, rejected = 0, hashed = 0, reused = 0;
@@ -423,7 +433,10 @@ final class PhotoContentIndex {
         PhotoMove.check(stopped);
         String snapshot = entry.getKey();
         var photo = entry.getValue();
-        run.update(GalleryProgress.Stage.RECOVERY, links.size() + rejected, candidates.size());
+        run.update(
+            GalleryProgress.Stage.RECOVERY,
+            links.size() + rejected,
+            candidates.size() + archivedCount);
         try {
           String key = photo.archiveKey();
           requireCurrent(app, photo, live);
@@ -493,7 +506,8 @@ final class PhotoContentIndex {
       while (iterator.hasNext()) {
         var entry = iterator.next();
         var photo = candidates.get(entry.getKey());
-        if (photo.mediaRevision != null
+        if (photo != null
+            && photo.mediaRevision != null
             && !atPublication.contains(Revision.of(photo.mediaRevision, photo.size))) {
           iterator.remove();
           changed++;

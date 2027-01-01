@@ -30,8 +30,36 @@ final class OriginalCache {
     return obtain(c, p, null);
   }
 
-  static synchronized PhotoRepository.Photo obtain(
+  static String failureReason(Exception failure) {
+    if (E2Archive.isLowSpace(failure)) return E2Archive.LOW_SPACE_MESSAGE;
+    if (failure instanceof java.net.UnknownHostException
+        || failure instanceof java.net.SocketException
+        || failure instanceof java.net.SocketTimeoutException)
+      return "元のファイルを取得できません。通信環境を確認して再試行してください";
+    return "";
+  }
+
+  static PhotoRepository.Photo obtain(
       Context c, PhotoRepository.Photo p, PhotoRepository repository) throws Exception {
+    return obtain(
+        c,
+        p,
+        repository,
+        (record, partial, transfer) -> {
+          E2Settings settings = new E2Settings(c);
+          try (ArchiveStore archive = settings.records) {
+            settings.archive(transfer.bucket).restoreRecord(record, partial, transfer);
+          }
+        });
+  }
+
+  interface Restore {
+    void restore(JSONObject record, File partial, E2TransferStatus transfer) throws Exception;
+  }
+
+  static synchronized PhotoRepository.Photo obtain(
+      Context c, PhotoRepository.Photo p, PhotoRepository repository, Restore restore)
+      throws Exception {
     File dir = new File(c.getCacheDir(), "originals");
     if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("オリジナル用の空き領域を作れません");
     var staged = repository == null ? PhotoRepository.stagedRead(c, p) : repository.readProof(p);
@@ -43,6 +71,10 @@ final class OriginalCache {
     JSONObject record = null;
     if (E2Cleanup.archived(p.uri)) {
       record = E2Cleanup.localRecord(c, p.uri);
+      String expected = E2GalleryMetadata.digest(p);
+      if (record.getLong("size") != p.size
+          || (expected != null && !expected.equals(record.getString("sha"))))
+        throw new IOException("保管記録が変わりました。一覧を更新してください");
     }
     boolean legacy = "archive".equals(p.uri.getScheme());
     if (legacy) {
@@ -73,9 +105,11 @@ final class OriginalCache {
             : null;
     try (transfer) {
       if (transfer != null) {
-        E2Settings settings = new E2Settings(c);
-        try (ArchiveStore archive = settings.records) {
-          settings.archive(transfer.bucket).restoreRecord(record, partial, transfer);
+        String expected = record.getString("sha");
+        restore.restore(record, partial, transfer);
+        try (InputStream in = new FileInputStream(partial)) {
+          if (!expected.equals(E2Archive.readHash(in, null, p.size)))
+            throw new IOException("復元したファイルがオリジナルと一致しません");
         }
       } else {
         MessageDigest digest = staged == null ? null : MessageDigest.getInstance("SHA-256");
@@ -118,13 +152,9 @@ final class OriginalCache {
   }
 
   private static String hash(File f) throws Exception {
-    MessageDigest digest = MessageDigest.getInstance("SHA-256");
     try (InputStream in = new FileInputStream(f)) {
-      byte[] b = new byte[65536];
-      int n;
-      while ((n = in.read(b)) != -1) digest.update(b, 0, n);
+      return E2Archive.readHash(in, null, f.length());
     }
-    return hex(digest);
   }
 
   private static String hex(MessageDigest digest) {

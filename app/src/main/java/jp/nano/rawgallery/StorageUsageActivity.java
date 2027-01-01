@@ -177,6 +177,15 @@ public final class StorageUsageActivity extends DiagnosticActivity {
       }
       row(records, "解放できる容量", "未確認");
       note(records, "原本の照合が必要です。この画面では写真を削除しません。");
+      if (external) {
+        var reviewCard =
+            GalleryUi.button(
+                this,
+                "外部ストレージの容量を解放",
+                () -> startActivity(new android.content.Intent(this, E2SpaceActivity.class)));
+        reviewCard.setMinimumHeight(dp(48));
+        records.addView(reviewCard, new LinearLayout.LayoutParams(-1, -2));
+      }
     }
     if (photos != null && !photos.months().isEmpty()) {
       var months = panel("撮影月別");

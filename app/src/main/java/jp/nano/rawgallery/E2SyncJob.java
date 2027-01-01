@@ -197,6 +197,10 @@ public final class E2SyncJob extends JobService {
     }
   }
 
+  static boolean retry(Context context, String bucket) {
+    return !running() && scheduleContinuation(context, bucket, FIRST, 0);
+  }
+
   private static boolean scheduleContinuation(
       Context context, String bucket, int finishedJobId, long delay) {
     synchronized (E2Settings.DESTINATION_LOCK) {

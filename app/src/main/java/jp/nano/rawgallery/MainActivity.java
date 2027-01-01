@@ -3414,105 +3414,123 @@ public final class MainActivity extends DiagnosticActivity {
       refreshExpandedChoice.run();
     }
     BooleanSupplier current = () -> !isDestroyed() && detail && token == generation;
+    boolean onZoom = E2GalleryMetadata.digest(photo) != null;
+    ViewerPhotoLoad.Display display =
+        new ViewerPhotoLoad.Display() {
+          @Override
+          public void preview(PhotoRepository.Preview preview, Bitmap bitmap) {
+            activePreview = preview;
+            image.setViewerBitmap(bitmap, false, trace, ViewerTrace.PREVIEW, current);
+            model.setText(preview.model);
+            dimensions.setText(photo.name);
+            if (onZoom) {
+              loadStatus.finish();
+              image.setStateDescription("プレビューを表示しています。拡大すると元のファイルを取得します");
+              viewer.requestOriginal = recoverOriginal;
+            } else {
+              loadStatus.companion(StatusView.Symbol.PREVIEW);
+              image.setStateDescription("プレビューを表示しています。元のファイルを読み込んでいます");
+            }
+            viewer.refreshStatus();
+          }
+
+          private final Runnable recoverOriginal =
+              () -> {
+                if (!current.getAsBoolean()) return;
+                viewer.requestOriginal = null;
+                loadStatus.begin("元のファイルを取得しています");
+                image.setStateDescription("元のファイルを取得しています");
+                viewing =
+                    actions.submit(
+                        () ->
+                            ViewerPhotoLoad.readOriginal(
+                                MainActivity.this, repository, photo, main, current, this, trace));
+              };
+
+          @Override
+          public void previewUnavailable() {
+            model.setText("");
+          }
+
+          @Override
+          public void original(PhotoRepository.Preview full, Bitmap high) {
+            loadStatus.companion(null);
+            loadStatus.finish();
+            viewer.refreshStatus();
+            image.setStateDescription("元のファイルを表示しています");
+            activePreview = full;
+            image.setViewerBitmap(high, true, trace, ViewerTrace.ORIGINAL, current);
+            model.setText(
+                full.model
+                    .replace("RICOH IMAGING COMPANY, LTD.", "RICOH")
+                    .replace("/25128PNA1G", ""));
+            dimensions.setText(
+                full.width
+                    + " × "
+                    + full.height
+                    + (photo.isJpeg() ? "  ·  元のファイル" : "  ·  RAWファイル内のJPEG")
+                    + "\n"
+                    + photo.name);
+          }
+
+          @Override
+          public void originalUnavailable(boolean legacy) {
+            originalUnavailable(legacy, "");
+          }
+
+          @Override
+          public void originalUnavailable(boolean legacy, String reason) {
+            String failure =
+                activePreview == null ? "写真を読み込めませんでした" : "プレビューを表示しています。元のファイルを読み込めませんでした";
+            if (onZoom && !reason.isEmpty()) failure = reason;
+            String action = legacy ? "復元方法" : "再試行";
+            Runnable recover =
+                legacy
+                    ? () -> showLegacyRestoreGuidance("")
+                    : () -> showPhoto(position, fromRanking);
+            if (onZoom && activePreview != null) {
+              viewer.requestOriginal = recoverOriginal;
+              recover = recoverOriginal;
+            }
+            if (activePreview == null) {
+              viewer.failed();
+              photoFrame.removeView(loadStatus);
+              LinearLayout recovery = new LinearLayout(MainActivity.this);
+              recovery.setTag("viewer-original-recovery");
+              recovery.setOrientation(LinearLayout.VERTICAL);
+              recovery.setGravity(Gravity.CENTER);
+              loadStatus.asPhotoFailure();
+              loadStatus.show(StatusView.Symbol.FAILED, failure);
+              recovery.addView(loadStatus, new LinearLayout.LayoutParams(dp(32), dp(32)));
+              Button retry = button(action, recover);
+              retry.setContentDescription(failure + "。" + action);
+              retry.setTextSize(14);
+              retry.setPadding(dp(18), 0, dp(18), 0);
+              MaterialUi.outlined(retry);
+              if (!legacy) {
+                ActionIcon retryIcon =
+                    new ActionIcon("再試行", getResources().getDisplayMetrics().density * 20 / 26);
+                retryIcon.setBounds(0, 0, dp(20), dp(20));
+                retry.setCompoundDrawables(retryIcon, null, null, null);
+                retry.setCompoundDrawablePadding(dp(6));
+              }
+              recovery.addView(retry, new LinearLayout.LayoutParams(-2, dp(48)));
+              MaterialUi.outlined(retry);
+              LinearLayout.LayoutParams retryPosition =
+                  (LinearLayout.LayoutParams) retry.getLayoutParams();
+              retryPosition.topMargin = dp(12);
+              retry.setLayoutParams(retryPosition);
+              photoFrame.addView(recovery, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            } else loadStatus.show(StatusView.Symbol.FAILED, "", failure, recover, action);
+            viewer.refreshStatus();
+            image.setStateDescription(failure);
+            if (activePreview == null) model.setText("");
+            dimensions.setText(photo.name);
+          }
+        };
     viewing =
         actions.submit(
-            () ->
-                ViewerPhotoLoad.read(
-                    this,
-                    repository,
-                    photo,
-                    main,
-                    current,
-                    new ViewerPhotoLoad.Display() {
-                      @Override
-                      public void preview(PhotoRepository.Preview preview, Bitmap bitmap) {
-                        activePreview = preview;
-                        image.setViewerBitmap(bitmap, false, trace, ViewerTrace.PREVIEW, current);
-                        model.setText(preview.model);
-                        dimensions.setText(photo.name);
-                        loadStatus.companion(StatusView.Symbol.PREVIEW);
-                        viewer.refreshStatus();
-                        image.setStateDescription("プレビューを表示しています。元のファイルを読み込んでいます");
-                      }
-
-                      @Override
-                      public void previewUnavailable() {
-                        model.setText("");
-                      }
-
-                      @Override
-                      public void original(PhotoRepository.Preview full, Bitmap high) {
-                        loadStatus.companion(null);
-                        loadStatus.finish();
-                        viewer.refreshStatus();
-                        image.setStateDescription("元のファイルを表示しています");
-                        activePreview = full;
-                        image.setViewerBitmap(high, true, trace, ViewerTrace.ORIGINAL, current);
-                        model.setText(
-                            full.model
-                                .replace("RICOH IMAGING COMPANY, LTD.", "RICOH")
-                                .replace("/25128PNA1G", ""));
-                        dimensions.setText(
-                            full.width
-                                + " × "
-                                + full.height
-                                + (photo.isJpeg() ? "  ·  元のファイル" : "  ·  RAWファイル内のJPEG")
-                                + "\n"
-                                + photo.name);
-                      }
-
-                      @Override
-                      public void originalUnavailable(boolean legacy) {
-                        String failure =
-                            activePreview == null
-                                ? "写真を読み込めませんでした"
-                                : "プレビューを表示しています。元のファイルを読み込めませんでした";
-                        String action = legacy ? "復元方法" : "再試行";
-                        Runnable recover =
-                            legacy
-                                ? () -> showLegacyRestoreGuidance("")
-                                : () -> showPhoto(position, fromRanking);
-                        if (activePreview == null) {
-                          viewer.failed();
-                          photoFrame.removeView(loadStatus);
-                          LinearLayout recovery = new LinearLayout(MainActivity.this);
-                          recovery.setTag("viewer-original-recovery");
-                          recovery.setOrientation(LinearLayout.VERTICAL);
-                          recovery.setGravity(Gravity.CENTER);
-                          loadStatus.asPhotoFailure();
-                          loadStatus.show(StatusView.Symbol.FAILED, failure);
-                          recovery.addView(
-                              loadStatus, new LinearLayout.LayoutParams(dp(32), dp(32)));
-                          Button retry = button(action, recover);
-                          retry.setContentDescription(failure + "。" + action);
-                          retry.setTextSize(14);
-                          retry.setPadding(dp(18), 0, dp(18), 0);
-                          MaterialUi.outlined(retry);
-                          if (!legacy) {
-                            ActionIcon retryIcon =
-                                new ActionIcon(
-                                    "再試行", getResources().getDisplayMetrics().density * 20 / 26);
-                            retryIcon.setBounds(0, 0, dp(20), dp(20));
-                            retry.setCompoundDrawables(retryIcon, null, null, null);
-                            retry.setCompoundDrawablePadding(dp(6));
-                          }
-                          recovery.addView(retry, new LinearLayout.LayoutParams(-2, dp(48)));
-                          MaterialUi.outlined(retry);
-                          LinearLayout.LayoutParams retryPosition =
-                              (LinearLayout.LayoutParams) retry.getLayoutParams();
-                          retryPosition.topMargin = dp(12);
-                          retry.setLayoutParams(retryPosition);
-                          photoFrame.addView(
-                              recovery, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-                        } else
-                          loadStatus.show(StatusView.Symbol.FAILED, "", failure, recover, action);
-                        viewer.refreshStatus();
-                        image.setStateDescription(failure);
-                        if (activePreview == null) model.setText("");
-                        dimensions.setText(photo.name);
-                      }
-                    },
-                    trace));
+            () -> ViewerPhotoLoad.read(this, repository, photo, main, current, display, trace));
   }
 
   private void endViewerTrace(String reason) {

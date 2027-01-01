@@ -400,6 +400,7 @@ public final class ArchiveInstrumentation extends Instrumentation {
                 "photo-storage-folder-probe",
                 "photo-storage-legacy-folder",
                 "photo-storage-archive-ui",
+                "photo-storage-e2-space",
                 "photo-storage-inventory",
                 "photo-storage-inventory-ui",
                 "photo-storage-performance",

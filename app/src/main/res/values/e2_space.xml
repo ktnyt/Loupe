@@ -1,0 +1,7 @@
+<resources>
+    <string translatable="false" name="e2_pending_time">%1$s\n%2$s 集計</string>
+    <string translatable="false" name="e2_space_days">撮影・保存から%1$d日以上経過した写真です。セレクト済み・共有済み・転送中は除外しています。照合すると選んだ原本をダウンロードします。</string>
+    <string translatable="false" name="e2_space_selected">候補 %1$d枚　選択 %2$d枚 · %3$s</string>
+    <string translatable="false" name="e2_space_amount">解放できる容量　%1$s</string>
+    <string translatable="false" name="e2_space_ready">復元して原本の一致を確認しました。選択から除外した写真は%1$d枚です。解放後も一覧に残り、拡大・編集・共有には通信が必要です。</string>
+</resources>

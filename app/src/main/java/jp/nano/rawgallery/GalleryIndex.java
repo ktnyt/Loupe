@@ -707,7 +707,8 @@ final class GalleryIndex extends SQLiteOpenHelper {
             PhotoRepository.Photo p = photos.get(i);
             if (cancelled.getAsBoolean()) return false;
             String key = p.archiveKey();
-            ArchiveStore.RawMetadata meta = metadata.get(key);
+            boolean captured = E2GalleryMetadata.digest(p) != null;
+            ArchiveStore.RawMetadata meta = captured ? null : metadata.get(key);
             boolean insert = false;
             RawPreview.BurstFrame frame = null;
             if (meta == null) {
@@ -739,7 +740,11 @@ final class GalleryIndex extends SQLiteOpenHelper {
                 }
               }
             }
-            if (meta == null) continue;
+            if (meta == null) {
+              // A missing release record must not inherit another photo's cached frame number.
+              if (captured) metadata.remove(key);
+              continue;
+            }
             if (meta.burstFrame == null
                 && burstGapMillis > 0
                 && meta.taken > 0
@@ -968,13 +973,18 @@ final class GalleryIndex extends SQLiteOpenHelper {
   static RawPreview.BurstFrame burstFrame(
       PhotoRepository.Photo photo, ArchiveStore.RawMetadata metadata) {
     // An E2 object ID does not prove which moved local identity owns the cached frame.
-    if (E2Cleanup.archived(photo.uri) || metadata == null || metadata.burstFrame == null)
-      return RawPreview.BurstFrame.NONE;
+    if ((E2Cleanup.archived(photo.uri) && E2GalleryMetadata.digest(photo) == null)
+        || metadata == null
+        || metadata.burstFrame == null) return RawPreview.BurstFrame.NONE;
     return metadata.burstFrame;
   }
 
   static String burstStream(PhotoRepository.Photo photo, String model) {
-    Uri location = Uri.parse(PhotoIdentityIndex.path(photo));
+    Uri location =
+        E2GalleryMetadata.digest(photo) == null
+            ? Uri.parse(PhotoIdentityIndex.path(photo))
+            : Uri.parse(
+                PhotoIdentityIndex.path(E2GalleryMetadata.source(photo), photo.folder, photo.name));
     String folder = photo.folder;
     if ("storage".equals(location.getScheme())) {
       // Match MediaStore and the system document provider for the same physical folder.
