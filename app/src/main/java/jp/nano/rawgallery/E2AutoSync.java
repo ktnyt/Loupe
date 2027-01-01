@@ -189,7 +189,12 @@ final class E2AutoSync {
   }
 
   record Rate(
-      double bytesPerSecond, long remainingSeconds, boolean partial, boolean hasKnownBytes) {}
+      double bytesPerSecond,
+      long remainingSeconds,
+      boolean partial,
+      boolean hasKnownBytes,
+      long batchSeconds,
+      long nextBoundarySeconds) {}
 
   private record Sample(long time, long bytes) {}
 
@@ -203,6 +208,8 @@ final class E2AutoSync {
 
     final String bucket;
     long started;
+    private long batchMs = ADMISSION_MS;
+    private long batchDeadline;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
     // Negative when the receipt lookup itself failed; never present that inventory as complete.
@@ -215,6 +222,13 @@ final class E2AutoSync {
       this.remainingBytes = bytes;
       this.unknownCount = unknownCount;
       started = now;
+      batchDeadline = now + batchMs;
+    }
+
+    long startBatch(long now, int slots) {
+      batchMs = slots > TRANSFERS ? ADMISSION_MS * 2 : ADMISSION_MS;
+      batchDeadline = now + batchMs;
+      return batchDeadline;
     }
 
     void resume(String inventory, int processed) {
@@ -256,7 +270,8 @@ final class E2AutoSync {
 
     synchronized Rate estimate(long now) {
       boolean partial = unknownCount != 0;
-      Rate measuring = new Rate(0, -1, partial, remainingBytes > 0);
+      long nextBoundary = (Math.max(0, batchDeadline - now) + 999) / 1000;
+      Rate measuring = new Rate(0, -1, partial, remainingBytes > 0, batchMs / 1000, nextBoundary);
       if (samples.size() < 2) return measuring;
       // Measure between completions so the estimate does not sawtooth on each UI refresh.
       long end = samples.getLast().time();
@@ -270,7 +285,7 @@ final class E2AutoSync {
       double speed = bytes * 1000.0 / elapsed;
       long seconds = remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1;
       if (seconds >= 900 && elapsed < WARM_UP_MS) return measuring;
-      return new Rate(speed, seconds, partial, remainingBytes > 0);
+      return new Rate(speed, seconds, partial, remainingBytes > 0, batchMs / 1000, nextBoundary);
     }
 
     private void trim(long from) {
@@ -440,8 +455,7 @@ final class E2AutoSync {
       recent.resume(inventory, batch.processed());
       step = SyncStep.TRANSFER;
       long transferStarted = SystemClock.elapsedRealtime();
-      long admissionDeadline =
-          transferStarted + (slots > TRANSFERS ? ADMISSION_MS * 2 : ADMISSION_MS);
+      long admissionDeadline = recent.startBatch(transferStarted, slots);
       Log.i(
           "LoupeE2Flow",
           "transfer start="
