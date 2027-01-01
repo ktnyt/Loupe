@@ -127,6 +127,10 @@ final class CloudVideo {
       left.fingerprint();
       left.bytesRead(28_000_000);
       hold("fallback content read",2300);
+      left.bytesRead(one.photo().size);
+      if (slow.observe(one,SystemClock.elapsedRealtime())!=left) throw new AssertionError("Progress timer restarted after content check");
+      left.bytesRead(42_000_000);
+      hold("reading the same original without hiding the row",2200);
       left.startBytes(one.photo().size);
       right.startBytes(two.photo().size);
       for(int i=1;i<=6;i++){
