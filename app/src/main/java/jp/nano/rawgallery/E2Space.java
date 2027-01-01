@@ -58,7 +58,7 @@ final class E2Space {
 
   static boolean old(long taken, long added, long now, int days) {
     return SyncPolicy.eligible(taken, now, days, true, true, true)
-        && (added == 0 || SyncPolicy.eligible(added, now, days, true, true, true));
+        && SyncPolicy.eligible(added, now, days, true, true, true);
   }
 
   private void check(BooleanSupplier stopped) throws Problem {
@@ -97,7 +97,7 @@ final class E2Space {
         if (!volume.equals(candidate.volume()) || candidate.generation() <= 0) continue;
         var p = candidate.photo();
         Photo g = gallery.get(p.folder + p.name);
-        if (g == null || !samePath(candidate, g)) continue;
+        if (g == null || !OriginalCache.supportsSize(p.size) || !samePath(candidate, g)) continue;
         long date = Math.max(p.taken, g.taken);
         if (!old(date, Math.max(p.added, g.added), now, days)) continue;
         String key = E2AutoSync.key(candidate, bucket, Long.toString(candidate.generation()));
@@ -167,13 +167,18 @@ final class E2Space {
     check(stopped);
     if (checked.isEmpty() || snapshot == null) throw new Problem("照合した写真がありません。");
     try (var photos = new E2Photos(c)) {
-      E2RecoveryCatalog.confirmLatest(photos.settings.archive(bucket), snapshot);
+      var archive = photos.settings.archive(bucket);
+      E2RecoveryCatalog.confirmLatest(archive, snapshot);
       for (var card : checked) {
         check(stopped);
         progress.accept("外部ストレージを解放中　" + removed + " / " + checked.size() + "枚");
         if (!E2Cleanup.commitCard(
-            c, photos.settings.records, card, days, () -> allowed(card.gallery(), stopped)))
-          throw new Problem("写真または保護状態が変わったため、中止しました。");
+            c,
+            photos.settings.records,
+            card,
+            days,
+            () -> allowed(card.gallery(), stopped),
+            archive::confirmOriginal)) throw new Problem("写真または保護状態が変わったため、中止しました。");
         removed++;
         freed += card.gallery().size;
       }

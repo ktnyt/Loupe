@@ -550,7 +550,7 @@ final class E2Cleanup {
     String key = E2AutoSync.key(candidate, bucket, Long.toString(candidate.generation()));
     if (!allowed.getAsBoolean()
         || candidate.generation() <= 0
-        || p.size <= 0
+        || !OriginalCache.supportsSize(p.size)
         || PhotoStorage.PRIMARY.equals(candidate.volume())
         || !RawFormats.accepts(p.name)
         || !candidate.volume().equals(StoragePhotos.volumeOf(gallery.uri))
@@ -606,13 +606,24 @@ final class E2Cleanup {
     E2AutoSync.requireCurrentRevision(c, candidate);
   }
 
+  interface ConfirmOriginal {
+    void check(JSONObject receipt) throws Exception;
+  }
+
   static boolean commitCard(
-      Context c, ArchiveStore records, Card card, int retention, BooleanSupplier allowed)
+      Context c,
+      ArchiveStore records,
+      Card card,
+      int retention,
+      BooleanSupplier allowed,
+      ConfirmOriginal remote)
       throws Exception {
     var candidate = card.candidate();
     var photo = candidate.photo();
     var record = card.receipt();
     String key = record.getString("key");
+    if (!OriginalCache.supportsSize(photo.size) || !allowed.getAsBoolean()) return false;
+    remote.check(record);
     if (!allowed.getAsBoolean() || !E2SyncJob.ORIGINALS.tryLock()) return false;
     try {
       verifyLocal(c, candidate, record);

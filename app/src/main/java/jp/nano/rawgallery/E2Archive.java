@@ -431,6 +431,19 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     }
   }
 
+  void confirmOriginal(JSONObject record) throws Exception {
+    requireRecord(record);
+    String sha = record.getString("sha");
+    long size = record.getLong("size");
+    checkSize(size);
+    verifySavedVersion(
+        path(record.getString("key"), sha),
+        record.getString("version"),
+        size,
+        sha,
+        base64Hash(sha));
+  }
+
   private void verifySavedVersion(
       String path, String savedVersion, long size, String sha, String checksum) throws Exception {
     HttpsURLConnection head =

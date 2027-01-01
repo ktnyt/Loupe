@@ -89,20 +89,52 @@ final class E2SpaceChecks {
               () -> true,
               row -> download(context, row, original));
       require(
-          !E2Cleanup.commitCard(context, records, prepared, 7, () -> false),
+          !E2Cleanup.commitCard(
+              context,
+              records,
+              prepared,
+              7,
+              () -> false,
+              row -> require(VERSION.equals(row.getString("version")), "remote version")),
           "Cancellation prevents removal after the download");
       require(
           Arrays.equals(original, f.read(source)), "Cancelled confirmation protects the original");
       require("verified".equals(records.get(key).getString("state")), "Receipt stays verified");
 
+      try {
+        E2Cleanup.commitCard(
+            context,
+            records,
+            prepared,
+            7,
+            () -> true,
+            row -> {
+              throw new IOException("Missing remote version");
+            });
+        throw new AssertionError("Missing remote must abort release");
+      } catch (IOException expected) {
+        require(Arrays.equals(original, f.read(source)), "Absent remote protects local photo");
+      }
       records.put(records.get(key).put("version", "replacement-version"), "verified");
       require(
-          !E2Cleanup.commitCard(context, records, prepared, 7, () -> true),
+          !E2Cleanup.commitCard(
+              context,
+              records,
+              prepared,
+              7,
+              () -> true,
+              row -> require(VERSION.equals(row.getString("version")), "remote version")),
           "A changed backup version invalidates the earlier download");
       require(Arrays.equals(original, f.read(source)), "Version change keeps the local card file");
       records.put(receipt, "verified");
       require(
-          E2Cleanup.commitCard(context, records, prepared, 7, () -> true),
+          E2Cleanup.commitCard(
+              context,
+              records,
+              prepared,
+              7,
+              () -> true,
+              row -> require(VERSION.equals(row.getString("version")), "remote version")),
           "Release verified card JPEG");
       require(
           f.rows(f.secondary).isEmpty(), "Released original left no pending or trashed card row");

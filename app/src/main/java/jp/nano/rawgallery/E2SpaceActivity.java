@@ -185,6 +185,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
     String amount = verified.size() + "枚 · " + size(bytes);
     status.setText(getString(R.string.e2_space_amount, amount));
     detail.setText(getString(R.string.e2_space_ready, requested - verified.size()));
+    list.setOnItemClickListener(null);
     list.setChoiceMode(ListView.CHOICE_MODE_NONE);
     list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));
     actions.removeAllViews();

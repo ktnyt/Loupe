@@ -389,6 +389,14 @@ final class DashboardLayoutChecks {
             screen.showVerified(work, photos, 7);
           });
       ConsistencyLayoutChecks.frame(t, root);
+      onMain(
+          t,
+          () -> {
+            ListView rows = ExpressiveUiChecks.find(root, ListView.class);
+            if (rows == null || rows.getChildCount() == 0)
+              throw new AssertionError("verified list missing");
+            rows.performItemClick(rows.getChildAt(0), 0, 0);
+          });
       capture(t, output, "e2-space-verified.png");
       onMain(t, () -> AlbumTagEntryChecks.button(root, "解放の確認へ").performClick());
       AlbumTagEntryChecks.waitFor(t, "manual confirmation", () -> !screen.hasWindowFocus());
