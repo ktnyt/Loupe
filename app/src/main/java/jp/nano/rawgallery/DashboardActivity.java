@@ -198,8 +198,7 @@ public final class DashboardActivity extends DiagnosticActivity {
         });
   }
 
-  private void progressCard(
-      String tag, java.util.function.Supplier<GalleryProgress.Run> source, boolean activeOnly) {
+  private void progressCard(String tag, java.util.function.Supplier<GalleryProgress.Run> source) {
     LinearLayout box = column();
     box.setTag("progress-" + tag);
     box.setBackground(GalleryUi.shape(this, GalleryUi.PANEL, 14));
@@ -223,7 +222,7 @@ public final class DashboardActivity extends DiagnosticActivity {
           public void run() {
             var run = source.get();
             var current = run == null ? null : run.snapshot();
-            if (current == null || activeOnly && !current.active()) {
+            if (current == null) {
               box.setVisibility(View.GONE);
               previous = null;
               return;
@@ -251,12 +250,12 @@ public final class DashboardActivity extends DiagnosticActivity {
     scroll.addView(content);
     heading.setText(detail < 0 ? "処理の状況" : NAMES[detail]);
     if (detail < 0) {
-      progressCard("scan", () -> scanSource.get(), false);
-      progressCard("recovery", () -> recoverySource.get(), false);
-      label("写真の準備", 4);
-      progressCard("preview", () -> previewSource.get(), true);
-      job();
-      for (int index = 0; index < NAMES.length; index++) card(index);
+      card(1);
+      label("並行して進める処理", 6);
+      card(0);
+      card(2);
+      progressCard("scan", () -> scanSource.get());
+      progressCard("recovery", () -> recoverySource.get());
       if (!E2Settings.configuredBucket(this).isEmpty()) {
         label("クラウド", 16);
         Button e2 =
@@ -294,7 +293,7 @@ public final class DashboardActivity extends DiagnosticActivity {
       fixed(
           "数値について",
           COUNTS[detail]
-              + " 速度は、表示期間中にこの工程で処理した枚数を、写真の準備に使った時間で割った平均です。残り時間は同じ速さで処理を続けた場合の目安で、停止時間は含みません。");
+              + " 各工程は並行して進むため、残り時間は合算しません。速度は、表示期間中にこの工程で処理した枚数を、写真の準備に使った時間で割った平均です。残り時間は同じ速さで処理を続けた場合の目安で、停止時間は含みません。");
       LinearLayout legend = column();
       fixedInto(legend, "印について", "時計に戻る矢印の印は、前回の観測値と時刻を表します。現在の進行状況を確かめた値ではありません。");
       content.addView(legend);
@@ -348,45 +347,64 @@ public final class DashboardActivity extends DiagnosticActivity {
     chevron.setGravity(Gravity.CENTER);
     title.addView(chevron, new LinearLayout.LayoutParams(dp(26), -2));
     card.addView(title);
-    stageSummary(card, index);
-    Flow fields = new Flow();
-    String[] labels = DashboardObservation.fields(index);
-    for (int n = 0; n < labels.length; n++) {
-      final int field = n;
-      LinearLayout value = row();
-      value.addView(text(labels[n] + "  ", 12, GalleryUi.MUTED));
-      TextView number = text("—", 14, GalleryUi.TEXT);
-      value.addView(number);
-      fields.addView(value);
-      bindings.add(
-          () ->
-              setValue(
-                  number,
-                  observation.value(index, field),
-                  observation.stage(index).ready() >= 0 && observation.old()));
-    }
-    TextView time = text("—", 12, GalleryUi.MUTED);
-    time.setTag("trailing");
-    fields.addView(time);
+    boolean primary = index == 1;
+    if (primary) card.setPadding(dp(16), dp(14), dp(16), dp(14));
+    TextView state = summaryText(card, primary ? 18 : 13, GalleryUi.ACCENT);
+    TextView help = summaryText(card, 14, GalleryUi.TEXT);
+    TextView counts = summaryText(card, primary ? 18 : 15, GalleryUi.TEXT);
+    counts.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    var bar = track(card);
+    TextView progress = summaryText(card, 14, GalleryUi.ACCENT);
+    TextView note = summaryText(card, 13, GalleryUi.MUTED);
+    PreviewLine live = primary ? new PreviewLine(card) : null;
     bindings.add(
-        () ->
-            setValue(
-                time,
-                observation.stageTime(index) > 0 ? observation.time() : "—",
-                observation.stageTime(index) > 0 && observation.old()));
-    LinearLayout.LayoutParams fieldsParams = new LinearLayout.LayoutParams(-1, -2);
-    fieldsParams.topMargin = dp(6);
-    card.addView(fields, fieldsParams);
+        () -> {
+          var stage = observation.stage(index);
+          String usage = index == 0 ? "一覧で写真が読み込まれるまで表示" : "「写真を見直す」で使用";
+          String status = primary ? observation.status() : usage;
+          if (primary
+              && observation.known
+              && !observation.old()
+              && observation.total > 0
+              && observation.ready == observation.total
+              && observation.active()) status = "プレビューの準備完了";
+          String guidance = primary ? observation.guidance() : modelNote(index).trim();
+          String total = observation.stageTotal(index);
+          String delta = observation.summaryProgress(index, index == 2 && !guidance.isEmpty());
+          String info = primary ? observation.summaryPeriod() : "";
+          if (primary && observation.failed > 0 && observation.known)
+            info += "\n全工程で失敗 " + observation.count(observation.failed) + "件";
+          if (!primary && !observation.old() && stage.total() > 0 && stage.ready() == stage.total())
+            info = observation.stageStatus(index);
+          show(state, status);
+          show(help, guidance);
+          setValue(counts, total, observation.old() && stage.ready() >= 0);
+          bindTrack(bar, stage);
+          show(progress, delta);
+          show(note, info);
+          String spoken =
+              NAMES[index]
+                  + "。"
+                  + status
+                  + "。"
+                  + guidance
+                  + "。"
+                  + total.replace(" / ", "、対象")
+                  + "。";
+          if (observation.old() && stage.ready() >= 0) spoken += "前回の観測値。";
+          if (!delta.isEmpty()) spoken += delta + "。";
+          if (!info.isEmpty()) spoken += info.replace("〜", "から").replace("\n", "。") + "。";
+          if (primary) {
+            live.description = spoken;
+            live.run();
+          } else card.setContentDescription(spoken + "詳細を開く");
+        });
     card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     card.setFocusable(true);
     card.setClickable(true);
     for (int i = 0; i < card.getChildCount(); i++)
       card.getChildAt(i)
           .setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-    bindings.add(
-        () ->
-            card.setContentDescription(
-                observation.cardDescription(index, NAMES[index]) + modelNote(index) + "。詳細を開く"));
     card.setOnClickListener(
         v -> {
           returnAccessibilityFocus = card.isAccessibilityFocused();
@@ -412,31 +430,93 @@ public final class DashboardActivity extends DiagnosticActivity {
     return model.isEmpty() ? "" : "\n" + model;
   }
 
-  private void stageSummary(LinearLayout parent, int index) {
-    TextView status = text("", 14, GalleryUi.ACCENT);
-    status.setPadding(0, dp(4), 0, dp(4));
+  private TextView summaryText(LinearLayout parent, int size, int color) {
+    var line = text("", size, color);
+    line.setPadding(0, dp(3), 0, dp(3));
+    parent.addView(line);
+    return line;
+  }
+
+  private static void show(TextView line, String value) {
+    line.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    if (!value.contentEquals(line.getText())) line.setText(value);
+  }
+
+  // A position in the preparation queue is not a count of ready previews.
+  private final class PreviewLine implements Runnable {
+    private final View card;
+    private final TextView line;
+    private GalleryProgress.Stage announced;
+    private String description = "";
+
+    PreviewLine(LinearLayout parent) {
+      card = parent;
+      line = summaryText(parent, 13, GalleryUi.MUTED);
+      progressBindings.add(this);
+    }
+
+    public void run() {
+      var run = previewSource.get();
+      var current = run == null ? null : run.snapshot();
+      var stage = current != null && current.active() ? current.stage() : null;
+      if (stage != announced) {
+        announced = stage;
+        if (stage != null) announcement.setContentDescription(stage.label);
+      }
+      String value = previewLine(current);
+      show(line, value);
+      String spoken = description + (value.isEmpty() ? "" : value + "。") + "詳細を開く";
+      if (!android.text.TextUtils.equals(spoken, card.getContentDescription()))
+        card.setContentDescription(spoken);
+    }
+  }
+
+  static String previewLine(GalleryProgress.Snapshot current) {
+    if (current == null || !current.active()) return "";
+    String count =
+        current.stage() == GalleryProgress.Stage.INVENTORY && current.done() >= 0
+            ? "一覧を確認中　" + current.detail() + "　"
+            : "";
+    return count + current.time();
+  }
+
+  private LinearProgressIndicator track(LinearLayout parent) {
     LinearProgressIndicator bar = new LinearProgressIndicator(this);
     bar.setIndicatorColor(GalleryUi.ACCENT);
     bar.setTrackColor(0xff43474e);
     bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     bar.setTrackCornerRadius(dp(2));
+    var params = new LinearLayout.LayoutParams(-1, dp(8));
+    params.topMargin = params.bottomMargin = dp(4);
+    parent.addView(bar, params);
+    return bar;
+  }
+
+  private void bindTrack(LinearProgressIndicator bar, DashboardObservation.Stage stage) {
+    bar.setVisibility(stage.total() > 0 ? View.VISIBLE : View.GONE);
+    if (stage.total() > 0) {
+      bar.setMax(stage.total());
+      bar.setProgress(stage.ready());
+    }
+    bar.setIndicatorColor(observation.old() ? GalleryUi.MUTED : GalleryUi.ACCENT);
+  }
+
+  private void stageSummary(LinearLayout parent, int index) {
+    TextView status = text("", 14, GalleryUi.ACCENT);
+    status.setPadding(0, dp(4), 0, dp(4));
+    parent.addView(status);
+    var bar = track(parent);
     TextView speed = text("", 14, GalleryUi.TEXT);
     speed.setPadding(0, dp(6), 0, 0);
-    parent.addView(status);
-    parent.addView(bar, new LinearLayout.LayoutParams(-1, dp(8)));
     parent.addView(speed);
     bindings.add(
         () -> {
           DashboardObservation.Stage stage = observation.stage(index);
           status.setText(
               android.text.TextUtils.concat(observation.stageStatus(index), modelNote(index)));
-          bar.setVisibility(stage.total() > 0 ? View.VISIBLE : View.GONE);
-          if (stage.total() > 0) {
-            bar.setMax(stage.total());
-            bar.setProgress(stage.ready());
-          }
-          bar.setIndicatorColor(observation.old() ? GalleryUi.MUTED : GalleryUi.ACCENT);
-          String progress = observation.stageProgress(index);
+          bindTrack(bar, stage);
+          String progress =
+              observation.stageProgress(index, index == 2 && !modelNote(index).isEmpty());
           speed.setText(progress.replace("　残り", "\n残り"));
           speed.setContentDescription(DashboardObservation.spokenProgress(progress));
           speed.setVisibility(progress.isEmpty() ? View.GONE : View.VISIBLE);
@@ -462,16 +542,15 @@ public final class DashboardActivity extends DiagnosticActivity {
     }
     bindings.add(
         () -> {
-          state.setText(observation.status());
-          counts.setText(
-              observation.known
-                  ? (observation.old() ? "前回の対象 " : "対象 ")
-                      + observation.count(observation.total)
-                      + "枚"
-                      + (observation.failed > 0
-                          ? "　失敗 " + observation.count(observation.failed) + "件"
-                          : "")
-                  : "枚数は未計測です");
+          show(state, "写真の準備全体　" + observation.status());
+          String guide = observation.guidance();
+          if (observation.known && observation.failed > 0)
+            guide +=
+                "\n"
+                    + (observation.old() ? "前回の失敗 " : "失敗 ")
+                    + observation.count(observation.failed)
+                    + "件";
+          show(counts, guide);
           time.setText(observation.timestamp());
           box.setContentDescription(observation.jobDescription());
         });
@@ -618,73 +697,6 @@ public final class DashboardActivity extends DiagnosticActivity {
     @Override
     public int getOpacity() {
       return PixelFormat.TRANSLUCENT;
-    }
-  }
-
-  /** Wraps complete number fields at narrow widths without reducing their font size. */
-  private final class Flow extends ViewGroup {
-    Flow() {
-      super(DashboardActivity.this);
-    }
-
-    @Override
-    protected void onMeasure(int w, int h) {
-      int width = MeasureSpec.getSize(w),
-          available = width - getPaddingLeft() - getPaddingRight(),
-          x = 0,
-          y = 0,
-          line = 0;
-      for (int i = 0; i < getChildCount(); i++) {
-        View child = getChildAt(i);
-        if (child.getVisibility() == GONE) continue;
-        LayoutParams p = child.getLayoutParams();
-        child.measure(
-            MeasureSpec.makeMeasureSpec(
-                p.width >= 0 ? Math.min(p.width, available) : available,
-                p.width >= 0 ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST),
-            MeasureSpec.makeMeasureSpec(
-                p.height >= 0 ? p.height : 0,
-                p.height >= 0 ? MeasureSpec.EXACTLY : MeasureSpec.UNSPECIFIED));
-        int cw = child.getMeasuredWidth(), ch = child.getMeasuredHeight();
-        if (x > 0 && x + cw > available) {
-          y += line + dp(4);
-          x = 0;
-          line = 0;
-        }
-        x += cw + dp(12);
-        line = Math.max(line, ch);
-      }
-      setMeasuredDimension(
-          width,
-          Math.max(getSuggestedMinimumHeight(), y + line + getPaddingTop() + getPaddingBottom()));
-    }
-
-    @Override
-    protected void onLayout(boolean changed, int l, int t, int r, int b) {
-      int available = getWidth() - getPaddingLeft() - getPaddingRight(), x = 0, y = 0, line = 0;
-      for (int i = 0; i < getChildCount(); i++) {
-        View child = getChildAt(i);
-        if (child.getVisibility() == GONE) continue;
-        int cw = child.getMeasuredWidth(), ch = child.getMeasuredHeight();
-        if (x > 0 && x + cw > available) {
-          y += line + dp(4);
-          x = 0;
-          line = 0;
-        }
-        if ("trailing".equals(child.getTag())) x = Math.max(x, available - cw);
-        child.layout(
-            getPaddingLeft() + x,
-            getPaddingTop() + y,
-            getPaddingLeft() + x + cw,
-            getPaddingTop() + y + ch);
-        x += cw + dp(12);
-        line = Math.max(line, ch);
-      }
-    }
-
-    @Override
-    protected LayoutParams generateDefaultLayoutParams() {
-      return new LayoutParams(-2, -2);
     }
   }
 }

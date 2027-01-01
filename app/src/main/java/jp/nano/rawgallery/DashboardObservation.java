@@ -309,7 +309,7 @@ final class DashboardObservation {
     return status();
   }
 
-  private boolean active() {
+  boolean active() {
     return kind == JobState.Kind.RUNNING
         && !old()
         && charging
@@ -319,23 +319,86 @@ final class DashboardObservation {
   }
 
   String stageProgress(int index) {
+    return stageProgress(index, false);
+  }
+
+  String stageProgress(int index, boolean modelWaiting) {
     Stage stage = stage(index);
     if (stage.total <= 0) return "";
     if (stage.added < 0) return "処理枚数は未計測";
-    if (periodStart <= 0 || periodStart > at || elapsedMs < 0 || elapsedMs > at - periodStart)
-      return "計測期間は不明";
+    if (!measuredPeriod()) return "計測期間は不明";
     String line = interval() + "\n" + count(stage.added) + "枚処理";
     String speed = rate(stage.added);
     if (!speed.isEmpty()) line += "　" + speed.replace("枚", "枚/分");
-    if (old() || stage.ready == stage.total) return line;
-    if (!active()) return line + "　残り時間は未定";
+    String estimate =
+        modelWaiting && !old() && stage.ready < stage.total ? "残り時間は未定" : estimate(stage);
+    return estimate.isEmpty() ? line : line + "　" + estimate;
+  }
+
+  private String estimate(Stage stage) {
+    if (old() || stage.ready == stage.total) return "";
+    if (!active()) return "残り時間は未定";
     long age = System.currentTimeMillis() - at;
-    if (age < 0 || age >= 30000) return line + "　残り時間は未定";
-    if (elapsedMs < 10000 || stage.added < 3) return line + "　残り時間を計算中";
-    return line
-        + "　残り約"
+    if (age < 0 || age >= 30000) return "残り時間は未定";
+    if (elapsedMs < 10000 || stage.added < 3) return "残り時間を計算中";
+    return "残り約"
         + PhotoReviewTime.duration(stage.total - stage.ready, elapsedMs, stage.added)
         + (failed > 0 ? "（再試行の時間は未定）" : "");
+  }
+
+  private boolean measuredPeriod() {
+    return periodStart > 0 && periodStart <= at && elapsedMs >= 0 && elapsedMs <= at - periodStart;
+  }
+
+  String summaryPeriod() {
+    if (!known || old() || !measuredPeriod()) return timestamp();
+    return "計測 " + interval();
+  }
+
+  String stageTotal(int index) {
+    var s = stage(index);
+    if (s.ready < 0) return "未計測";
+    if (s.total == 0) return "対象なし";
+    return (old() ? "前回の記録　" : "")
+        + (index == 2 ? "解析済み " : "準備済み ")
+        + count(s.ready)
+        + " / "
+        + count(s.total)
+        + "枚";
+  }
+
+  String summaryProgress(int index) {
+    return summaryProgress(index, false);
+  }
+
+  String summaryProgress(int index, boolean waitingForModel) {
+    var s = stage(index);
+    if (old() || s.total <= 0) return "";
+    if (!measuredPeriod() || s.added < 0) return active() && s.ready < s.total ? "残り時間は未定" : "";
+    String delta = "期間内に" + count(s.added) + "枚処理";
+    String remaining = active() && !waitingForModel ? estimate(s) : "";
+    return remaining.isEmpty() ? delta : remaining + "　" + delta;
+  }
+
+  String guidance() {
+    if (readFailed) return "最新の状況を取得できません。自動で再確認します。";
+    if (inventory) return "保存済みのプレビューを数えています。";
+    if (kind == JobState.Kind.FAILED || kind == JobState.Kind.PARTIAL)
+      return "準備に失敗した項目があります。診断記録を確認してください。";
+    if (kind == JobState.Kind.COMPLETE) return total == 0 ? "" : "プレビューは写真を開くときに使います。";
+    if (kind == JobState.Kind.PAUSED && sourceUnavailable) return "原本の保存先が接続されているか確認してください。";
+    if (thermal) return "端末が冷めるまでお待ちください。";
+    if (kind == JobState.Kind.PAUSED && lowSpace) return "端末の空き容量を増やしてください。";
+    if (!charging) return "準備を進めるには充電してください。";
+    if (transferring) return "取り込みや転送の終了を待っています。";
+    if (browsing) return "写真の閲覧を終えると再開できます。";
+    return switch (kind) {
+      case PAUSED -> "停止理由と再開時刻は不明です。";
+      case WAITING -> "再開時刻は未定です。";
+      case RUNNING -> "写真は準備中も閲覧できます。閲覧中は準備を休止します。";
+      case UNKNOWN -> "最新の状況を自動で確認します。";
+      default -> "";
+    };
   }
 
   String timestamp() {
@@ -343,7 +406,8 @@ final class DashboardObservation {
   }
 
   String jobDescription() {
-    String result = "共通の準備ジョブ。" + status() + "。";
+    String result = "写真の準備。" + status() + "。" + guidance();
+    if (known && total > 0) result += "表示用プレビュー、" + stageTotal(1) + "。";
     if (readFailed) result += "処理の失敗ではありません。";
     if (known) {
       if (old()) result += "前回の記録では、";

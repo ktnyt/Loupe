@@ -42,13 +42,13 @@ final class DashboardTalkBackChecks {
                     set(a, "observation", value.get());
                     set(a, "detail", -1);
                     invoke(a, "screen");
-                    View node =
-                        find(
-                            root,
-                            index == 0
-                                ? "読み込み中の仮画像"
-                                : index >= 3 && index <= 4 ? "共通の準備ジョブ" : "表示用プレビュー");
+                    View node = find(root, index == 0 ? "読み込み中の仮画像" : "表示用プレビュー");
                     if (node == null) throw new AssertionError("missing focus target");
+                    if (index == 3 || index == 4) {
+                      String text = node.getContentDescription().toString();
+                      if (!text.contains("更新できませんでした") || text.contains("前回の観測値") != (index == 3))
+                        throw new AssertionError("read failure or prior observation missing");
+                    }
                     node.postDelayed(
                         () -> {
                           try {
