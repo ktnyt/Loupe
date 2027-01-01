@@ -721,7 +721,7 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
                     d.dismiss();
                     if (!canDisplay() || !hasItems()) return;
                     select(keys.get(index));
-                    list.setSelection(0);
+                    list.setSelectionFromTop(0, 0);
                     filter.announceForAccessibility(filter.getText());
                   })
               .setNegativeButton("閉じる", null)

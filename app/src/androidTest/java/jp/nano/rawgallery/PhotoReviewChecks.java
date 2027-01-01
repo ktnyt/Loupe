@@ -440,12 +440,17 @@ final class PhotoReviewChecks {
           params.width = GalleryUi.dp(screen, 320);
           column.setLayoutParams(params);
           enlargeText(column);
-          grid.setSelection(groups - 1);
         });
     ConsistencyLayoutChecks.frame(t, grid);
+    TagDetailChecks.ui(t, () -> grid.smoothScrollToPosition(groups - 1));
     AlbumTagEntryChecks.waitFor(
         t,
         "last comparison after scrolling the narrow grid",
+        () -> grid.getLastVisiblePosition() == groups - 1);
+    AlbumTagEntryChecks.waitFor(t, "narrow grid previews loaded", () -> loaded(screen));
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "last comparison filename and reason",
         () ->
             grid.getLastVisiblePosition() == groups - 1
                 && loaded(screen)
