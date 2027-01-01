@@ -103,7 +103,12 @@ final class CloudVideo {
       hold("catalog update",3000);
       ref.set(null,null);
       state(prefs,JobState.Kind.RUNNING,5860,false,"");
-      hold("next transfer",1800);
+      hold("next transfer",2300);
+      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,true,now));
+      hold("no known transfer volume",3100);
+      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,false,now));
+      hold("checking remaining receipts",3100);
+      ref.set(null,null);
       var d = a;
       var manager=c.getSystemService(NotificationManager.class);
       String channel="e2_requested_backup";
