@@ -136,7 +136,7 @@ public final class EarlyPublication {
     }
   }
 
-  private static Uri galleryUri(Uri canonical) {
+  static Uri galleryUri(Uri canonical) {
     String volume = MediaStore.getVolumeName(canonical);
     return ContentUris.withAppendedId(
         MediaStore.Files.getContentUri(

@@ -1151,13 +1151,25 @@ public final class PhotoRepository {
   /** Review never generates, repairs or invalidates a preview, even if decoding fails. */
   Preview reviewPreview(Photo p) throws IOException {
     String key = previewKey(p);
+    File image = new File(prepared, key + ".webp"),
+        metadata = new File(prepared, key + ".webp.json");
+    if (!image.isFile() || !metadata.isFile()) return null;
+    // A moved import may carry a verified digest. Never trust that marker alone.
     synchronized (PUBLISH_LOCK) {
-      Preview hit =
-          readPreparedPreview(
-              new File(prepared, key + ".webp"), new File(prepared, key + ".webp.json"), null);
-      if (hit == null || hit.width <= 0 || hit.height <= 0) return null;
-      return new Preview(hit.file, hit.model, hit.width, hit.height, hit.orientation);
+      Preview normal = reviewCopy(image, metadata, null);
+      if (normal != null || !mayHaveStagedProof(p)) return normal;
     }
+    var proof = readProof(p);
+    if (proof == null) return null;
+    synchronized (PUBLISH_LOCK) {
+      return reviewCopy(image, metadata, proof);
+    }
+  }
+
+  private static Preview reviewCopy(File image, File metadata, PhotoMove.StagedRead proof) {
+    Preview hit = readPreparedPreview(image, metadata, proof);
+    if (hit == null || hit.width <= 0 || hit.height <= 0) return null;
+    return new Preview(hit.file, hit.model, hit.width, hit.height, hit.orientation);
   }
 
   // Inventory can check both publication identities without parsing 30,000 JSON files.
@@ -1804,6 +1816,17 @@ public final class PhotoRepository {
     } catch (Exception e) {
       throw new IOException("保存済みプレビューを読めません", e);
     }
+  }
+
+  // Use the verified import image, never fall back to opening the original here.
+  boolean promoteImport(
+      Photo photo, Preview viewer, String sha, boolean staged, BooleanSupplier stop)
+      throws IOException {
+    var proof = readProof(photo);
+    if (proof == null ? staged : !sha.equals(proof.sha()) || photo.size != proof.bytes())
+      return false;
+    if (!prepared(photo)) compact(photo, previewKey(photo), proof, stop, viewer);
+    return true;
   }
 
   private Preview compact(

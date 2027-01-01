@@ -406,7 +406,10 @@ run_instrumentation() {
     local -a captures=()
     case "${segment:-}/$label" in
       'sharing/album-library (libraryFixture=true)') captures=(library-settings.png) ;;
-      camera/camera-pilot-import-progress) captures=(consistency-checks/import-progress-video-{copy,verify}.png) ;;
+      camera/camera-pilot-import-progress)
+        captures=(consistency-checks/import-progress-video-{copy,verify}.png)
+        captures+=(consistency-checks/import-progress-photo-{quick,long,next}.png)
+        ;;
       sharing/photo-edit) captures=(external-editor.png) ;;
       settings/dashboard-layout)
         captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)

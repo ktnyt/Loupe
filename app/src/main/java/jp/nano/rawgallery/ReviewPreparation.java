@@ -6,7 +6,7 @@ import java.io.IOException;
 import jp.nano.rawgallery.PhotoRepository.Photo;
 import jp.nano.rawgallery.ReviewCache.Result;
 
-/** One worker's scratch space. Only an already published, unstaged preview can feed analysis. */
+/** One worker's scratch space. Only a published preview with matching proof can feed analysis. */
 final class ReviewPreparation implements AutoCloseable {
   private final Context context;
   private final PhotoReviewActivity.Source source;

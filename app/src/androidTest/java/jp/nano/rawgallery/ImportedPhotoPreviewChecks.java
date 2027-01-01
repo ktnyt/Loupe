@@ -23,6 +23,7 @@ final class ImportedPhotoPreviewChecks {
   static void run(Instrumentation instrumentation) throws Exception {
     Context context = instrumentation.getTargetContext();
     checkRetention(context);
+    checkRawCapture(instrumentation);
     String name = "prepared-" + UUID.randomUUID() + ".jpg";
     String folder = "Pictures/CameraSync/Loupe preview check/";
     File copy = File.createTempFile("preview-check-", ".jpg", context.getCacheDir());
@@ -73,11 +74,42 @@ final class ImportedPhotoPreviewChecks {
       require(asset != null, "independent viewer image saved");
       derived = asset.file.getParentFile();
       require(cache.candidate(photo) == null, "uncommitted assets are not exposed through a row");
+      require(cache.captureMetadata(photo) == null, "unbound capture data stays private");
+      var capture = cache.captureMetadata(movedPhoto);
+      require(
+          capture != null
+              && name.equals(capture.model)
+              && capture.taken == RawPreview.captureTime("2025:02:03 04:05:06", "+09:00")
+              && RawPreview.BurstFrame.NONE.equals(capture.burstFrame),
+          "relocated row reuses the local JPEG capture time, model and burst probe");
       ImportedPhotoPreviews.bindPrepared(
           context, saved, data.length, sha, epoch, initial.added(), initial.modified(), false);
       require(
           repository.hasRecentImportPreview(movedPhoto),
           "late preparation makes moved alias ready");
+      var receipt =
+          new ImportedPhotoPreviews.Alias(
+              saved, epoch, initial.added(), initial.modified(), data.length, sha, false);
+      var indexed = cache.snapshot(receipt);
+      require(
+          indexed != null && indexed.shareSourceRevision != null,
+          "gallery revision for background preparation");
+      ImportPreparation.enqueue(
+          context, saved, data.length, sha, epoch, initial.added(), initial.modified(), false);
+      long deadline = android.os.SystemClock.elapsedRealtime() + 15000;
+      try (var analysis = new ReviewPreparation(context)) {
+        while (!analysis.ready(indexed, false)
+            && android.os.SystemClock.elapsedRealtime() < deadline)
+          android.os.SystemClock.sleep(50);
+        require(
+            repository.prepared(indexed)
+                && PreviewPlaceholders.get(context).has(indexed)
+                && analysis.ready(indexed, false),
+            "import prepares preview, placeholder and measurements");
+        require(
+            analysis.prepare(indexed, false) && analysis.decoded() == 0,
+            "stored analysis is reused");
+      }
       var movedTile = repository.importedThumbnailForDisplay(movedPhoto, 400, () -> false, null);
       require(movedTile != null, "new row reuses source asset after late preparation");
       movedTile.bitmap().recycle();
@@ -121,6 +153,8 @@ final class ImportedPhotoPreviewChecks {
           repository.importedThumbnailForDisplay(wrongName, 400, () -> false, null) == null,
           "same-ID alias cannot attach to a different filename");
 
+      require(cache.captureMetadata(wrongName) == null, "capture data requires the live filename");
+
       // Advance the live generation without changing the bytes or path. A fresh snapshot still
       // cannot access the old generation's asset.
       var mutation = new ContentValues();
@@ -130,11 +164,17 @@ final class ImportedPhotoPreviewChecks {
       require(
           advanced.bytes() == initial.bytes() && advanced.modified() > initial.modified(),
           "same bytes with a new provider generation");
+      require(cache.snapshot(receipt) == null, "changed row rejects queued import preparation");
       var revised =
           new PhotoRepository.Photo(galleryUri, name, folder, data.length, advanced.timestamp(), 0);
       require(
           repository.importedThumbnailForDisplay(revised, 400, () -> false, null) == null,
           "provider generation invalidates prepared tile");
+      require(cache.captureMetadata(revised) == null, "new generation invalidates capture data");
+      File sidecar = new File(derived, "capture.json");
+      Files.write(sidecar.toPath(), "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      require(cache.captureMetadata(movedPhoto) == null, "incomplete capture data is a miss");
+      require(cache.viewer(key) != null, "capture failure leaves viewer available");
       Bitmap fallbackTile = repository.thumbnailForDisplay(revised, 400, () -> false);
       require(fallbackTile != null, "existing thumbnail path remains available after a cache miss");
       fallbackTile.recycle();
@@ -154,6 +194,64 @@ final class ImportedPhotoPreviewChecks {
       if (derived != null) {
         File[] files = derived.listFiles();
         if (files != null) for (File file : files) file.delete();
+        derived.delete();
+      }
+      copy.delete();
+    }
+  }
+
+  private static void checkRawCapture(Instrumentation instrumentation) throws Exception {
+    Context context = instrumentation.getTargetContext();
+    String name = "prepared-" + UUID.randomUUID() + ".dng";
+    String folder = "Pictures/CameraSync/Loupe preview check/";
+    File copy = File.createTempFile("raw-check-", ".dng", context.getCacheDir());
+    Uri saved = null;
+    File derived = null;
+    try {
+      try (var input = instrumentation.getContext().getAssets().open("paired-raw.dng")) {
+        Files.copy(input, copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      }
+      // Keep the content key unique so cleanup cannot evict another copy of the fixture.
+      Files.write(
+          copy.toPath(),
+          name.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+          java.nio.file.StandardOpenOption.APPEND);
+      byte[] data = Files.readAllBytes(copy.toPath());
+      String sha = jp.nano.rawgallery.camera.StagedLedgerChecks.hash(data);
+      saved = publish(context, folder, name, data);
+      var row = revision(context, saved);
+      var photo = new PhotoRepository.Photo(saved, name, folder, data.length, row.timestamp(), 0);
+      var cache = new ImportedPhotoPreviews(context);
+      try (var descriptor = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)) {
+        ImportedPhotoPreviews.prepare(
+            context,
+            descriptor,
+            saved,
+            name,
+            data.length,
+            sha,
+            MediaStore.getVersion(context, PhotoStorage.PRIMARY),
+            row.added(),
+            row.modified(),
+            false,
+            () -> false);
+      }
+      var asset = cache.viewer(ImportedPhotoPreviews.contentKey(data.length, sha));
+      require(asset != null, "prepared RAW viewer");
+      derived = asset.file.getParentFile();
+      var capture = cache.captureMetadata(photo);
+      try (var store = new ArchiveStore(context)) {
+        var expected = store.inspectMetadata(photo);
+        require(
+            capture != null
+                && expected.model.equals(capture.model)
+                && expected.taken == capture.taken,
+            "local RAW capture matches original inspection");
+      }
+    } finally {
+      if (saved != null) context.getContentResolver().delete(saved, null, null);
+      if (derived != null) {
+        for (File file : derived.listFiles()) file.delete();
         derived.delete();
       }
       copy.delete();
@@ -228,7 +326,9 @@ final class ImportedPhotoPreviewChecks {
     var row = new ContentValues();
     row.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
     row.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
-    row.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+    row.put(
+        MediaStore.MediaColumns.MIME_TYPE,
+        name.endsWith(".dng") ? "image/x-adobe-dng" : "image/jpeg");
     row.put(MediaStore.MediaColumns.IS_PENDING, 1);
     Uri saved = resolver.insert(MediaStore.Images.Media.getContentUri(PhotoStorage.PRIMARY), row);
     require(saved != null, "insert preview check photo");
@@ -281,6 +381,8 @@ final class ImportedPhotoPreviewChecks {
     var exif = new ExifInterface(destination.getPath());
     exif.setAttribute(ExifInterface.TAG_ORIENTATION, "6");
     exif.setAttribute(ExifInterface.TAG_MODEL, model);
+    exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2025:02:03 04:05:06");
+    exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+09:00");
     exif.saveAttributes();
   }
 

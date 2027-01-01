@@ -684,6 +684,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
       int inspected = 0, writes = 0;
       if (sdRebuild != null) sdRebuild.metadataStarted();
       try (ArchiveStore store = new ArchiveStore(c)) {
+        ImportedPhotoPreviews imported = new ImportedPhotoPreviews(c);
         metadata = store.metadataSnapshot();
         Map<String, ArchiveStore.RawMetadata> e2Metadata =
             E2Cleanup.localIndexMetadata(c, photos, metadata, cancelled);
@@ -699,6 +700,7 @@ final class GalleryIndex extends SQLiteOpenHelper {
             String key = p.archiveKey();
             ArchiveStore.RawMetadata meta = metadata.get(key);
             boolean insert = false;
+            RawPreview.BurstFrame frame = null;
             if (meta == null) {
               if (p.isArchived()) {
                 meta =
@@ -708,6 +710,13 @@ final class GalleryIndex extends SQLiteOpenHelper {
               } else {
                 // A concurrent producer can fill the cache after the initial snapshot.
                 if (!p.isVideo()) meta = store.readMetadata(key);
+                if (meta == null && !p.isVideo()) {
+                  meta = imported.captureMetadata(p);
+                  if (meta != null) {
+                    insert = true;
+                    frame = meta.burstFrame;
+                  }
+                }
                 if (meta == null) {
                   try {
                     long started = android.os.SystemClock.elapsedRealtimeNanos();
@@ -728,7 +737,6 @@ final class GalleryIndex extends SQLiteOpenHelper {
               }
             }
             if (meta == null) continue;
-            RawPreview.BurstFrame frame = null;
             if (meta.burstFrame == null
                 && burstGapMillis > 0
                 && meta.taken > 0

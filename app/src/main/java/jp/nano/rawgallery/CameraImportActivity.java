@@ -1169,7 +1169,10 @@ public final class CameraImportActivity extends AppCompatActivity {
     ImportProgressPresentation presentation = ImportProgressPresentation.current();
     setText(
         result, !active && connectionFailure != null ? connectionFailure : presentation.primary);
-    fileBar.setVisibility(active && presentation.filePercent >= 0 ? View.VISIBLE : View.GONE);
+    fileBar.setVisibility(
+        active && presentation.filePercent >= 0
+            ? View.VISIBLE
+            : presentation.reserveFileBar ? View.INVISIBLE : View.GONE);
     if (presentation.filePercent >= 0) fileBar.setProgressCompat(presentation.filePercent, false);
     setText(progressDetail, presentation.secondary);
     progressDetail.setVisibility(presentation.secondary.isEmpty() ? View.GONE : View.VISIBLE);

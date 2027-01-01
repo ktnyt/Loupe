@@ -140,6 +140,7 @@ final class CameraImportProgressChecks {
             require(!text.contains("読取"), "unknown bytes not zero");
           });
       capture(t, screen, dir, size + "-content-two");
+      checkPhotoProgress(t, activity, dir, refresh);
       try (var file = new SdFileProgress(SdFileProgress.Phase.VIDEO, 4L << 30, 1)) {
         file.advance(1L << 30);
         TagDetailChecks.ui(
@@ -482,6 +483,62 @@ final class CameraImportProgressChecks {
               } catch (Exception e) {
                 throw new AssertionError(e);
               }
+          });
+    }
+  }
+
+  private static void checkPhotoProgress(
+      Instrumentation t, CameraImportActivity activity, File dir, Runnable refresh)
+      throws Exception {
+    var root = activity.getWindow().getDecorView();
+    android.widget.ProgressBar bar = root.findViewWithTag("sd-file-progress");
+    var stop = control(activity, "stop");
+    var baseline = ImportProgressPresentation.current();
+    int stopTop = stop.getTop();
+    try (var photo = new SdFileProgress(SdFileProgress.Phase.PHOTO, 4L << 20, 1)) {
+      photo.advance(1L << 20);
+      // Pass the previous 500 ms cutoff before sampling the short transfer.
+      SystemClock.sleep(650);
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            refresh.run();
+            require(
+                bar.getVisibility() == View.INVISIBLE
+                    && ImportProgressPresentation.current().text().equals(baseline.text()),
+                "quick photo keeps batch presentation and reserves the bar");
+          });
+      capture(t, activity, dir, "photo-quick");
+      awaitUi(t, () -> SdFileProgress.current() != null, "long photo detail available");
+      TagDetailChecks.ui(t, refresh);
+      capture(t, activity, dir, "photo-long");
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            var shown = ImportProgressPresentation.current();
+            require(
+                shown.primary.equals(baseline.primary)
+                    && shown.accessibility().contains("1件目 · 25% · 1.0 MiB / 4.0 MiB")
+                    && bar.isShown()
+                    && bar.getProgress() == 25
+                    && stop.getTop() == stopTop,
+                "slow photo shows bytes and percent without moving controls");
+          });
+    }
+    try (var next = new SdFileProgress(SdFileProgress.Phase.PHOTO, 4L << 20, 2)) {
+      next.advance(1024);
+      TagDetailChecks.ui(t, refresh);
+      capture(t, activity, dir, "photo-next");
+      TagDetailChecks.ui(
+          t,
+          () -> {
+            require(
+                bar.getVisibility() == View.INVISIBLE
+                    && stop.getTop() == stopTop
+                    && baseline
+                        .accessibility()
+                        .contentEquals(control(activity, "progress").getContentDescription()),
+                "next photo clears stale progress and keeps the stop button in place");
           });
     }
   }

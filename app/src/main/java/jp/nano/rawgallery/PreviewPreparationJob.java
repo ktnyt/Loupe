@@ -266,7 +266,7 @@ public final class PreviewPreparationJob extends JobService {
   }
 
   // Preserve existing previews: do not count bytes that require cache eviction.
-  private static boolean lowSpace(Context context) {
+  static boolean lowSpace(Context context) {
     return new android.os.StatFs(context.getFilesDir().getPath()).getAvailableBytes()
         < 1024L * 1024 * 1024;
   }
