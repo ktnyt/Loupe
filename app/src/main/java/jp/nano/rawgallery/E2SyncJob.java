@@ -34,6 +34,7 @@ public final class E2SyncJob extends JobService {
       new java.util.concurrent.locks.ReentrantLock();
   private final ExecutorService worker = new DiagnosticExecutor("E2SyncJob.worker", 1);
   private JobParameters current;
+  private volatile android.net.Network assigned;
   private AtomicBoolean stopped;
   private volatile Thread runningThread;
 
@@ -314,6 +315,8 @@ public final class E2SyncJob extends JobService {
     E2AutoSync.state(this).edit().remove("scheduledAt").remove("quotaStopped").apply();
     Log.i("LoupeE2Flow", "job start id=" + params.getJobId());
     current = params;
+    assigned = network;
+    String target = E2AutoSync.state(this).getString("destination", "");
     AtomicBoolean cancel = new AtomicBoolean();
     stopped = cancel;
     worker.execute(
@@ -321,23 +324,34 @@ public final class E2SyncJob extends JobService {
           runningThread = Thread.currentThread();
           E2AutoSync.FollowUp followUp = E2AutoSync.FollowUp.NONE;
           try {
-            java.util.function.BooleanSupplier halted =
-                () -> cancel.get() || !enabled(this) || !E2Archive.unmetered(this, network);
             java.util.function.LongConsumer estimate =
                 requested
                     ? bytes -> {
-                      if (!cancel.get())
-                        updateEstimatedNetworkBytes(params, JobInfo.NETWORK_BYTES_UNKNOWN, bytes);
+                      if (!cancel.get()) {
+                        try {
+                          updateEstimatedNetworkBytes(params, 0, bytes);
+                        } catch (RuntimeException unavailable) {
+                          Log.w("LoupeE2Flow", "job estimate unavailable");
+                        }
+                      }
                     }
                     : null;
-            do {
-              followUp = E2AutoSync.run(getApplicationContext(), network, halted, estimate);
-              // A UI request covers the remaining originals, across bounded checkpoint batches.
-              // A normal job always yields here. No progress, low space and errors also yield.
-            } while (requested
-                && followUp.destination() != null
-                && !halted.getAsBoolean()
-                && followUp.destination().equals(E2Settings.configuredBucket(this)));
+            while (true) {
+              android.net.Network selected = assigned;
+              java.util.function.BooleanSupplier halted =
+                  () ->
+                      cancel.get()
+                          || !enabled(this)
+                          || selected == null
+                          || !selected.equals(assigned)
+                          || !E2Archive.unmetered(this, selected);
+              followUp = E2AutoSync.run(getApplicationContext(), selected, halted, estimate);
+              if (!requested || cancel.get() || !ready(this, target)) break;
+              // Restart from the saved prefix when Android hands off to another eligible network.
+              if (!java.util.Objects.equals(selected, assigned)
+                  && E2Archive.unmetered(this, assigned)) continue;
+              if (!target.equals(followUp.destination()) || halted.getAsBoolean()) break;
+            }
           } finally {
             runningThread = null;
             E2AutoSync.FollowUp result = followUp;
@@ -352,6 +366,17 @@ public final class E2SyncJob extends JobService {
                       JobState.Kind kind;
                       synchronized (E2Settings.DESTINATION_LOCK) {
                         kind = E2AutoSync.snapshot(this, false).kind;
+                        if (requested
+                            && !cancel.get()
+                            && kind != JobState.Kind.COMPLETE
+                            && (kind == JobState.Kind.PAUSED
+                                || !E2Archive.unmetered(this, assigned))
+                            && ready(this, target)) {
+                          // Preserve the explicit transfer request instead of falling back to
+                          // a quota-limited scheduled job when the assigned network disappears.
+                          jobFinished(params, true);
+                          return;
+                        }
                         boolean rearmed = media && enabled(this) && scheduleMediaJob(this);
                         if (!rearmed) jobFinished(params, media && enabled(this));
                         if (!cancel.get()
@@ -396,6 +421,13 @@ public final class E2SyncJob extends JobService {
       // The original delay distinguishes both new and already scheduled retries from catch-up jobs.
       if (pending != null && pending.getMinLatencyMillis() == RETRY_DELAY_MS) scheduler.cancel(id);
     }
+  }
+
+  @Override
+  public void onNetworkChanged(JobParameters params) {
+    if (current != null
+        && current.getJobId() == params.getJobId()
+        && params.getJobId() == REQUESTED) assigned = params.getNetwork();
   }
 
   @Override
