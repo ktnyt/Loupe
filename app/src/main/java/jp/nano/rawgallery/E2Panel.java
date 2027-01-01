@@ -423,6 +423,18 @@ final class E2Panel {
     if (expanded
         && (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity)))
       recount(false);
+    long scheduled = current ? preferences.getLong("scheduledAt", 0) : 0;
+    boolean queuedAfterCompletion =
+        state.kind == JobState.Kind.COMPLETE && scheduled > 0 && scheduled >= state.updatedAt;
+    if (queuedAfterCompletion)
+      state =
+          JobState.observed(
+              JobState.Kind.WAITING,
+              state.updatedAt,
+              state.countsKnown,
+              state.ready,
+              state.total,
+              state.failed);
     boolean sameCatalog = current && target.equals(preferences.getString("catalogDestination", ""));
     boolean catalogSaved = sameCatalog && preferences.getInt("catalogRows", 0) > 0;
     boolean catalogFailure =
@@ -446,7 +458,7 @@ final class E2Panel {
             && state.kind == JobState.Kind.RUNNING
             && preferences.getBoolean("publishingCatalog", false);
     boolean scopedCounts = current && state.countsKnown;
-    boolean known = scopedCounts && state.kind != JobState.Kind.UNKNOWN;
+    boolean known = scopedCounts && !queuedAfterCompletion && state.kind != JobState.Kind.UNKNOWN;
     boolean previous =
         !known
             && (scopedCounts
@@ -503,7 +515,6 @@ final class E2Panel {
           counts += " · 転送残り " + estimate(rate.remainingSeconds());
       }
     }
-    long scheduled = current ? preferences.getLong("scheduledAt", 0) : 0;
     if (current
         && !E2SyncJob.running()
         && state.kind != JobState.Kind.COMPLETE
