@@ -536,6 +536,10 @@ final class E2AutoSync {
       }
       E2SourceVolumes volumes = new E2SourceVolumes(context);
       var sources = volumes.inventory(preferences, photos);
+      // An interrupted sweep must also commit its verified receipts. No cleanup is
+      // allowed with a missing source, even when the publication succeeds.
+      SourcePublication publishReceipts =
+          continuing -> E2CatalogSync.finish(context, e2, bucket, stopped, null, continuing);
       if (!sources.newlyMissing().isEmpty()) {
         step = SyncStep.SOURCE_WAIT;
         return waitForSource(
@@ -547,7 +551,8 @@ final class E2AutoSync {
             sources.missing(),
             sources.newlyMissing(),
             null,
-            0);
+            0,
+            publishReceipts);
       }
       boolean deferred = !sources.missing().isEmpty();
       if (deferred && photos.removeIf(photo -> sources.missing().contains(photo.volume())))
@@ -619,7 +624,8 @@ final class E2AutoSync {
             missing,
             Set.of(batch.interruptedVolume),
             batch,
-            total);
+            total,
+            publishReceipts);
       }
       boolean unfinished = batch.processed() < total;
       boolean resume = batch.shouldContinue(total, readyBefore);
@@ -742,6 +748,10 @@ final class E2AutoSync {
     }
   }
 
+  interface SourcePublication {
+    void finish(boolean continuing) throws Exception;
+  }
+
   static FollowUp waitForSource(
       Context context,
       SharedPreferences prefs,
@@ -751,7 +761,8 @@ final class E2AutoSync {
       Set<String> missing,
       Set<String> newlyMissing,
       Batch batch,
-      int total)
+      int total,
+      SourcePublication publication)
       throws Exception {
     long started = SystemClock.elapsedRealtime();
     // A source may disappear between two sweeps, before this one's cursor exists.
@@ -775,6 +786,8 @@ final class E2AutoSync {
         "LoupeE2Flow",
         "transfer source_wait ready=" + ready + " total=" + total + " failed=" + failed);
     boolean back = volumes.await(newlyMissing, stopped);
+    requireDestination(context, bucket, stopped);
+    publication.finish(back);
     synchronized (E2Settings.DESTINATION_LOCK) {
       requireDestination(context, bucket, stopped);
       prefs
@@ -1089,6 +1102,36 @@ final class E2AutoSync {
         .toArray(String[]::new);
   }
 
+  private static String matchingNames(String[] patterns) {
+    return "("
+        + String.join(
+            " OR ",
+            Collections.nCopies(patterns.length, MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"))
+        + ")";
+  }
+
+  // A mounted card may remain absent from the combined media index for several seconds.
+  static boolean hasIndexedSource(Context context, String volume) {
+    String[] patterns = mediaPatterns();
+    var args = new android.os.Bundle();
+    args.putString(
+        android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+        MediaStore.MediaColumns.VOLUME_NAME + " = ? AND " + matchingNames(patterns));
+    String[] values = new String[patterns.length + 1];
+    values[0] = volume;
+    System.arraycopy(patterns, 0, values, 1, patterns.length);
+    args.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, values);
+    args.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, 1);
+    try (Cursor rows =
+        context
+            .getContentResolver()
+            .query(MediaStore.Files.getContentUri("external"), new String[] {"_id"}, args, null)) {
+      return rows != null && rows.moveToFirst();
+    } catch (RuntimeException unavailable) {
+      return false;
+    }
+  }
+
   /** Keeps MediaStore identities separate from unrelated document-tree and Amazon rows. */
   static List<Candidate> candidates(Context context) throws Exception {
     if (!E2Settings.hasPhotoAccess(context)) throw new SecurityException("オリジナルへのアクセスが必要です");
@@ -1105,13 +1148,7 @@ final class E2AutoSync {
       MediaStore.MediaColumns.VOLUME_NAME
     };
     String[] patterns = mediaPatterns();
-    String where =
-        "("
-            + String.join(
-                " OR ",
-                Collections.nCopies(
-                    patterns.length, MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"))
-            + ")";
+    String where = matchingNames(patterns);
     List<Candidate> photos = new ArrayList<>();
     java.util.Map<String, String> versions = new java.util.HashMap<>();
     try (Cursor rows =

@@ -36,7 +36,8 @@ final class E2TransferNotice implements Runnable {
         PendingIntent.getActivity(
             context, ID, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     boolean counted = state != null && state.countsKnown && state.total > 0;
-    boolean waiting = state != null && E2SourceVolumes.waiting(E2AutoSync.state(context));
+    boolean waiting =
+        !publishing && state != null && E2SourceVolumes.waiting(E2AutoSync.state(context));
     String detail =
         waiting
             ? "外部ストレージの再接続待ち"

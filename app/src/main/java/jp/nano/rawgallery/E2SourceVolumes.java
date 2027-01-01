@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Tracks removable sources separately from cloud destinations and transfer receipts. */
@@ -27,13 +28,22 @@ final class E2SourceVolumes {
   private final Supplier<Set<String>> readable;
   private final LongSupplier elapsed;
   private final Sleep delay;
-  private long nextGrace;
+  private final Predicate<String> indexed;
 
   E2SourceVolumes(Context context) {
-    this(() -> mounted(context), SystemClock::elapsedRealtime, Thread::sleep);
+    this(
+        () -> mounted(context),
+        SystemClock::elapsedRealtime,
+        Thread::sleep,
+        volume -> E2AutoSync.hasIndexedSource(context, volume));
   }
 
-  E2SourceVolumes(Supplier<Set<String>> readable, LongSupplier elapsed, Sleep delay) {
+  E2SourceVolumes(
+      Supplier<Set<String>> readable,
+      LongSupplier elapsed,
+      Sleep delay,
+      Predicate<String> indexed) {
+    this.indexed = indexed;
     this.readable = readable;
     this.elapsed = elapsed;
     this.delay = delay;
@@ -81,16 +91,13 @@ final class E2SourceVolumes {
 
   boolean disconnected(E2AutoSync.Candidate candidate, BooleanSupplier stopped)
       throws InterruptedException {
-    if (PhotoStorage.PRIMARY.equals(candidate.volume())
-        || candidate.photo().size <= 0
-        || stopped.getAsBoolean()) return false;
+    if (PhotoStorage.PRIMARY.equals(candidate.volume()) || stopped.getAsBoolean()) return false;
     if (!readable.get().contains(candidate.volume())) return true;
-    // A failed read can precede Android's unmount event. Briefly hold new work
-    // during that lag, without delaying every independently damaged file.
-    long now = elapsed.getAsLong();
-    if (now < nextGrace) return false;
-    nextGrace = now + 15_000;
-    for (int i = 0; i < 6 && !stopped.getAsBoolean(); i++) {
+    if (candidate.photo().size <= 0 || candidate.photo().size > E2Archive.ORIGINAL_LIMIT)
+      return false;
+    // A failed read can precede Android's unmount event. Each unexpected failure must
+    // bound new admissions, even if an earlier item also failed on this volume.
+    for (int i = 0; i < 12 && !stopped.getAsBoolean(); i++) {
       delay.waitMillis(250);
       if (!readable.get().contains(candidate.volume())) return true;
     }
@@ -104,7 +111,8 @@ final class E2SourceVolumes {
       long left = deadline - elapsed.getAsLong();
       if (left <= 0) return false;
       boolean available = readable.get().containsAll(required);
-      if (available && seen) return !stopped.getAsBoolean();
+      if (available && seen && required.stream().allMatch(indexed))
+        return elapsed.getAsLong() < deadline && !stopped.getAsBoolean();
       seen = available;
       delay.waitMillis(Math.min(1000, left));
     }
