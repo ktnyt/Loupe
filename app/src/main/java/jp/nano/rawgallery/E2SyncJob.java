@@ -23,6 +23,7 @@ public final class E2SyncJob extends JobService {
   private static final int CONTINUATION = 79;
   private static final int MEDIA_CHANGED = 80;
   private static final int REQUESTED = 81;
+  private static final String REQUEST_TOKEN = "explicitBackupRequest";
   private E2TransferNotice notice;
   private static final long RETRY_DELAY_MS = 15 * 60 * 1000L;
   private static final long RECOVERY_INTERVAL_MS = 12 * 60 * 60 * 1000L;
@@ -80,6 +81,7 @@ public final class E2SyncJob extends JobService {
     setting
         .remove("scheduledAt")
         .remove("quotaStopped")
+        .remove(REQUEST_TOKEN)
         .remove("itemError")
         .remove("itemErrorAt")
         .remove("catalogDestination")
@@ -215,10 +217,23 @@ public final class E2SyncJob extends JobService {
     }
   }
 
-  static JobInfo requestedJob(Context context) {
+  static JobInfo requestedJob(Context context, String token) {
     JobInfo.Builder builder = job(REQUESTED, new ComponentName(context, E2SyncJob.class));
+    android.os.PersistableBundle extras = new android.os.PersistableBundle();
+    extras.putString(REQUEST_TOKEN, token);
+    builder.setExtras(extras);
     if (android.os.Build.VERSION.SDK_INT >= 34) builder.setUserInitiated(true);
     return builder.build();
+  }
+
+  static boolean currentRequest(Context context, int id, android.os.PersistableBundle extras) {
+    if (id != REQUESTED) return true;
+    String current = E2AutoSync.state(context).getString(REQUEST_TOKEN, "");
+    return !current.isEmpty() && current.equals(extras.getString(REQUEST_TOKEN));
+  }
+
+  private boolean matches(JobParameters params) {
+    return currentRequest(this, params.getJobId(), params.getExtras());
   }
 
   private static boolean ready(Context context, String bucket) {
@@ -238,8 +253,10 @@ public final class E2SyncJob extends JobService {
       if (android.os.Build.VERSION.SDK_INT >= 34) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         try {
+          String token = java.util.UUID.randomUUID().toString();
           if (scheduler.canRunUserInitiatedJobs()
-              && scheduler.schedule(requestedJob(context)) == JobScheduler.RESULT_SUCCESS) {
+              && E2AutoSync.state(context).edit().putString(REQUEST_TOKEN, token).commit()
+              && scheduler.schedule(requestedJob(context, token)) == JobScheduler.RESULT_SUCCESS) {
             E2AutoSync.state(context)
                 .edit()
                 .putLong("scheduledAt", System.currentTimeMillis())
@@ -297,7 +314,7 @@ public final class E2SyncJob extends JobService {
 
   @Override
   public boolean onStartJob(JobParameters params) {
-    if (!enabled(this)) return false;
+    if (!enabled(this) || !matches(params)) return false;
     boolean requested = android.os.Build.VERSION.SDK_INT >= 34 && params.isUserInitiatedJob();
     boolean media = params.getJobId() == MEDIA_CHANGED;
     if (!media) ensureMediaJob(this);
@@ -337,16 +354,18 @@ public final class E2SyncJob extends JobService {
                     }
                     : null;
             while (true) {
+              if (!matches(params)) break;
               android.net.Network selected = assigned;
               java.util.function.BooleanSupplier halted =
                   () ->
                       cancel.get()
                           || !enabled(this)
+                          || !matches(params)
                           || selected == null
                           || !selected.equals(assigned)
                           || !E2Archive.unmetered(this, selected);
               followUp = E2AutoSync.run(getApplicationContext(), selected, halted, estimate);
-              if (!requested || cancel.get() || !ready(this, target)) break;
+              if (!requested || cancel.get() || !matches(params) || !ready(this, target)) break;
               // Restart from the saved prefix when Android hands off to another eligible network.
               if (!java.util.Objects.equals(selected, assigned)
                   && E2Archive.unmetered(this, assigned)) continue;
@@ -366,6 +385,10 @@ public final class E2SyncJob extends JobService {
                       JobState.Kind kind;
                       synchronized (E2Settings.DESTINATION_LOCK) {
                         kind = E2AutoSync.snapshot(this, false).kind;
+                        if (!matches(params)) {
+                          jobFinished(params, false);
+                          return;
+                        }
                         if (requested
                             && !cancel.get()
                             && kind != JobState.Kind.COMPLETE
@@ -446,7 +469,7 @@ public final class E2SyncJob extends JobService {
       current = null;
       interrupt();
     }
-    return enabled(this);
+    return enabled(this) && matches(params);
   }
 
   private void stopNotice() {

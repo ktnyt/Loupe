@@ -103,7 +103,16 @@ final class E2TransferDashboardChecks {
       upload.edit().putBoolean("quotaStopped", true).commit();
       requireText(test, activity, "バックグラウンド実行時間の上限", false);
       upload.edit().remove("quotaStopped").commit();
-      var request = E2SyncJob.requestedJob(context);
+      var request = E2SyncJob.requestedJob(context, "fixture-id");
+      upload.edit().putString("explicitBackupRequest", "fixture-id").commit();
+      if (!E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Current transfer rejected");
+      upload.edit().remove("explicitBackupRequest").commit();
+      if (E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Revoked request was reused");
+      upload.edit().putString("explicitBackupRequest", "replacement").commit();
+      if (E2SyncJob.currentRequest(context, request.getId(), request.getExtras()))
+        throw new AssertionError("Reconfigured request was reused");
       if (!request.isRequireStorageNotLow()
           || request.getRequiredNetwork() == null
           || !request
