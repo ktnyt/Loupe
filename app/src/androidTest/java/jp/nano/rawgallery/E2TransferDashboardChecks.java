@@ -164,6 +164,25 @@ final class E2TransferDashboardChecks {
           requireText(test, activity, "原本の転送残り 約", false);
           requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
           capture(context, test, "e2-transfer-dashboard.png");
+          upload
+              .edit()
+              .putString("catalogDestination", bucket)
+              .putLong("catalogAt", System.currentTimeMillis())
+              .putLong("catalogMs", 90000)
+              .putInt("catalogRows", 135000)
+              .commit();
+          requireText(test, activity, "同期の残り 約", false);
+          requireText(test, activity, "復元一覧の更新時間を含む", false);
+          upload.edit().putBoolean("publishingCatalog", true).commit();
+          requireText(test, activity, "直前の目安 · 同期の残り 約", false);
+          upload
+              .edit()
+              .putBoolean("publishingCatalog", false)
+              .remove("catalogDestination")
+              .remove("catalogMs")
+              .remove("catalogRows")
+              .remove("catalogAt")
+              .commit();
           rateField.set(
               null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 1, now));
           requireText(test, activity, "転送量が未確定のため、残り時間は未定です", false);

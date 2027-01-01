@@ -191,7 +191,8 @@ final class E2AutoSync {
   private record RateHistory(String inventory, long started, List<Sample> samples) {}
 
   static final class RecentTransfers {
-    private static final long WINDOW_MS = 60_000;
+    private static final long WINDOW_MS = 10 * 60_000L;
+    private static final long WARM_UP_MS = 30_000;
     private static final long FRESH_MS = 15_000;
 
     final String bucket;
@@ -220,9 +221,13 @@ final class E2AutoSync {
       samples.addAll(previous);
     }
 
-    synchronized void remember(String inventory) {
-      if (!samples.isEmpty())
-        continuation = new RateHistory(inventory, started, new ArrayList<>(samples));
+    synchronized void remember(String inventory, long catalogMs) {
+      // The catalog is budgeted separately. Preserve transfer speed across this known pause only.
+      if (samples.isEmpty() || catalogMs < 0 || catalogMs > WINDOW_MS) return;
+      List<Sample> previous = new ArrayList<>(samples.size());
+      for (Sample sample : samples)
+        previous.add(new Sample(sample.time() + catalogMs, sample.bytes()));
+      continuation = new RateHistory(inventory, started + catalogMs, previous);
     }
 
     long jobBytes() {
@@ -245,19 +250,21 @@ final class E2AutoSync {
 
     synchronized Rate estimate(long now) {
       boolean partial = unknownCount != 0;
-      long from = Math.max(started, now - WINDOW_MS);
+      Rate measuring = new Rate(0, -1, partial, remainingBytes > 0);
+      if (samples.size() < 2) return measuring;
+      // Measure between completions so the estimate does not sawtooth on each UI refresh.
+      long end = samples.getLast().time();
+      if (now - end > FRESH_MS || now < end) return measuring;
+      long from = Math.max(started, end - WINDOW_MS);
       trim(from);
-      long elapsed = now - from;
-      if (samples.size() < 2 || elapsed < 2000 || now - samples.getLast().time() > FRESH_MS)
-        return new Rate(0, -1, partial, remainingBytes > 0);
+      long elapsed = end - from;
+      if (samples.size() < 2 || elapsed < 2000) return measuring;
       long bytes = 0;
       for (Sample sample : samples) bytes += sample.bytes();
       double speed = bytes * 1000.0 / elapsed;
-      return new Rate(
-          speed,
-          remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1,
-          partial,
-          remainingBytes > 0);
+      long seconds = remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1;
+      if (seconds >= 900 && elapsed < WARM_UP_MS) return measuring;
+      return new Rate(speed, seconds, partial, remainingBytes > 0);
     }
 
     private void trim(long from) {
@@ -471,7 +478,9 @@ final class E2AutoSync {
           unfinished || batch.lowSpace
               ? null
               : E2Cleanup.plan(context, e2, photos, bucket, stopped);
+      long catalogStart = SystemClock.elapsedRealtime();
       boolean catalogFailed = E2CatalogSync.finish(context, e2, bucket, stopped, cleanup, resume);
+      long catalogElapsed = SystemClock.elapsedRealtime() - catalogStart;
       step = SyncStep.SAVE;
       // Missing row generations still require the fallback byte check on future sweeps.
       boolean settle =
@@ -519,7 +528,7 @@ final class E2AutoSync {
               + " elapsed_ms="
               + (SystemClock.elapsedRealtime() - started));
       if (resume) {
-        recent.remember(inventory);
+        recent.remember(inventory, catalogElapsed);
         return new FollowUp(bucket, false);
       }
       return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)

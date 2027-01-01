@@ -20,6 +20,25 @@ final class E2CatalogSync {
     return !continuing || last <= 0 || now < last || now - last >= PUBLISH_INTERVAL_MS;
   }
 
+  // A sweep publishes at transfer boundaries after the interval, and once at the end.
+  // Only use timings measured for a recent, successful publication at this destination.
+  static long estimatedSyncSeconds(long transferSeconds, long last, long duration, long now) {
+    if (transferSeconds <= 0
+        || last <= 0
+        || now < last
+        || now - last > 4 * PUBLISH_INTERVAL_MS
+        || duration <= 0
+        || duration > PUBLISH_INTERVAL_MS) return -1;
+    long interval = PUBLISH_INTERVAL_MS / 1000;
+    long age = Math.min(interval - 1, (now - last) / 1000);
+    try {
+      long writes = 1 + Math.addExact(transferSeconds - 1, age) / interval;
+      return Math.addExact(transferSeconds, Math.multiplyExact(writes, (duration + 999) / 1000));
+    } catch (ArithmeticException tooLong) {
+      return -1;
+    }
+  }
+
   static void saved(
       SharedPreferences prefs, String bucket, int rows, long elapsed, boolean pending) {
     if (!bucket.equals(prefs.getString("destination", ""))) return;

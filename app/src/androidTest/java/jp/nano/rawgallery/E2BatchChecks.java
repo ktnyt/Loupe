@@ -185,6 +185,44 @@ final class E2BatchChecks {
     recent.finished(second);
     check(recent.estimate(start + 17002).remainingSeconds() < 0, "Never show a final time");
 
+    var longRun =
+        new E2AutoSync.RecentTransfers("fixture", new java.util.HashSet<>(), 360000000000L, 0, 0);
+    longRun.verified(20_000_000, 3000, 4000);
+    longRun.verified(20_000_000, 2800, 6000);
+    check(longRun.estimate(6000).remainingSeconds() < 0, "Do not extrapolate hours from startup");
+    longRun.verified(260_000_000, 22000, 30000);
+    check(
+        longRun.estimate(30000).remainingSeconds() == 36000
+            && longRun.estimate(38000).remainingSeconds() == 36000,
+        "An idle UI tick must not change throughput");
+    longRun.remember("same", 90_000);
+    var resumed =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 90000000000L, 0, 122_000);
+    resumed.resume("same", 1);
+    check(
+        resumed.estimate(122_000).remainingSeconds() == 9000,
+        "Reuse throughput across catalog work but not the old remaining bytes");
+    resumed.verified(700_000_000, 40000, 190000);
+    check(
+        resumed.estimate(190000).remainingSeconds() == 9000,
+        "Use the longer history, not just the last minute");
+    resumed.remember("same", 0);
+    var changed =
+        new E2AutoSync.RecentTransfers(
+            "fixture", new java.util.HashSet<>(), 90000000000L, 0, 191000);
+    changed.resume("changed", 100);
+    check(changed.estimate(191000).remainingSeconds() < 0, "Never mix different inventories");
+    long at = 4_000_000;
+    check(
+        E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at) == 990
+            && E2CatalogSync.estimatedSyncSeconds(1800, at, 90_000, at) == 1980
+            && E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at + 70_000) == 1080
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 200_000) == 100
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 3600_001) < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 90_000, at - 1) < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 0, at) < 0,
+        "Budget intermediate and final publications only with usable measurements");
     var known =
         E2AutoSync.remainingTransfers(
             verified, List.of(first, second, receipt), 1, "fixture", () -> false);

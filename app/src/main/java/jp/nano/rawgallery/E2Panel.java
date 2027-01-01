@@ -56,6 +56,10 @@ final class E2Panel {
   private int countRequest;
   private boolean retrying, loadingRecords;
   private boolean countedAccess;
+
+  private record Estimate(String bucket, int total, int ready, int failed, long at, String text) {}
+
+  private Estimate lastEstimate;
   private final TransferRow backup, manualUpload, catalogDownload, originalDownload;
   private final Button connect,
       save,
@@ -470,6 +474,20 @@ final class E2Panel {
     int total = scopedCounts ? state.total : preferences.getInt("lastTotal", 0);
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
     boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
+    boolean canEstimate =
+        current
+            && running
+            && (state.kind == JobState.Kind.RUNNING || continuing)
+            && (known || previous)
+            && ready + failed < total;
+    if (!canEstimate
+        || (lastEstimate != null
+            && (!target.equals(lastEstimate.bucket())
+                || lastEstimate.total() != total
+                || ready < lastEstimate.ready()
+                || failed != lastEstimate.failed()
+                || SystemClock.elapsedRealtime() - lastEstimate.at()
+                    > (publishing ? 180_000 : 15_000)))) lastEstimate = null;
     String backupState =
         continuing
             ? "次の転送を待機中"
@@ -492,9 +510,9 @@ final class E2Panel {
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     backup.render(
         backupState,
-        current && state.kind == JobState.Kind.RUNNING && !known,
-        known ? ready : 0,
-        known ? total : 0);
+        current && state.kind == JobState.Kind.RUNNING && !known && lastEstimate == null,
+        known || lastEstimate != null ? ready : 0,
+        known || lastEstimate != null ? total : 0);
     String counts = "";
     if (known || previous) {
       counts =
@@ -509,25 +527,40 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
-    if (known && state.kind == JobState.Kind.RUNNING && ready + failed < total) {
+    if (canEstimate) {
       E2AutoSync.Rate rate = E2AutoSync.rate(target);
-      if (publishing) {
-        counts += "\n残り時間は原本の転送再開後に再計算します";
-      } else if (rate == null) {
-        counts += "\n残り時間の計算に必要な転送量を確認中";
+      if (publishing || !known || rate == null || continuing) {
+        if (lastEstimate != null) counts += "\n直前の目安 · " + lastEstimate.text();
+        if (publishing) counts += "\n残り時間は原本の転送再開後に再計算します";
+        else if (known && !continuing && lastEstimate == null) counts += "\n残り時間の計算に必要な転送量を確認中";
       } else if (!rate.hasKnownBytes()) {
+        lastEstimate = null;
         counts += rate.partial() ? "\n転送量が未確定のため、残り時間は未定です" : "\n残りの原本の保管状況を確認中";
       } else if (rate.bytesPerSecond() <= 0) {
+        lastEstimate = null;
         counts += "\n原本の転送速度を計測中";
       } else if (rate.remainingSeconds() > 0) {
-        counts +=
-            "\n原本の転送残り "
-                + estimate(rate.remainingSeconds())
-                + " · "
-                + transferSpeed(rate.bytesPerSecond());
-        if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
-        else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
-        else if (failed > 0) counts += "\n失敗分を除く";
+        long syncSeconds =
+            catalogSaved && !catalogFailure
+                ? E2CatalogSync.estimatedSyncSeconds(
+                    rate.remainingSeconds(),
+                    preferences.getLong("catalogAt", 0),
+                    preferences.getLong("catalogMs", 0),
+                    System.currentTimeMillis())
+                : -1;
+        String label =
+            syncSeconds > 0
+                ? "同期の残り " + syncEstimate(syncSeconds)
+                : "原本の転送残り " + syncEstimate(rate.remainingSeconds());
+        String note = "";
+        if (rate.partial() && failed > 0) note = "\n容量や転送の要否が不明な原本、失敗分を除く";
+        else if (rate.partial()) note = "\n容量や転送の要否が不明な原本を除く";
+        else if (failed > 0) note = "\n失敗分を除く";
+        counts += "\n" + label + " · " + transferSpeed(rate.bytesPerSecond());
+        if (syncSeconds > 0) counts += "\n復元一覧の更新時間を含む";
+        counts += note;
+        lastEstimate =
+            new Estimate(target, total, ready, failed, SystemClock.elapsedRealtime(), label + note);
       }
     }
     if (current
@@ -632,6 +665,11 @@ final class E2Panel {
   private String transferSpeed(double bytesPerSecond) {
     return android.text.format.Formatter.formatShortFileSize(activity, (long) bytesPerSecond)
         + "/s";
+  }
+
+  private String syncEstimate(long seconds) {
+    // Long transfers are approximate; avoid suggesting minute-level accuracy.
+    return estimate(seconds < 3600 ? seconds : ((seconds - 1) / 300 + 1) * 300);
   }
 
   private String estimate(long seconds) {
