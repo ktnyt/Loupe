@@ -148,7 +148,10 @@ final class E2TransferDashboardChecks {
       record(upload, JobState.Kind.PARTIAL, true);
       requireText(test, activity, "復元一覧の保存に失敗", false);
       requireText(test, activity, "15分以降", false);
-      upload.edit().remove("syncStep").commit();
+      upload.edit().putString("failureReason", E2Archive.LOW_SPACE_MESSAGE).commit();
+      requireText(test, activity, E2Archive.LOW_SPACE_MESSAGE, false);
+      requireText(test, activity, "15分以降", false);
+      upload.edit().remove("syncStep").remove("failureReason").commit();
       record(upload, JobState.Kind.PAUSED, false);
       requireText(test, activity, "自動バックアップ · 中断 · 再開待ち", false);
       record(upload, JobState.Kind.COMPLETE, true);
@@ -286,11 +289,21 @@ final class E2TransferDashboardChecks {
           var button = findUpdate(activity.getWindow().getDecorView());
           if (button == null || !button.isEnabled() || !button.performClick())
             throw new AssertionError("Pending inventory refresh is unavailable");
-          if (!hasText(activity.getWindow().getDecorView(), " 集計", false))
+          if (button.isEnabled() || !hasText(activity.getWindow().getDecorView(), " 集計", false))
             throw new AssertionError("Lost previous inventory");
           button.requestRectangleOnScreen(
               new android.graphics.Rect(0, 0, button.getWidth(), button.getHeight()), true);
         });
+    long deadline = SystemClock.elapsedRealtime() + 6000;
+    boolean[] done = {false};
+    do {
+      test.runOnMainSync(
+          () -> done[0] = findUpdate(activity.getWindow().getDecorView()).isEnabled());
+      if (done[0]) break;
+      SystemClock.sleep(100);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    if (!done[0] || hasText(test, activity, "集計できません", false))
+      throw new AssertionError("Inventory did not refresh");
     requireText(test, activity, " 集計", false);
     test.waitForIdleSync();
     capture(context, test, "e2-pending-dashboard.png");

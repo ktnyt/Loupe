@@ -14,6 +14,9 @@ final class E2Pending {
 
   private static final DiagnosticExecutor inventory = new DiagnosticExecutor("E2Pending", 1);
 
+  // A transfer may change receipts continuously. Avoid a full sweep on every app switch.
+  private static final long RECOUNT_INTERVAL_MS = 60_000;
+
   // Serialize requests across screen recreation. Only the display summary is cached.
   static void request(
       Context context,
@@ -42,14 +45,24 @@ final class E2Pending {
             show.accept(previous, true);
             return;
           }
+          long age = System.currentTimeMillis() - cache.getLong("at", 0);
+          if (!force
+              && !previous.isEmpty()
+              && age >= 0
+              && age < RECOUNT_INTERVAL_MS
+              && mounted(context).equals(cache.getStringSet("mounted", null))) {
+            show.accept(previous + "\n前回の集計です。最新の内訳は再集計で確認できます。", true);
+            return;
+          }
           if (!previous.isEmpty()) show.accept(previous + "\n更新中…", false);
+          Set<String> volumes = mounted(context);
           Result result = read(context, bucket);
           if (!allowed(context, bucket) || !volume.equals(PhotoStorage.selected(context))) {
             show.accept("保存先か権限が変わりました。再集計してください", true);
             return;
           }
           if (!result.valid) {
-            cache.edit().remove("stamp").apply();
+            cache.edit().remove("stamp").remove("at").apply();
             show.accept((previous.isEmpty() ? "" : previous + "\n") + result.text, true);
             return;
           }
@@ -61,6 +74,8 @@ final class E2Pending {
               before != null && before.equals(stamp(context, bucket, volume)) ? before : null;
           cache
               .edit()
+              .putLong("at", System.currentTimeMillis())
+              .putStringSet("mounted", volumes)
               .putString("bucket", bucket)
               .putString("volume", volume)
               .putString("summary", summary)
@@ -68,6 +83,14 @@ final class E2Pending {
               .apply();
           show.accept(summary, true);
         });
+  }
+
+  private static Set<String> mounted(Context context) {
+    try {
+      return MediaStore.getExternalVolumeNames(context);
+    } catch (RuntimeException unavailable) {
+      return Set.of();
+    }
   }
 
   private static boolean allowed(Context context, String bucket) {

@@ -490,7 +490,9 @@ final class E2Panel {
     if (catalogFailure
         && E2Settings.hasMediaAccess(activity)
         && E2SyncJob.fullMediaConsent(activity)) {
-      reason = "端末の原本は残しています。失敗から15分以降、Wi-Fiなどの非従量制回線に接続し、空き容量が十分なときに再試行します。";
+      reason =
+          (E2Archive.LOW_SPACE_MESSAGE.equals(reason) ? reason + "\n" : "")
+              + "端末の原本は残しています。失敗から15分以降、Wi-Fiなどの非従量制回線に接続し、空き容量が十分なときに再試行します。";
     }
     if (!reason.isEmpty()) counts = counts.isEmpty() ? reason : counts + "\n" + reason;
     updateText(uploadCounts, counts);
