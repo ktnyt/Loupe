@@ -247,6 +247,7 @@ final class E2AutoSync {
   }
 
   static FollowUp run(Context context, Network network, BooleanSupplier stopped) {
+    android.util.Log.i("LoupeVideo", "SYNC worker started");
     OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.STARTED);
     long admissionDeadline = SystemClock.elapsedRealtime() + ADMISSION_MS;
     SharedPreferences preferences = state(context);

@@ -87,7 +87,32 @@ final class E2Pending {
 
   private record Result(String text, boolean valid) {}
 
+  // Temporary recording harness. The UI and aggregation use the current release implementation.
+  static volatile List<E2AutoSync.Candidate> sample;
+  static volatile Set<String> receipts;
+  static final java.util.concurrent.atomic.AtomicInteger starts =
+      new java.util.concurrent.atomic.AtomicInteger();
+
   private static Result read(Context context, String bucket) {
+    if (sample != null
+        && "ranchu".equals(android.os.Build.HARDWARE)
+        && "sample-photos".equals(bucket)) {
+      int n = starts.incrementAndGet();
+      long start = android.os.SystemClock.elapsedRealtime();
+      android.util.Log.i("LoupeVideo", "inventory start " + n);
+      try {
+        return new Result(summary(context, sample, receipts, bucket, "abcd-1234", "SDカード", true),true);
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      } finally {
+        android.util.Log.i(
+            "LoupeVideo",
+            "inventory end "
+                + n
+                + " elapsed ms "
+                + (android.os.SystemClock.elapsedRealtime() - start));
+      }
+    }
     try (ArchiveStore records = E2Settings.openRecords(context)) {
       String volume = PhotoStorage.selected(context);
       Set<String> mounted = MediaStore.getExternalVolumeNames(context);
