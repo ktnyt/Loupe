@@ -466,6 +466,18 @@ final class E2TransferDashboardChecks {
           }
           if (!input.requestFocusFromTouch())
             throw new AssertionError("Cannot focus catalog search");
+          input.getWindowInsetsController().show(android.view.WindowInsets.Type.ime());
+        });
+    long deadline = SystemClock.elapsedRealtime() + 7000;
+    boolean[] showing = {false};
+    do {
+      test.runOnMainSync(() -> showing[0] = keyboardInset(input) > 0);
+      if (showing[0]) break;
+      SystemClock.sleep(100);
+    } while (SystemClock.elapsedRealtime() < deadline);
+    if (!showing[0]) throw new AssertionError("Expected on-screen keyboard for catalog search");
+    test.runOnMainSync(
+        () -> {
           input.setText("photo-");
           input.setText("photo-27.jpg");
           if (!"検索中…".contentEquals(count.getText()) || list.getChildCount() != 0)
@@ -491,12 +503,22 @@ final class E2TransferDashboardChecks {
         () -> {
           if (!fullyVisible(input) || !fullyVisible(count) || list.getChildCount() != 0)
             throw new AssertionError("Empty result must remain next to search");
+          input.getWindowInsetsController().hide(android.view.WindowInsets.Type.ime());
         });
+  }
+
+  private static int keyboardInset(View view) {
+    var insets = view.getRootWindowInsets();
+    int ime = android.view.WindowInsets.Type.ime();
+    return insets != null && insets.isVisible(ime) ? insets.getInsets(ime).bottom : 0;
   }
 
   private static boolean fullyVisible(View view) {
     android.graphics.Rect visible = new android.graphics.Rect();
-    return view.getGlobalVisibleRect(visible)
+    int keyboard = keyboardInset(view);
+    return keyboard > 0
+        && view.getGlobalVisibleRect(visible)
+        && visible.bottom <= view.getRootView().getHeight() - keyboard
         && visible.height() >= view.getHeight()
         && view.getHeight() > 0;
   }

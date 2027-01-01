@@ -217,13 +217,27 @@ final class E2BatchChecks {
     check(changed.estimate(191000).remainingSeconds() < 0, "Never mix different inventories");
     long at = 4_000_000;
     check(
-        E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at) == 990
-            && E2CatalogSync.estimatedSyncSeconds(1800, at, 90_000, at) == 1980
-            && E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at + 70_000) == 1080
-            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 200_000) == 100
-            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 3600_001) < 0
-            && E2CatalogSync.estimatedSyncSeconds(120, at, 90_000, at - 1) < 0
-            && E2CatalogSync.estimatedSyncSeconds(120, at, 0, at) < 0,
+        E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at, 120, 120, false) == 990
+            && E2CatalogSync.estimatedSyncSeconds(1800, at, 90_000, at, 120, 120, false) == 1980
+            && E2CatalogSync.estimatedSyncSeconds(900, at, 90_000, at + 70_000, 120, 120, false)
+                == 1080
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 200_000, 120, 120, false)
+                == 100
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 40, false)
+                == 100
+            && E2CatalogSync.estimatedSyncSeconds(40, at, 90_000, at + 900_000, 120, 40, false)
+                == 130
+            && E2CatalogSync.estimatedSyncSeconds(41, at, 90_000, at + 900_000, 120, 40, false)
+                == 221
+            && E2CatalogSync.estimatedSyncSeconds(2070, at, 90_000, at + 901_000, 240, 150, false)
+                == 2340
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 0, true) == 100
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 900_000, 120, 0, false)
+                == 190
+            && E2CatalogSync.estimatedSyncSeconds(10, at, 90_000, at + 3600_001, 120, 120, false)
+                < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 90_000, at - 1, 120, 120, false) < 0
+            && E2CatalogSync.estimatedSyncSeconds(120, at, 0, at, 120, 120, false) < 0,
         "Budget intermediate and final publications only with usable measurements");
     var known =
         E2AutoSync.remainingTransfers(
@@ -239,6 +253,8 @@ final class E2BatchChecks {
   private static void chargingBackup(SharedPreferences prefs) throws Exception {
     var items = List.of(candidate(1, 1), candidate(2, 2), candidate(3, 3), candidate(4, 4));
     var batch = new E2AutoSync.Batch(prefs, "four", items.size());
+    var recent =
+        new E2AutoSync.RecentTransfers("fixture", new java.util.HashSet<>(), 1_000_000, 0, 0);
     var started = new CountDownLatch(4);
     E2AutoSync.transferBatch(
         prefs,
@@ -254,7 +270,11 @@ final class E2BatchChecks {
         },
         4,
         null,
-        null);
+        null,
+        recent);
+    check(
+        recent.estimate(250_000).allAdmitted(),
+        "The last in-flight group needs just one publication");
     check(
         batch.ready == 4 && batch.processed() == 4, "Expected four concurrent verified transfers");
     boolean resume = batch.shouldContinue(5, 0);
