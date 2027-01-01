@@ -168,6 +168,7 @@ final class E2TransferDashboardChecks {
           rateField.set(null, null);
         }
 
+        requireText(test, activity, "残り時間の計算に必要な転送量を確認中", false);
         original.bytesRead(2_000_000);
         requireText(test, activity, "オリジナル · 照合中 · ", false);
         original.complete(-1);
@@ -175,6 +176,9 @@ final class E2TransferDashboardChecks {
       }
       upload.edit().putBoolean("publishingCatalog", true).commit();
       requireText(test, activity, "自動バックアップ · 復元一覧に反映中", false);
+      requireText(test, activity, "残り時間は原本の転送再開後に再計算します", false);
+      upload.edit().putBoolean("publishingCatalog", false).commit();
+      requireText(test, activity, "残り時間の計算に必要な転送量を確認中", false);
       requireText(test, activity, "復元一覧 · 取得済み · 50,001件", false);
       requireText(test, activity, "オリジナル · 取得済み", false);
       try (E2TransferStatus original =
