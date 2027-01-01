@@ -260,7 +260,11 @@ final class E2AutoSync {
     static final FollowUp CLEAR_RETRY = new FollowUp(null, true);
   }
 
-  static FollowUp run(Context context, Network network, BooleanSupplier stopped) {
+  static FollowUp run(
+      Context context,
+      Network network,
+      BooleanSupplier stopped,
+      java.util.function.LongConsumer estimate) {
     OperationBreadcrumbs.record(Phase.CLOUD_SYNC, Result.STARTED);
     long started = SystemClock.elapsedRealtime();
     SharedPreferences preferences = state(context);
@@ -353,10 +357,9 @@ final class E2AutoSync {
       int readyBefore = batch.ready;
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       int slots = parallelism(context);
-      RecentTransfers recent =
-          new RecentTransfers(
-              bucket,
-              remainingBytes(e2.settings.records, photos, batch.processed(), bucket, stopped));
+      long bytes = remainingBytes(e2.settings.records, photos, batch.processed(), bucket, stopped);
+      if (estimate != null && bytes > 0) estimate.accept(bytes);
+      RecentTransfers recent = new RecentTransfers(bucket, bytes);
       step = SyncStep.TRANSFER;
       long transferStarted = SystemClock.elapsedRealtime();
       long admissionDeadline =

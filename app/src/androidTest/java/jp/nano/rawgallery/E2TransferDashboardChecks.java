@@ -100,11 +100,34 @@ final class E2TransferDashboardChecks {
           .putInt("fullMediaConsent", consent.getInt(null))
           .commit();
       requireText(test, activity, "自動バックアップ · 待機中", false);
+      upload.edit().putBoolean("quotaStopped", true).commit();
+      requireText(test, activity, "バックグラウンド実行時間の上限", false);
+      upload.edit().remove("quotaStopped").commit();
+      var request = E2SyncJob.requestedJob(context);
+      if (!request.isRequireStorageNotLow()
+          || request.getRequiredNetwork() == null
+          || !request
+              .getRequiredNetwork()
+              .hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+          || (android.os.Build.VERSION.SDK_INT >= 34 && !request.isUserInitiated()))
+        throw new AssertionError("Explicit backup lost its network, storage or user requirements");
+      if (E2SyncJob.retry(context, "different"))
+        throw new AssertionError("A changed destination must never start a transfer");
       requireText(test, activity, "復元一覧 · 未実行", false);
       requireText(test, activity, "オリジナル · 未実行", false);
 
       worker.set(true);
       record(upload, JobState.Kind.RUNNING, true);
+      var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
+      if (notice.contentIntent == null
+          || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS) != 1124
+          || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) != 7021
+          || notice
+              .extras
+              .getCharSequence(android.app.Notification.EXTRA_TEXT)
+              .toString()
+              .contains(bucket))
+        throw new AssertionError("Transfer notification must show scoped counts only");
       try (E2TransferStatus catalog =
               E2TransferStatus.begin(E2TransferStatus.Kind.CATALOG_DOWNLOAD, bucket, -1);
           E2TransferStatus original =
