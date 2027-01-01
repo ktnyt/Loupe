@@ -28,7 +28,8 @@ final class E2CatalogSync {
       long duration,
       long now,
       long batchSeconds,
-      long nextBoundary) {
+      long nextBoundary,
+      boolean allAdmitted) {
     if (transferSeconds <= 0
         || batchSeconds <= 0
         || batchSeconds > PUBLISH_INTERVAL_MS / 1000
@@ -49,7 +50,8 @@ final class E2CatalogSync {
                 * batchSeconds;
     long cadence = ((interval + batchSeconds - 1) / batchSeconds) * batchSeconds;
     try {
-      long writes = transferSeconds <= first ? 1 : 2 + (transferSeconds - first - 1) / cadence;
+      long writes =
+          allAdmitted || transferSeconds <= first ? 1 : 2 + (transferSeconds - first - 1) / cadence;
       return Math.addExact(transferSeconds, Math.multiplyExact(writes, (duration + 999) / 1000));
     } catch (ArithmeticException tooLong) {
       return -1;

@@ -552,7 +552,8 @@ final class E2Panel {
                     preferences.getLong("catalogMs", 0),
                     System.currentTimeMillis(),
                     rate.batchSeconds(),
-                    rate.nextBoundarySeconds())
+                    rate.nextBoundarySeconds(),
+                    rate.allAdmitted())
                 : -1;
         String label =
             syncSeconds > 0

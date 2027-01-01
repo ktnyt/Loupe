@@ -194,7 +194,8 @@ final class E2AutoSync {
       boolean partial,
       boolean hasKnownBytes,
       long batchSeconds,
-      long nextBoundarySeconds) {}
+      long nextBoundarySeconds,
+      boolean allAdmitted) {}
 
   private record Sample(long time, long bytes) {}
 
@@ -210,6 +211,7 @@ final class E2AutoSync {
     long started;
     private long batchMs = ADMISSION_MS;
     private long batchDeadline;
+    private volatile boolean allAdmitted;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
     // Negative when the receipt lookup itself failed; never present that inventory as complete.
@@ -271,7 +273,8 @@ final class E2AutoSync {
     synchronized Rate estimate(long now) {
       boolean partial = unknownCount != 0;
       long nextBoundary = (Math.max(0, batchDeadline - now) + 999) / 1000;
-      Rate measuring = new Rate(0, -1, partial, remainingBytes > 0, batchMs / 1000, nextBoundary);
+      Rate measuring =
+          new Rate(0, -1, partial, remainingBytes > 0, batchMs / 1000, nextBoundary, allAdmitted);
       if (samples.size() < 2) return measuring;
       // Measure between completions so the estimate does not sawtooth on each UI refresh.
       long end = samples.getLast().time();
@@ -285,7 +288,8 @@ final class E2AutoSync {
       double speed = bytes * 1000.0 / elapsed;
       long seconds = remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1;
       if (seconds >= 900 && elapsed < WARM_UP_MS) return measuring;
-      return new Rate(speed, seconds, partial, remainingBytes > 0, batchMs / 1000, nextBoundary);
+      return new Rate(
+          speed, seconds, partial, remainingBytes > 0, batchMs / 1000, nextBoundary, allAdmitted);
     }
 
     private void trim(long from) {
@@ -477,7 +481,8 @@ final class E2AutoSync {
           photo -> transfer(context, e2, photo, bucket, originals, stopped, recent),
           slots,
           context,
-          bucket);
+          bucket,
+          recent);
       currentRate = null;
 
       requireDestination(context, bucket, stopped);
@@ -671,6 +676,7 @@ final class E2AutoSync {
         transfer,
         TRANSFERS,
         null,
+        null,
         null);
   }
 
@@ -699,7 +705,8 @@ final class E2AutoSync {
       Function<Candidate, Transfer> transfer,
       int slots,
       Context context,
-      String bucket)
+      String bucket,
+      RecentTransfers recent)
       throws Exception {
     if (batch.processed() >= photos.size() || stopped.getAsBoolean()) return;
     long checkpointAt = SystemClock.elapsedRealtime();
@@ -726,6 +733,7 @@ final class E2AutoSync {
                     photos.get(next).photo().size))) {
           Candidate photo = photos.get(next);
           inFlight.put(completions.submit(() -> transfer.apply(photo)), next++);
+          if (recent != null && next == photos.size()) recent.allAdmitted = true;
         }
         if (inFlight.isEmpty()) break;
         Future<Transfer> finished = completions.poll(250, TimeUnit.MILLISECONDS);
