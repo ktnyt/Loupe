@@ -201,6 +201,8 @@ final class E2Panel {
           @Override
           public void afterTextChanged(Editable value) {
             searchSaved(value.toString());
+            if (searchInput.hasFocus() && searchBox.getVisibility() == View.VISIBLE)
+              revealRecoveryList();
           }
         });
     add(card, searchBox);
@@ -527,6 +529,8 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
+    if (known && failed > 0 && (state.kind == JobState.Kind.RUNNING || continuing))
+      counts += "\n失敗した原本は保管を確認できていません";
     if (canEstimate) {
       E2AutoSync.Rate rate = E2AutoSync.rate(target);
       if (publishing || !known || rate == null || continuing) {
@@ -581,7 +585,16 @@ final class E2Panel {
       counts += (counts.isEmpty() ? "" : "\n") + "Androidのバックグラウンド実行時間の上限で中断しました。";
     }
     String publication = "";
-    if (catalogFailure && !publishing) {
+    if (publishing) {
+      long start = preferences.getLong("publicationStarted", 0);
+      long elapsed = SystemClock.elapsedRealtime() - start;
+      if (start > 0 && elapsed >= 0) {
+        publication = "復元一覧を保存中 · " + number(elapsed / 1000) + "秒経過";
+        long duration = preferences.getLong("catalogMs", 0);
+        if (catalogSaved && !catalogFailure && duration > 0)
+          publication += "\n前回の保存は" + number(Math.max(1, Math.round(duration / 1000.0))) + "秒";
+      }
+    } else if (catalogFailure) {
       publication = "復元一覧の保存に失敗";
       if (sameCatalog && preferences.getLong("catalogAt", 0) > 0)
         publication +=
@@ -608,7 +621,7 @@ final class E2Panel {
         && preferences.getBoolean("catalogWaiting", false))
       publication = "復元一覧に未反映の原本があります" + (publication.isEmpty() ? "" : "\n" + publication);
     updateText(publicationStatus, publication);
-    publicationStatus.setTextColor(catalogFailure ? 0xffffb4a8 : GalleryUi.TEXT);
+    publicationStatus.setTextColor(catalogFailure && !publishing ? 0xffffb4a8 : GalleryUi.TEXT);
     publicationStatus.setVisibility(publication.isEmpty() ? View.GONE : View.VISIBLE);
     if (!reason.isEmpty()) counts = counts.isEmpty() ? reason : counts + "\n" + reason;
     updateText(uploadCounts, counts);
@@ -626,6 +639,13 @@ final class E2Panel {
       String running,
       String completed) {
     E2TransferStatus.Snapshot item = E2TransferStatus.snapshot(kind, target);
+    if (kind == E2TransferStatus.Kind.CATALOG_DOWNLOAD) {
+      updateText(
+          catalogLoad,
+          item != null && item.state() == E2TransferStatus.State.RUNNING
+              ? "復元一覧を取得中 · " + number(item.elapsedSeconds()) + "秒経過"
+              : "クラウドから復元一覧を取得");
+    }
     if (item == null) {
       row.render("未実行", false, 0, 0);
       return;
@@ -646,6 +666,8 @@ final class E2Panel {
         };
     if (item.originalSaved() && item.state() != E2TransferStatus.State.COMPLETE)
       label = "オリジナル保存済み · " + label;
+    if (active && kind == E2TransferStatus.Kind.CATALOG_DOWNLOAD)
+      label += " · " + number(item.elapsedSeconds()) + "秒経過";
     if (active && total > 0) {
       label +=
           " · "
@@ -680,7 +702,7 @@ final class E2Panel {
     return "約" + minutes / 60 + "時間" + (remainder == 0 ? "" : remainder + "分");
   }
 
-  private String number(int value) {
+  private String number(long value) {
     return java.text.NumberFormat.getIntegerInstance(
             activity.getResources().getConfiguration().getLocales().get(0))
         .format(value);
@@ -1165,14 +1187,17 @@ final class E2Panel {
     pendingSearch = null;
     savedPage = 0;
     E2RecoveryCatalog.SavedRows source = savedRows;
+    // A short result or the empty list between keystrokes must not clamp the scroll
+    // position to the settings above it. Leave a viewport for the results while filtering.
+    list.setMinimumHeight(query.isEmpty() ? 0 : Math.max(0, scroll.getHeight() - dp(144)));
     if (source == null || source.isEmpty() || query.isEmpty()) {
       showSearchResults(source == null ? Collections.emptyList() : source);
       return;
     }
     // Keep previous matches out of the restore flow while their replacement is being computed.
     list.removeAllViews();
-    searchCount.setVisibility(View.GONE);
-    searchCount.setText("");
+    searchCount.setVisibility(View.VISIBLE);
+    searchCount.setText("検索中…");
     pendingSearch =
         () -> {
           pendingSearch = null;

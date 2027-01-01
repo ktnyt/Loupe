@@ -341,7 +341,12 @@ final class E2AutoSync {
     long started = SystemClock.elapsedRealtime();
     SharedPreferences preferences = state(context);
     if (preferences.contains("failureReason") || preferences.getBoolean("publishingCatalog", false))
-      preferences.edit().remove("failureReason").putBoolean("publishingCatalog", false).apply();
+      preferences
+          .edit()
+          .remove("failureReason")
+          .remove("publicationStarted")
+          .putBoolean("publishingCatalog", false)
+          .apply();
     SyncStep step = SyncStep.START;
     preferences.edit().remove("syncStep").apply();
     Batch batch = null;

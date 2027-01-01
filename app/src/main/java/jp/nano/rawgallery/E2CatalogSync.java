@@ -80,7 +80,11 @@ final class E2CatalogSync {
     long start = SystemClock.elapsedRealtime();
     E2RecoveryCatalog.Snapshot snapshot;
     try {
-      prefs.edit().putBoolean("publishingCatalog", true).apply();
+      prefs
+          .edit()
+          .putBoolean("publishingCatalog", true)
+          .putLong("publicationStarted", start)
+          .apply();
       snapshot = e2.publishCatalogIfAny(bucket);
       requireDestination(context, bucket, stopped);
       long elapsed = SystemClock.elapsedRealtime() - start;
@@ -103,7 +107,7 @@ final class E2CatalogSync {
       if (E2Archive.isLowSpace(failure)) reportLowSpace(prefs);
       return true;
     } finally {
-      prefs.edit().putBoolean("publishingCatalog", false).apply();
+      prefs.edit().remove("publicationStarted").putBoolean("publishingCatalog", false).apply();
     }
     requireDestination(context, bucket, stopped);
     if (cleanup != null && snapshot != null)
