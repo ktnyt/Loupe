@@ -99,6 +99,11 @@ final class CloudVideo {
       t.getUiAutomation().executeShellCommand("cmd statusbar collapse").close();
       hold("back to transfer",3100);
       manager.cancel(2061);
+      state(prefs,JobState.Kind.COMPLETE,30000,false,"");
+      hold("previous result",2000);
+      prefs.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
+      hold("new request after completion",4200);
+      prefs.edit().remove("scheduledAt").commit();
       note("request button");
       worker.set(false);
       field.set(screen.get(d),BUCKET);
