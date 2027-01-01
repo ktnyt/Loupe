@@ -257,7 +257,7 @@ rec=$!
 phone emu screenrecord start --time-limit 66 "$work/backup.webm" || true
 wait "$runner" || true
 cat "$out/result.txt"
-phone logcat -d -s LoupeVideo:I > "$out/observations.txt"
+phone logcat -d -s LoupeVideo:I LoupeE2Flow:I > "$out/observations.txt"
 phone shell 'kill -2 $(pidof screenrecord)' || true
 wait "$rec" || true
 phone emu screenrecord stop || true

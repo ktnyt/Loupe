@@ -162,6 +162,16 @@ final class CloudVideo {
             if (button != null) button.performClick();
           });
       hold("manual recount", 4800);
+      note("request button");
+      worker.set(false);
+      field.set(screen.get(d),BUCKET);
+      prefs.edit().putBoolean("quotaStopped",true).commit();
+      state(prefs,JobState.Kind.WAITING,5961,false,"");
+      hold("explicit action",2000);
+      t.runOnMainSync(()->AlbumTagEntryChecks.button(d.getWindow().getDecorView(),"今すぐ同期").performClick());
+      hold("job submission without credentials",2900);
+      note("requested="+prefs.contains("explicitBackupRequest")+" scheduled="+prefs.contains("scheduledAt")+" state="+E2SyncJob.snapshot(c).kind);
+      if(!prefs.contains("explicitBackupRequest"))throw new AssertionError("request token was not issued");
       note("end");
       if(E2Pending.starts.get()!=2) throw new AssertionError("manual recount missing");
       t.runOnMainSync(d::finish);

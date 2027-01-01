@@ -55,8 +55,11 @@ jobs:
           "$sdkmanager" "${packages[@]}" || "$sdkmanager" "${packages[@]}"
       - name: Build the instrumented cloud dashboard
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          python3 scripts/ci_gradle.py :app:assembleDebug :app:assembleDebugAndroidTest
+          if ! command -v ffmpeg; then
+            timeout 70 sudo apt-get update -qq || true
+            timeout 120 sudo apt-get install -y -qq ffmpeg
+          fi
+          ./gradlew --offline :app:assembleDebug :app:assembleDebugAndroidTest || python3 scripts/ci_gradle.py :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Record a synthetic session
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
