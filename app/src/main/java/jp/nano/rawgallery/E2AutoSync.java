@@ -481,6 +481,7 @@ final class E2AutoSync {
         return FollowUp.NONE;
       }
       // A sweep can settle only the media state observed before opening the cursor.
+      E2SourceVolumes volumes = new E2SourceVolumes(context);
       String media = mediaStamp(context, bucket);
       String settledMedia = preferences.getString(SETTLED_MEDIA, "");
       String settledInventory = preferences.getString(SETTLED_INVENTORY, "");
@@ -499,11 +500,13 @@ final class E2AutoSync {
         boolean sameInventory = false;
         if (!sameMedia) {
           // A volume generation also changes for rows outside the backup's file formats.
-          photos = candidates(context);
+          photos = candidates(context, volumes, stopped);
           requireRunning(stopped);
           inventory = batchIdentity(bucket, photos);
           sameInventory =
-              settledInventory.equals(inventory) && media.equals(mediaStamp(context, bucket));
+              !volumes.incompleteIndex()
+                  && settledInventory.equals(inventory)
+                  && media.equals(mediaStamp(context, bucket));
         }
         if ((sameMedia || sameInventory) && !e2.catalogPending(bucket)) {
           synchronized (E2Settings.DESTINATION_LOCK) {
@@ -530,11 +533,10 @@ final class E2AutoSync {
       step = SyncStep.INVENTORY;
       if (!reconciled) E2Cleanup.reconcile(context, e2.settings.records, bucket, stopped);
       if (photos == null) {
-        photos = candidates(context);
+        photos = candidates(context, volumes, stopped);
         requireRunning(stopped);
         inventory = batchIdentity(bucket, photos);
       }
-      E2SourceVolumes volumes = new E2SourceVolumes(context);
       var sources = volumes.inventory(preferences, photos);
       // An interrupted sweep must also commit its verified receipts. No cleanup is
       // allowed with a missing source, even when the publication succeeds.
@@ -790,11 +792,21 @@ final class E2AutoSync {
     publication.finish(back);
     synchronized (E2Settings.DESTINATION_LOCK) {
       requireDestination(context, bucket, stopped);
-      prefs
-          .edit()
-          .remove(E2SourceVolumes.SINCE)
-          .putString("syncStep", back ? SyncStep.INCOMPLETE.name() : SyncStep.SOURCE_WAIT.name())
-          .apply();
+      var edit =
+          prefs
+              .edit()
+              .remove(E2SourceVolumes.SINCE)
+              .putString(
+                  "syncStep", back ? SyncStep.INCOMPLETE.name() : SyncStep.SOURCE_WAIT.name());
+      if (back) {
+        var stillMissing = new HashSet<>(missing);
+        stillMissing.removeAll(newlyMissing);
+        var expected = new HashSet<>(prefs.getStringSet(E2SourceVolumes.BATCH, Set.of()));
+        expected.addAll(newlyMissing);
+        edit.putStringSet(E2SourceVolumes.DEFERRED, stillMissing)
+            .putStringSet(E2SourceVolumes.BATCH, expected);
+      }
+      if (!edit.commit()) throw new IOException("同期の進捗を保存できません");
       publish(
           prefs, back ? JobState.Kind.WAITING : JobState.Kind.PAUSED, ready, total, failed, known);
     }
@@ -1134,6 +1146,12 @@ final class E2AutoSync {
 
   /** Keeps MediaStore identities separate from unrelated document-tree and Amazon rows. */
   static List<Candidate> candidates(Context context) throws Exception {
+    // Standalone counts have no deferred state. A partial view cannot be authoritative.
+    return candidates(context, null, () -> false);
+  }
+
+  private static List<Candidate> candidates(
+      Context context, E2SourceVolumes volumes, BooleanSupplier stopped) throws Exception {
     if (!E2Settings.hasPhotoAccess(context)) throw new SecurityException("オリジナルへのアクセスが必要です");
     Uri files = MediaStore.Files.getContentUri("external");
     String[] columns = {
@@ -1178,8 +1196,19 @@ final class E2AutoSync {
                 0);
         String volume = rows.getString(8);
         if (volume == null || volume.isEmpty()) throw new IOException("写真の保存先を取得できません");
-        String version = versions.computeIfAbsent(volume, v -> MediaStore.getVersion(context, v));
-        if (version == null || version.isEmpty()) throw new IOException("写真の変更履歴を取得できません");
+        String version = versions.get(volume);
+        if (version == null) {
+          if (volumes != null) {
+            version =
+                volumes.indexedVersion(
+                    volume, () -> MediaStore.getVersion(context, volume), stopped);
+            if (version == null) continue;
+          } else {
+            version = MediaStore.getVersion(context, volume);
+            if (version == null || version.isEmpty()) throw new IOException("写真の変更履歴を取得できません");
+          }
+          versions.put(volume, version);
+        }
         photos.add(new Candidate(photo, volume, version, rows.getLong(7)));
       }
     }
