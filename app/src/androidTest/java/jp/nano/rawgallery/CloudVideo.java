@@ -78,6 +78,11 @@ final class CloudVideo {
       worker.set(true);
       state(prefs, JobState.Kind.RUNNING, 5850, false, "");
       var a = open(t);
+      var screen = E2SyncActivity.class.getDeclaredField("panel");
+      screen.setAccessible(true);
+      var field=E2Panel.class.getDeclaredField("activeBucket");
+      field.setAccessible(true);
+      field.set(screen.get(a), BUCKET);
       var start = new java.io.File(c.getFilesDir(), "record-ready");
       if (!start.createNewFile()) throw new AssertionError();
       hold("upload", 2800);
@@ -93,7 +98,10 @@ final class CloudVideo {
           .putString("catalogError","IO").putLong("catalogAt", System.currentTimeMillis())
           .putLong("scheduledAt",System.currentTimeMillis()+15000).commit();
       worker.set(false);
-      hold("catalog failure", 5700);
+      hold("catalog failure", 3700);
+      prefs.edit().putBoolean("quotaStopped",true).commit();
+      hold("android pause",3200);
+      prefs.edit().remove("quotaStopped").commit();
       int first = E2Pending.starts.get();
       var task =
           c.getSystemService(ActivityManager.class).getAppTasks().stream()
@@ -117,10 +125,19 @@ final class CloudVideo {
           .putLong("catalogAt",System.currentTimeMillis()).commit();
       state(prefs, JobState.Kind.RUNNING, 5958, false, "");
       hold("published", 2300);
+      var manager=c.getSystemService(NotificationManager.class);
+      String channel="e2_requested_backup";
+      manager.createNotificationChannel(new NotificationChannel(channel,"クラウドへの転送",NotificationManager.IMPORTANCE_LOW));
+      manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),false));
+      t.getUiAutomation().executeShellCommand("cmd statusbar expand-notifications").close();
+      hold("notification",2600);
+      t.getUiAutomation().executeShellCommand("cmd statusbar collapse").close();
+      hold("back to transfer",1100);
+      manager.cancel(2061);
       prefs.edit().putBoolean("catalogWaiting",true).commit();
       state(prefs, JobState.Kind.RUNNING, 5961, false, "");
       hold("additional originals", 2700);
-      prefs.edit().remove("catalogWaiting").commit();
+      note("leave catalogWaiting true across recreate");
       note(
           "same activity focused="
               + a.hasWindowFocus()
