@@ -291,6 +291,12 @@ final class E2AutoSync {
     }
 
     synchronized E2UploadProgress observe(Candidate candidate, long now) {
+      var existing = uploads.get(candidate);
+      if (existing != null) {
+        // The preliminary content check belongs to this same original.
+        existing.reading(now);
+        return existing;
+      }
       var task = new E2UploadProgress(candidate.photo().size, now);
       uploads.put(candidate, task);
       return task;
