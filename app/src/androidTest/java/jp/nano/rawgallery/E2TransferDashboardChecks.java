@@ -472,7 +472,32 @@ final class E2TransferDashboardChecks {
     if (!publication.equals(java.util.List.of(true, false)) || prefs.getInt("failed", 0) != 2)
       throw new AssertionError("Timeout must publish the catalog without another item failure");
     worker.set(false);
-    requireText(test, activity, "接続後に「今すぐ同期」で再確認できます", false);
+    requireText(test, activity, "元の外部ストレージを接続してください", false);
+    // This isolated profile has a bucket name but no saved credentials. Make sure
+    // the screen only suggests a retry after that destination is available.
+    AlbumTagEntryChecks.main(
+        test,
+        () -> {
+          var panel = (E2Panel) AlbumTagEntryChecks.field(activity, "panel");
+          var retry = (android.widget.Button) AlbumTagEntryChecks.field(panel, "retryBackup");
+          var root = activity.getWindow().getDecorView();
+          String prompt = "接続後に「今すぐ同期」で再確認できます";
+          if (retry.getVisibility() != View.GONE || hasText(root, prompt, false))
+            throw new AssertionError("Retry offered without an active destination");
+          try {
+            AlbumTagEntryChecks.set(panel, "activeBucket", bucket);
+            panel.refreshAuto();
+            if (retry.getVisibility() != View.VISIBLE
+                || !retry.isEnabled()
+                || !"今すぐ同期".contentEquals(retry.getText())
+                || !hasText(root, prompt, false))
+              throw new AssertionError("Missing action for a connected destination");
+          } finally {
+            AlbumTagEntryChecks.set(panel, "activeBucket", null);
+            panel.refreshAuto();
+          }
+          return true;
+        });
     var edit = prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep");
     E2AutoSync.clearBatch(edit);
     edit.commit();
