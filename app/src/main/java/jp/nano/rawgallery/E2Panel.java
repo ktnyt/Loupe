@@ -509,23 +509,26 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
-    if (known && state.kind == JobState.Kind.RUNNING && !publishing && ready + failed < total) {
+    if (known && state.kind == JobState.Kind.RUNNING && ready + failed < total) {
       E2AutoSync.Rate rate = E2AutoSync.rate(target);
-      if (rate != null) {
-        if (rate.bytesPerSecond() <= 0) {
-          counts += "\n原本の転送速度を計測中";
-        } else if (rate.remainingSeconds() > 0) {
-          counts +=
-              "\n原本の転送残り "
-                  + estimate(rate.remainingSeconds())
-                  + " · "
-                  + transferSpeed(rate.bytesPerSecond());
-          if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
-          else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
-          else if (failed > 0) counts += "\n失敗分を除く";
-        } else {
-          counts += "\n実効速度 " + transferSpeed(rate.bytesPerSecond());
-        }
+      if (publishing) {
+        counts += "\n残り時間は原本の転送再開後に再計算します";
+      } else if (rate == null) {
+        counts += "\n残り時間の計算に必要な転送量を確認中";
+      } else if (rate.bytesPerSecond() <= 0) {
+        counts += "\n原本の転送速度を計測中";
+      } else if (rate.remainingSeconds() > 0) {
+        counts +=
+            "\n原本の転送残り "
+                + estimate(rate.remainingSeconds())
+                + " · "
+                + transferSpeed(rate.bytesPerSecond());
+        if (rate.partial() && failed > 0) counts += "\n容量や転送の要否が不明な原本、失敗分を除く";
+        else if (rate.partial()) counts += "\n容量や転送の要否が不明な原本を除く";
+        else if (failed > 0) counts += "\n失敗分を除く";
+      } else {
+        counts += "\n実効速度 " + transferSpeed(rate.bytesPerSecond());
+        counts += "\n転送量が未確定のため、残り時間は未定です";
       }
     }
     if (current
