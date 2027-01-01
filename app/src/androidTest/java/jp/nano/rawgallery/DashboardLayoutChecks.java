@@ -98,7 +98,15 @@ final class DashboardLayoutChecks {
                   verification.recovered(12, 3);
                   a.recoverySource =
                       () -> kind.equals("complete") || kind.equals("running") ? verification : null;
-                  a.previewSource = () -> null;
+                  var preview = new GalleryProgress.Run(GalleryProgress.Stage.INVENTORY);
+                  preview.update(
+                      kind.equals("inventory")
+                          ? GalleryProgress.Stage.INVENTORY
+                          : GalleryProgress.Stage.PREPARING,
+                      kind.equals("inventory") ? 1245 : 7,
+                      1378);
+                  a.previewSource =
+                      () -> kind.equals("inventory") || kind.equals("stages") ? preview : null;
                   a.modelStatus = () -> kind.equals("stages") ? "鳥の検出モデルのダウンロード待ち" : "";
                   set(a, "observation", value);
                   set(a, "detail", -1);
@@ -134,10 +142,13 @@ final class DashboardLayoutChecks {
                                   .toString()
                                   .contains(a.modelStatus.get())))
                         throw new AssertionError("model status missing");
-                      if (!visible.toString().contains("再試行の時間は未定")
+                      if (index == 2) {
+                        if (visible.toString().contains("残り約")
+                            || card.getContentDescription().toString().contains("残り約"))
+                          throw new AssertionError("model wait with ETA");
+                      } else if (!visible.toString().contains("再試行の時間は未定")
                           || !card.getContentDescription().toString().contains("再試行の時間は未定")
-                          || !visible.toString().contains("〜")
-                          || !card.getContentDescription().toString().contains("まで、")
+                          || visible.toString().contains("枚/分")
                           || !visible.toString().contains("残り約")
                           || !card.getContentDescription().toString().contains("残り約"))
                         throw new AssertionError(
@@ -537,12 +548,13 @@ final class DashboardLayoutChecks {
           case "unavailable" -> "原本を開けず一時停止";
           case "space" -> "空き容量不足で一時停止";
           case "waiting" -> "充電待ち";
+          case "paused" -> "停止理由と再開時刻は不明";
           case "transfer" -> "取り込み・転送中のため一時停止";
           case "complete" -> "準備完了";
           default -> null;
         };
     if (expected == null) return;
-    View status = content.findViewWithTag("preparation-status");
+    View status = content.findViewWithTag("stage-1");
     android.graphics.Rect bounds = new android.graphics.Rect();
     if (status == null
         || !status.getGlobalVisibleRect(bounds)
@@ -562,17 +574,21 @@ final class DashboardLayoutChecks {
           || scan.toString().contains("が完了"))
         throw new AssertionError("missing incomplete scan notice");
     }
+    if (kind.equals("stages") && visible.toString().contains("7 / 1,378"))
+      throw new AssertionError("queue cursor presented as progress");
     if (kind.equals("inventory")) {
-      if (!visible.toString().contains("前回の対象 1,284枚")
+      if (!visible.toString().contains("1,245 / 1,378件を確認"))
+        throw new AssertionError("missing inventory progress");
+      if (!visible.toString().contains("902 / 1,284枚")
           || !visible.toString().contains("前回の記録")
-          || !spoken.contains("前回の記録では、対象1,284枚"))
+          || !spoken.contains("前回の観測値"))
         throw new AssertionError("inventory totals must be identified as previous");
       for (int index = 0; index < 3; index++) {
         View card = content.findViewWithTag("stage-" + index);
         StringBuilder text = new StringBuilder();
         collectText(card, text);
         String description = card.getContentDescription().toString();
-        if (!text.toString().contains("〜")
+        if (!text.toString().contains("前回の記録")
             || !description.contains("前回の観測値")
             || text.toString().contains("残り")
             || description.contains("残り"))
@@ -584,14 +600,15 @@ final class DashboardLayoutChecks {
       for (String tag : new String[] {"stage-0", "stage-1", "stage-2"})
         collectText(content.findViewWithTag(tag), stages);
       if (!stages.toString().contains("12枚処理")
-          || !stages.toString().contains("6.0枚/分")
-          || !visible.toString().contains("最終更新"))
+          || stages.toString().contains("枚/分")
+          || !visible.toString().contains("計測 ")
+          || !visible.toString().contains("〜")
+          || !visible.toString().contains("902 / 1,284枚"))
         throw new AssertionError("missing current progress, rate or update time");
       if (kind.equals("stages")) {
         for (String label :
-            new String[] {
-              "1,004", "902", "120", "830", "10.0枚/分", "5.0枚/分", "残り約28分", "残り約64分", "残り約142分"
-            }) if (!stages.toString().contains(label)) throw new AssertionError("missing " + label);
+            new String[] {"1,004", "902", "120", "830", "残り約28分", "残り約64分", "鳥の検出モデルのダウンロード待ち"})
+          if (!stages.toString().contains(label)) throw new AssertionError("missing " + label);
       }
     }
   }

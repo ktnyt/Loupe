@@ -6,6 +6,28 @@ import org.junit.jupiter.api.Test;
 
 class DashboardObservationTest {
   @Test
+  void separatesCompletedPreviewsFromRecentWorkAndHidesUnreliableEstimates() {
+    long now = System.currentTimeMillis();
+    var state = JobState.observed(JobState.Kind.RUNNING, now, true, 16226, 37390, 0);
+    var o = new DashboardObservation(state, false, true, false, 35, now - 30000, 22000);
+    assertEquals("準備済み 16,226 / 37,390枚", o.stageTotal(1));
+    assertTrue(o.summaryProgress(1).contains("期間内に35枚処理"));
+    assertTrue(o.summaryProgress(1).contains("残り約"));
+    assertFalse(o.summaryProgress(1).contains("枚/分"));
+    assertTrue(o.unreadable().summaryProgress(1).isEmpty());
+    assertTrue(o.unreadable().stageTotal(1).startsWith("前回の記録"));
+    var paused =
+        new DashboardObservation(
+            JobState.observed(JobState.Kind.PAUSED, now, true, 16226, 37390, 0), false);
+    assertTrue(paused.guidance().contains("不明"));
+    assertFalse(paused.summaryProgress(1).contains("残り約"));
+    assertTrue(
+        new DashboardObservation(state, false, false, false, 35, now - 30000, 22000)
+            .guidance()
+            .contains("充電"));
+  }
+
+  @Test
   void distinguishesMissingZeroAndEarlierCounts() {
     var missing = DashboardObservation.empty();
     assertEquals("未計測", missing.spokenValue(1, 0));
