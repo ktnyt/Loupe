@@ -254,7 +254,6 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   void restorePrevious() {
     var saved = previous;
-    previous = null;
     if (saved == null || task != null) return;
     int token = ++generation;
     var input = source;
@@ -265,6 +264,8 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
           runOnUiThread(
               () -> {
                 if (isDestroyed() || token != generation || source != input) return;
+                if (previous != saved) return;
+                previous = null;
                 if (!valid || input.busy() || !input.unchanged()) {
                   status.setText("前回の結果を使えません。もう一度確認してください。");
                   return;
@@ -286,7 +287,6 @@ public final class PhotoReviewActivity extends DiagnosticActivity {
 
   void leaveResults() {
     generation++;
-    previous = null;
     if (completed != null && completedStamp != null && !source.busy() && source.unchanged()) {
       previous =
           new Previous(

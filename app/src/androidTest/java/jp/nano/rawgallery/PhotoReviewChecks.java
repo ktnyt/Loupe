@@ -102,6 +102,9 @@ final class PhotoReviewChecks {
             if (screen.list.getCount() != 0)
               throw new AssertionError("hidden results retained by grid");
             screen.restorePrevious();
+            // Leave again before the worker can deliver its result on the main thread.
+            screen.leaveResults();
+            screen.restorePrevious();
           });
       AlbumTagEntryChecks.waitFor(
           t,
