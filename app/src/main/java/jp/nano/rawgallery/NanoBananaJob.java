@@ -188,7 +188,12 @@ final class NanoBananaJob {
     // Validate both credentials before touching the network or creating remote objects.
     Services network = services();
     progress.show("送信用の写真を準備しています");
-    byte[] jpeg = input(new PhotoRepository(context), photo);
+    var repository = new PhotoRepository(context);
+    var source =
+        E2GalleryMetadata.digest(photo) == null
+            ? photo
+            : OriginalCache.obtain(context, photo, repository);
+    byte[] jpeg = input(repository, source);
     checkInterrupted();
     String object = "loupe-nano-temp/" + UUID.randomUUID() + ".jpg";
     JSONObject job =

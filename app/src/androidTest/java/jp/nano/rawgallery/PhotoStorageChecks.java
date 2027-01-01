@@ -120,6 +120,12 @@ final class PhotoStorageChecks {
         secondaryArg == null ? secondaryVolume(base) : secondaryArg.toLowerCase(Locale.ROOT);
     require(!PRIMARY.equals(secondary), "Expected a secondary volume");
     if (mode.startsWith("photo-storage-saf-")) return saf(base, mode, secondary);
+    if ("photo-storage-e2-space".equals(mode)) {
+      PhotoStorage.requireWritable(base, secondary);
+      try (Fixture fixture = new Fixture(base, secondary)) {
+        return E2SpaceChecks.run(fixture);
+      }
+    }
     if ("photo-storage-inventory".equals(mode)) {
       PhotoStorage.requireWritable(base, secondary);
       try (Fixture fixture = new Fixture(base, secondary)) {
@@ -4614,7 +4620,7 @@ final class PhotoStorageChecks {
       ContentValues values = new ContentValues();
       values.put(DISPLAY_NAME, name);
       values.put(RELATIVE_PATH, path);
-      values.put(MIME_TYPE, "image/jpeg");
+      values.put(MIME_TYPE, name.equals("E2_SPACE_0002.DNG") ? "image/x-adobe-dng" : "image/jpeg");
       values.put(DATE_TAKEN, dateTaken);
       values.put(IS_PENDING, 1);
       Uri uri = resolver.insert(MediaStore.Images.Media.getContentUri(volume), values);

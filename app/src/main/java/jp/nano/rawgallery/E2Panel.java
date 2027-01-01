@@ -46,7 +46,13 @@ final class E2Panel {
       cleanupStatus,
       searchCount,
       transferBucket,
-      uploadCounts;
+      uploadCounts,
+      pendingSummary;
+  private final Button recount, retryBackup;
+  private String countedBucket;
+  private int countRequest;
+  private boolean retrying;
+  private boolean countedAccess;
   private final TransferRow backup, manualUpload, catalogDownload, originalDownload;
   private final Button connect,
       save,
@@ -98,6 +104,12 @@ final class E2Panel {
     addHeading(dashboard, "ダウンロード");
     catalogDownload = new TransferRow(dashboard, "復元一覧");
     originalDownload = new TransferRow(dashboard, "オリジナル");
+    addHeading(dashboard, "未同期のオリジナル");
+    pendingSummary = text("", 14);
+    pendingSummary.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    add(dashboard, pendingSummary);
+    recount = button(dashboard, "未同期の件数と容量を更新", 48, this::recount);
+    retryBackup = button(dashboard, "自動バックアップを再試行", 48, this::retryBackup);
     card = column();
     card.setPadding(dp(16), dp(16), dp(16), dp(16));
     background(card, 0xff19191b, 16);
@@ -210,6 +222,51 @@ final class E2Panel {
     state.putString("e2-picker-bucket", pickerBucket);
     state.putBoolean("e2-exporting", export != null);
     restorePicker.saveState(state);
+  }
+
+  void recount() {
+    String target = E2Settings.configuredBucket(activity);
+    countedBucket = target;
+    countedAccess = E2Settings.hasMediaAccess(activity);
+    int request = ++countRequest;
+    recount.setEnabled(false);
+    pendingSummary.setText("未同期の件数と容量を集計中…");
+    Context context = activity.getApplicationContext();
+    worker.execute(
+        () -> {
+          String summary = E2Pending.read(context, target);
+          activity.runOnUiThread(
+              () -> {
+                if (activity.isDestroyed() || request != countRequest) return;
+                if (!target.equals(E2Settings.configuredBucket(activity))) {
+                  recount();
+                  return;
+                }
+                String time =
+                    android.text.format.DateFormat.getTimeFormat(activity)
+                        .format(new java.util.Date());
+                pendingSummary.setText(activity.getString(R.string.e2_pending_time, summary, time));
+                recount.setEnabled(!target.isEmpty());
+              });
+        });
+  }
+
+  private void retryBackup() {
+    String target = activeBucket;
+    retrying = true;
+    retryBackup.setEnabled(false);
+    worker.execute(
+        () -> {
+          boolean scheduled = E2SyncJob.retry(activity, target);
+          post(
+              () -> {
+                retrying = false;
+                String result = scheduled ? "自動バックアップを予約しました" : "予約できません。設定と実行状況を確認してください";
+                android.widget.Toast.makeText(activity, result, android.widget.Toast.LENGTH_SHORT)
+                    .show();
+                refreshAuto();
+              });
+        });
   }
 
   void refreshAuto() {
@@ -331,6 +388,18 @@ final class E2Panel {
     android.content.SharedPreferences preferences = E2AutoSync.state(activity);
     boolean current =
         enabled && !target.isEmpty() && target.equals(preferences.getString("destination", ""));
+    if (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity))
+      recount();
+    recount.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
+    if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state);
+    boolean retry =
+        current
+            && !E2SyncJob.running()
+            && E2SyncJob.fullMediaConsent(activity)
+            && E2Settings.hasMediaAccess(activity)
+            && target.equals(activeBucket);
+    retryBackup.setVisibility(retry ? View.VISIBLE : View.GONE);
+    retryBackup.setEnabled(retry && !busy && !retrying);
     boolean publishing =
         current
             && state.kind == JobState.Kind.RUNNING
@@ -1125,6 +1194,7 @@ final class E2Panel {
 
   void close() {
     cancelled = true;
+    countRequest++;
     searchGeneration++;
     if (pendingSearch != null) main.removeCallbacks(pendingSearch);
     restorePicker.close(activity.isFinishing(), activity.isChangingConfigurations());

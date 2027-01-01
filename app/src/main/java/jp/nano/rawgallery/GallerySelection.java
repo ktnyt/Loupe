@@ -84,6 +84,7 @@ final class GallerySelection {
 
   static String selectionKey(PhotoRepository.Photo photo) {
     try {
+      if (E2GalleryMetadata.digest(photo) != null) return photo.uri.getQueryParameter("selection");
       String identity = PhotoKeyDigest.sha256(photo.tagSource());
       var revision = photo.shareSourceRevision;
       if (photo.mediaRevision != null) {

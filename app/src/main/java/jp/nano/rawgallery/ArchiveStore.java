@@ -426,9 +426,16 @@ final class ArchiveStore extends SQLiteOpenHelper {
     final RawPreview.BurstFrame burstFrame;
 
     static RawMetadata fromReceipt(JSONObject receipt) {
-      return receipt == null
-          ? null
-          : new RawMetadata(receipt.optString("model", ""), receipt.optLong("taken", 0));
+      if (receipt == null) return null;
+      JSONObject gallery = receipt.optJSONObject("gallery");
+      if (gallery != null && gallery.has("capture"))
+        return new RawMetadata(
+            gallery.optString("model"),
+            gallery.optLong("capture"),
+            gallery.has("frame") && gallery.has("mode")
+                ? new RawPreview.BurstFrame(gallery.optInt("mode"), gallery.optInt("frame"))
+                : null);
+      return new RawMetadata(receipt.optString("model", ""), receipt.optLong("taken", 0));
     }
 
     RawMetadata(String model, long taken) {

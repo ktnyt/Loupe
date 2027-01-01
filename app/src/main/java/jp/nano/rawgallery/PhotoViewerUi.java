@@ -26,6 +26,7 @@ final class PhotoViewerUi extends ViewGroup {
   private String actionFeedbackMessage = "";
   java.util.function.Consumer<Boolean> editFocusChanged;
   Runnable editWindowHidden;
+  Runnable requestOriginal;
   private final View cloud, placeholder;
   final ShareHistoryUi.Overlay shared;
   private StatusView status;
@@ -137,6 +138,7 @@ final class PhotoViewerUi extends ViewGroup {
     addView(footer);
     image.setZoomListener(
         expanded -> {
+          if (expanded && requestOriginal != null) requestOriginal.run();
           if (selectLayout) zoomGestures();
           if (zoom != null) {
             zoom.setText(expanded ? "全体" : "拡大");

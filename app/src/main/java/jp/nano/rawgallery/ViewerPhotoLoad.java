@@ -20,6 +20,10 @@ final class ViewerPhotoLoad {
     void original(PhotoRepository.Preview source, Bitmap bitmap);
 
     void originalUnavailable(boolean legacy);
+
+    default void originalUnavailable(boolean legacy, String reason) {
+      originalUnavailable(legacy);
+    }
   }
 
   static void read(
@@ -55,6 +59,7 @@ final class ViewerPhotoLoad {
           image -> display.preview(preview, image),
           trace,
           ViewerTrace.PREVIEW);
+
     } catch (Exception missingPreview) {
       boolean aborted = cancelled(missingPreview, cancelled);
       if (trace != null)
@@ -68,7 +73,22 @@ final class ViewerPhotoLoad {
               display.previewUnavailable();
             });
     }
-    if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) {
+    // A missing thumbnail is not consent to download a cloud original.
+    if (E2GalleryMetadata.digest(photo) != null) return;
+    readOriginal(context, repository, photo, main, current, display, trace);
+  }
+
+  static void readOriginal(
+      Context context,
+      PhotoRepository repository,
+      PhotoRepository.Photo photo,
+      Handler main,
+      BooleanSupplier current,
+      Display display,
+      ViewerTrace trace) {
+    BooleanSupplier cancelled =
+        () -> Thread.currentThread().isInterrupted() || !current.getAsBoolean();
+    if (cancelled.getAsBoolean()) {
       if (trace != null) trace.end(ViewerTrace.ORIGINAL, ViewerTrace.STALE);
       return;
     }
@@ -116,7 +136,7 @@ final class ViewerPhotoLoad {
             () -> {
               OperationBreadcrumbs.record(
                   Phase.VIEWER_ORIGINAL, legacy ? Result.UNAVAILABLE : Result.FAILED);
-              display.originalUnavailable(legacy);
+              display.originalUnavailable(legacy, OriginalCache.failureReason(unavailable));
             });
       }
     }

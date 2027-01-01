@@ -27,7 +27,7 @@ import org.json.JSONObject;
 
 /** Releases local JPEGs; the e2 receipt and thumbnail stay available to the gallery. */
 final class E2Cleanup {
-  private static final String SCHEME = "e2archive";
+  static final String SCHEME = "e2archive";
   private static final Pattern RECORD_KEY = Pattern.compile("[0-9a-f]{32}");
   static final String RELEASING = "releasing", RELEASED = "released";
   private static final int EDGE = 256;
@@ -525,6 +525,175 @@ final class E2Cleanup {
     }
   }
 
+  interface Download {
+    File get(JSONObject record) throws Exception;
+  }
+
+  record Card(
+      E2AutoSync.Candidate candidate,
+      PhotoRepository.Photo gallery,
+      JSONObject receipt,
+      byte[] preview) {}
+
+  // Bind the card row, gallery entry and automatic receipt before requesting the pinned version.
+  static Card prepareCard(
+      Context c,
+      E2AutoSync.Candidate candidate,
+      PhotoRepository.Photo gallery,
+      JSONObject receipt,
+      BooleanSupplier allowed,
+      Download download)
+      throws Exception {
+    var p = candidate.photo();
+    var record = new JSONObject(receipt.toString());
+    String bucket = record.getString("bucket");
+    String key = E2AutoSync.key(candidate, bucket, Long.toString(candidate.generation()));
+    if (!allowed.getAsBoolean()
+        || candidate.generation() <= 0
+        || !OriginalCache.supportsSize(p.size)
+        || PhotoStorage.PRIMARY.equals(candidate.volume())
+        || !RawFormats.accepts(p.name)
+        || !candidate.volume().equals(StoragePhotos.volumeOf(gallery.uri))
+        || !E2Space.samePath(candidate, gallery)
+        || !"verified".equals(record.optString("state"))
+        || bucket.isEmpty()
+        || !key.equals(record.getString("key"))
+        || record.getString("version").isBlank()
+        || !p.uri.toString().equals(record.getString("uri"))
+        || !p.name.equals(record.getString("name"))
+        || p.size != record.getLong("size")) throw new IOException("保存先と保管記録を照合できません");
+    verifyLocal(c, candidate, record);
+    File file = download.get(record);
+    try {
+      try (var stream = Files.newInputStream(file.toPath())) {
+        if (!allowed.getAsBoolean()
+            || file.length() != p.size
+            || !record.getString("sha").equals(E2Archive.readHash(stream, null, p.size)))
+          throw new IOException("復元した原本が一致しません");
+      }
+      E2GalleryMetadata.capture(c, gallery, record, file);
+      var copy =
+          new PhotoRepository.Photo(
+              Uri.fromFile(file), p.name, p.folder, p.size, p.modified, p.taken);
+      File tmp = File.createTempFile("card-preview-", ".webp", c.getCacheDir());
+      try {
+        var saved =
+            new PhotoRepository(c)
+                .withFullPreview(copy, source -> CompactPreview.save(source, tmp, EDGE));
+        PhotoRepository.bitmap(saved, EDGE).recycle();
+        record
+            .put("thumbWidth", saved.width)
+            .put("thumbHeight", saved.height)
+            .put("cleanupVolume", candidate.volume())
+            .put("cleanupDb", candidate.version())
+            .put("cleanupGeneration", candidate.generation());
+        return new Card(candidate, gallery, record, Files.readAllBytes(tmp.toPath()));
+      } finally {
+        Files.deleteIfExists(tmp.toPath());
+      }
+    } finally {
+      E2Photos.discard(file);
+    }
+  }
+
+  private static void verifyLocal(Context c, E2AutoSync.Candidate candidate, JSONObject record)
+      throws Exception {
+    E2AutoSync.requireCurrentRevision(c, candidate);
+    try (InputStream source = PhotoRepository.original(c, candidate.photo())) {
+      if (!record.getString("sha").equals(E2Archive.readHash(source, null, candidate.photo().size)))
+        throw new IOException("保存先の原本が一致しません");
+    }
+    E2AutoSync.requireCurrentRevision(c, candidate);
+  }
+
+  interface ConfirmOriginal {
+    void check(JSONObject receipt) throws Exception;
+  }
+
+  static boolean commitCard(
+      Context c,
+      ArchiveStore records,
+      Card card,
+      int retention,
+      BooleanSupplier allowed,
+      ConfirmOriginal remote)
+      throws Exception {
+    var candidate = card.candidate();
+    var photo = candidate.photo();
+    var record = card.receipt();
+    String key = record.getString("key");
+    if (!OriginalCache.supportsSize(photo.size) || !allowed.getAsBoolean()) return false;
+    remote.check(record);
+    File thumb = thumbnail(c, key);
+    if (!allowed.getAsBoolean() || !E2SyncJob.ORIGINALS.tryLock()) return false;
+    try {
+      boolean existing = thumb.exists();
+      try {
+        verifyLocal(c, candidate, record);
+        Files.createDirectories(thumb.getParentFile().toPath());
+        var durable = new android.util.AtomicFile(thumb);
+        var stream = durable.startWrite();
+        try {
+          stream.write(card.preview());
+          stream.getFD().sync();
+          durable.finishWrite(stream);
+        } catch (IOException error) {
+          durable.failWrite(stream);
+          throw error;
+        }
+        if (!java.util.Arrays.equals(durable.readFully(), card.preview()))
+          throw new IOException("プレビューの保存に失敗しました");
+        synchronized (E2Settings.DESTINATION_LOCK) {
+          var latest = records.get(key);
+          if (latest == null
+              || !"verified".equals(latest.optString("state"))
+              || !E2RecoveryCatalog.sameOriginal(record, latest)
+              || recentlyRestored(c, record.getString("sha"), retention)
+              || PhotoMove.protectsStaged(c, card.gallery().uri)
+              || PhotoMove.protectsStaged(c, photo.uri)
+              || !allowed.getAsBoolean()) return false;
+          E2AutoSync.requireCurrentRevision(c, candidate);
+          var uri =
+              android.content.ContentUris.withAppendedId(
+                  MediaStore.Files.getContentUri(candidate.volume()),
+                  android.content.ContentUris.parseId(photo.uri));
+          records.put(record, RELEASING);
+          if (!allowed.getAsBoolean()) {
+            records.put(record, "verified");
+            return false;
+          }
+          int changed =
+              c.getContentResolver()
+                  .delete(
+                      uri,
+                      "generation_modified=? AND _size=? AND volume_name=? AND _display_name=? AND relative_path=? AND date_modified=?",
+                      new String[] {
+                        Long.toString(candidate.generation()),
+                        Long.toString(photo.size),
+                        candidate.volume(),
+                        photo.name,
+                        photo.folder,
+                        Long.toString(photo.modified)
+                      });
+          if (changed != 1) {
+            if (changed == 0) records.put(record, "verified");
+            throw new IOException("保存先の原本が変わりました");
+          }
+          records.put(record, RELEASED);
+        }
+        return true;
+      } finally {
+        if (!existing && thumb.exists()) {
+          var stored = records.get(key);
+          if (stored != null && "verified".equals(stored.optString("state")))
+            Files.deleteIfExists(thumb.toPath());
+        }
+      }
+    } finally {
+      E2SyncJob.ORIGINALS.unlock();
+    }
+  }
+
   private static volatile boolean reconciling;
 
   static boolean reconciling() {
@@ -534,48 +703,53 @@ final class E2Cleanup {
   static void reconcile(Context c, ArchiveStore store, String bucket, BooleanSupplier stopped)
       throws Exception {
     if (!Environment.isExternalStorageManager() || !E2Settings.hasPhotoAccess(c)) return;
-    var records = store.inStates(RELEASING);
-    if (records.isEmpty()) return;
-    reconciling = true;
+    if (!E2SyncJob.ORIGINALS.tryLock()) return;
     try {
-      for (JSONObject record : records) {
-        if (stopped.getAsBoolean()) return;
-        if (!bucket.equals(record.optString("bucket"))) continue;
-        String volume = record.getString("cleanupVolume");
-        if (!MediaStore.getExternalVolumeNames(c).contains(volume)
-            || !record.getString("cleanupDb").equals(MediaStore.getVersion(c, volume))) continue;
-        Uri uri = Uri.parse(record.getString("uri"));
-        if (!uri.toString().matches("content://media/external/file/[0-9]+")) continue;
-        try (Cursor item =
-            c.getContentResolver()
-                .query(
-                    uri,
-                    new String[] {
-                      MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.SIZE
-                    },
-                    null,
-                    null,
-                    null)) {
-          if (item == null) continue;
-          boolean same =
-              item.moveToFirst()
-                  && record.optLong("cleanupGeneration") == item.getLong(0)
-                  && record.getLong("size") == item.getLong(1);
-          store.put(record, same ? "verified" : RELEASED);
-          if (!same)
-            new PhotoRepository(c)
-                .removePreparedPreview(
-                    new PhotoRepository.Photo(
-                        uri,
-                        record.getString("name"),
-                        record.getString("folder"),
-                        record.getLong("size"),
-                        record.getLong("modified"),
-                        record.optLong("taken")));
+      var records = store.inStates(RELEASING);
+      if (records.isEmpty()) return;
+      reconciling = true;
+      try {
+        for (JSONObject record : records) {
+          if (stopped.getAsBoolean()) return;
+          if (!bucket.equals(record.optString("bucket"))) continue;
+          String volume = record.getString("cleanupVolume");
+          if (!MediaStore.getExternalVolumeNames(c).contains(volume)
+              || !record.getString("cleanupDb").equals(MediaStore.getVersion(c, volume))) continue;
+          Uri uri = Uri.parse(record.getString("uri"));
+          if (!uri.toString().matches("content://media/external/file/[0-9]+")) continue;
+          try (Cursor item =
+              c.getContentResolver()
+                  .query(
+                      uri,
+                      new String[] {
+                        MediaStore.MediaColumns.GENERATION_MODIFIED, MediaStore.MediaColumns.SIZE
+                      },
+                      null,
+                      null,
+                      null)) {
+            if (item == null) continue;
+            boolean same =
+                item.moveToFirst()
+                    && record.optLong("cleanupGeneration") == item.getLong(0)
+                    && record.getLong("size") == item.getLong(1);
+            store.put(record, same ? "verified" : RELEASED);
+            if (!same)
+              new PhotoRepository(c)
+                  .removePreparedPreview(
+                      new PhotoRepository.Photo(
+                          uri,
+                          record.getString("name"),
+                          record.getString("folder"),
+                          record.getLong("size"),
+                          record.getLong("modified"),
+                          record.optLong("taken")));
+          }
         }
+      } finally {
+        reconciling = false;
       }
     } finally {
-      reconciling = false;
+      E2SyncJob.ORIGINALS.unlock();
     }
   }
 
@@ -593,7 +767,7 @@ final class E2Cleanup {
     }
   }
 
-  private static boolean recentlyRestored(Context c, String sha, int retention) {
+  static boolean recentlyRestored(Context c, String sha, int retention) {
     long restored = c.getSharedPreferences("e2_restored", Context.MODE_PRIVATE).getLong(sha, 0);
     return restored > 0
         && !SyncPolicy.eligible(restored, System.currentTimeMillis(), retention, true, true, true);
@@ -613,6 +787,7 @@ final class E2Cleanup {
   }
 
   static PhotoRepository.Photo galleryPhoto(JSONObject record) throws Exception {
+    if (record.has("gallery")) return E2GalleryMetadata.photo(record);
     return new PhotoRepository.Photo(
         Uri.parse(SCHEME + "://" + record.getString("key")),
         record.getString("name"),
@@ -641,7 +816,9 @@ final class E2Cleanup {
     for (PhotoRepository.Photo photo : photos) {
       if (cancelled.getAsBoolean()) return null;
       String key = recordKey(photo.uri);
-      if (key != null && !cachedMetadata.containsKey(ArchiveStore.key(photo))) keys.add(key);
+      if (key != null
+          && (E2GalleryMetadata.digest(photo) != null
+              || !cachedMetadata.containsKey(ArchiveStore.key(photo)))) keys.add(key);
     }
     if (keys.isEmpty()) return Map.of();
     try (ArchiveStore store = E2Settings.openRecords(c)) {

@@ -81,6 +81,7 @@ final class E2TransferDashboardChecks {
     E2SyncActivity activity = null;
     try {
       checkCatalogGate(context, bucket);
+      checkPending(context, bucket);
       activity =
           (E2SyncActivity)
               test.startActivitySync(
@@ -113,7 +114,7 @@ final class E2TransferDashboardChecks {
         requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 失敗 2件", false);
         requireText(test, activity, "復元一覧 · 取得中", false);
         requireText(test, activity, "オリジナル · 取得中 · ", false);
-        capture(context, test);
+        capture(context, test, "e2-transfer-dashboard.png");
 
         original.bytesRead(2_000_000);
         requireText(test, activity, "オリジナル · 照合中 · ", false);
@@ -156,6 +157,7 @@ final class E2TransferDashboardChecks {
       }
       requireText(test, activity, "手動保存 · オリジナル保存済み · 復元一覧の反映に失敗", false);
 
+      checkPendingScreen(context, test, activity);
       connection.edit().putString("bucket", "another-test-bucket").commit();
       requireText(test, activity, "IDrive e2 · another-test-bucket", false);
       requireText(test, activity, "復元一覧 · 未実行", false);
@@ -217,11 +219,85 @@ final class E2TransferDashboardChecks {
         .commit();
   }
 
-  private static void capture(Context context, Instrumentation test) throws Exception {
+  private static void checkPending(Context context, String bucket) throws Exception {
+    var raw = fixture("DCIM-1.ORF", "abcd-0123", 10, 2_000_000);
+    var done = fixture("DCIM-2.NEF", "abcd-0123", 11, 3_000_000);
+    var video = fixture("DCIM-3.MP4", "abcd-0123", 12, 8_000_000);
+    var jpeg = fixture("DCIM-4.JPG", PhotoStorage.PRIMARY, 13, 1_000_000);
+    var unknown = fixture("DCIM-5.DNG", "abcd-0123", 0, 100);
+    var photos = java.util.List.of(raw, done, video, jpeg, unknown);
+    var verified =
+        java.util.Set.of(
+            E2AutoSync.key(done, bucket, "11"),
+            E2AutoSync.key(raw, bucket, "9"),
+            E2AutoSync.key(jpeg, "other", "13"));
+    String detail =
+        E2Pending.summary(context, photos, verified, bucket, "abcd-0123", "microSD", true);
+    if (!detail.contains(
+            "未同期 3件 · " + android.text.format.Formatter.formatShortFileSize(context, 11_000_000))
+        || !detail.contains(
+            "microSDの未同期 2件 · "
+                + android.text.format.Formatter.formatShortFileSize(context, 10_000_000))
+        || !detail.contains(
+            "うちRAW 1件 · " + android.text.format.Formatter.formatShortFileSize(context, 2_000_000))
+        || !detail.contains("同期状況不明 1件"))
+      throw new AssertionError("Incorrect volume, receipt or generation accounting: " + detail);
+    String missing =
+        E2Pending.summary(
+            context, java.util.List.of(jpeg), verified, bucket, "abcd-0123", "microSD", false);
+    if (!missing.contains("microSDは未接続") || missing.contains("うちRAW 0件"))
+      throw new AssertionError("A missing card must not appear backed up");
+    String noSize =
+        E2Pending.summary(
+            context,
+            java.util.List.of(fixture("missing.NEF", "sd", 2, 0)),
+            verified,
+            bucket,
+            "sd",
+            "SD",
+            true);
+    if (!noSize.contains("容量不明 1件")) throw new AssertionError("Unknown size lost");
+  }
+
+  private static E2AutoSync.Candidate fixture(
+      String name, String volume, long generation, long size) {
+    var uri = android.net.Uri.parse("content://media/external/file/" + generation);
+    var photo = new PhotoRepository.Photo(uri, name, "DCIM/Test/", size, 100, 0);
+    return new E2AutoSync.Candidate(photo, volume, "fixture-version", generation);
+  }
+
+  private static void checkPendingScreen(
+      Context context, Instrumentation test, E2SyncActivity activity) throws Exception {
+    requireText(test, activity, "未同期の件数と容量を更新", false);
+    requireText(test, activity, " 集計", false);
+    test.runOnMainSync(
+        () -> {
+          var button = findUpdate(activity.getWindow().getDecorView());
+          if (button == null || !button.isEnabled() || !button.performClick())
+            throw new AssertionError("Pending inventory refresh is unavailable");
+          button.requestRectangleOnScreen(
+              new android.graphics.Rect(0, 0, button.getWidth(), button.getHeight()), true);
+        });
+    requireText(test, activity, " 集計", false);
+    test.waitForIdleSync();
+    capture(context, test, "e2-pending-dashboard.png");
+  }
+
+  private static View findUpdate(View view) {
+    if (view instanceof android.widget.Button button
+        && "未同期の件数と容量を更新".contentEquals(button.getText())) return button;
+    if (view instanceof ViewGroup group)
+      for (int i = 0; i < group.getChildCount(); i++) {
+        View found = findUpdate(group.getChildAt(i));
+        if (found != null) return found;
+      }
+    return null;
+  }
+
+  private static void capture(Context context, Instrumentation test, String name) throws Exception {
     Bitmap image = test.getUiAutomation().takeScreenshot();
     if (image == null) throw new AssertionError("Android screen capture failed");
-    try (FileOutputStream out =
-        new FileOutputStream(new File(context.getCacheDir(), "e2-transfer-dashboard.png"))) {
+    try (FileOutputStream out = new FileOutputStream(new File(context.getCacheDir(), name))) {
       if (!image.compress(Bitmap.CompressFormat.PNG, 100, out))
         throw new AssertionError("PNG encoding failed");
     } finally {

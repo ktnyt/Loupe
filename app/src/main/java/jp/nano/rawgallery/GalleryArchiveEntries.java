@@ -51,7 +51,11 @@ final class GalleryArchiveEntries {
   }
 
   private static String archivePath(JSONObject record) throws JSONException {
-    return PhotoIdentityIndex.path(
-        Uri.parse(record.optString("uri")), record.getString("folder"), record.getString("name"));
+    JSONObject gallery = record.optJSONObject("gallery");
+    Uri source =
+        gallery == null
+            ? Uri.parse(record.optString("uri"))
+            : android.provider.MediaStore.Files.getContentUri(gallery.getString("volume"));
+    return PhotoIdentityIndex.path(source, record.getString("folder"), record.getString("name"));
   }
 }

@@ -349,6 +349,7 @@ run_instrumentation() {
   case "$timing_mode" in
     library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
+    photo-storage-e2-space) expected='INSTRUMENTATION_RESULT: stream=PASS e2 space:' ;;
     photo-storage) expected='INSTRUMENTATION_RESULT: stream=PASS photo storage ' ;;
     photo-storage-legacy-folder) expected='INSTRUMENTATION_RESULT: stream=PASS legacy-folder ' ;;
     photo-storage-archive) expected='INSTRUMENTATION_RESULT: stream=PASS legacy archive move:' ;;
@@ -410,12 +411,14 @@ run_instrumentation() {
         captures=(consistency-checks/import-progress-video-{copy,verify}.png)
         captures+=(consistency-checks/import-progress-photo-{quick,long,next}.png)
         ;;
+      */e2-transfer-dashboard) captures=(e2-pending-dashboard.png) ;;
       sharing/photo-edit) captures=(external-editor.png) ;;
       settings/dashboard-layout)
         captures=(dashboard-checks/{320-1.3,400-1.0}-{waiting,running,transfer,complete}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-connected-middle.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-{stages,inventory,unavailable,stage0,stage2,thermal,space,detail2}.png)
+        captures+=(dashboard-checks/e2-space-{choice,verified,confirm}.png)
         captures+=(dashboard-checks/photo-review-{waiting,results,filter,filtered,zoom,groups,compare,compare-narrow,many,grid-narrow}.png)
         ;;
       settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;
@@ -456,7 +459,7 @@ run_instrumentation() {
 
 if [[ "$segment" == move ]]; then
   component=jp.nano.rawgallery.sd162.test/jp.nano.rawgallery.ArchiveInstrumentation
-  for mode in photo-storage photo-storage-archive; do
+  for mode in photo-storage photo-storage-archive photo-storage-e2-space; do
     run_instrumentation "$mode" -e mode "$mode" "$component" </dev/null
   done
   run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case success "$component" </dev/null

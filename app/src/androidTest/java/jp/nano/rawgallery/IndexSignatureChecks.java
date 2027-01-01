@@ -615,6 +615,7 @@ final class IndexSignatureChecks {
                 && published.get(0).taken == 12000,
             "replacement restores expected order without stale rows");
       }
+      checkReleasedBurst(fixture, e2, folder);
     } finally {
       // Rebuilding the gallery schedules reads that can outlive the fixture's store.
       PhotoContentIndex.drain();
@@ -622,6 +623,52 @@ final class IndexSignatureChecks {
       if (files != null) for (File child : files) check(child.delete(), "isolated E2 DB cleanup");
       check(root.delete(), "isolated E2 directory cleanup");
     }
+  }
+
+  private static void checkReleasedBurst(Context fixture, ArchiveStore e2, String folder)
+      throws Exception {
+    var local =
+        new PhotoRepository.Photo(
+            Uri.parse("content://media/abcd-1234/file/441"),
+            "ORIGINAL.ORF",
+            folder,
+            20,
+            100,
+            7000,
+            1200,
+            0,
+            new PhotoIdentity("c".repeat(64), "original tag", 6500),
+            null,
+            new ShareSourceRevision("fixture", 3, 4));
+    var frame = new RawPreview.BurstFrame(1, 7);
+    var metadata = new ArchiveStore.RawMetadata("Fixture", 7000, frame);
+    try (ArchiveStore cache = new ArchiveStore(fixture)) {
+      cache.writeIndexMetadata(
+          List.of(new ArchiveStore.IndexMetadata(local.archiveKey(), metadata, true, frame)),
+          () -> false);
+    }
+    var record = ArchiveStore.base(local).put("key", e2Key(26)).put("sha", "d".repeat(64));
+    E2GalleryMetadata.capture(fixture, local, record, null);
+    e2.put(record, E2Cleanup.RELEASED);
+    var released = E2Cleanup.galleryPhoto(e2.get(e2Key(26)));
+    var resolved =
+        E2Cleanup.localIndexMetadata(
+                fixture,
+                List.of(released),
+                Map.of(local.archiveKey(), new ArchiveStore.RawMetadata("Wrong camera", 123)),
+                () -> false)
+            .get(e2Key(26));
+    var after = GalleryIndex.burstEntry(0, released, resolved);
+    var before = GalleryIndex.burstEntry(0, local, metadata);
+    check(
+        released.archiveKey().equals(local.archiveKey())
+            && released.tagSource().equals(local.tagSource())
+            && GallerySelection.selectionKey(released).equals(GallerySelection.selectionKey(local))
+            && before.stream.equals(after.stream)
+            && after.time == 7000
+            && after.mode == 1
+            && after.frame == 7,
+        "released RAW preserves moved identity, temporary selection, capture and burst membership");
   }
 
   private static String e2Key(int value) {
