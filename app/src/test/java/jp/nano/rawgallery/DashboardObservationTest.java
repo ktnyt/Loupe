@@ -6,6 +6,14 @@ import org.junit.jupiter.api.Test;
 
 class DashboardObservationTest {
   @Test
+  void queuePositionIsNotTheCumulativeCountAndStallsRetainElapsedTime() {
+    var s =
+        new GalleryProgress.Snapshot(
+            GalleryProgress.Stage.PREPARING, GalleryProgress.State.RUNNING, 7, 37484, 0, 35, 10, 0);
+    assertEquals("経過 35秒　進捗更新から 10秒", DashboardActivity.previewLine(s));
+  }
+
+  @Test
   void separatesCompletedPreviewsFromRecentWorkAndHidesUnreliableEstimates() {
     long now = System.currentTimeMillis();
     var state = JobState.observed(JobState.Kind.RUNNING, now, true, 16226, 37390, 0);

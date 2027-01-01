@@ -209,6 +209,33 @@ final class DashboardChecks {
       onMain(t, () -> screen.previewSource = () -> preview);
       Thread.sleep(850);
       require(reads.get() >= 3, "refresh on preview start before next saved snapshot timer");
+      preview.update(GalleryProgress.Stage.INVENTORY, 123, 456);
+      Thread.sleep(800);
+      onMain(
+          t,
+          () -> {
+            View card = ((View[]) get(screen, "cards"))[1];
+            require(
+                card.getContentDescription().toString().contains("123 / 456件を確認"),
+                "accessible live inventory");
+            preview.update(GalleryProgress.Stage.PREPARING, 2, 456);
+          });
+      Thread.sleep(800);
+      onMain(
+          t,
+          () -> {
+            View card = ((View[]) get(screen, "cards"))[1];
+            var text = card.getContentDescription().toString();
+            require(
+                !text.contains("件を確認") && text.contains("経過"),
+                "queue position must not replace cumulative progress");
+            require(
+                ((View) get(screen, "announcement"))
+                    .getContentDescription()
+                    .toString()
+                    .equals("表示用の画像を準備中"),
+                "announce stage changes");
+          });
       int activeReads = reads.get();
       preview.close();
       Thread.sleep(850);

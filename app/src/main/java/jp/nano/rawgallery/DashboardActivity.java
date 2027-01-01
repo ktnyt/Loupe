@@ -356,7 +356,7 @@ public final class DashboardActivity extends DiagnosticActivity {
     var bar = track(card);
     TextView progress = summaryText(card, 14, GalleryUi.ACCENT);
     TextView note = summaryText(card, 13, GalleryUi.MUTED);
-    TextView inventory = primary ? inventoryLine(card) : null;
+    PreviewLine live = primary ? new PreviewLine(card) : null;
     bindings.add(
         () -> {
           var stage = observation.stage(index);
@@ -394,8 +394,10 @@ public final class DashboardActivity extends DiagnosticActivity {
           if (observation.old() && stage.ready() >= 0) spoken += "前回の観測値。";
           if (!delta.isEmpty()) spoken += delta + "。";
           if (!info.isEmpty()) spoken += info.replace("〜", "から").replace("\n", "。") + "。";
-          if (primary && inventory.length() > 0) spoken += inventory.getText() + "。";
-          card.setContentDescription(spoken + "詳細を開く");
+          if (primary) {
+            live.description = spoken;
+            live.run();
+          } else card.setContentDescription(spoken + "詳細を開く");
         });
     card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     card.setFocusable(true);
@@ -441,25 +443,41 @@ public final class DashboardActivity extends DiagnosticActivity {
   }
 
   // A position in the preparation queue is not a count of ready previews.
-  private TextView inventoryLine(LinearLayout card) {
-    var line = summaryText(card, 13, GalleryUi.MUTED);
-    line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    Runnable update =
-        () -> {
-          var run = previewSource.get();
-          var current = run == null ? null : run.snapshot();
-          String value = "";
-          if (current != null && current.active()) {
-            if (current.stage() == GalleryProgress.Stage.INVENTORY && current.done() >= 0)
-              value = "一覧を確認中　" + current.detail();
-            if (current.unchanged() >= 10)
-              value += (value.isEmpty() ? "" : "　") + "進捗更新から" + current.unchanged() + "秒";
-          }
-          show(line, value);
-        };
-    progressBindings.add(update);
-    update.run();
-    return line;
+  private final class PreviewLine implements Runnable {
+    private final View card;
+    private final TextView line;
+    private GalleryProgress.Stage announced;
+    private String description = "";
+
+    PreviewLine(LinearLayout parent) {
+      card = parent;
+      line = summaryText(parent, 13, GalleryUi.MUTED);
+      progressBindings.add(this);
+    }
+
+    public void run() {
+      var run = previewSource.get();
+      var current = run == null ? null : run.snapshot();
+      var stage = current != null && current.active() ? current.stage() : null;
+      if (stage != announced) {
+        announced = stage;
+        if (stage != null) announcement.setContentDescription(stage.label);
+      }
+      String value = previewLine(current);
+      show(line, value);
+      String spoken = description + (value.isEmpty() ? "" : value + "。") + "詳細を開く";
+      if (!android.text.TextUtils.equals(spoken, card.getContentDescription()))
+        card.setContentDescription(spoken);
+    }
+  }
+
+  static String previewLine(GalleryProgress.Snapshot current) {
+    if (current == null || !current.active()) return "";
+    String count =
+        current.stage() == GalleryProgress.Stage.INVENTORY && current.done() >= 0
+            ? "一覧を確認中　" + current.detail() + "　"
+            : "";
+    return count + current.time();
   }
 
   private LinearProgressIndicator track(LinearLayout parent) {
