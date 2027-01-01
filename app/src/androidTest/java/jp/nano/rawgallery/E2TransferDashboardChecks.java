@@ -149,8 +149,32 @@ final class E2TransferDashboardChecks {
         requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 原本の失敗 2件", false);
         requireText(test, activity, "復元一覧 · 取得中", false);
         requireText(test, activity, "オリジナル · 取得中 · ", false);
-        capture(context, test, "e2-transfer-dashboard.png");
+        var rateField = E2AutoSync.class.getDeclaredField("currentRate");
+        rateField.setAccessible(true);
+        long now = SystemClock.elapsedRealtime();
+        var recent =
+            new E2AutoSync.RecentTransfers(
+                bucket, new java.util.HashSet<>(), 8_000_000, 1, now - 3000);
+        rateField.set(null, recent);
+        try {
+          requireText(test, activity, "原本の転送速度を計測中", false);
+          long verified = SystemClock.elapsedRealtime();
+          recent.verified(50_000, 500, verified - 1000);
+          recent.verified(50_000, 500, verified);
+          requireText(test, activity, "原本の転送残り 約", false);
+          requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
+          capture(context, test, "e2-transfer-dashboard.png");
+          rateField.set(
+              null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 1, now));
+          requireText(test, activity, "転送量が未確定のため、残り時間は未定です", false);
+          rateField.set(
+              null, new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, 0, now));
+          requireText(test, activity, "残りの原本の保管状況を確認中", false);
+        } finally {
+          rateField.set(null, null);
+        }
 
+        requireText(test, activity, "残り時間の計算に必要な転送量を確認中", false);
         original.bytesRead(2_000_000);
         requireText(test, activity, "オリジナル · 照合中 · ", false);
         original.complete(-1);
@@ -158,6 +182,9 @@ final class E2TransferDashboardChecks {
       }
       upload.edit().putBoolean("publishingCatalog", true).commit();
       requireText(test, activity, "自動バックアップ · 復元一覧に反映中", false);
+      requireText(test, activity, "残り時間は原本の転送再開後に再計算します", false);
+      upload.edit().putBoolean("publishingCatalog", false).commit();
+      requireText(test, activity, "残り時間の計算に必要な転送量を確認中", false);
       requireText(test, activity, "復元一覧 · 取得済み · 50,001件", false);
       requireText(test, activity, "オリジナル · 取得済み", false);
       try (E2TransferStatus original =

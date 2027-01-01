@@ -671,8 +671,11 @@ final class E2Archive implements E2RecoveryCatalog.Storage {
     return checkedVersion(conn.getHeaderField("x-amz-version-id"));
   }
 
+  private static final java.util.regex.Pattern VERSION_ID =
+      java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,512}");
+
   static String checkedVersion(String v) throws IOException {
-    if (v == null || "null".equals(v) || !v.matches("[A-Za-z0-9_-]{1,512}"))
+    if (v == null || "null".equals(v) || !VERSION_ID.matcher(v).matches())
       throw new IOException("IDrive e2の版を確認できません");
     return v;
   }

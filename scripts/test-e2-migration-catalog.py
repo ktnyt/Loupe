@@ -386,6 +386,18 @@ class MigrationTests(unittest.TestCase):
             self.publish()
         self.assertFalse(self.client.puts)
 
+    def test_extended_capacity_and_worst_case_root(self):
+        self.assertEqual(migration.MAX_ROWS, 196_608)
+        rows = [{'name': 'a.jpeg'}] * migration.MAX_ROWS
+        self.assertEqual(len(migration.split(rows)), migration.MAX_PARTS)
+        with self.assertRaisesRegex(migration.Invalid, 'too many parts'):
+            migration.split(rows + rows[:1])
+        refs = [{'sha256': f'{i:064x}', 'version': 'a' * 512, 'count': 256}
+                for i in range(migration.MAX_PARTS)]
+        root = migration.envelope({'schema': 2, 'created': 9223372036854775807,
+                                   'bucket': 'b' * 63, 'count': migration.MAX_ROWS, 'parts': refs})
+        self.assertLessEqual(len(root), migration.ROOT_BYTES)
+
     def test_split_respects_rows_and_bytes(self):
         parts = migration.split([{'name': 'a.jpeg'}] * (migration.PART_ROWS + 1))
         self.assertEqual([count for _, count in parts], [migration.PART_ROWS, 1])

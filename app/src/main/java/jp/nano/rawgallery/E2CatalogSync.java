@@ -50,7 +50,10 @@ final class E2CatalogSync {
             : 0;
     // Throttle only intermediate snapshots. Never bypass the last publication or a cleanup guard.
     if (cleanup == null && !due(last, System.currentTimeMillis(), continuing)) return false;
-    if (!needsCatalog(e2, bucket, cleanup != null, null)) {
+    // After a verified addition we already know we need a new generation. The
+    // publisher itself reads and fingerprints all receipts once under its lock.
+    if (!prefs.getBoolean("catalogWaiting", false)
+        && !needsCatalog(e2, bucket, cleanup != null, null)) {
       prefs.edit().remove("catalogError").remove("catalogWaiting").apply();
       return false;
     }

@@ -21,8 +21,10 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +55,7 @@ final class E2AutoSync {
   }
 
   private static volatile RecentTransfers currentRate;
+  private static volatile RateHistory continuation;
   private static final String STATE = "e2_auto_sync";
   private static final String SETTLED_MEDIA = "settledMedia";
   private static final String SETTLED_INVENTORY = "settledInventory";
@@ -179,43 +182,82 @@ final class E2AutoSync {
     return JobState.read(state(context), "", running, true);
   }
 
-  record Rate(double bytesPerSecond, long remainingSeconds) {}
+  record Rate(
+      double bytesPerSecond, long remainingSeconds, boolean partial, boolean hasKnownBytes) {}
 
-  private static final class RecentTransfers {
+  private record Sample(long time, long bytes) {}
+
+  // A short continuation can reuse verified throughput, never the previous byte balance.
+  private record RateHistory(String inventory, long started, List<Sample> samples) {}
+
+  static final class RecentTransfers {
     private static final long WINDOW_MS = 60_000;
-
-    private record Sample(long time, long bytes) {}
+    private static final long FRESH_MS = 15_000;
 
     final String bucket;
-    final long started = SystemClock.elapsedRealtime();
+    long started;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
+    private final Set<Candidate> pending;
+    // Negative when the receipt lookup itself failed; never present that inventory as complete.
+    private int unknownCount;
     private long remainingBytes;
 
-    RecentTransfers(String bucket, long remainingBytes) {
+    RecentTransfers(String bucket, Set<Candidate> pending, long bytes, int unknownCount, long now) {
       this.bucket = bucket;
-      this.remainingBytes = remainingBytes;
+      this.pending = pending;
+      this.remainingBytes = bytes;
+      this.unknownCount = unknownCount;
+      started = now;
     }
 
-    synchronized void verified(long bytes, long putMs) {
-      if (remainingBytes >= 0) remainingBytes = Math.max(0, remainingBytes - bytes);
-      if (putMs <= 0) return;
-      long now = SystemClock.elapsedRealtime();
+    void resume(String inventory, int processed) {
+      RateHistory history = continuation;
+      continuation = null;
+      if (processed <= 0 || history == null || !inventory.equals(history.inventory())) return;
+      List<Sample> previous = history.samples();
+      if (started - previous.get(previous.size() - 1).time() > FRESH_MS) return;
+      started = history.started();
+      samples.addAll(previous);
+    }
+
+    synchronized void remember(String inventory) {
+      if (!samples.isEmpty())
+        continuation = new RateHistory(inventory, started, new ArrayList<>(samples));
+    }
+
+    long jobBytes() {
+      return unknownCount != 0 ? -1 : remainingBytes;
+    }
+
+    synchronized void finished(Candidate candidate) {
+      // Failed originals leave this sweep too. A fallback upload or a pre-existing receipt
+      // must never consume bytes assigned to another original.
+      if (pending.remove(candidate)) remainingBytes -= candidate.photo().size;
+      else if (unknownCount > 0 && unknownTransfer(candidate)) unknownCount--;
+    }
+
+    synchronized void verified(long bytes, long putMs, long now) {
+      if (putMs <= 0 || bytes <= 0) return;
       trim(now - WINDOW_MS);
       samples.addLast(new Sample(now, bytes));
       Log.i("LoupeE2Rate", "verified bytes=" + bytes + " put_ms=" + putMs + " elapsed_ms=" + now);
     }
 
-    synchronized Rate estimate() {
-      long now = SystemClock.elapsedRealtime();
+    synchronized Rate estimate(long now) {
+      boolean partial = unknownCount != 0;
       long from = Math.max(started, now - WINDOW_MS);
       trim(from);
       long elapsed = now - from;
-      if (samples.size() < 2 || elapsed < 2000 || now - samples.getLast().time() > 15_000)
-        return null;
+      if (samples.size() < 2 || elapsed < 2000 || now - samples.getLast().time() > FRESH_MS)
+        return new Rate(0, -1, partial, remainingBytes > 0);
       long bytes = 0;
       for (Sample sample : samples) bytes += sample.bytes();
       double speed = bytes * 1000.0 / elapsed;
-      return new Rate(speed, remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1);
+      return new Rate(
+          speed,
+          remainingBytes > 0 ? (long) Math.ceil(remainingBytes / speed) : -1,
+          partial,
+          remainingBytes > 0);
     }
 
     private void trim(long from) {
@@ -225,34 +267,51 @@ final class E2AutoSync {
 
   static Rate rate(String bucket) {
     RecentTransfers current = currentRate;
-    return current != null && current.bucket.equals(bucket) ? current.estimate() : null;
+    return current != null && current.bucket.equals(bucket)
+        ? current.estimate(SystemClock.elapsedRealtime())
+        : null;
   }
 
-  private static long remainingBytes(
+  private static RecentTransfers remainingTransfers(
       ArchiveStore store,
       List<Candidate> candidates,
       int processed,
       String bucket,
       BooleanSupplier stopped) {
     try {
-      var verified = store.verifiedKeys();
-      long bytes = 0;
-      for (int i = processed; i < candidates.size(); i++) {
-        Candidate candidate = candidates.get(i);
-        // Without a MediaStore generation the key requires hashing the original. Only the
-        // transfer worker does that work; an unknown estimate must never delay backup.
-        long size = candidate.photo().size;
-        if (((i - processed) % 64 == 0 && stopped.getAsBoolean())
-            || candidate.generation() <= 0
-            || size <= 0
-            || size > E2Archive.ORIGINAL_LIMIT) return -1;
-        if (!verified.contains(key(candidate, bucket, Long.toString(candidate.generation()))))
-          bytes = Math.addExact(bytes, size);
-      }
-      return bytes;
+      return remainingTransfers(store.verifiedKeys(), candidates, processed, bucket, stopped);
     } catch (Exception unavailable) {
-      return -1;
+      return new RecentTransfers(bucket, new HashSet<>(), 0, -1, SystemClock.elapsedRealtime());
     }
+  }
+
+  private static boolean unknownTransfer(Candidate candidate) {
+    // Without a generation, only the transfer worker can hash the original to find its key.
+    long size = candidate.photo().size;
+    return candidate.generation() <= 0 || size <= 0 || size > E2Archive.ORIGINAL_LIMIT;
+  }
+
+  static RecentTransfers remainingTransfers(
+      Set<String> verified,
+      List<Candidate> candidates,
+      int processed,
+      String bucket,
+      BooleanSupplier stopped)
+      throws IOException {
+    Set<Candidate> pending = new HashSet<>();
+    long bytes = 0;
+    int unknownCount = 0;
+    for (int i = processed; i < candidates.size(); i++) {
+      if ((i - processed) % 64 == 0) requireRunning(stopped);
+      Candidate candidate = candidates.get(i);
+      if (unknownTransfer(candidate)) {
+        unknownCount++;
+        continue;
+      }
+      if (!verified.contains(key(candidate, bucket, Long.toString(candidate.generation())))
+          && pending.add(candidate)) bytes = Math.addExact(bytes, candidate.photo().size);
+    }
+    return new RecentTransfers(bucket, pending, bytes, unknownCount, SystemClock.elapsedRealtime());
   }
 
   record FollowUp(String destination, boolean retryUnnecessary) {
@@ -357,9 +416,10 @@ final class E2AutoSync {
       int readyBefore = batch.ready;
       publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       int slots = parallelism(context);
-      long bytes = remainingBytes(e2.settings.records, photos, batch.processed(), bucket, stopped);
-      if (estimate != null && bytes > 0) estimate.accept(bytes);
-      RecentTransfers recent = new RecentTransfers(bucket, bytes);
+      RecentTransfers recent =
+          remainingTransfers(e2.settings.records, photos, batch.processed(), bucket, stopped);
+      if (estimate != null && recent.jobBytes() > 0) estimate.accept(recent.jobBytes());
+      recent.resume(inventory, batch.processed());
       step = SyncStep.TRANSFER;
       long transferStarted = SystemClock.elapsedRealtime();
       long admissionDeadline =
@@ -458,7 +518,10 @@ final class E2AutoSync {
               + total
               + " elapsed_ms="
               + (SystemClock.elapsedRealtime() - started));
-      if (resume) return new FollowUp(bucket, false);
+      if (resume) {
+        recent.remember(inventory);
+        return new FollowUp(bucket, false);
+      }
       return kind == JobState.Kind.COMPLETE && !E2Cleanup.enabled(context, bucket)
           ? FollowUp.CLEAR_RETRY
           : FollowUp.NONE;
@@ -780,6 +843,8 @@ final class E2AutoSync {
     } catch (Exception e) {
       if (!cancelled.getAsBoolean()) E2SyncDiagnostics.itemFailure(context, e, candidate.photo());
       return new Transfer(false, fallbackHash, E2Archive.isLowSpace(e));
+    } finally {
+      recent.finished(candidate);
     }
   }
 
@@ -833,7 +898,7 @@ final class E2AutoSync {
     boolean verified = record != null && "verified".equals(record.optString("state"));
     if (!verified && !stopped.getAsBoolean()) {
       long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash);
-      recent.verified(photo.size, putMs);
+      recent.verified(photo.size, putMs, SystemClock.elapsedRealtime());
     }
     requireRunning(stopped);
   }
