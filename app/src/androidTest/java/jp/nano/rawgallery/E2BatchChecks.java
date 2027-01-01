@@ -99,6 +99,7 @@ final class E2BatchChecks {
       check(
           failed.ready == 1 && failed.failed == 1 && !failed.shouldContinue(total, 1),
           "Failure alone must not trigger a rapid retry");
+      transferEstimates();
       verifyDelayedRetry();
       chargingBackup(preferences);
       E2AutoSync.Batch warmedUp = new E2AutoSync.Batch(preferences, identity, total);
@@ -148,6 +149,47 @@ final class E2BatchChecks {
     } finally {
       context.deleteSharedPreferences(name);
     }
+  }
+
+  private static void transferEstimates() throws Exception {
+    var first = candidate(1, 11);
+    var second = candidate(2, 12);
+    var unknown = candidate(3, 13, 0);
+    var fallback = candidate(4, 0);
+    var failed = candidate(5, 15);
+    var receipt = candidate(6, 16);
+    var verified = java.util.Set.of(E2AutoSync.key(receipt, "fixture", "16"));
+    var items = List.of(first, unknown, second, fallback, failed, receipt);
+    var recent = E2AutoSync.remainingTransfers(verified, items, 0, "fixture", () -> false);
+    long start = recent.started;
+    check(recent.jobBytes() < 0, "Android must never receive partial upload bytes");
+    check(recent.estimate(start + 2000).remainingSeconds() < 0, "No samples cannot yield an ETA");
+    recent.finished(unknown);
+    recent.finished(receipt);
+    recent.verified(250, 300, start + 1000);
+    recent.finished(first);
+    check(recent.estimate(start + 2000).remainingSeconds() < 0, "Wait for two verified uploads");
+    recent.verified(250, 400, start + 2000);
+    recent.finished(fallback);
+    var rate = recent.estimate(start + 2000);
+    check(
+        rate.partial() && rate.bytesPerSecond() == 250 && rate.remainingSeconds() == 2,
+        "An unknown size or fallback must not suppress the ETA or consume another file's bytes");
+    recent.finished(failed);
+    check(recent.estimate(start + 2000).remainingSeconds() == 1, "Exclude failed transfers");
+    check(recent.estimate(start + 17001).remainingSeconds() < 0, "Stale samples must expire");
+    recent.finished(second);
+    check(recent.estimate(start + 17002).remainingSeconds() < 0, "Never show a final time");
+
+    var known =
+        E2AutoSync.remainingTransfers(
+            verified, List.of(first, second, receipt), 1, "fixture", () -> false);
+    check(known.jobBytes() == 250, "Count only unverified originals after the cursor");
+    known.verified(250, 200, known.started + 1000);
+    known.verified(250, 300, known.started + 2000);
+    known.finished(second);
+    check(
+        known.estimate(known.started + 2000).remainingSeconds() < 0, "A drained sweep has no ETA");
   }
 
   private static void chargingBackup(SharedPreferences prefs) throws Exception {
@@ -518,9 +560,13 @@ final class E2BatchChecks {
   }
 
   private static E2AutoSync.Candidate candidate(long id, long generation) {
+    return candidate(id, generation, 250);
+  }
+
+  private static E2AutoSync.Candidate candidate(long id, long generation, long size) {
     Uri uri = Uri.parse("content://media/external/file/" + id);
     PhotoRepository.Photo photo =
-        new PhotoRepository.Photo(uri, "fixture-" + id + ".jpg", "Pictures/Fixture/", 250, 100, 0);
+        new PhotoRepository.Photo(uri, "fixture-" + id + ".jpg", "Pictures/Fixture/", size, 100, 0);
     return new E2AutoSync.Candidate(photo, "external_primary", "fixture-version", generation);
   }
 

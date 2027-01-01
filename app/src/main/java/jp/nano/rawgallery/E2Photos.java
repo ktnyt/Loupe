@@ -313,8 +313,14 @@ final class E2Photos implements AutoCloseable {
   }
 
   E2RecoveryCatalog.SavedRows saved(String bucket) throws Exception {
+    return saved(bucket, null);
+  }
+
+  E2RecoveryCatalog.SavedRows saved(String bucket, E2RecoveryCatalog.Snapshot loaded)
+      throws Exception {
     E2RecoveryCatalog.Rows local = localSaved(settings.records, bucket);
-    E2RecoveryCatalog.Snapshot imported = catalog.cached(bucket);
+    E2RecoveryCatalog.Snapshot imported =
+        loaded != null && bucket.equals(loaded.bucket()) ? loaded : catalog.cached(bucket);
     return (imported == null ? local : E2RecoveryCatalog.merged(bucket, imported, local, null))
         .sorted();
   }

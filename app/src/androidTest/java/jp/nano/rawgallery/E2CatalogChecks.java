@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.SystemClock;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -142,18 +144,56 @@ final class E2CatalogChecks {
     return exercise(context);
   }
 
-  /**
-   * Opt-in device scale check; kept separate from the fast host and regular instrumentation suite.
-   */
-  static String runScale(Context context) throws Exception {
-    if (context == null) throw new IllegalArgumentException("Scale check requires Android context");
-    final int count = 70_001;
-    String bucketName = BUCKET;
-    Bucket bucket = new Bucket();
+  /** Only the small versioned roots and the part locations stay on the Java heap. */
+  private static final class ScaleBucket extends Bucket implements AutoCloseable {
+    private final Map<String, Path> parts = new HashMap<>();
+    private final Path directory;
+    long bytes;
+
+    ScaleBucket(Context context) throws IOException {
+      directory = Files.createTempDirectory(context.getCacheDir().toPath(), "catalog-scale-");
+    }
+
+    @Override
+    public E2Archive.CatalogObject readCatalog(String key, String version) throws Exception {
+      Path file = parts.get(key);
+      if (file == null) return super.readCatalog(key, version);
+      if (!version.isEmpty() && !"version-1".equals(version)) return null;
+      byte[] body = key.equals(corrupt) ? new byte[] {'?'} : Files.readAllBytes(file);
+      return new E2Archive.CatalogObject(body, "version-1", "\"version-1\"");
+    }
+
+    @Override
+    public E2Archive.CatalogObject writeCatalog(
+        String key, byte[] body, E2Archive.CatalogObject expected) throws Exception {
+      if (key.equals(INDEX)) {
+        var root = super.writeCatalog(key, body, expected);
+        bytes += body.length;
+        return root;
+      }
+      if (expected != null || parts.containsKey(key) || body.length > E2RecoveryCatalog.PART_BYTES)
+        throw new IOException("Unexpected scale part replacement or oversize body");
+      Path file = directory.resolve(Integer.toString(parts.size()));
+      parts.put(key, file);
+      Files.write(file, body);
+      bytes += body.length;
+      writes++;
+      return readCatalog(key, "version-1");
+    }
+
+    @Override
+    public void close() throws IOException {
+      for (Path file : parts.values()) Files.deleteIfExists(file);
+      Files.delete(directory);
+    }
+  }
+
+  private static List<JSONObject> scaleRows(int start, int count) {
     List<JSONObject> rows =
         new AbstractList<>() {
           @Override
-          public JSONObject get(int index) {
+          public JSONObject get(int offset) {
+            int index = start + offset;
             try {
               return row(
                   index,
@@ -169,37 +209,77 @@ final class E2CatalogChecks {
             return count;
           }
         };
+    return rows;
+  }
+
+  private static List<?> publishScalePrefix(ScaleBucket bucket, int count) throws Exception {
+    var prefix = E2RecoveryCatalog.publish(bucket, BUCKET, scaleRows(0, count));
+    check(
+        prefix.records().size() == count && prefix.parts().size() == 512,
+        "Scale fixture must fill the former catalog limit exactly");
+    return prefix.parts();
+  }
+
+  private static String extendScale(ScaleBucket bucket, List<?> prefix, int start, int count)
+      throws Exception {
+    int before = bucket.writes;
+    var extended = E2RecoveryCatalog.publish(bucket, BUCKET, scaleRows(start, count - start));
+    check(extended.records().size() == count, "Scale append count mismatch");
+    check(
+        extended.parts().subList(0, prefix.size()).equals(prefix)
+            && bucket.writes - before == extended.parts().size() - prefix.size() + 1,
+        "Scale append must preserve every pinned prefix part and write only new parts and one root");
+    return partKey(extended, extended.parts().size() - 1);
+  }
+
+  private static void checkScaleNoOp(ScaleBucket bucket, int count) throws Exception {
+    int before = bucket.writes;
+    var unchanged = E2RecoveryCatalog.publish(bucket, BUCKET, scaleRows(count - 1, 1));
+    check(
+        unchanged.records().size() == count && bucket.writes == before,
+        "Replaying the last receipt must not create another generation");
+  }
+
+  private static void checkScaleLoad(E2RecoveryCatalog receiver, ScaleBucket bucket, int count)
+      throws Exception {
+    var loaded = receiver.load(bucket, BUCKET, List.of());
+    check(
+        loaded != null && !loaded.previous() && loaded.records().size() == count,
+        "Scale load did not return the complete latest generation");
+  }
+
+  /** Opt-in Android test, separate from the fast host and regular instrumentation suite. */
+  static String runScale(Context context) throws Exception {
+    if (context == null) throw new IllegalArgumentException("Scale check requires Android context");
+    final int formerLimit = 131_072;
+    final int count = 161_001;
     Runtime runtime = Runtime.getRuntime();
     long start = SystemClock.elapsedRealtime();
     long beforeMemory = usedMemory(runtime);
-    E2RecoveryCatalog.Snapshot published = E2RecoveryCatalog.publish(bucket, bucketName, rows);
-    long afterPublish = SystemClock.elapsedRealtime();
-    long publishMemory = usedMemory(runtime);
-    check(published.records().size() == count, "Scale publish count mismatch");
-    check(
-        published.records().containsKey(String.format(Locale.ROOT, "%032x", 0)),
-        "Scale publish lost first row");
-    check(
-        published.records().containsKey(String.format(Locale.ROOT, "%032x", count - 1)),
-        "Scale publish lost last row");
-
     String database = "e2-catalog-scale-" + UUID.randomUUID() + ".db";
     long afterFreshLoad;
     long loadMemory;
     long afterCorruptTailCheck;
     long afterReopen;
     long filenameSearchMs;
-    String tail = partKey(published, published.parts().size() - 1);
-    try {
+    try (ScaleBucket bucket = new ScaleBucket(context)) {
+      List<?> prefix = publishScalePrefix(bucket, formerLimit);
+      long afterPrefix = SystemClock.elapsedRealtime();
+      String tail = extendScale(bucket, prefix, formerLimit, count);
+      long afterPublish = SystemClock.elapsedRealtime();
+      long publishMemory = usedMemory(runtime);
+      checkScaleNoOp(bucket, count);
+      long afterNoOp = SystemClock.elapsedRealtime();
+      long afterWarmLoad;
       try (E2RecoveryCatalog receiver = new E2RecoveryCatalog(context, database)) {
-        E2RecoveryCatalog.Snapshot loaded = receiver.load(bucket, bucketName, List.of());
-        check(
-            loaded != null && loaded.records().size() == count, "Scale fresh load count mismatch");
+        checkScaleLoad(receiver, bucket, count);
         afterFreshLoad = SystemClock.elapsedRealtime();
         loadMemory = usedMemory(runtime);
+        checkScaleLoad(receiver, bucket, count);
+        afterWarmLoad = SystemClock.elapsedRealtime();
         bucket.corrupt = tail;
-        rejected(() -> receiver.load(bucket, bucketName, List.of()));
-        E2RecoveryCatalog.Snapshot preserved = receiver.cached(bucketName);
+        rejected(() -> receiver.load(bucket, BUCKET, List.of()));
+        E2RecoveryCatalog.Snapshot preserved = receiver.cached(BUCKET);
         check(
             preserved != null && preserved.records().size() == count,
             "Corrupt catalog tail replaced the complete cached generation");
@@ -207,7 +287,7 @@ final class E2CatalogChecks {
       }
       long reopenStart = SystemClock.elapsedRealtime();
       try (E2RecoveryCatalog reopened = new E2RecoveryCatalog(context, database)) {
-        E2RecoveryCatalog.Snapshot cached = reopened.cached(bucketName);
+        E2RecoveryCatalog.Snapshot cached = reopened.cached(BUCKET);
         check(
             cached != null && cached.records().size() == count,
             "Scale cache reopen count mismatch");
@@ -222,7 +302,7 @@ final class E2CatalogChecks {
             "Scale reopen lost first RAW row");
         check(
             last != null
-                && "scale-70000.ORF".equals(last.getString("name"))
+                && "scale-161000.ORF".equals(last.getString("name"))
                 && "image/x-olympus-orf".equals(last.getString("mime")),
             "Scale reopen lost last RAW row");
         check(
@@ -232,13 +312,13 @@ final class E2CatalogChecks {
 
         E2RecoveryCatalog.SavedRows order = cached.records().sorted();
         long searchStart = SystemClock.elapsedRealtime();
-        E2RecoveryCatalog.SavedRows matches = order.matchingFilename("ＳＣＡＬＥ-７００００.orf");
+        E2RecoveryCatalog.SavedRows matches = order.matchingFilename("ＳＣＡＬＥ-１６１０００.orf");
         filenameSearchMs = SystemClock.elapsedRealtime() - searchStart;
         check(matches.size() == 1, "Scale filename search did not return exactly one row");
         JSONObject match = matches.get(0);
         check(
             lastKey.equals(match.getString("key"))
-                && "scale-version-70000".equals(match.getString("version"))
+                && "scale-version-161000".equals(match.getString("version"))
                 && "image/x-olympus-orf".equals(match.getString("mime")),
             "Scale filename search did not preserve the last RAW row's restore identity");
       }
@@ -247,15 +327,25 @@ final class E2CatalogChecks {
           + count
           + " RAW/video rows, publish="
           + (afterPublish - start)
+          + "ms, prefix="
+          + (afterPrefix - start)
+          + "ms, append="
+          + (afterPublish - afterPrefix)
+          + "ms, noOp="
+          + (afterNoOp - afterPublish)
           + "ms, freshLoad="
-          + (afterFreshLoad - afterPublish)
+          + (afterFreshLoad - afterNoOp)
+          + "ms, warmLoad="
+          + (afterWarmLoad - afterFreshLoad)
           + "ms, corrupt-tail-check="
-          + (afterCorruptTailCheck - afterFreshLoad)
+          + (afterCorruptTailCheck - afterWarmLoad)
           + "ms, reopen="
           + (afterReopen - reopenStart)
           + "ms, filenameSearch="
           + filenameSearchMs
-          + "ms; used-heap samples before/publish/load/finish="
+          + "ms; written bytes="
+          + bucket.bytes
+          + "; used-heap samples before/publish/load/finish="
           + beforeMemory
           + "/"
           + publishMemory
@@ -308,7 +398,8 @@ final class E2CatalogChecks {
             .put("version", first.version())
             .put("count", 256));
     bucket.seed(pinnedKey, new byte[] {'?'});
-    for (int i = 257; i <= 767; i++) {
+    int initialCount = 256 + E2RecoveryCatalog.MAX_PARTS - 1;
+    for (int i = 257; i <= initialCount; i++) {
       byte[] body =
           new JSONArray().put(row(i, "short.jpg", "a")).toString().getBytes(StandardCharsets.UTF_8);
       String sha = E2Archive.sha256(body);
@@ -322,15 +413,16 @@ final class E2CatalogChecks {
                 .put("schema", 2)
                 .put("created", 1234)
                 .put("bucket", BUCKET)
-                .put("count", 767)
+                .put("count", initialCount)
                 .put("parts", refs)));
     var added = new ArrayList<JSONObject>();
-    for (int i = 768; i <= 1022; i++) added.add(row(i, "写".repeat(250) + ".jpg", "v".repeat(512)));
+    for (int i = initialCount + 1; i <= initialCount + 255; i++)
+      added.add(row(i, "写".repeat(250) + ".jpg", "v".repeat(512)));
     E2RecoveryCatalog.Snapshot published = E2RecoveryCatalog.publish(bucket, BUCKET, added);
     E2RecoveryCatalog.confirmLatest(bucket, published);
     var loaded = E2RecoveryCatalog.latest(bucket, BUCKET);
     check(
-        loaded.records().size() == 1022
+        loaded.records().size() == initialCount + added.size()
             && pinnedKey.equals(partKey(loaded, 0))
             && loaded.records().containsKey(added.get(254).getString("key"))
             && loaded.parts().size() < 10,

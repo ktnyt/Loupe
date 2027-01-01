@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -36,7 +37,11 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   private static final int MAX_LEGACY_ROWS = 2000;
   static final int PART_BYTES = 256 * 1024;
   private static final int PART_ROWS = 256;
-  private static final int MAX_PARTS = 512;
+  // Even 768 maximum-length version references fit in the 512 KiB root.
+  static final int MAX_PARTS = 768;
+  private static final Pattern KEY = Pattern.compile("[0-9a-f]{32}");
+  private static final Pattern SHA = Pattern.compile("[0-9a-f]{64}");
+  private static final Pattern BAD_NAME = Pattern.compile("(?s).*[\\\\/\\p{Cntrl}].*");
   private static final int MAX_ROWS = MAX_PARTS * PART_ROWS;
   private static final Object PUBLISH_LOCK = new Object();
   private static final Object CACHE_LOCK = new Object();
@@ -205,7 +210,10 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
     }
 
     void add(JSONObject input) throws Exception {
-      Row row = normalize(bucket, input);
+      add(normalize(bucket, input));
+    }
+
+    private void add(Row row) throws InvalidCatalog {
       if (rows.putIfAbsent(row.key(), row) != null) throw new InvalidCatalog();
     }
   }
@@ -239,35 +247,51 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
             + " body BLOB NOT NULL, PRIMARY KEY(bucket, ordinal))");
   }
 
+  @FunctionalInterface
+  private interface CachedRow {
+    void accept(Row row) throws Exception;
+  }
+
+  // Callers hold CACHE_LOCK and reject duplicate keys before accepting the generation.
+  private long visitCached(String bucket, CachedRow visitor) throws Exception {
+    String[] args = {bucket};
+    SQLiteDatabase db = getReadableDatabase();
+    try (Cursor meta =
+        db.rawQuery("SELECT created,count,digest FROM generations WHERE bucket=?", args)) {
+      if (meta.moveToFirst()) {
+        long created = meta.getLong(0), count = meta.getLong(1);
+        if (created <= 0 || count <= 0 || count > MAX_ROWS) throw new InvalidCatalog();
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        int read = 0;
+        try (Cursor rows =
+            db.rawQuery("SELECT body FROM catalog_rows WHERE bucket=? ORDER BY ordinal", args)) {
+          while (rows.moveToNext()) {
+            if (++read > count) throw new InvalidCatalog();
+            if (Thread.currentThread().isInterrupted()) throw new IOException("取得を中止しました");
+            byte[] body = rows.getBlob(0);
+            digest.update(body);
+            visitor.accept(normalize(bucket, object(new String(body, StandardCharsets.UTF_8))));
+          }
+        }
+        if (read != count || !Arrays.equals(digest.digest(), meta.getBlob(2)))
+          throw new InvalidCatalog();
+        return created;
+      }
+    }
+    // Keep the v1 cache usable offline until the first successful online import.
+    try (Cursor row = db.rawQuery("SELECT body FROM snapshots WHERE bucket=?", args)) {
+      if (!row.moveToFirst()) return 0;
+      Snapshot legacy = decodeLegacy(bucket, row.getBlob(0), false);
+      for (Row saved : legacy.records().rows.values()) visitor.accept(saved);
+      return legacy.created();
+    }
+  }
+
   Snapshot cached(String bucket) throws Exception {
     synchronized (CACHE_LOCK) {
-      String[] args = {bucket};
-      SQLiteDatabase db = getReadableDatabase();
-      try (Cursor meta =
-          db.rawQuery("SELECT created,count,digest FROM generations WHERE bucket=?", args)) {
-        if (meta.moveToFirst()) {
-          long created = meta.getLong(0), count = meta.getLong(1);
-          if (created <= 0 || count <= 0 || count > MAX_ROWS) throw new InvalidCatalog();
-          MessageDigest digest = MessageDigest.getInstance("SHA-256");
-          Rows records = new Rows(bucket);
-          try (Cursor rows =
-              db.rawQuery("SELECT body FROM catalog_rows WHERE bucket=? ORDER BY ordinal", args)) {
-            while (rows.moveToNext()) {
-              if (records.size() >= count) throw new InvalidCatalog();
-              byte[] body = rows.getBlob(0);
-              digest.update(body);
-              records.add(object(new String(body, StandardCharsets.UTF_8)));
-            }
-          }
-          if (records.size() != count || !Arrays.equals(digest.digest(), meta.getBlob(2)))
-            throw new InvalidCatalog();
-          return new Snapshot(bucket, created, records, false, null, List.of());
-        }
-      }
-      // Keep the v1 cache usable offline until the first successful online import.
-      try (Cursor row = db.rawQuery("SELECT body FROM snapshots WHERE bucket=?", args)) {
-        return row.moveToFirst() ? decodeLegacy(bucket, row.getBlob(0), false) : null;
-      }
+      Rows records = new Rows(bucket);
+      long created = visitCached(bucket, records::add);
+      return created == 0 ? null : new Snapshot(bucket, created, records, false, null, List.of());
     }
   }
 
@@ -277,23 +301,31 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
 
   Snapshot load(Storage archive, String bucket, Rows local) throws Exception {
     requireBucket(bucket, local);
-    Snapshot candidate = remote(archive, bucket);
-    if (candidate == null) return null;
-    if (!local.isEmpty()) merged(bucket, candidate, local, archive);
-    synchronized (CACHE_LOCK) {
-      Snapshot previous = cached(bucket);
-      if (previous != null) {
-        for (Row saved : previous.records().rows.values()) {
-          Row incoming = candidate.records().rows.get(saved.key());
-          if (incoming == null || !saved.sameContent(incoming))
-            throw new IOException("新しい復元一覧に不足または競合があります");
-          if (!saved.version().equals(incoming.version()))
-            archive.verifyVersion(incoming.json(bucket));
-        }
+    synchronized (PUBLISH_LOCK) {
+      Snapshot candidate = remote(archive, bucket);
+      if (candidate == null) return null;
+      // The remote generation need not contain local originals that have not yet been published.
+      for (Row row : local.rows.values()) {
+        Row remote = candidate.records().rows.get(row.key());
+        if (remote != null) checkOverlap(bucket, remote, row, archive);
       }
-      cache(bucket, candidate);
+      synchronized (CACHE_LOCK) {
+        // Compare the previous cache in order, without retaining another full catalog in memory.
+        Set<String> keys = new HashSet<>();
+        List<Row> replacements = new ArrayList<>();
+        visitCached(
+            bucket,
+            saved -> {
+              Row incoming = candidate.records().rows.get(saved.key());
+              if (incoming == null || !saved.sameContent(incoming) || !keys.add(incoming.key()))
+                throw new IOException("新しい復元一覧に不足または競合があります");
+              if (!saved.version().equals(incoming.version())) replacements.add(incoming);
+            });
+        for (Row incoming : replacements) archive.verifyVersion(incoming.json(bucket));
+        cache(bucket, candidate);
+      }
+      return candidate;
     }
-    return candidate;
   }
 
   private void cache(String bucket, Snapshot candidate) throws Exception {
@@ -470,7 +502,7 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   static void confirmLatest(Storage archive, Snapshot snapshot) throws Exception {
     if (snapshot.previous() || snapshot.index() == null) throw new InvalidCatalog();
     // Re-read every pinned part. The root can remain unchanged while a part becomes unavailable.
-    decode(archive, snapshot.bucket(), INDEX, snapshot.index(), false);
+    decode(archive, snapshot.bucket(), INDEX, snapshot.index(), false, snapshot.records());
     E2Archive.CatalogObject current = archive.readCatalog(INDEX, "");
     if (current == null
         || !snapshot.index().version().equals(current.version())
@@ -507,14 +539,18 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   private static void mergeRow(Rows result, Row clean, Storage archive) throws Exception {
     Row previous = result.rows.get(clean.key());
     if (previous != null) {
-      if (!previous.sameContent(clean)) throw new IOException("保管記録と復元一覧でオリジナルの内容が一致しません");
-      if (!previous.version().equals(clean.version())) {
-        if (archive != null) archive.verifyVersion(previous.json(result.bucket));
-        return;
-      }
+      checkOverlap(result.bucket, previous, clean, archive);
+      if (!previous.version().equals(clean.version())) return;
       if (previous.taken() == clean.taken() && previous.verifiedAt() == clean.verifiedAt()) return;
     }
     result.rows.put(clean.key(), clean);
+  }
+
+  private static void checkOverlap(String bucket, Row previous, Row clean, Storage archive)
+      throws Exception {
+    if (!previous.sameContent(clean)) throw new IOException("保管記録と復元一覧でオリジナルの内容が一致しません");
+    if (archive != null && !previous.version().equals(clean.version()))
+      archive.verifyVersion(previous.json(bucket));
   }
 
   static Snapshot remote(Storage archive, String bucket) throws Exception {
@@ -587,6 +623,19 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   private static Snapshot decode(
       Storage archive, String bucket, String root, E2Archive.CatalogObject obj, boolean previous)
       throws Exception {
+    return decode(archive, bucket, root, obj, previous, null);
+  }
+
+  // On readback compare each normalized record as it arrives. The verified snapshot
+  // already has unique keys, so we need no second copy of the full generation.
+  private static Snapshot decode(
+      Storage archive,
+      String bucket,
+      String root,
+      E2Archive.CatalogObject obj,
+      boolean previous,
+      Rows expected)
+      throws Exception {
     if (LEGACY.equals(root)) return decodeLegacy(bucket, obj.body(), previous);
     JSONObject doc = payload(bucket, 2, obj.body());
     List<Part> parts = new ArrayList<>();
@@ -607,16 +656,18 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
         String sha = string(ref, "sha256"),
             version = E2Archive.checkedVersion(string(ref, "version"));
         long count = integer(ref, "count");
-        if (!sha.matches("[0-9a-f]{64}") || count < 1 || count > PART_ROWS || !hashes.add(sha))
+        if (!SHA.matcher(sha).matches() || count < 1 || count > PART_ROWS || !hashes.add(sha))
           throw new InvalidCatalog();
         parts.add(new Part(sha, version, (int) count));
         sum += count;
       }
-      if (sum != total) throw new InvalidCatalog();
+      if (sum != total || (expected != null && expected.size() != total))
+        throw new InvalidCatalog();
     } catch (Exception invalid) {
       throw new InvalidCatalog();
     }
-    Rows records = new Rows(bucket);
+    Rows records = expected == null ? new Rows(bucket) : expected;
+    Iterator<Row> original = expected == null ? null : expected.rows.values().iterator();
     for (Part part : parts) {
       E2Archive.CatalogObject piece = archive.readCatalog(partKey(part.sha()), part.version());
       if (piece == null
@@ -628,7 +679,11 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
         validateJson(json);
         JSONArray rows = new JSONArray(json);
         if (rows.length() != part.count()) throw new InvalidCatalog();
-        for (int i = 0; i < rows.length(); i++) records.add(rows.getJSONObject(i));
+        for (int i = 0; i < rows.length(); i++) {
+          JSONObject row = rows.getJSONObject(i);
+          if (original == null) records.add(row);
+          else if (!original.next().equals(normalize(bucket, row))) throw new InvalidCatalog();
+        }
       } catch (Exception invalid) {
         throw new InvalidCatalog();
       }
@@ -738,8 +793,8 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
     if (!bucket.equals(string(row, "bucket"))
         || !"idrive-e2".equals(string(row, "provider"))
         || !"verified".equals(string(row, "state"))
-        || !key.matches("[0-9a-f]{32}")
-        || !sha.matches("[0-9a-f]{64}")
+        || !KEY.matcher(key).matches()
+        || !SHA.matcher(sha).matches()
         || size <= 0
         || size > E2Archive.ORIGINAL_LIMIT
         || taken < 0
@@ -747,7 +802,7 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
         || name.length() > 255
         || name.lastIndexOf('.') <= 0
         || !(RawFormats.accepts(name) || VideoFormats.accepts(name))
-        || name.matches("(?s).*[\\\\/\\p{Cntrl}].*")) throw new IOException("復元一覧の保管記録が不正です");
+        || BAD_NAME.matcher(name).matches()) throw new IOException("復元一覧の保管記録が不正です");
     return new Row(
         key,
         sha,

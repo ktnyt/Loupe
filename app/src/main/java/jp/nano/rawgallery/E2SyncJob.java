@@ -30,6 +30,12 @@ public final class E2SyncJob extends JobService {
   private static final long CONTINUATION_DELAY_MS = 15_000;
   private static final int MEDIA_CONSENT_VERSION = 2;
   private static final AtomicBoolean RUNNING = new AtomicBoolean();
+  private static volatile boolean requestedTransfer;
+
+  static boolean requestedTransfer() {
+    return RUNNING.get() && requestedTransfer;
+  }
+
   private static final AtomicBoolean OPEN_RECOVERY_QUEUED = new AtomicBoolean();
   static final java.util.concurrent.locks.ReentrantLock ORIGINALS =
       new java.util.concurrent.locks.ReentrantLock();
@@ -338,6 +344,7 @@ public final class E2SyncJob extends JobService {
       new Handler(Looper.getMainLooper()).post(() -> jobFinished(params, enabled(this)));
       return true;
     }
+    requestedTransfer = requested;
     if (requested) {
       notice = new E2TransferNotice(this, params);
       notice.run();
@@ -391,6 +398,7 @@ public final class E2SyncJob extends JobService {
             new Handler(Looper.getMainLooper())
                 .post(
                     () -> {
+                      requestedTransfer = false;
                       RUNNING.set(false);
                       if (current != params) return;
                       stopNotice();

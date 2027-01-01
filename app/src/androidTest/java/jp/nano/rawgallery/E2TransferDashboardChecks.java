@@ -149,7 +149,24 @@ final class E2TransferDashboardChecks {
         requireText(test, activity, "確認済み 1,124 / 7,021件\n残り 5,895件 · 原本の失敗 2件", false);
         requireText(test, activity, "復元一覧 · 取得中", false);
         requireText(test, activity, "オリジナル · 取得中 · ", false);
-        capture(context, test, "e2-transfer-dashboard.png");
+        var rateField = E2AutoSync.class.getDeclaredField("currentRate");
+        rateField.setAccessible(true);
+        long now = SystemClock.elapsedRealtime();
+        var recent =
+            new E2AutoSync.RecentTransfers(
+                bucket, new java.util.HashSet<>(), 8_000_000, true, now - 3000);
+        rateField.set(null, recent);
+        try {
+          requireText(test, activity, "原本の転送速度を計測中", false);
+          long verified = SystemClock.elapsedRealtime();
+          recent.verified(50_000, 500, verified - 1000);
+          recent.verified(50_000, 500, verified);
+          requireText(test, activity, "原本の転送残り 約", false);
+          requireText(test, activity, "容量や転送の要否が不明な原本、失敗分を除く", false);
+          capture(context, test, "e2-transfer-dashboard.png");
+        } finally {
+          rateField.set(null, null);
+        }
 
         original.bytesRead(2_000_000);
         requireText(test, activity, "オリジナル · 照合中 · ", false);
