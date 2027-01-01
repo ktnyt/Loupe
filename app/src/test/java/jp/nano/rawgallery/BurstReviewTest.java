@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test;
 
 class BurstReviewTest {
   @Test
+  void selectedPhotoGrantsCannotEstablishThatAllSavedMembersRemainReadable() {
+    assertFalse(
+        PhotoReviewSource.canReuse(
+            new GalleryRemount.Access(false, true, true, false, java.util.Set.of())));
+    assertTrue(
+        PhotoReviewSource.canReuse(
+            new GalleryRemount.Access(true, false, true, false, java.util.Set.of())));
+  }
+
+  @Test
   void requiresBirdEvidenceInTheSameBurstAndExplicitAbsence() {
     var pixels = scene(false);
     var seen = BurstReview.analyze(pixels, W, H, BIRD);

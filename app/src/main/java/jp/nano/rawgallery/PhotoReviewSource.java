@@ -54,6 +54,11 @@ final class PhotoReviewSource {
       long shares,
       long moves) {}
 
+  static boolean canReuse(GalleryRemount.Access access) {
+    // The set of user-selected photos may change without changing permission flags.
+    return !access.selected() || access.images() || access.retain();
+  }
+
   Stamp stamp() {
     try {
       String selected = PhotoStorage.selected(context);
@@ -79,12 +84,14 @@ final class PhotoReviewSource {
             || row.isNull(0)) return null;
         String epoch = MediaStore.getVersion(context, selected);
         if (epoch == null || epoch.isEmpty()) return null;
+        var access = GalleryRemount.Access.read(context);
+        if (!canReuse(access)) return null;
         return new Stamp(
             selected,
             epoch,
             MediaStore.getGeneration(context, selected),
             mount,
-            GalleryRemount.Access.read(context),
+            access,
             row.getLong(0),
             PhotoContentIndex.publicationRevision(),
             ranks,
