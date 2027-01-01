@@ -287,11 +287,14 @@ final class E2Panel {
                     () -> {
                       if (activity.isDestroyed()) return;
                       retrying = false;
-                      String result =
-                          Boolean.TRUE.equals(scheduled) ? "同期を予約しました" : "予約できません。設定と実行状況を確認してください";
-                      android.widget.Toast.makeText(
-                              activity, result, android.widget.Toast.LENGTH_SHORT)
-                          .show();
+                      // A request may already be running or have failed before this callback.
+                      // The live status carries that result without a stale success message.
+                      if (!Boolean.TRUE.equals(scheduled))
+                        android.widget.Toast.makeText(
+                                activity,
+                                "予約できません。設定と実行状況を確認してください",
+                                android.widget.Toast.LENGTH_SHORT)
+                            .show();
                       refreshAuto();
                     }));
   }
