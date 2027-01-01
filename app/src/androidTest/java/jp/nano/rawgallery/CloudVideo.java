@@ -90,7 +90,7 @@ final class CloudVideo {
       var requested=E2SyncJob.class.getDeclaredField("requestedTransfer");
       requested.setAccessible(true);
       long now=SystemClock.elapsedRealtime();
-      var recent = new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),357_000_000_000L,true,now-60_000);
+      var recent = new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),357_000_000_000L,1,now-60_000);
       ref.set(null,recent);
       hold("measuring",3300);
       requested.setBoolean(null,true);
@@ -104,9 +104,9 @@ final class CloudVideo {
       ref.set(null,null);
       state(prefs,JobState.Kind.RUNNING,5860,false,"");
       hold("next transfer",2300);
-      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,true,now));
+      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,1,now));
       hold("no known transfer volume",3100);
-      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,false,now));
+      ref.set(null,new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),0,0,now));
       hold("checking remaining receipts",3100);
       ref.set(null,null);
       var d = a;
