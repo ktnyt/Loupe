@@ -242,6 +242,7 @@ mkdir -p "$out/frames"
 phone(){ "$adb" -s "$serial" "$@"; }
 phone shell wm size 720x1600
 phone shell wm density 320
+phone shell pm grant jp.nano.rawgallery android.permission.POST_NOTIFICATIONS
 phone shell svc power stayon true
 phone shell dumpsys battery set ac 1
 phone shell dumpsys battery set status 2
