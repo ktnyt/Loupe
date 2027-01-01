@@ -48,7 +48,9 @@ final class E2Panel {
       transferBucket,
       uploadCounts,
       pendingSummary;
-  private final Button recount, retryBackup;
+  private final Button recount, retryBackup, details;
+  private final LinearLayout inventory;
+  private boolean expanded;
   private String countedBucket;
   private int countRequest;
   private boolean retrying;
@@ -100,16 +102,20 @@ final class E2Panel {
     backup = new TransferRow(dashboard, "自動バックアップ");
     uploadCounts = text("", 14);
     add(backup.container, uploadCounts);
+    retryBackup = button(dashboard, "自動バックアップを再試行", 48, this::retryBackup);
     manualUpload = new TransferRow(dashboard, "手動保存");
     addHeading(dashboard, "ダウンロード");
     catalogDownload = new TransferRow(dashboard, "復元一覧");
     originalDownload = new TransferRow(dashboard, "オリジナル");
-    addHeading(dashboard, "未同期のオリジナル");
+    inventory = column();
+    details = button(dashboard, "端末とSDカードの内訳", 48, () -> showInventory(!expanded));
+    add(dashboard, inventory);
     pendingSummary = text("", 14);
     pendingSummary.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    add(dashboard, pendingSummary);
-    recount = button(dashboard, "未同期の件数と容量を更新", 48, this::recount);
-    retryBackup = button(dashboard, "自動バックアップを再試行", 48, this::retryBackup);
+    add(inventory, text("端末の保管記録から集計します。上の同期処理とは集計時点が異なります。", 14));
+    add(inventory, pendingSummary);
+    recount = button(inventory, "内訳だけを再集計", 48, () -> recount(true));
+    showInventory(state != null && state.getBoolean("inventory-open"));
     card = column();
     card.setPadding(dp(16), dp(16), dp(16), dp(16));
     background(card, 0xff19191b, 16);
@@ -219,36 +225,50 @@ final class E2Panel {
   }
 
   void saveState(Bundle state) {
+    state.putBoolean("inventory-open", expanded);
     state.putString("e2-picker-bucket", pickerBucket);
     state.putBoolean("e2-exporting", export != null);
     restorePicker.saveState(state);
   }
 
-  void recount() {
+  private void showInventory(boolean open) {
+    expanded = open;
+    inventory.setVisibility(open ? View.VISIBLE : View.GONE);
+    details.setText(open ? "内訳を閉じる" : "端末とSDカードの内訳");
+    details.setStateDescription(open ? "展開中" : "折りたたみ");
+    if (open) recount(false);
+  }
+
+  void resumeInventory() {
+    if (expanded && recount.isEnabled()) recount(false);
+  }
+
+  private void recount(boolean force) {
     String target = E2Settings.configuredBucket(activity);
+    boolean access = E2Settings.hasMediaAccess(activity);
+    if (!target.equals(countedBucket) || access != countedAccess) pendingSummary.setText("");
     countedBucket = target;
-    countedAccess = E2Settings.hasMediaAccess(activity);
+    countedAccess = access;
     int request = ++countRequest;
     recount.setEnabled(false);
-    pendingSummary.setText("未同期の件数と容量を集計中…");
-    Context context = activity.getApplicationContext();
-    worker.execute(
-        () -> {
-          String summary = E2Pending.read(context, target);
-          activity.runOnUiThread(
-              () -> {
-                if (activity.isDestroyed() || request != countRequest) return;
-                if (!target.equals(E2Settings.configuredBucket(activity))) {
-                  recount();
-                  return;
-                }
-                String time =
-                    android.text.format.DateFormat.getTimeFormat(activity)
-                        .format(new java.util.Date());
-                pendingSummary.setText(activity.getString(R.string.e2_pending_time, summary, time));
-                recount.setEnabled(!target.isEmpty());
-              });
-        });
+    if (target.isEmpty()) return;
+    if (pendingSummary.length() == 0) pendingSummary.setText("未同期の件数と容量を集計中…");
+    E2Pending.request(
+        activity.getApplicationContext(),
+        target,
+        force,
+        (summary, done) ->
+            main.post(
+                () -> {
+                  if (activity.isDestroyed() || request != countRequest) return;
+                  if (!target.equals(E2Settings.configuredBucket(activity))
+                      || access != E2Settings.hasMediaAccess(activity)) {
+                    recount(false);
+                    return;
+                  }
+                  updateText(pendingSummary, summary);
+                  recount.setEnabled(done && access);
+                }));
   }
 
   private void retryBackup() {
@@ -388,9 +408,11 @@ final class E2Panel {
     android.content.SharedPreferences preferences = E2AutoSync.state(activity);
     boolean current =
         enabled && !target.isEmpty() && target.equals(preferences.getString("destination", ""));
-    if (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity))
-      recount();
-    recount.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
+    details.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
+    if (target.isEmpty() && expanded) showInventory(false);
+    if (expanded
+        && (!target.equals(countedBucket) || countedAccess != E2Settings.hasMediaAccess(activity)))
+      recount(false);
     if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state);
     boolean retry =
         current
@@ -414,21 +436,27 @@ final class E2Panel {
     int ready = scopedCounts ? state.ready : preferences.getInt("lastReady", 0);
     int total = scopedCounts ? state.total : preferences.getInt("lastTotal", 0);
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
+    boolean catalogFailure =
+        current
+            && (state.kind == JobState.Kind.PARTIAL || state.kind == JobState.Kind.FAILED)
+            && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
     String backupState =
-        publishing
-            ? "復元一覧に反映中"
-            : !current
-                ? (backupObserved() ? "一時停止中" : "未開始")
-                : switch (state.kind) {
-                  case RUNNING ->
-                      !known ? "対象を確認中" : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
-                  case PAUSED -> "中断 · 再開待ち";
-                  case COMPLETE -> "完了";
-                  case PARTIAL -> "一部失敗";
-                  case FAILED -> "失敗";
-                  case AUTH_REQUIRED -> "設定の確認が必要";
-                  default -> "待機中";
-                };
+        catalogFailure
+            ? "復元一覧の保存に失敗"
+            : publishing
+                ? "復元一覧に反映中"
+                : !current
+                    ? (backupObserved() ? "一時停止中" : "未開始")
+                    : switch (state.kind) {
+                      case RUNNING ->
+                          !known ? "対象を確認中" : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
+                      case PAUSED -> "中断 · 再開待ち";
+                      case COMPLETE -> "完了";
+                      case PARTIAL -> "一部失敗";
+                      case FAILED -> "失敗";
+                      case AUTH_REQUIRED -> "設定の確認が必要";
+                      default -> "待機中";
+                    };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     backup.render(
         backupState,
@@ -441,13 +469,13 @@ final class E2Panel {
     if (known || previous) {
       counts =
           (previous ? "前回の計測 · " : "")
-              + "確認済み "
+              + "原本 · 確認済み "
               + number(ready)
               + " / "
               + number(total)
               + "件\n残り "
               + number(Math.max(0, total - ready - failed))
-              + "件 · 失敗 "
+              + "件 · 原本の失敗 "
               + number(failed)
               + "件";
     }
@@ -458,6 +486,13 @@ final class E2Panel {
         if (failed == 0 && rate.remainingSeconds() >= 0)
           counts += " · 転送残り " + estimate(rate.remainingSeconds());
       }
+    }
+    if (catalogFailure
+        && E2Settings.hasMediaAccess(activity)
+        && E2SyncJob.fullMediaConsent(activity)) {
+      reason =
+          (E2Archive.LOW_SPACE_MESSAGE.equals(reason) ? reason + "\n" : "")
+              + "端末の原本は残しています。失敗から15分以降、Wi-Fiなどの非従量制回線に接続し、空き容量が十分なときに再試行します。";
     }
     if (!reason.isEmpty()) counts = counts.isEmpty() ? reason : counts + "\n" + reason;
     updateText(uploadCounts, counts);

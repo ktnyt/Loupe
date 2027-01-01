@@ -12,9 +12,105 @@ import java.util.Set;
 final class E2Pending {
   private E2Pending() {}
 
-  static String read(Context context, String bucket) {
-    if (bucket.isEmpty()) return "IDrive e2 に接続すると未同期の件数と容量を確認できます";
-    if (!E2Settings.hasMediaAccess(context)) return "集計には写真・動画とオリジナルの読み取り許可が必要です";
+  private static final DiagnosticExecutor inventory = new DiagnosticExecutor("E2Pending", 1);
+
+  // A transfer may change receipts continuously. Avoid a full sweep on every app switch.
+  private static final long RECOUNT_INTERVAL_MS = 60_000;
+
+  // Serialize requests across screen recreation. Only the display summary is cached.
+  static void request(
+      Context context,
+      String bucket,
+      boolean force,
+      java.util.function.BiConsumer<String, Boolean> show) {
+    inventory.execute(
+        () -> {
+          if (!allowed(context, bucket)) {
+            show.accept("集計には写真・動画とオリジナルの読み取り許可が必要です", true);
+            return;
+          }
+          var cache = context.getSharedPreferences("e2_inventory_v1", Context.MODE_PRIVATE);
+          String volume = PhotoStorage.selected(context);
+          String previous =
+              bucket.equals(cache.getString("bucket", ""))
+                      && volume.equals(cache.getString("volume", ""))
+                  ? cache.getString("summary", "")
+                  : "";
+          if (!previous.isEmpty()) show.accept(previous, false);
+          String before = stamp(context, bucket, volume);
+          if (!force
+              && !previous.isEmpty()
+              && before != null
+              && before.equals(cache.getString("stamp", ""))) {
+            show.accept(previous, true);
+            return;
+          }
+          long age = System.currentTimeMillis() - cache.getLong("at", 0);
+          if (!force
+              && !previous.isEmpty()
+              && age >= 0
+              && age < RECOUNT_INTERVAL_MS
+              && mounted(context).equals(cache.getStringSet("mounted", null))) {
+            show.accept(previous + "\n前回の集計です。最新の内訳は再集計で確認できます。", true);
+            return;
+          }
+          if (!previous.isEmpty()) show.accept(previous + "\n更新中…", false);
+          Set<String> volumes = mounted(context);
+          Result result = read(context, bucket);
+          if (!allowed(context, bucket) || !volume.equals(PhotoStorage.selected(context))) {
+            show.accept("保存先か権限が変わりました。再集計してください", true);
+            return;
+          }
+          if (!result.valid) {
+            cache.edit().remove("stamp").remove("at").apply();
+            show.accept((previous.isEmpty() ? "" : previous + "\n") + result.text, true);
+            return;
+          }
+          String time =
+              android.text.format.DateFormat.format("yyyy/MM/dd HH:mm", System.currentTimeMillis())
+                  .toString();
+          String summary = context.getString(R.string.e2_pending_time, result.text, time);
+          String stable =
+              before != null && before.equals(stamp(context, bucket, volume)) ? before : null;
+          cache
+              .edit()
+              .putLong("at", System.currentTimeMillis())
+              .putStringSet("mounted", volumes)
+              .putString("bucket", bucket)
+              .putString("volume", volume)
+              .putString("summary", summary)
+              .putString("stamp", stable)
+              .apply();
+          show.accept(summary, true);
+        });
+  }
+
+  private static Set<String> mounted(Context context) {
+    try {
+      return MediaStore.getExternalVolumeNames(context);
+    } catch (RuntimeException unavailable) {
+      return Set.of();
+    }
+  }
+
+  private static boolean allowed(Context context, String bucket) {
+    return !bucket.isEmpty()
+        && bucket.equals(E2Settings.configuredBucket(context))
+        && E2Settings.hasMediaAccess(context);
+  }
+
+  private static String stamp(Context context, String bucket, String volume) {
+    try (ArchiveStore records = E2Settings.openRecords(context)) {
+      String media = E2AutoSync.mediaStamp(context, bucket);
+      return media == null ? null : media + ":" + volume + ":" + records.indexRevision();
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  private record Result(String text, boolean valid) {}
+
+  private static Result read(Context context, String bucket) {
     try (ArchiveStore records = E2Settings.openRecords(context)) {
       String volume = PhotoStorage.selected(context);
       Set<String> mounted = MediaStore.getExternalVolumeNames(context);
@@ -30,10 +126,11 @@ final class E2Pending {
               mounted.contains(volume));
       if (!mounted.equals(MediaStore.getExternalVolumeNames(context))
           || !volume.equals(PhotoStorage.selected(context))
-          || !E2Settings.hasMediaAccess(context)) return "保存先か権限が変わりました。再集計してください";
-      return summary;
+          || !E2Settings.hasMediaAccess(context))
+        return new Result("保存先か権限が変わりました。再集計してください", false);
+      return new Result(summary, true);
     } catch (Exception unavailable) {
-      return "集計できません。SDカードの接続と写真・動画の読み取り権限を確認して再集計してください";
+      return new Result("集計できません。SDカードの接続と写真・動画の読み取り権限を確認して再集計してください", false);
     }
   }
 
