@@ -452,6 +452,20 @@ final class E2Panel {
     boolean catalogOnly = current && "CATALOG_FAILED".equals(preferences.getString("syncStep", ""));
     if (current && reason.isEmpty()) reason = E2Pending.reason(activity, state, !catalogOnly);
     boolean running = E2SyncJob.running();
+    boolean sourceWait =
+        current
+            && E2SourceVolumes.waiting(preferences)
+            && (state.kind == JobState.Kind.RUNNING
+                || state.kind == JobState.Kind.PAUSED
+                || state.kind == JobState.Kind.UNKNOWN);
+    boolean deferred =
+        current
+            && !preferences.getStringSet(E2SourceVolumes.DEFERRED, java.util.Set.of()).isEmpty();
+    boolean connectedOnly =
+        deferred
+            && !E2AutoSync.SyncStep.SOURCE_WAIT
+                .name()
+                .equals(preferences.getString("syncStep", ""));
     boolean retry =
         current
             && E2SyncJob.fullMediaConsent(activity)
@@ -459,7 +473,10 @@ final class E2Panel {
             && (target.equals(activeBucket) || photos.settings.configured());
     retryBackup.setVisibility(retry ? View.VISIBLE : View.GONE);
     updateText(
-        retryBackup, !running ? "今すぐ同期" : E2SyncJob.requestedTransfer() ? "長時間転送中" : "自動同期中");
+        retryBackup,
+        !running
+            ? "今すぐ同期"
+            : sourceWait ? "再接続を確認中" : E2SyncJob.requestedTransfer() ? "長時間転送中" : "自動同期中");
     retryBackup.setEnabled(retry && !running && (!busy || loadingRecords) && !retrying);
     boolean publishing =
         current
@@ -477,7 +494,8 @@ final class E2Panel {
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
     boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
     boolean canEstimate =
-        current
+        !sourceWait
+            && current
             && running
             && (state.kind == JobState.Kind.RUNNING || continuing)
             && (known || previous)
@@ -491,24 +509,28 @@ final class E2Panel {
                 || SystemClock.elapsedRealtime() - lastEstimate.at()
                     > (publishing ? 180_000 : 15_000)))) lastEstimate = null;
     String backupState =
-        continuing
-            ? "次の転送を待機中"
-            : catalogOnly && known && ready == total && failed == 0
-                ? "原本の確認完了"
-                : publishing
-                    ? "復元一覧に反映中"
-                    : !current
-                        ? (backupObserved() ? "一時停止中" : "未開始")
-                        : switch (state.kind) {
-                          case RUNNING ->
-                              !known ? "対象を確認中" : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
-                          case PAUSED -> "中断 · 再開待ち";
-                          case COMPLETE -> "完了";
-                          case PARTIAL -> "一部失敗";
-                          case FAILED -> "失敗";
-                          case AUTH_REQUIRED -> "設定の確認が必要";
-                          default -> "待機中";
-                        };
+        sourceWait
+            ? "外部ストレージの再接続待ち"
+            : continuing
+                ? "次の転送を待機中"
+                : catalogOnly && known && ready == total && failed == 0
+                    ? "原本の確認完了"
+                    : publishing
+                        ? "復元一覧に反映中"
+                        : !current
+                            ? (backupObserved() ? "一時停止中" : "未開始")
+                            : switch (state.kind) {
+                              case RUNNING ->
+                                  !known
+                                      ? "対象を確認中"
+                                      : ready + failed >= total ? "同期結果を確認中" : "アップロード中";
+                              case PAUSED -> "中断 · 再開待ち";
+                              case COMPLETE -> "完了";
+                              case PARTIAL -> "一部失敗";
+                              case FAILED -> "失敗";
+                              case AUTH_REQUIRED -> "設定の確認が必要";
+                              default -> "待機中";
+                            };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     backup.render(
         backupState,
@@ -519,7 +541,7 @@ final class E2Panel {
     if (known || previous) {
       counts =
           (previous ? "前回の計測 · " : "")
-              + "原本 · 確認済み "
+              + (connectedOnly && !previous ? "接続中の原本 · 確認済み " : "原本 · 確認済み ")
               + number(ready)
               + " / "
               + number(total)
@@ -529,10 +551,20 @@ final class E2Panel {
               + number(failed)
               + "件";
     }
+    if (sourceWait && running && state.kind == JobState.Kind.RUNNING) {
+      long since = preferences.getLong(E2SourceVolumes.SINCE, 0);
+      long remaining = E2SourceVolumes.GRACE_MS - (SystemClock.elapsedRealtime() - since);
+      counts += "\n元の外部ストレージが戻ると自動で再開します";
+      if (since > 0 && remaining > 0 && remaining <= E2SourceVolumes.GRACE_MS)
+        counts += "\n再接続を確認中 · あと最大" + number((remaining + 999) / 1000) + "秒";
+    } else if (sourceWait || (connectedOnly && known)) {
+      counts += sourceWait ? "\n元の外部ストレージを接続してください" : "\n外れたストレージの原本は保留中です";
+      if (!running && retry) counts += "\n接続後に「今すぐ同期」で再確認できます";
+    }
     if (known && failed > 0 && (state.kind == JobState.Kind.RUNNING || continuing))
       counts += "\n失敗した原本は保管を確認できていません";
     E2AutoSync.Rate rate =
-        current && running && state.kind == JobState.Kind.RUNNING && !publishing
+        current && running && !sourceWait && state.kind == JobState.Kind.RUNNING && !publishing
             ? E2AutoSync.rate(target)
             : null;
     if (canEstimate) {
@@ -558,6 +590,7 @@ final class E2Panel {
             syncSeconds > 0
                 ? "同期の残り " + syncEstimate(syncSeconds)
                 : "原本の転送残り " + syncEstimate(rate.remainingSeconds());
+        if (connectedOnly) label = "接続中の分 · " + label;
         String note = "";
         if (rate.partial() && failed > 0) note = "\n容量や転送の要否が不明な原本、失敗分を除く";
         else if (rate.partial()) note = "\n容量や転送の要否が不明な原本を除く";
