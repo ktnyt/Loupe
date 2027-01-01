@@ -222,6 +222,13 @@ final class E2TransferDashboardChecks {
       record(upload, JobState.Kind.COMPLETE, true);
       requireText(test, activity, "自動バックアップ · 完了", false);
       requireText(test, activity, "確認済み 7,021 / 7,021件", false);
+      upload.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
+      requireText(test, activity, "自動バックアップ · 待機中", false);
+      requireText(test, activity, "前回の計測 · 原本 · 確認済み 7,021 / 7,021件", false);
+      requireText(test, activity, "実行条件が整い次第", false);
+      upload.edit().putLong("scheduledAt", 1).commit();
+      requireText(test, activity, "自動バックアップ · 完了", false);
+      upload.edit().remove("scheduledAt").commit();
       try (E2TransferStatus manual =
           E2TransferStatus.begin(E2TransferStatus.Kind.MANUAL_UPLOAD, bucket, -1)) {
         manual.publishing(true);
