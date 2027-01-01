@@ -297,7 +297,18 @@ final class E2CatalogChecks {
   private static void checkFragmentedIndex() throws Exception {
     Bucket bucket = new Bucket();
     JSONArray refs = new JSONArray();
-    for (int i = 1; i <= 512; i++) {
+    var prefix = new ArrayList<JSONObject>();
+    for (int i = 1; i <= 256; i++) prefix.add(row(i, "prefix.jpg", "a"));
+    var current = E2RecoveryCatalog.publish(bucket, BUCKET, prefix);
+    String pinnedKey = partKey(current, 0);
+    var first = bucket.readCatalog(pinnedKey, "");
+    refs.put(
+        new JSONObject()
+            .put("sha256", E2Archive.sha256(first.body()))
+            .put("version", first.version())
+            .put("count", 256));
+    bucket.seed(pinnedKey, new byte[] {'?'});
+    for (int i = 257; i <= 767; i++) {
       byte[] body =
           new JSONArray().put(row(i, "short.jpg", "a")).toString().getBytes(StandardCharsets.UTF_8);
       String sha = E2Archive.sha256(body);
@@ -311,15 +322,16 @@ final class E2CatalogChecks {
                 .put("schema", 2)
                 .put("created", 1234)
                 .put("bucket", BUCKET)
-                .put("count", 512)
+                .put("count", 767)
                 .put("parts", refs)));
     var added = new ArrayList<JSONObject>();
-    for (int i = 513; i <= 767; i++) added.add(row(i, "写".repeat(250) + ".jpg", "v".repeat(512)));
+    for (int i = 768; i <= 1022; i++) added.add(row(i, "写".repeat(250) + ".jpg", "v".repeat(512)));
     E2RecoveryCatalog.Snapshot published = E2RecoveryCatalog.publish(bucket, BUCKET, added);
     E2RecoveryCatalog.confirmLatest(bucket, published);
     var loaded = E2RecoveryCatalog.latest(bucket, BUCKET);
     check(
-        loaded.records().size() == 767
+        loaded.records().size() == 1022
+            && pinnedKey.equals(partKey(loaded, 0))
             && loaded.records().containsKey(added.get(254).getString("key"))
             && loaded.parts().size() < 10,
         "Long names prevented a compact lossless repack");

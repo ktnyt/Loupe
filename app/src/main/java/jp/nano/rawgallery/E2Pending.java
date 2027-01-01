@@ -196,10 +196,6 @@ final class E2Pending {
     }
   }
 
-  static String reason(Context context, JobState state) {
-    return reason(context, state, true);
-  }
-
   static String reason(Context context, JobState state, boolean showFailure) {
     if (!E2Settings.hasMediaAccess(context)) return "Android設定で写真・動画とオリジナルの読み取りを許可してください";
     if (state.kind == JobState.Kind.AUTH_REQUIRED) return "一時停止して保存先の接続設定を確認してください";

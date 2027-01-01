@@ -525,7 +525,7 @@ final class E2Panel {
                 + "）";
       publication += "\n端末の原本は残しています。";
       if (state.kind == JobState.Kind.RUNNING || continuing)
-        publication += "原本の転送を優先し、一覧は別途再試行します。";
+        publication += "原本の転送を優先します。一覧は失敗から15分以降の区切りか、転送完了時に再試行します。";
       else if (E2Settings.hasMediaAccess(activity) && E2SyncJob.fullMediaConsent(activity))
         publication += "失敗から15分以降、非従量制回線と空き容量の条件が整えば再試行します。";
     } else if (sameCatalog
