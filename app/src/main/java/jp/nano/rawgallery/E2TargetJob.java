@@ -28,6 +28,8 @@ import java.util.concurrent.Future;
 /** Only a visible confirmation or manual resume can schedule this finite transfer. */
 public final class E2TargetJob extends JobService {
   static final int ID = 572;
+  // The system removes the running job notification itself. Use a separate ID between runs.
+  private static final int SUMMARY = 573;
   private static final String TOKEN = "spaceRequest";
   private static final String CHANNEL = "space_target";
   private final DiagnosticExecutor worker = new DiagnosticExecutor("E2TargetJob", 1);
@@ -62,6 +64,30 @@ public final class E2TargetJob extends JobService {
             .setExtras(extras);
     if (Build.VERSION.SDK_INT >= 34) job.setUserInitiated(true);
     return job.build();
+  }
+
+  private static NotificationManager manager(Context c) {
+    var nm = c.getSystemService(NotificationManager.class);
+    nm.createNotificationChannel(
+        new NotificationChannel(CHANNEL, "外部ストレージの容量解放", NotificationManager.IMPORTANCE_LOW));
+    return nm;
+  }
+
+  // Called off the main thread, after each scheduling or control decision.
+  static synchronized void summary(Context c) {
+    try {
+      var nm = manager(c);
+      var s = E2Target.status(c);
+      if (s == null
+          || s.phase() == E2Target.Phase.RUNNING
+          || s.phase() == E2Target.Phase.CANCELLED) {
+        nm.cancel(SUMMARY);
+      } else if (nm.areNotificationsEnabled()) {
+        nm.notify(SUMMARY, notice(c, s.id(), s));
+      }
+    } catch (Exception unavailable) {
+      DiagnosticLog.exception("e2_target.notification", "unavailable", unavailable);
+    }
   }
 
   static boolean schedule(Context c, String token, long bytes) {
@@ -107,9 +133,7 @@ public final class E2TargetJob extends JobService {
     if (id.isEmpty()) return false;
     current = params;
     var network = params.getNetwork();
-    var nm = getSystemService(NotificationManager.class);
-    nm.createNotificationChannel(
-        new NotificationChannel(CHANNEL, "外部ストレージの容量解放", NotificationManager.IMPORTANCE_LOW));
+    manager(this).cancel(SUMMARY);
     refresh.run();
     work =
         worker.submit(
@@ -136,6 +160,7 @@ public final class E2TargetJob extends JobService {
                       if (current == params) {
                         end();
                         jobFinished(params, more);
+                        worker.execute(() -> summary(getApplicationContext()));
                       }
                     });
               }
@@ -151,14 +176,20 @@ public final class E2TargetJob extends JobService {
       var old = current;
       end();
       jobFinished(old, true);
+      worker.execute(() -> summary(getApplicationContext()));
     }
   }
 
   @Override
   public boolean onStopJob(JobParameters params) {
     if (current != null
-        && current.getExtras().getString(TOKEN, "").equals(params.getExtras().getString(TOKEN, "")))
+        && current
+            .getExtras()
+            .getString(TOKEN, "")
+            .equals(params.getExtras().getString(TOKEN, ""))) {
       end();
+      worker.execute(() -> summary(getApplicationContext()));
+    }
     return Build.VERSION.SDK_INT < 31 || params.getStopReason() != JobParameters.STOP_REASON_USER;
   }
 
@@ -173,7 +204,7 @@ public final class E2TargetJob extends JobService {
   @Override
   public void onDestroy() {
     end();
-    worker.shutdownNow();
+    worker.shutdown();
     super.onDestroy();
   }
 
@@ -184,7 +215,8 @@ public final class E2TargetJob extends JobService {
           var params = current;
           if (params == null) return;
           String id = params.getExtras().getString(TOKEN, "");
-          var notice = notice(id, E2TargetRun.progress(id));
+          var notice = notice(E2TargetJob.this, id, E2TargetRun.progress(id));
+          getSystemService(NotificationManager.class).cancel(SUMMARY);
           if (Build.VERSION.SDK_INT >= 34)
             setNotification(params, ID, notice, JOB_END_NOTIFICATION_POLICY_REMOVE);
           else if (getSystemService(NotificationManager.class).areNotificationsEnabled())
@@ -193,46 +225,65 @@ public final class E2TargetJob extends JobService {
         }
       };
 
-  private Notification notice(String id, E2Target.Status status) {
+  private static Notification notice(Context c, String id, E2Target.Status status) {
     int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
     var open =
         PendingIntent.getActivity(
-            this,
+            c,
             ID,
-            new Intent(this, E2TargetActivity.class)
+            new Intent(c, E2TargetActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
             flags);
     var pause =
         PendingIntent.getBroadcast(
-            this,
+            c,
             ID,
-            new Intent(this, Control.class).setIdentifier(id).putExtra(TOKEN, id),
+            new Intent(c, Control.class).setIdentifier(id).putExtra(TOKEN, id),
             PendingIntent.FLAG_IMMUTABLE);
     String title =
         status == null
             ? "容量解放の準備中"
             : "空き "
-                + Formatter.formatFileSize(this, status.free())
+                + Formatter.formatFileSize(c, status.free())
                 + " / 目標 "
+                + Formatter.formatFileSize(c, status.target())
+                + "（"
                 + status.percent()
-                + "%";
+                + "%）";
     String detail =
         status == null
             ? "対象を確認中"
             : status.message() + "　解放済み " + status.done() + " / " + status.count() + "枚";
+    boolean active =
+        status == null
+            || status.phase() == E2Target.Phase.RUNNING
+            || status.phase() == E2Target.Phase.WAITING;
+    if (status != null && status.remainingMillis() > 0) {
+      detail += "　残り約" + (1 + (status.remainingMillis() - 1) / 60000) + "分";
+    }
+    if (status != null && status.day() > 0)
+      detail =
+          java.time.Instant.ofEpochMilli(status.day())
+                  .atZone(java.time.ZoneId.systemDefault())
+                  .format(
+                      java.time.format.DateTimeFormatter.ofPattern("M月d日", java.util.Locale.JAPAN))
+              + "分　"
+              + detail;
     var builder =
-        new Notification.Builder(this, CHANNEL)
+        new Notification.Builder(c, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
-            .setOngoing(true)
+            .setOngoing(active)
             .setContentTitle(title)
             .setContentText(detail)
             .setStyle(new Notification.BigTextStyle().bigText(detail))
-            .setContentIntent(open)
-            .addAction(new Notification.Action.Builder(null, "一時停止", pause).build());
-    if (status != null) builder.setProgress(status.count(), status.done(), false);
-    else builder.setProgress(0, 0, true);
+            .setContentIntent(open);
+    if (active) {
+      builder.addAction(new Notification.Action.Builder(null, "一時停止", pause).build());
+      if (status != null) builder.setProgress(status.count(), status.done(), false);
+      else builder.setProgress(0, 0, true);
+    }
     return builder.build();
   }
 

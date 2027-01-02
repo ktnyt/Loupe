@@ -36,7 +36,7 @@ final class E2TargetRun implements E2Space.Boundary {
   private Run run;
   private List<Pin> pins;
   private int done, bound, end, checkedUntil;
-  private long bytes, free;
+  private long bytes, free, galleryTaken;
 
   private E2TargetRun(Context c, E2TargetStore store, String token, BooleanSupplier stopped) {
     this.c = c;
@@ -238,6 +238,7 @@ final class E2TargetRun implements E2Space.Boundary {
     if (done >= checkedUntil
         || !matches(pins.get(done), card.receipt())
         || pins.get(done).bytes() > run.limit() - bytes) throw new E2Space.Problem(CHANGED);
+    galleryTaken = card.gallery().taken;
     checkpoint(true);
     return true;
   }
@@ -261,7 +262,11 @@ final class E2TargetRun implements E2Space.Boundary {
         return false;
       }
       return E2Space.oldCapture(
-          pins.get(done).taken(), 0, System.currentTimeMillis(), run.days(), ZoneId.of(run.zone()));
+          pins.get(done).taken(),
+          galleryTaken,
+          System.currentTimeMillis(),
+          run.days(),
+          ZoneId.of(run.zone()));
     } catch (Exception changed) {
       return false;
     }
