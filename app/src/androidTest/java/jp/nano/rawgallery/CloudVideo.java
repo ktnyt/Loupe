@@ -90,6 +90,68 @@ final class CloudVideo {
       ref.setAccessible(true);
       var requested=E2SyncJob.class.getDeclaredField("requestedTransfer");
       requested.setAccessible(true);
+      requested.setBoolean(null,true);
+      var before=data.subList(0,29900);
+      String old=E2AutoSync.batchIdentity(BUCKET,before);
+      var cursor=new E2AutoSync.Batch(prefs,old,before.size());
+      cursor.ready=cursor.reportedReady=27000;
+      cursor.failed=cursor.reportedFailed=2;
+      var save=prefs.edit();
+      cursor.save(save);
+      save.putInt("ready",27000).putInt("total",29900).putInt("failed",2)
+          .putString("lastCountBucket",BUCKET).putInt("lastReady",27000)
+          .putInt("lastTotal",29900).putInt("lastFailed",2).commit();
+      long first=SystemClock.elapsedRealtime();
+      var rates=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),43_470_000_000L,0,first-60000);
+      for(int j=6;j>=0;j--) rates.verified(80_000_000,3100,first-j*9000);
+      E2CatalogSync.saved(prefs,BUCKET,146000,61000,true);
+      ref.set(null,rates);
+      hold("old inventory, verified prefix",3800);
+      rates.remember(old,0);
+      JobState.write(prefs.edit(),"",JobState.Kind.RUNNING,System.currentTimeMillis()).putBoolean("CountsKnown",false).commit();
+      ref.set(null,null);
+      hold("inventory refreshing",1900);
+      String enlarged=E2AutoSync.batchIdentity(BUCKET,data);
+      var plus=E2AutoSync.Batch.restore(prefs,BUCKET,data,enlarged);
+      if(plus.ready!=27000||plus.failed!=2) throw new AssertionError("lost prefix");
+      var following=E2AutoSync.remainingTransfers(Set.of(),data,plus.processed(),BUCKET,()->false);
+      following.resume(plus.resumeIdentity,plus.processed());
+      following.checkPrevious(prefs,plus.processed());
+      ref.set(null,following);
+      prefs.edit().putBoolean("CountsKnown",true).putInt("ready",plus.ready).putInt("failed",plus.failed).putInt("total",data.size()).commit();
+      hold("new media at end; same saved prefix; refreshed amount",3800);
+      prefs.edit().putInt("ready",27001).commit();
+      hold("upload carries on",2100);
+      Collections.swap(data,12,13);
+      var changed=E2AutoSync.Batch.restore(prefs,BUCKET,data,E2AutoSync.batchIdentity(BUCKET,data));
+      if(changed.processed()!=0)throw new AssertionError("stale checkpoint");
+      var review=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),44_970_000_000L,0,SystemClock.elapsedRealtime()-35000);
+      prefs.edit().putInt("lastTotal",30000).putInt("lastReady",27001).commit();
+      review.checkPrevious(prefs,0);
+      ref.set(null,review);
+      for(int i=0;i<=4;i++) {
+        prefs.edit().putInt("ready",i*6500).putInt("failed",i==0?0:2).commit();
+        hold("different inventory; review step "+i, 1850);
+      }
+      long upload=SystemClock.elapsedRealtime();
+      prefs.edit().putInt("ready",27001).commit();
+      review.beginUpload(upload);
+      review.verified(18_000_000,1200,upload+700);
+      review.verified(18_000_000,1300,upload+2300);
+      hold("new uploads; no multi-hour ETA from inventory time",3700);
+      worker.set(false);
+      requested.setBoolean(null,false);
+      ref.set(null,null);
+      JobState.write(prefs.edit(),"",JobState.Kind.WAITING,System.currentTimeMillis())
+          .putLong("scheduledAt",System.currentTimeMillis()+1600).commit();
+      hold("automatic scheduling before and after time",5600);
+      var reset=prefs.edit().remove("lastCountBucket").remove("lastReady").remove("lastTotal").remove("lastFailed")
+          .remove("scheduledAt").remove("catalogAt").remove("catalogRows").remove("catalogMs").remove("catalogDestination");
+      E2AutoSync.clearBatch(reset);
+      reset.commit();
+      Collections.swap(data,12,13);
+      worker.set(true);
+      state(prefs,JobState.Kind.RUNNING,5850,false,"");
       long now=SystemClock.elapsedRealtime();
       var recent = new E2AutoSync.RecentTransfers(BUCKET,new java.util.HashSet<>(),357_000_000_000L,1,now-60_000);
       ref.set(null,recent);
