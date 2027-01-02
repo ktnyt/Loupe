@@ -93,6 +93,45 @@ final class E2ExportDiagnosticChecks implements AutoCloseable {
     return DocumentsContract.buildDocumentUri(AUTHORITY, TOKEN + "-" + name);
   }
 
+  /** A separate empty document exercises the same verified export path after a card release. */
+  static void restoreReleased(Context app, E2Photos.PreparedRestore original, byte[] expected)
+      throws Exception {
+    File destination = File.createTempFile("recovered-", ".bin", app.getFilesDir());
+    try {
+      var provider = new LocalDocuments(Map.of(READY, destination));
+      var info = new ProviderInfo();
+      info.authority = AUTHORITY;
+      provider.attachInfo(app, info);
+      var resolver = ContentResolver.wrap(provider);
+      var local =
+          new ContextWrapper(app) {
+            @Override
+            public Context getApplicationContext() {
+              return this;
+            }
+
+            @Override
+            public ContentResolver getContentResolver() {
+              return resolver;
+            }
+          };
+      try (var photos = new E2Photos(local)) {
+        photos.export(original, READY);
+      }
+      require(
+          java.util.Arrays.equals(expected, Files.readAllBytes(destination.toPath())),
+          "Exported document contains all original bytes");
+      require(
+          provider.accesses().equals(List.of("ready:rw", "ready:r")),
+          "Restore reopens the document to verify it");
+      require(
+          E2Cleanup.recentlyRestored(app, original.sha(), 7),
+          "Restored original remains protected");
+    } finally {
+      Files.deleteIfExists(destination.toPath());
+    }
+  }
+
   private void verify() throws Exception {
     require(
         !context.getSharedPreferences("e2_connection", Context.MODE_PRIVATE).contains("connection")
