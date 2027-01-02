@@ -433,9 +433,13 @@ final class E2TransferDashboardChecks {
             validating);
         throw new AssertionError("Fallback check was not interrupted");
       } catch (java.io.InterruptedIOException expected) {
-        E2AutoSync.publish(prefs, JobState.Kind.PAUSED, interrupted.ready, 7021, 0, true);
+        E2AutoSync.publishInterruption(
+            prefs, E2AutoSync.SyncStep.VALIDATE, interrupted, 7021, true);
         if (!prefs.getBoolean("batchReviewing", false) || prefs.getInt("lastReady", 0) != 6000)
           throw new AssertionError("An interrupted fallback lost the previous receipt count");
+        if (E2SyncJob.snapshot(context).countsKnown)
+          throw new AssertionError("Unvalidated counts cannot be current");
+        requireText(test, activity, "前回の計測 · 原本 · 確認済み 6,000 / 7,000件", false);
       }
       checking =
           new E2AutoSync.RecentTransfers(
@@ -481,6 +485,14 @@ final class E2TransferDashboardChecks {
         throw new AssertionError("Rechecking must not warm up the transfer clock");
       requireText(test, activity, "自動バックアップ · アップロード中", false);
       requireText(test, activity, "残り 5,895件", false);
+      // A normal checkpoint also needs validation after an append. Do not publish
+      // its old counts under the new total if that validation is interrupted.
+      rate.set(null, validating);
+      E2AutoSync.publishInterruption(prefs, E2AutoSync.SyncStep.VALIDATE, interrupted, 7250, true);
+      if (E2SyncJob.snapshot(context).countsKnown || prefs.getBoolean("batchReviewing", false))
+        throw new AssertionError("Unvalidated upload counts cannot be current");
+      requireText(test, activity, "前回の計測 · 原本 · 確認済み 1,124 / 7,021件", false);
+      record(prefs, JobState.Kind.RUNNING, true);
     } finally {
       rate.set(null, null);
       prefs
