@@ -73,6 +73,29 @@ final class E2SourceVolumes {
         || E2AutoSync.SyncStep.SOURCE_DEFERRED.name().equals(step);
   }
 
+  // This is a historical count for the screen only. A later subset can overlap it.
+  static void rememberDisconnect(
+      SharedPreferences prefs,
+      SharedPreferences.Editor edit,
+      boolean known,
+      int ready,
+      int total,
+      int failed) {
+    if (!prefs.getStringSet(DEFERRED, Set.of()).isEmpty()) return;
+    edit.putInt("beforeDisconnectTotal", known ? total : 0)
+        .putInt("beforeDisconnectReady", ready)
+        .putInt("beforeDisconnectFailed", failed);
+  }
+
+  static E2AutoSync.PreviousCounts beforeDisconnect(SharedPreferences prefs) {
+    int total = prefs.getInt("beforeDisconnectTotal", 0);
+    int ready = prefs.getInt("beforeDisconnectReady", 0);
+    int failed = prefs.getInt("beforeDisconnectFailed", 0);
+    return total > 0 && ready >= 0 && failed >= 0 && (long) ready + failed <= total
+        ? new E2AutoSync.PreviousCounts(ready, total, failed)
+        : null;
+  }
+
   record Inventory(Set<String> active, Set<String> missing, Set<String> newlyMissing) {}
 
   Inventory inventory(SharedPreferences prefs, List<E2AutoSync.Candidate> photos) {
