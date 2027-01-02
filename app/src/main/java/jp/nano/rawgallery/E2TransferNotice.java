@@ -36,12 +36,16 @@ final class E2TransferNotice implements Runnable {
         PendingIntent.getActivity(
             context, ID, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     boolean counted = state != null && state.countsKnown && state.total > 0;
-    boolean waiting =
-        !publishing && state != null && E2SourceVolumes.waiting(E2AutoSync.state(context));
+    var prefs = E2AutoSync.state(context);
+    boolean waiting = !publishing && state != null && E2SourceVolumes.waiting(prefs);
+    boolean connectedOnly =
+        !prefs.getStringSet(E2SourceVolumes.DEFERRED, java.util.Set.of()).isEmpty()
+            && !E2AutoSync.SyncStep.SOURCE_WAIT.name().equals(prefs.getString("syncStep", ""));
     var recheck =
         counted && !waiting && !publishing && state.kind == JobState.Kind.RUNNING
-            ? E2AutoSync.rechecking(E2AutoSync.state(context).getString("destination", ""))
+            ? E2AutoSync.rechecking(prefs, prefs.getString("destination", ""))
             : null;
+    String failure = counted && state.failed > 0 ? " · 失敗 " + state.failed + "件" : "";
     String detail =
         waiting
             ? "外部ストレージの再接続待ち"
@@ -49,17 +53,12 @@ final class E2TransferNotice implements Runnable {
                 ? "復元一覧に反映中"
                 : !counted
                     ? "対象を確認中"
-                    : "原本を "
-                        + state.ready
-                        + " / "
-                        + state.total
-                        + " 件確認"
-                        + (state.failed > 0 ? " · 失敗 " + state.failed + "件" : "");
+                    : "原本を " + state.ready + " / " + state.total + " 件確認" + failure;
     if (recheck != null)
-      detail = "保管記録を確認中 · " + (state.ready + state.failed) + " / " + state.total + "件";
+      detail = "保管記録を確認中 · " + (state.ready + state.failed) + " / " + state.total + "件" + failure;
     return new Notification.Builder(context, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_upload)
-        .setContentTitle(waiting ? "クラウド同期を保留中" : "クラウドに同期中")
+        .setContentTitle(waiting ? "クラウド同期を保留中" : connectedOnly ? "接続中の原本だけを同期中" : "クラウドに同期中")
         .setContentText(detail)
         .setContentIntent(open)
         .setProgress(

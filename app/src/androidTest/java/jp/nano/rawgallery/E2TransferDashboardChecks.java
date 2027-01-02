@@ -399,7 +399,7 @@ final class E2TransferDashboardChecks {
         .putString("lastCountBucket", bucket)
         .putInt("lastReady", 6000)
         .putInt("lastTotal", 7000)
-        .putInt("lastFailed", 2)
+        .putInt("lastFailed", 0)
         .commit();
     long now = SystemClock.elapsedRealtime();
     var checking =
@@ -408,8 +408,19 @@ final class E2TransferDashboardChecks {
     checking.checkPrevious(prefs, 0);
     rate.set(null, checking);
     try {
+      E2AutoSync.publish(prefs, JobState.Kind.RUNNING, 1, 7021, 0, true);
+      rate.set(null, null);
+      E2AutoSync.publish(prefs, JobState.Kind.WAITING, 1, 7021, 0, true);
+      requireText(test, activity, "保管記録の確認待ち", false);
+      checking =
+          new E2AutoSync.RecentTransfers(
+              bucket, new java.util.HashSet<>(), 50_000_000_000L, 0, now - 45000);
+      checking.checkPrevious(prefs, 1);
+      rate.set(null, checking);
+      E2AutoSync.publish(prefs, JobState.Kind.RUNNING, 1124, 7021, 2, true);
       requireText(test, activity, "自動バックアップ · 保管記録を確認中", false);
-      requireText(test, activity, "前回の確認済み 6,000 / 7,000件 · 失敗 2件", false);
+      requireText(test, activity, "前回の確認済み 6,000 / 7,000件 · 失敗 0件", false);
+      requireText(test, activity, "今回の失敗 2件", false);
       requireText(test, activity, "現在の一覧を 1,126 / 7,021件確認", false);
       AlbumTagEntryChecks.main(
           test,
@@ -426,15 +437,18 @@ final class E2TransferDashboardChecks {
       if (hasText(test, activity, "切断前の全体", false)
           || hasText(test, activity, "残り 5,895件", false)
           || hasText(test, activity, "転送速度を計測中", false)
-          || E2AutoSync.rechecking("other") != null)
+          || E2AutoSync.rechecking(prefs, "other") != null)
         throw new AssertionError("A receipt review is not an upload backlog");
       var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
-      if (!"保管記録を確認中 · 1126 / 7021件"
+      if (!"保管記録を確認中 · 1126 / 7021件 · 失敗 2件"
               .contentEquals(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
           || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS) != 1126)
         throw new AssertionError("The notification should count inspected records");
       long start = SystemClock.elapsedRealtime();
       checking.beginUpload(start);
+      E2AutoSync.publish(prefs, JobState.Kind.RUNNING, 1124, 7021, 2, true);
+      if (prefs.getBoolean("batchReviewing", false) || prefs.getInt("lastReady", 0) != 1124)
+        throw new AssertionError("New transfers must end the retained review");
       checking.verified(20_000_000, 2000, start + 2100);
       checking.beginUpload(start + 2200);
       checking.verified(20_000_000, 2000, start + 4200);
@@ -568,6 +582,15 @@ final class E2TransferDashboardChecks {
           }
           return true;
         });
+    prefs.edit().remove("syncStep").commit();
+    var subset =
+        E2TransferNotice.notification(
+            context,
+            JobState.observed(JobState.Kind.RUNNING, System.currentTimeMillis(), true, 660, 660, 0),
+            false);
+    if (!"接続中の原本だけを同期中"
+        .contentEquals(subset.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)))
+      throw new AssertionError("A partial source cannot claim a full sync");
     prefs
         .edit()
         .putString("syncStep", "SOURCE_DEFERRED")

@@ -497,12 +497,12 @@ final class E2Panel {
     boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
     E2AutoSync.PreviousCounts recheck =
         current
-                && running
                 && known
                 && !sourceWait
-                && !publishing
-                && state.kind == JobState.Kind.RUNNING
-            ? E2AutoSync.rechecking(target)
+                && (state.kind == JobState.Kind.RUNNING
+                    || continuing
+                    || state.kind == JobState.Kind.PAUSED)
+            ? E2AutoSync.rechecking(preferences, target)
             : null;
     boolean canEstimate =
         recheck == null
@@ -547,7 +547,9 @@ final class E2Panel {
     boolean connectedDone = connectedOnly && known && ready == total && recheck == null;
     boolean showPrior = previous && current && state.kind == JobState.Kind.RUNNING;
     backup.render(
-        recheck != null ? "保管記録を確認中" : backupState,
+        recheck == null || publishing || state.kind == JobState.Kind.PAUSED
+            ? backupState
+            : continuing ? "保管記録の確認待ち" : "保管記録を確認中",
         current && state.kind == JobState.Kind.RUNNING && !known && !showPrior,
         recheck != null ? ready + failed : ready,
         !connectedDone && (known || showPrior) ? total : 0);
@@ -559,7 +561,7 @@ final class E2Panel {
               + " / "
               + number(total)
               + "件確認"
-              + "\n転送が必要な原本を確かめています"
+              + (failed > 0 ? " · 今回の失敗 " + number(failed) + "件" : "")
               + "\n前回の確認済み "
               + number(recheck.ready())
               + " / "
@@ -567,6 +569,7 @@ final class E2Panel {
               + "件 · 失敗 "
               + number(recheck.failed())
               + "件";
+      if (state.kind == JobState.Kind.RUNNING && !publishing) counts += "\n転送が必要な原本を確かめています";
     } else if (known || previous) {
       counts =
           (previous ? "前回の計測 · " : "")
