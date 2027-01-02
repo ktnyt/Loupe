@@ -42,6 +42,7 @@ final class MediaObserverLifecycleChecks {
     ThreadPoolExecutor scans = (ThreadPoolExecutor) RankingResultChecks.get(activity, "scans");
     try {
       GalleryScreenChecks.finishInitialIndex(test, activity);
+      assertPausedRefresh(test, activity, handler, observer, refresh);
       assertStableRefresh(test, activity, handler, observer, refresh, scans, "albumGridView");
       TagDetailChecks.ui(
           test,
@@ -87,9 +88,9 @@ final class MediaObserverLifecycleChecks {
               throw new AssertionError("destroyed activity accepts late media refresh");
             }
           });
-      return "PASS media-observer-lifecycle: refresh preserves unchanged grids, coalesces manual"
-          + " moves, renders relocated thumbnails, and ignores callbacks after"
-          + " destruction\n";
+      return "PASS media-observer-lifecycle: refresh defers changes until resume, preserves unchanged"
+          + " grids, coalesces manual moves, renders relocated thumbnails, and ignores callbacks"
+          + " after destruction\n";
     } finally {
       TagDetailChecks.ui(
           test,
@@ -98,6 +99,62 @@ final class MediaObserverLifecycleChecks {
             if (!activity.isFinishing()) activity.finish();
           });
     }
+  }
+
+  private static void assertPausedRefresh(
+      Instrumentation test,
+      MainActivity activity,
+      Handler handler,
+      ContentObserver observer,
+      Runnable refresh)
+      throws Exception {
+    var requests = (IndexRefreshRequests) RankingResultChecks.get(activity, "refreshRequests");
+    long version = activity.indexUpdates.version();
+    CountDownLatch releaseIndex = new CountDownLatch(1);
+    try {
+      holdWorker(GalleryIndex.WORKER, releaseIndex, "index worker before pause");
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            refresh.run();
+            refresh.run();
+            TagDetailChecks.require(requests.running(), "foreground refresh queued behind worker");
+            observer.onChange(false);
+            TagDetailChecks.require(handler.hasCallbacks(refresh), "refresh queued before pause");
+            activity.onPause();
+            TagDetailChecks.require(!handler.hasCallbacks(refresh), "pause removes queued refresh");
+            observer.onChange(false);
+            observer.onChange(false);
+            TagDetailChecks.require(
+                !handler.hasCallbacks(refresh), "paused observer ignores changes");
+          });
+      releaseIndex.countDown();
+      DiagnosticChecks.waitFor(test, () -> !requests.running());
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            TagDetailChecks.require(
+                activity.indexUpdates.version() == version,
+                "neither the queued request nor its follow-up publishes while paused");
+            refresh.run();
+            TagDetailChecks.require(
+                !requests.running(), "late callback cannot start a paused scan");
+          });
+    } finally {
+      releaseIndex.countDown();
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            if (!(boolean) RankingResultChecks.get(activity, "albumForeground"))
+              activity.onResume();
+          });
+    }
+    DiagnosticChecks.waitFor(
+        test,
+        () ->
+            activity.indexUpdates.version() == version + 1
+                && !requests.running()
+                && !activity.indexUpdates.pending());
   }
 
   private static void assertStableRefresh(
@@ -273,8 +330,19 @@ final class MediaObserverLifecycleChecks {
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 2, true);
       PhotoMoveStatus.publish(runningManualMove(2));
       assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 3, true);
-      PhotoMoveStatus.publish(before);
-      assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 4, false);
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            activity.onPause();
+            TagDetailChecks.require(!handler.hasCallbacks(refresh), "pause stops move polling");
+            activity.onResume();
+            TagDetailChecks.require(handler.hasCallbacks(refresh), "resume restarts move polling");
+            // Finish after the resume request, without a further MediaStore notification.
+            PhotoMoveStatus.publish(before);
+            handler.removeCallbacks(refresh);
+            refresh.run();
+          });
+      assertAppliedManualMoveVersion(test, activity, handler, refresh, indexVersion + 5, false);
     } finally {
       releaseScans.countDown();
       PhotoMoveStatus.publish(before);

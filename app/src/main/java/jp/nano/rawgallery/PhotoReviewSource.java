@@ -125,6 +125,16 @@ final class PhotoReviewSource {
   volatile String stage = "セレクトと共有履歴を照合中";
 
   List<PhotoRepository.Photo> eligible(BooleanSupplier stopped) throws IOException {
+    return eligible(stopped, true);
+  }
+
+  // A space review rechecks individual candidates. It never compares neighboring burst frames.
+  List<PhotoRepository.Photo> eligibleForSpace(BooleanSupplier stopped) throws IOException {
+    return eligible(stopped, false);
+  }
+
+  private List<PhotoRepository.Photo> eligible(BooleanSupplier stopped, boolean trackNeighbors)
+      throws IOException {
     check(stopped);
     stage = "セレクトと共有履歴を照合中";
     restored = false;
@@ -208,7 +218,9 @@ final class PhotoReviewSource {
                   .thenComparing(photo -> photo.name);
           group.sort(order);
           allowed.sort(order);
-          for (int i = 1; i < group.size(); i++) next.put(group.get(i - 1), group.get(i));
+          if (trackNeighbors) {
+            for (int i = 1; i < group.size(); i++) next.put(group.get(i - 1), group.get(i));
+          }
         }
         filtered.addAll(allowed);
       }

@@ -272,6 +272,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
             for (var photo : omitted) entries.add(photo.name + "\n" + photo.albumFolder());
             dialog =
                 new GalleryUi.Sheet(this)
+                    .setOnDismissListener(this::dialogClosed)
                     .setTitle("解放せずに残す写真")
                     .setMessage(String.join("\n\n", entries))
                     .setPositiveButton("閉じる", null)
@@ -280,9 +281,15 @@ public final class E2SpaceActivity extends DiagnosticActivity {
     }
   }
 
+  private void dialogClosed(android.content.DialogInterface closed) {
+    // The positive action owns the previous batch until the dialog is released.
+    if (dialog == closed) dialog = null;
+  }
+
   void confirm(E2Space work, String amount) {
     dialog =
         new GalleryUi.Sheet(this)
+            .setOnDismissListener(this::dialogClosed)
             .setTitle("外部ストレージから原本を削除しますか？")
             .setMessage(
                 (work.byCaptureDay ? dateLabel + "\n" : "")

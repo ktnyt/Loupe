@@ -441,7 +441,10 @@ final class DashboardLayoutChecks {
             });
         AlbumTagEntryChecks.waitFor(t, "all photos omitted", () -> !screen.hasWindowFocus());
         t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        AlbumTagEntryChecks.waitFor(t, "close all omitted photos", screen::hasWindowFocus);
+        AlbumTagEntryChecks.waitFor(
+            t,
+            "close all omitted photos",
+            () -> screen.hasWindowFocus() && get(screen, "dialog") == null);
       }
       ViewGroup content = screen.findViewById(android.R.id.content);
       var day = new E2Space(screen, "abcd-1234", "sample-photos", true);
@@ -495,7 +498,10 @@ final class DashboardLayoutChecks {
       android.os.SystemClock.sleep(300);
       capture(t, output, prefix + "confirm.png");
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-      AlbumTagEntryChecks.waitFor(t, "cancel day confirmation", screen::hasWindowFocus);
+      AlbumTagEntryChecks.waitFor(
+          t,
+          "cancel day confirmation and drop the batch dialog",
+          () -> screen.hasWindowFocus() && get(screen, "dialog") == null);
       if (day.removed != 0) throw new AssertionError("cancel removed photos");
       onMain(
           t,

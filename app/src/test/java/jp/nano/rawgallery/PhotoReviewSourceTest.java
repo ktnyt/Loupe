@@ -77,5 +77,8 @@ class PhotoReviewSourceTest {
   void cancelledBeforeAnyStoreIsOpened() {
     assertThrows(
         InterruptedIOException.class, () -> new PhotoReviewSource(null).eligible(() -> true));
+    assertThrows(
+        InterruptedIOException.class,
+        () -> new PhotoReviewSource(null).eligibleForSpace(() -> true));
   }
 }
