@@ -38,6 +38,10 @@ final class E2TransferNotice implements Runnable {
     boolean counted = state != null && state.countsKnown && state.total > 0;
     boolean waiting =
         !publishing && state != null && E2SourceVolumes.waiting(E2AutoSync.state(context));
+    var recheck =
+        counted && !waiting && !publishing && state.kind == JobState.Kind.RUNNING
+            ? E2AutoSync.rechecking(E2AutoSync.state(context).getString("destination", ""))
+            : null;
     String detail =
         waiting
             ? "外部ストレージの再接続待ち"
@@ -51,12 +55,17 @@ final class E2TransferNotice implements Runnable {
                         + state.total
                         + " 件確認"
                         + (state.failed > 0 ? " · 失敗 " + state.failed + "件" : "");
+    if (recheck != null)
+      detail = "保管記録を確認中 · " + (state.ready + state.failed) + " / " + state.total + "件";
     return new Notification.Builder(context, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_upload)
         .setContentTitle(waiting ? "クラウド同期を保留中" : "クラウドに同期中")
         .setContentText(detail)
         .setContentIntent(open)
-        .setProgress(counted ? state.total : 0, counted ? state.ready : 0, !counted || publishing)
+        .setProgress(
+            counted ? state.total : 0,
+            !counted ? 0 : recheck != null ? state.ready + state.failed : state.ready,
+            !counted || publishing)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setOnlyAlertOnce(true)
         .setOngoing(true)

@@ -131,6 +131,7 @@ final class E2TransferDashboardChecks {
       worker.set(true);
       checkSourceWait(test, activity, context, bucket, upload, worker);
       record(upload, JobState.Kind.RUNNING, true);
+      checkReceiptReview(test, activity, context, bucket, upload);
       var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
       if (notice.contentIntent == null
           || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS) != 1124
@@ -382,6 +383,62 @@ final class E2TransferDashboardChecks {
         if (openDashboardLink(group.getChildAt(i))) return true;
     }
     return false;
+  }
+
+  private static void checkReceiptReview(
+      Instrumentation test,
+      E2SyncActivity activity,
+      Context context,
+      String bucket,
+      SharedPreferences prefs)
+      throws Exception {
+    var rate = E2AutoSync.class.getDeclaredField("currentRate");
+    rate.setAccessible(true);
+    prefs
+        .edit()
+        .putString("lastCountBucket", bucket)
+        .putInt("lastReady", 6000)
+        .putInt("lastTotal", 7000)
+        .putInt("lastFailed", 2)
+        .commit();
+    long now = SystemClock.elapsedRealtime();
+    var checking =
+        new E2AutoSync.RecentTransfers(
+            bucket, new java.util.HashSet<>(), 50_000_000_000L, 0, now - 45000);
+    checking.checkPrevious(prefs, 0);
+    rate.set(null, checking);
+    try {
+      requireText(test, activity, "自動バックアップ · 保管記録を確認中", false);
+      requireText(test, activity, "前回の確認済み 6,000 / 7,000件 · 失敗 2件", false);
+      requireText(test, activity, "現在の一覧を 1,126 / 7,021件確認", false);
+      if (hasText(test, activity, "残り 5,895件", false)
+          || hasText(test, activity, "転送速度を計測中", false)
+          || E2AutoSync.rechecking("other") != null)
+        throw new AssertionError("A receipt review is not an upload backlog");
+      var notice = E2TransferNotice.notification(context, E2SyncJob.snapshot(context), false);
+      if (!"保管記録を確認中 · 1126 / 7021件"
+              .contentEquals(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+          || notice.extras.getInt(android.app.Notification.EXTRA_PROGRESS) != 1126)
+        throw new AssertionError("The notification should count inspected records");
+      long start = SystemClock.elapsedRealtime();
+      checking.beginUpload(start);
+      checking.verified(20_000_000, 2000, start + 2100);
+      checking.beginUpload(start + 2200);
+      checking.verified(20_000_000, 2000, start + 4200);
+      if (checking.estimate(start + 4200).bytesPerSecond() > 0 || checking.started != start)
+        throw new AssertionError("Rechecking must not warm up the transfer clock");
+      requireText(test, activity, "自動バックアップ · アップロード中", false);
+      requireText(test, activity, "残り 5,895件", false);
+    } finally {
+      rate.set(null, null);
+      prefs
+          .edit()
+          .remove("lastCountBucket")
+          .remove("lastReady")
+          .remove("lastTotal")
+          .remove("lastFailed")
+          .commit();
+    }
   }
 
   private static void checkSourceWait(

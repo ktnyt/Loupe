@@ -495,8 +495,18 @@ final class E2Panel {
     int total = scopedCounts ? state.total : preferences.getInt("lastTotal", 0);
     int failed = scopedCounts ? state.failed : preferences.getInt("lastFailed", 0);
     boolean continuing = state.kind == JobState.Kind.WAITING && known && ready + failed < total;
+    E2AutoSync.PreviousCounts recheck =
+        current
+                && running
+                && known
+                && !sourceWait
+                && !publishing
+                && state.kind == JobState.Kind.RUNNING
+            ? E2AutoSync.rechecking(target)
+            : null;
     boolean canEstimate =
-        !sourceWait
+        recheck == null
+            && !sourceWait
             && current
             && running
             && (state.kind == JobState.Kind.RUNNING || continuing)
@@ -535,13 +545,29 @@ final class E2Panel {
                             };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
     boolean connectedDone = connectedOnly && known && ready == total;
+    boolean showPrior = previous && current && state.kind == JobState.Kind.RUNNING;
     backup.render(
-        backupState,
-        current && state.kind == JobState.Kind.RUNNING && !known && lastEstimate == null,
-        known || lastEstimate != null ? ready : 0,
-        !connectedDone && (known || lastEstimate != null) ? total : 0);
+        recheck != null ? "保管記録を確認中" : backupState,
+        current && state.kind == JobState.Kind.RUNNING && !known && !showPrior,
+        recheck != null ? recheck.ready() : ready,
+        recheck != null ? recheck.total() : !connectedDone && (known || showPrior) ? total : 0);
     String counts = "";
-    if (known || previous) {
+    if (recheck != null) {
+      counts =
+          "前回の確認済み "
+              + number(recheck.ready())
+              + " / "
+              + number(recheck.total())
+              + "件 · 失敗 "
+              + number(recheck.failed())
+              + "件"
+              + "\n現在の一覧を "
+              + number(ready + failed)
+              + " / "
+              + number(total)
+              + "件確認"
+              + "\n転送が必要な原本を確かめています";
+    } else if (known || previous) {
       counts =
           (previous ? "前回の計測 · " : "")
               + (connectedOnly && !previous ? "接続中の原本 · 確認済み " : "原本 · 確認済み ")
@@ -567,8 +593,10 @@ final class E2Panel {
       counts += sourceWait ? "\n元の外部ストレージを接続してください" : "\n外れたストレージの原本は保留中です";
       if (!running && retry) counts += "\n接続後に「今すぐ同期」で再確認できます";
     }
-    if (known && failed > 0 && (state.kind == JobState.Kind.RUNNING || continuing))
-      counts += "\n失敗した原本は保管を確認できていません";
+    if (recheck == null
+        && known
+        && failed > 0
+        && (state.kind == JobState.Kind.RUNNING || continuing)) counts += "\n失敗した原本は保管を確認できていません";
     E2AutoSync.Rate rate =
         current && running && !sourceWait && state.kind == JobState.Kind.RUNNING && !publishing
             ? E2AutoSync.rate(target)
@@ -620,11 +648,15 @@ final class E2Panel {
         && state.kind != JobState.Kind.COMPLETE
         && scheduled >= state.updatedAt
         && scheduled > 0) {
-      counts +=
-          "\n"
-              + (scheduled > System.currentTimeMillis()
-                  ? "次の実行は" + android.text.format.DateFormat.format("HH:mm:ss", scheduled) + "以降"
-                  : "実行条件が整い次第、再開します");
+      if (scheduled > System.currentTimeMillis()) {
+        counts += "\n次の実行は" + android.text.format.DateFormat.format("HH:mm:ss", scheduled) + "以降";
+      } else if (reason.isEmpty()
+          && !preferences.getBoolean("quotaStopped", false)
+          && !sourceWait
+          && !connectedOnly) {
+        counts += "\nAndroidの自動実行待ちです";
+        if (retryBackup.isEnabled()) counts += "。急ぐ場合は「今すぐ同期」を押してください";
+      }
     }
     if (current
         && !E2SyncJob.running()
