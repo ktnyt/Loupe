@@ -181,11 +181,15 @@ final class E2Target {
 
   private static void schedule(Context c, E2TargetStore store, String id, long bytes) {
     try {
-      if (E2TargetJob.schedule(c, id, bytes)) return;
+      if (E2TargetJob.schedule(c, id, bytes)) {
+        E2TargetJob.summary(c);
+        return;
+      }
     } catch (RuntimeException unavailable) {
       DiagnosticLog.exception("e2_target.schedule", "unavailable", unavailable);
     }
     store.transition(id, Phase.PAUSED, "開始できませんでした。画面を開いて再開してください。", null, E2TargetStore.ACTIVE);
+    E2TargetJob.summary(c);
   }
 
   static void pause(Context c, String id) throws Exception {
@@ -211,6 +215,7 @@ final class E2Target {
           E2TargetRun.stop(id);
         }
         E2TargetJob.cancel(c, id);
+        E2TargetJob.summary(c);
       }
     }
   }
@@ -233,6 +238,7 @@ final class E2Target {
     synchronized (controls) {
       try (var store = new E2TargetStore(c)) {
         store.dismiss(id);
+        E2TargetJob.summary(c);
       }
     }
   }
@@ -250,7 +256,7 @@ final class E2Target {
         if (active != null) return active;
         if (orphan(c, r)) return status(r, Phase.PAUSED, "処理が中断されました。再開できます。", 0);
         String wait = E2TargetJob.waiting(c);
-        return status(r, Phase.WAITING, wait == null ? r.message() : wait, 0);
+        return status(r, Phase.WAITING, wait == null ? "Androidの実行待ち" : wait, 0);
       }
       return status(r, r.phase(), r.message(), 0);
     }

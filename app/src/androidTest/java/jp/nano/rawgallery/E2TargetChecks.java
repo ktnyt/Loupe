@@ -133,6 +133,38 @@ final class E2TargetChecks {
         versions.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     var proposal = E2Target.prepare(app, () -> false);
     require(proposal.preview(99).count() == 2, "Both old card originals must be included");
+    guards(proposal);
+  }
+
+  private void guards(E2Target.Proposal proposal) throws Exception {
+    // No scheduler or cloud credentials. A stale delivery must not act on a cancelled request.
+    var remote = new Remote();
+    try (var store = new E2TargetStore(app)) {
+      store.create("cancel", proposal, 99);
+      E2Target.cancel(app, "cancel");
+      require(
+          !E2Target.execute(app, "cancel", () -> false, remote)
+              && store.read().phase() == E2Target.Phase.CANCELLED,
+          "Cancelled work stays cancelled");
+      store.dismiss("cancel");
+      store.create("changed", proposal, 99);
+      require(!E2Target.execute(app, "cancel", () -> false, remote), "Reject stale token");
+      // A version that changes after approval may not be substituted or skipped.
+      String key = proposal.pins.get(0).key();
+      try (var records = E2Settings.openRecords(app)) {
+        var row = records.get(key);
+        records.put(new JSONObject(row.toString()).put("version", "replacement"), "verified");
+        require(
+            !E2Target.execute(app, "changed", () -> false, remote)
+                && store.read().phase() == E2Target.Phase.BLOCKED,
+            "Changed version blocks the job");
+        records.put(row, "verified");
+      }
+      store.dismiss("changed");
+      require(
+          remote.downloaded.isEmpty() && fixture.rows(fixture.secondary).size() == 2,
+          "Cancelled and changed plans never touch the originals");
+    }
   }
 
   private final class Remote implements E2Space.Remote {
@@ -206,6 +238,24 @@ final class E2TargetChecks {
     var run = E2Target.status(app);
     require(run.count() == 2 && run.done() == 0 && run.percent() == 99, "Exact approved inventory");
     verifyJob(run.id());
+    var notice =
+        java.util.Arrays.stream(
+                app.getSystemService(android.app.NotificationManager.class)
+                    .getActiveNotifications())
+            .map(n -> n.getNotification())
+            .filter(n -> "space_target".equals(n.getChannelId()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Charging wait notification missing"));
+    require(
+        notice
+                .extras
+                .getCharSequence(android.app.Notification.EXTRA_TEXT)
+                .toString()
+                .contains("充電待ち")
+            && notice.actions != null
+            && notice.actions.length == 1
+            && "一時停止".contentEquals(notice.actions[0].title),
+        "Actionable charging wait notification");
     tap("閉じる");
     var remote = new Remote();
     offScreen(
@@ -227,8 +277,11 @@ final class E2TargetChecks {
     require(
         fixture.rows(fixture.secondary).size() == 1 && E2Target.status(app).done() == 1,
         "Interrupt after one physical removal");
+    notice.actions[0].actionIntent.send();
+    var deadline = SystemClock.elapsedRealtime() + 8000;
+    while (E2Target.status(app).phase() != E2Target.Phase.PAUSED
+        && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(60);
     open();
-    tap("一時停止");
     capture("paused", "再開");
     require(
         E2Target.status(app).phase() == E2Target.Phase.PAUSED, "Pause persisted before force stop");
