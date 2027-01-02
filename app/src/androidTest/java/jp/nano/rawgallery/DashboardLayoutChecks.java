@@ -219,8 +219,8 @@ final class DashboardLayoutChecks {
         var photo =
             new PhotoRepository.Photo(
                 android.net.Uri.fromFile(source),
-                "P108000" + i + ".JPG",
-                "Pictures/CameraSync/",
+                "P108000" + (i == 3 ? 1 : i) + ".JPG",
+                i == 3 ? "Pictures/CardB/" : "Pictures/CameraSync/",
                 source.length(),
                 source.lastModified() / 1000,
                 date);
@@ -271,6 +271,17 @@ final class DashboardLayoutChecks {
         t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         AlbumTagEntryChecks.waitFor(t, "cancel manual confirmation", screen::hasWindowFocus);
         if (work.removed != 0) throw new AssertionError("cancel removed photos");
+        onMain(
+            t,
+            () -> {
+              screen.showVerified(work, List.of(), List.of(photos.get(0).photo()));
+              if (AlbumTagEntryChecks.button(root, "解放の確認へ") != null
+                  || !AlbumTagEntryChecks.button(root, "対象外の写真を確認").performClick())
+                throw new AssertionError("all omitted must only allow review");
+            });
+        AlbumTagEntryChecks.waitFor(t, "all photos omitted", () -> !screen.hasWindowFocus());
+        t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        AlbumTagEntryChecks.waitFor(t, "close all omitted photos", screen::hasWindowFocus);
       }
       ViewGroup content = screen.findViewById(android.R.id.content);
       var day = new E2Space(screen, "abcd-1234", "sample-photos", true);
@@ -295,6 +306,10 @@ final class DashboardLayoutChecks {
           t,
           () -> {
             screen.showList(day, items);
+            var rows = ExpressiveUiChecks.find(root, ListView.class);
+            if (!rows.getItemAtPosition(1).toString().contains("CameraSync/")
+                || !rows.getItemAtPosition(3).toString().contains("CardB/"))
+              throw new AssertionError("same-name originals need a folder");
             if (AlbumTagEntryChecks.button(root, "通常の候補に戻る") == null)
               throw new AssertionError("missing normal mode entry");
           });
