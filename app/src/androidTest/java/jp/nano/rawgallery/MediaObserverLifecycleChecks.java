@@ -42,6 +42,7 @@ final class MediaObserverLifecycleChecks {
     ThreadPoolExecutor scans = (ThreadPoolExecutor) RankingResultChecks.get(activity, "scans");
     try {
       GalleryScreenChecks.finishInitialIndex(test, activity);
+      assertPausedRefresh(test, activity, handler, observer, refresh);
       assertStableRefresh(test, activity, handler, observer, refresh, scans, "albumGridView");
       TagDetailChecks.ui(
           test,
@@ -87,9 +88,9 @@ final class MediaObserverLifecycleChecks {
               throw new AssertionError("destroyed activity accepts late media refresh");
             }
           });
-      return "PASS media-observer-lifecycle: refresh preserves unchanged grids, coalesces manual"
-          + " moves, renders relocated thumbnails, and ignores callbacks after"
-          + " destruction\n";
+      return "PASS media-observer-lifecycle: refresh defers changes until resume, preserves unchanged"
+          + " grids, coalesces manual moves, renders relocated thumbnails, and ignores callbacks"
+          + " after destruction\n";
     } finally {
       TagDetailChecks.ui(
           test,
@@ -98,6 +99,58 @@ final class MediaObserverLifecycleChecks {
             if (!activity.isFinishing()) activity.finish();
           });
     }
+  }
+
+  private static void assertPausedRefresh(
+      Instrumentation test,
+      MainActivity activity,
+      Handler handler,
+      ContentObserver observer,
+      Runnable refresh)
+      throws Exception {
+    var requests = (IndexRefreshRequests) RankingResultChecks.get(activity, "refreshRequests");
+    long version = activity.indexUpdates.version();
+    TagDetailChecks.ui(
+        test,
+        () -> {
+          // The completion callback cannot run until this main-thread turn ends.
+          refresh.run();
+          refresh.run();
+          TagDetailChecks.require(requests.running(), "foreground refresh started");
+          observer.onChange(false);
+          TagDetailChecks.require(handler.hasCallbacks(refresh), "refresh queued before pause");
+          activity.onPause();
+        });
+    try {
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            TagDetailChecks.require(!handler.hasCallbacks(refresh), "pause removes queued refresh");
+            observer.onChange(false);
+            observer.onChange(false);
+            TagDetailChecks.require(
+                !handler.hasCallbacks(refresh), "paused observer ignores changes");
+          });
+      DiagnosticChecks.waitFor(test, () -> !requests.running());
+      TagDetailChecks.ui(
+          test,
+          () -> {
+            TagDetailChecks.require(
+                activity.indexUpdates.version() == version + 1,
+                "only the in-flight refresh completes while paused");
+            refresh.run();
+            TagDetailChecks.require(
+                !requests.running(), "late callback cannot start a paused scan");
+          });
+    } finally {
+      TagDetailChecks.ui(test, activity::onResume);
+    }
+    DiagnosticChecks.waitFor(
+        test,
+        () ->
+            activity.indexUpdates.version() == version + 2
+                && !requests.running()
+                && !activity.indexUpdates.pending());
   }
 
   private static void assertStableRefresh(

@@ -252,7 +252,7 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void refreshAfterMediaChange() {
-    if (mediaRefreshClosed) return;
+    if (!albumRefreshActive()) return;
     var move = PhotoMoveStatus.current();
     if (!move.running()) {
       refreshedManualMoveItems = 0;
@@ -278,7 +278,7 @@ public final class MainActivity extends DiagnosticActivity {
   private final android.database.ContentObserver mediaObserver =
       new android.database.ContentObserver(main) {
         public void onChange(boolean selfChange) {
-          if (mediaRefreshClosed) return;
+          if (!albumRefreshActive()) return;
           DiagnosticLog.event("media.changed", 0);
           // Start from the first change. Later notifications share this pending callback.
           queueMediaChange();
@@ -2750,6 +2750,8 @@ public final class MainActivity extends DiagnosticActivity {
   }
 
   private void refreshIndex(boolean force) {
+    // onResume requests a fresh scan, including changes queued during an earlier scan.
+    if (!force && !albumRefreshActive()) return;
     if (!refreshRequests.start(force)) return;
     Context app = getApplicationContext();
     GalleryIndex.WORKER.execute(
@@ -4420,6 +4422,9 @@ public final class MainActivity extends DiagnosticActivity {
     EarlyDisplay.stop(earlyChanged);
     finishAlbumWait(AlbumAction.LEFT);
     albumForeground = false;
+    main.removeCallbacks(mediaChanged);
+    pendingMediaChangeSince = -1;
+    refreshedManualMoveItems = 0;
     if (watchingVolumes) {
       try {
         getSystemService(StorageManager.class).unregisterStorageVolumeCallback(albumVolumes);

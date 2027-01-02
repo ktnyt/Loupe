@@ -83,7 +83,7 @@ flowchart TD
 - microSDを一時的に読み取れない場合、アプリに写真・動画の閲覧権限またはそのフォルダの読み取り許可があれば、直前のアルバム名を最大60秒間「SDカードの接続を確認中」と表示する。この間は表紙を隠し、アルバムを開く操作を無効にする。同じカードを再び読み取れたら、開いている一覧に現在の写真を反映する。
 - 一覧の背景反映: 反映直前に先頭可視行の写真と行上端を保持し、更新後は同じ写真を含む束の行へ復元する。対象が消えた場合は元のセル位置を新しい範囲内へ丸める。ヘッダーの途中表示は維持し、初回の空一覧だけ保存済み位置を使う。`GalleryPosition`と`ScrollingGrid`が担当。オリジナル・セレクト・選択は変更しない。
 - サムネイルの取消: ギャラリーのセルとアルバム表紙では、同じセルに別の写真を表示するときや画面が切り替わったときに、古い要求を待ち行列から外す。MediaStoreの取得が進行中なら、その要求の取消をProviderに伝える。取消後に届いた画像は表示やキャッシュに使わず、有効な要求は従来のFIFOで処理する。
-- 更新契約: 画面の変更通知は最初の通知から300ms後に要求する。更新中の追加要求は次回へまとめ、強制要求を優先する。これは表示完了までの300ms保証ではない。定期更新もAndroidの実行制御を受ける。
+- 一覧画面が前面にある間は、最初のMediaStore変更通知から300ms後に更新を要求する。更新中の追加要求は次回へまとめ、強制要求を優先する。画面を離れたときは通常更新の予約を取り消し、戻ったときに最新の一覧を確認する。実行中の更新、強制更新、Androidが管理する定期更新は継続する。
 - 実装: [GalleryIndex.java](../app/src/main/java/jp/nano/rawgallery/GalleryIndex.java) `load/rebuild/signature`、[IndexRefreshRequests.java](../app/src/main/java/jp/nano/rawgallery/IndexRefreshRequests.java) `start/finish`、[MainActivity.java](../app/src/main/java/jp/nano/rawgallery/MainActivity.java) `mediaObserver/refreshIndex`、[GalleryIndexJob.java](../app/src/main/java/jp/nano/rawgallery/GalleryIndexJob.java)。主な位置はそれぞれ85、117、154行、8行、64・653行。
 - 検証: 更新要求の単体回帰テスト成功。DBのロールバック、実端末での通知、外部ストレージは今回未検査。[写真追加の反映改善](history/initial-implementation.md#写真追加の反映改善)にある約2.5秒の実測は小さな検証JPEGに限る過去記録。
 
