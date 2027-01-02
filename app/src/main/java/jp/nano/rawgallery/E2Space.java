@@ -3,13 +3,16 @@ package jp.nano.rawgallery;
 import android.content.ContentUris;
 import android.content.Context;
 import android.os.Environment;
+import android.os.SystemClock;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import jp.nano.rawgallery.PhotoRepository.Photo;
 import org.json.JSONObject;
 
@@ -188,19 +191,39 @@ final class E2Space {
         && E2RecoveryCatalog.sameOriginal(local, remote);
   }
 
-  interface Prepare {
-    E2Cleanup.Card check(Item item, int ordinal) throws Exception;
-  }
-
-  // Return a batch only after its last item has been checked.
-  static List<E2Cleanup.Card> prepareBatch(
-      List<Item> selected, boolean byCaptureDay, Prepare prepare) throws Exception {
+  // Bind and verify on the calling thread. The ordinary picker still skips changed records.
+  static <S> List<E2Cleanup.Card> prepareBatch(
+      List<Item> selected,
+      boolean byCaptureDay,
+      BooleanSupplier stopped,
+      E2SpaceDownloads.Prepare<Item, S> bind,
+      E2SpaceDownloads.Fetch<S> fetch,
+      E2SpaceDownloads.Verify<S, E2Cleanup.Card> verify)
+      throws Exception {
+    if (byCaptureDay) {
+      return E2SpaceDownloads.inOrder(
+          selected,
+          stopped,
+          item -> {
+            S source = bind.prepare(item);
+            if (source == null) throw new Problem("保管記録または保護状態が変わりました。解放せずに中止しました。");
+            return source;
+          },
+          fetch,
+          verify);
+    }
     var batch = new ArrayList<E2Cleanup.Card>();
     int count = 0;
     for (var item : selected) {
-      var card = prepare.check(item, ++count);
-      if (card != null) batch.add(card);
-      else if (byCaptureDay) throw new Problem("保管記録または保護状態が変わりました。解放せずに中止しました。");
+      count++;
+      S source = bind.prepare(item);
+      if (source == null) continue;
+      var file = fetch.fetch(source);
+      try {
+        batch.add(verify.verify(source, file, count));
+      } finally {
+        E2Photos.discard(file);
+      }
     }
     return List.copyOf(batch);
   }
@@ -216,31 +239,80 @@ final class E2Space {
     check(stopped);
     try (var photos = new E2Photos(c)) {
       var archive = photos.settings.archive(bucket);
+      var recorder = DiagnosticLog.currentRecorder();
+      long started = SystemClock.elapsedRealtimeNanos();
       var catalog = E2RecoveryCatalog.latestForSpace(archive, bucket, stopped);
+      long listed = SystemClock.elapsedRealtimeNanos();
       if (catalog.previous() || catalog.index() == null) throw new Problem("最新の復元一覧を確認できません。");
+      class Times {
+        long local, verify;
+        final AtomicLong download = new AtomicLong();
+      }
+      var times = new Times();
+      IntConsumer position =
+          n -> progress.accept("原本を復元して照合中　" + n + " / " + selected.size() + "枚");
+      if (byCaptureDay) position.accept(1);
       var batch =
           prepareBatch(
               selected,
               byCaptureDay,
-              (item, ordinal) -> {
+              stopped,
+              item -> {
                 check(stopped);
-                progress.accept("原本を復元して照合中　" + ordinal + " / " + selected.size() + "枚");
+                if (!byCaptureDay) position.accept(selected.indexOf(item) + 1);
+                long begin = SystemClock.elapsedRealtimeNanos();
                 var record = photos.settings.records.get(item.key());
                 if (!matches(record, catalog.records().get(item.key()))
                     || E2Cleanup.recentlyRestored(c, record.getString("sha"), days)
                     || (item.gallery().records != null
                         && !item.gallery().records.sha().equals(record.getString("sha"))))
                   return null;
-                return E2Cleanup.prepareCard(
-                    c,
-                    item.candidate(),
-                    item.gallery(),
-                    record,
-                    () -> allowed(item.gallery(), stopped),
-                    photos::downloadRecord);
+                var bound =
+                    E2Cleanup.bindCard(
+                        c,
+                        item.candidate(),
+                        item.gallery(),
+                        record,
+                        () -> allowed(item.gallery(), stopped));
+                times.local += SystemClock.elapsedRealtimeNanos() - begin;
+                return bound;
+              },
+              source -> {
+                check(stopped);
+                long begin = SystemClock.elapsedRealtimeNanos();
+                var original = photos.downloadRecord(source.receipt());
+                times.download.addAndGet(SystemClock.elapsedRealtimeNanos() - begin);
+                return original;
+              },
+              (source, file, ordinal) -> {
+                long begin = SystemClock.elapsedRealtimeNanos();
+                var card =
+                    E2Cleanup.verifyCard(c, source, file, () -> allowed(source.gallery(), stopped));
+                times.verify += SystemClock.elapsedRealtimeNanos() - begin;
+                if (byCaptureDay && ordinal < selected.size()) position.accept(ordinal + 1);
+                return card;
               });
       check(stopped);
       if (!protection.unchanged()) throw new Problem("写真の保護状態が変わりました。");
+      if (recorder != null && recorder == DiagnosticLog.currentRecorder())
+        DiagnosticLog.event(
+            recorder,
+            "e2_space.verify",
+            DiagnosticLog.id(),
+            "capture_day",
+            byCaptureDay,
+            "count",
+            batch.size(),
+            "elapsed_ns",
+            SystemClock.elapsedRealtimeNanos() - started,
+            "catalog_ns",
+            listed - started,
+            "local_ns",
+            times.local,
+            "download_sum_ns",
+            times.download.get(),
+            "preview_check_ns",
+            times.verify);
       checked = batch;
       snapshot = catalog;
       return checked.stream()

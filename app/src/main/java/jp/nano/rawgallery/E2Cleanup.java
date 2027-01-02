@@ -525,9 +525,8 @@ final class E2Cleanup {
     }
   }
 
-  interface Download {
-    File get(JSONObject record) throws Exception;
-  }
+  record CardSource(
+      E2AutoSync.Candidate candidate, PhotoRepository.Photo gallery, JSONObject receipt) {}
 
   record Card(
       E2AutoSync.Candidate candidate,
@@ -536,13 +535,12 @@ final class E2Cleanup {
       byte[] preview) {}
 
   // Bind the card row, gallery entry and automatic receipt before requesting the pinned version.
-  static Card prepareCard(
+  static CardSource bindCard(
       Context c,
       E2AutoSync.Candidate candidate,
       PhotoRepository.Photo gallery,
       JSONObject receipt,
-      BooleanSupplier allowed,
-      Download download)
+      BooleanSupplier allowed)
       throws Exception {
     var p = candidate.photo();
     var record = new JSONObject(receipt.toString());
@@ -563,36 +561,40 @@ final class E2Cleanup {
         || !p.name.equals(record.getString("name"))
         || p.size != record.getLong("size")) throw new IOException("保存先と保管記録を照合できません");
     verifyLocal(c, candidate, record);
-    File file = download.get(record);
+    return new CardSource(candidate, gallery, record);
+  }
+
+  static Card verifyCard(Context c, CardSource source, File file, BooleanSupplier allowed)
+      throws Exception {
+    var candidate = source.candidate();
+    var gallery = source.gallery();
+    var record = source.receipt();
+    var p = candidate.photo();
+    try (var stream = Files.newInputStream(file.toPath())) {
+      if (!allowed.getAsBoolean()
+          || file.length() != p.size
+          || !record.getString("sha").equals(E2Archive.readHash(stream, null, p.size)))
+        throw new IOException("復元した原本が一致しません");
+    }
+    E2GalleryMetadata.capture(c, gallery, record, file);
+    var copy =
+        new PhotoRepository.Photo(
+            Uri.fromFile(file), p.name, p.folder, p.size, p.modified, p.taken);
+    File tmp = File.createTempFile("card-preview-", ".webp", c.getCacheDir());
     try {
-      try (var stream = Files.newInputStream(file.toPath())) {
-        if (!allowed.getAsBoolean()
-            || file.length() != p.size
-            || !record.getString("sha").equals(E2Archive.readHash(stream, null, p.size)))
-          throw new IOException("復元した原本が一致しません");
-      }
-      E2GalleryMetadata.capture(c, gallery, record, file);
-      var copy =
-          new PhotoRepository.Photo(
-              Uri.fromFile(file), p.name, p.folder, p.size, p.modified, p.taken);
-      File tmp = File.createTempFile("card-preview-", ".webp", c.getCacheDir());
-      try {
-        var saved =
-            new PhotoRepository(c)
-                .withFullPreview(copy, source -> CompactPreview.save(source, tmp, EDGE));
-        PhotoRepository.bitmap(saved, EDGE).recycle();
-        record
-            .put("thumbWidth", saved.width)
-            .put("thumbHeight", saved.height)
-            .put("cleanupVolume", candidate.volume())
-            .put("cleanupDb", candidate.version())
-            .put("cleanupGeneration", candidate.generation());
-        return new Card(candidate, gallery, record, Files.readAllBytes(tmp.toPath()));
-      } finally {
-        Files.deleteIfExists(tmp.toPath());
-      }
+      var saved =
+          new PhotoRepository(c)
+              .withFullPreview(copy, preview -> CompactPreview.save(preview, tmp, EDGE));
+      PhotoRepository.bitmap(saved, EDGE).recycle();
+      record
+          .put("thumbWidth", saved.width)
+          .put("thumbHeight", saved.height)
+          .put("cleanupVolume", candidate.volume())
+          .put("cleanupDb", candidate.version())
+          .put("cleanupGeneration", candidate.generation());
+      return new Card(candidate, gallery, record, Files.readAllBytes(tmp.toPath()));
     } finally {
-      E2Photos.discard(file);
+      Files.deleteIfExists(tmp.toPath());
     }
   }
 

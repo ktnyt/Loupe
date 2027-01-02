@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.List;
 import jp.nano.rawgallery.PhotoStorageChecks.Fixture;
 import org.json.JSONObject;
 
@@ -55,12 +56,12 @@ final class E2SpaceChecks {
       records.put(receipt, "verified");
       var mismatch = records.get(key).put("sha", E2Archive.sha256(corrupt));
       try {
-        E2Cleanup.prepareCard(
+        prepare(
             context,
             candidate,
             gallery,
             mismatch,
-            () -> true,
+            true,
             row -> {
               throw new AssertionError("Stop at the changed local hash before downloading");
             });
@@ -69,24 +70,24 @@ final class E2SpaceChecks {
         require(Arrays.equals(original, f.read(source)), "Preserve mismatched card bytes");
       }
       try {
-        E2Cleanup.prepareCard(
+        prepare(
             context,
             candidate,
             gallery,
             records.get(key),
-            () -> true,
+            true,
             row -> download(context, row, corrupt));
         throw new AssertionError("Damaged remote bytes must stop preparation");
       } catch (IOException expected) {
         require(Arrays.equals(original, f.read(source)), "Remote corruption preserves card bytes");
       }
       var prepared =
-          E2Cleanup.prepareCard(
+          prepare(
               context,
               candidate,
               gallery,
               records.get(key),
-              () -> true,
+              raw,
               row -> download(context, row, original));
       require(
           !E2Cleanup.commitCard(
@@ -149,6 +150,26 @@ final class E2SpaceChecks {
       Files.deleteIfExists(
           new File(context.getFilesDir(), "e2-previews/" + key + "-thumb.webp").toPath());
     }
+  }
+
+  private static E2Cleanup.Card prepare(
+      Context context,
+      E2AutoSync.Candidate candidate,
+      PhotoRepository.Photo gallery,
+      JSONObject receipt,
+      boolean byCaptureDay,
+      E2SpaceDownloads.Fetch<JSONObject> download)
+      throws Exception {
+    var item = new E2Space.Item(candidate, gallery, receipt.getString("key"), gallery.taken);
+    var cards =
+        E2Space.prepareBatch(
+            List.of(item),
+            byCaptureDay,
+            () -> false,
+            row -> E2Cleanup.bindCard(context, row.candidate(), row.gallery(), receipt, () -> true),
+            source -> download.fetch(source.receipt()),
+            (source, file, ordinal) -> E2Cleanup.verifyCard(context, source, file, () -> true));
+    return cards.get(0);
   }
 
   private static File download(Context context, JSONObject row, byte[] body) throws Exception {
