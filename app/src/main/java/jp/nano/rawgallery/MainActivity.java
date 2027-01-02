@@ -231,6 +231,7 @@ public final class MainActivity extends DiagnosticActivity {
         }
       };
   private boolean albumForeground;
+  private volatile int pauseGeneration;
 
   private boolean albumRefreshActive() {
     return albumForeground && !mediaRefreshClosed;
@@ -2753,12 +2754,15 @@ public final class MainActivity extends DiagnosticActivity {
     // onResume requests a fresh scan, including changes queued during an earlier scan.
     if (!force && !albumRefreshActive()) return;
     if (!refreshRequests.start(force)) return;
+    int requestedGeneration = pauseGeneration;
     Context app = getApplicationContext();
     GalleryIndex.WORKER.execute(
         () -> {
+          // The shared worker may have been busy until after this screen was covered.
+          boolean skipped = !force && requestedGeneration != pauseGeneration;
           Exception failure = null;
           try {
-            GalleryIndex.rebuild(app, force, () -> false);
+            if (!skipped) GalleryIndex.rebuild(app, force, () -> false);
           } catch (Exception e) {
             failure = e;
           }
@@ -2778,7 +2782,7 @@ public final class MainActivity extends DiagnosticActivity {
                       () -> refreshIndex(true),
                       "再読み込み");
                 }
-                if (!failed) {
+                if (!failed && !skipped) {
                   // A preceding background job may have published the current index.
                   indexUpdates.published();
                   applyPendingIndexUpdate();
@@ -2875,6 +2879,12 @@ public final class MainActivity extends DiagnosticActivity {
     loadShareHistory();
     showShareHistoryFailure();
     if (repository != null) {
+      // A move can finish without another MediaStore notification after we resume.
+      var move = PhotoMoveStatus.current();
+      if (move.running()) {
+        refreshedManualMoveItems = move.batch() == null ? 0 : move.batch().done();
+        main.postDelayed(mediaChanged, 1_000);
+      }
       if (resumed) {
         if (libraryScreen() == LibraryScreen.ALBUMS) {
           earlyVersion = EarlyDisplay.version();
@@ -4422,6 +4432,7 @@ public final class MainActivity extends DiagnosticActivity {
     EarlyDisplay.stop(earlyChanged);
     finishAlbumWait(AlbumAction.LEFT);
     albumForeground = false;
+    pauseGeneration++;
     main.removeCallbacks(mediaChanged);
     pendingMediaChangeSince = -1;
     refreshedManualMoveItems = 0;
