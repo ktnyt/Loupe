@@ -521,7 +521,7 @@ if body[4:8] != b"ftyp" or b"moov" not in body or b"mdat" not in body:
     raise SystemExit("Incomplete synthetic target screen recording")
 PYVIDEO
     if (( outcome != 0 )); then exit "$outcome"; fi
-    for state in review confirmation waiting cancel paused; do
+    for state in review confirmation waiting cancel paused-before-first paused; do
       if [[ "$phase" == resume ]]; then break; fi
       "$adb" -s "$serial" exec-out run-as "$package" cat "cache/target-$state.png" > "$evidence/$state.png"
       [[ -s "$evidence/$state.png" ]]

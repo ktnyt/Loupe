@@ -7,7 +7,6 @@ import android.app.job.JobScheduler;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.Rect;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Environment;
@@ -301,6 +300,7 @@ final class E2TargetChecks {
         });
     // Returning to the existing task need not create a new activity.
     app.startActivity(intent());
+    capture("paused-before-first", "再開");
     tap("再開");
     await("一時停止");
     var run = E2Target.status(app);
@@ -581,13 +581,10 @@ final class E2TargetChecks {
   }
 
   private void tap(String label) throws Exception {
-    await(label);
-    test.getUiAutomation().waitForIdle(200, 4000);
-    var node = await(label);
-    var bounds = new Rect();
-    node.getBoundsInScreen(bounds);
-    require(!bounds.isEmpty(), "Visible action " + label);
-    shell(test, "input tap " + bounds.centerX() + " " + bounds.centerY());
+    // Deliver the action to the visible control even during display-size or dialog transitions.
+    // Flush the main-thread event, without waiting for its background work to finish.
+    PhotoStorageChecks.click(await(label));
+    test.runOnMainSync(() -> {});
   }
 
   private void capture(String name, String action) throws Exception {
