@@ -46,11 +46,14 @@ final class E2AutoSync {
   private static int parallelism(Context context) {
     android.os.BatteryManager battery = context.getSystemService(android.os.BatteryManager.class);
     android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
-    return battery != null
-            && battery.isCharging()
-            && power != null
-            && !power.isPowerSaveMode()
-            && power.getCurrentThermalStatus() < android.os.PowerManager.THERMAL_STATUS_MODERATE
+    if (battery == null || power == null) return TRANSFERS;
+    boolean charging = battery.isCharging();
+    boolean saving = power.isPowerSaveMode();
+    int thermal = power.getCurrentThermalStatus();
+    Log.i(
+        "LoupeE2Flow",
+        "parallelism charging=" + charging + " saving=" + saving + " thermal=" + thermal);
+    return charging && !saving && thermal < android.os.PowerManager.THERMAL_STATUS_MODERATE
         ? CHARGING_TRANSFERS
         : TRANSFERS;
   }
@@ -80,6 +83,8 @@ final class E2AutoSync {
 
   static final class Batch {
     final String identity;
+    final String resumeIdentity;
+    private final int total;
     int ready, failed;
     int reportedReady, reportedFailed;
     String fallbackIdentity = "";
@@ -87,11 +92,39 @@ final class E2AutoSync {
     String interruptedVolume;
 
     Batch(SharedPreferences preferences, String identity, int total) {
+      this(preferences, identity, total, identity, total);
+    }
+
+    static Batch restore(
+        SharedPreferences preferences, String bucket, List<Candidate> photos, String identity)
+        throws Exception {
+      int total = photos.size();
+      int previousTotal = preferences.getInt("batchTotal", 0);
+      String previous = preferences.getString("batchIdentity", "");
+      // Only an exact match of the entire old ordered inventory permits an append.
+      // Older checkpoints have no length and can still resume an unchanged inventory.
+      if (previousTotal > 0
+          && previousTotal < total
+          && !previous.isEmpty()
+          && previous.equals(batchIdentity(bucket, photos.subList(0, previousTotal))))
+        return new Batch(preferences, identity, total, previous, previousTotal);
+      return new Batch(preferences, identity, total);
+    }
+
+    private Batch(
+        SharedPreferences preferences,
+        String identity,
+        int total,
+        String resumeIdentity,
+        int previousTotal) {
       this.identity = identity;
-      if (!identity.equals(preferences.getString("batchIdentity", ""))) return;
+      this.total = total;
+      this.resumeIdentity = resumeIdentity;
+      if (!resumeIdentity.equals(preferences.getString("batchIdentity", ""))) return;
       int savedReady = preferences.getInt("batchReady", 0);
       int savedFailed = preferences.getInt("batchFailed", 0);
-      if (savedReady < 0 || savedFailed < 0 || (long) savedReady + savedFailed >= total) return;
+      if (savedReady < 0 || savedFailed < 0 || (long) savedReady + savedFailed >= previousTotal)
+        return;
       ready = reportedReady = savedReady;
       failed = reportedFailed = savedFailed;
       lowSpace = preferences.getBoolean(BATCH_LOW_SPACE, false);
@@ -154,6 +187,7 @@ final class E2AutoSync {
     void save(SharedPreferences.Editor editor) {
       editor
           .putString("batchIdentity", identity)
+          .putInt("batchTotal", total)
           .putInt("batchReady", ready)
           .putInt("batchFailed", failed)
           .putString("batchFallbackIdentity", fallbackIdentity)
@@ -165,6 +199,8 @@ final class E2AutoSync {
     editor
         .remove(E2SourceVolumes.BATCH)
         .remove("batchIdentity")
+        .remove("batchTotal")
+        .remove("batchReviewing")
         .remove("batchReady")
         .remove("batchFailed")
         .remove("batchFallbackIdentity")
@@ -237,6 +273,27 @@ final class E2AutoSync {
   // A short continuation can reuse verified throughput, never the previous byte balance.
   private record RateHistory(String inventory, long started, List<Sample> samples) {}
 
+  record PreviousCounts(int ready, int total, int failed) {}
+
+  private static PreviousCounts previousCounts(SharedPreferences preferences, String bucket) {
+    if (bucket.isEmpty() || !bucket.equals(preferences.getString("lastCountBucket", "")))
+      return null;
+    int ready = preferences.getInt("lastReady", 0);
+    int total = preferences.getInt("lastTotal", 0);
+    int failed = preferences.getInt("lastFailed", 0);
+    return ready > 0 && failed >= 0 && (long) ready + failed <= total
+        ? new PreviousCounts(ready, total, failed)
+        : null;
+  }
+
+  static PreviousCounts rechecking(SharedPreferences preferences, String bucket) {
+    RecentTransfers current = currentRate;
+    if (current != null) return current.bucket.equals(bucket) ? current.reviewing : null;
+    return preferences.getBoolean("batchReviewing", false)
+        ? previousCounts(preferences, bucket)
+        : null;
+  }
+
   static final class RecentTransfers {
     private static final long WINDOW_MS = 10 * 60_000L;
     private static final long WARM_UP_MS = 30_000;
@@ -247,6 +304,8 @@ final class E2AutoSync {
     private long batchMs = ADMISSION_MS;
     private long batchDeadline;
     private long measuredAt;
+    private volatile PreviousCounts reviewing;
+    private boolean transferStarted;
     private volatile boolean allAdmitted;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private final Set<Candidate> pending;
@@ -279,6 +338,19 @@ final class E2AutoSync {
       started = history.started();
       samples.addAll(previous);
       measuredAt = System.currentTimeMillis();
+    }
+
+    void checkPrevious(SharedPreferences preferences, int processed) {
+      if (processed == 0 || preferences.getBoolean("batchReviewing", false))
+        reviewing = previousCounts(preferences, bucket);
+    }
+
+    synchronized void beginUpload(long now) {
+      if (transferStarted) return;
+      transferStarted = true;
+      // Receipt validation can take minutes. Measure from staging the first new original.
+      if (samples.isEmpty()) started = now;
+      reviewing = null;
     }
 
     synchronized void remember(String inventory, long catalogMs) {
@@ -314,12 +386,24 @@ final class E2AutoSync {
       else if (unknownCount > 0 && unknownTransfer(candidate)) unknownCount--;
     }
 
-    synchronized void verified(long bytes, long putMs, long now) {
+    void verified(long bytes, long putMs, long now) {
+      verified(bytes, putMs, now, null);
+    }
+
+    synchronized void verified(long bytes, long putMs, long now, E2UploadProgress progress) {
       if (putMs <= 0 || bytes <= 0) return;
       trim(now - WINDOW_MS);
       samples.addLast(new Sample(now, bytes));
       measuredAt = System.currentTimeMillis();
-      Log.i("LoupeE2Rate", "verified bytes=" + bytes + " put_ms=" + putMs + " elapsed_ms=" + now);
+      Log.i(
+          "LoupeE2Rate",
+          "verified bytes="
+              + bytes
+              + " put_ms="
+              + putMs
+              + " elapsed_ms="
+              + now
+              + (progress == null ? "" : progress.timing(now)));
     }
 
     synchronized Rate estimate(long now) {
@@ -568,7 +652,7 @@ final class E2AutoSync {
             .commit()) throw new IOException("原本の接続状態を記録できません");
       }
       total = photos.size();
-      batch = new Batch(preferences, inventory, total);
+      batch = Batch.restore(preferences, bucket, photos, inventory);
       OriginalSource originals = photo -> PhotoRepository.original(context, photo.photo());
       step = SyncStep.VALIDATE;
       var checking =
@@ -577,12 +661,12 @@ final class E2AutoSync {
       batch.validateFallback(preferences, photos, originals, stopped, checking);
       currentRate = null;
       int readyBefore = batch.ready;
-      publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       int slots = parallelism(context);
       RecentTransfers recent =
           remainingTransfers(e2.settings.records, photos, batch.processed(), bucket, stopped);
       if (estimate != null && recent.jobBytes() > 0) estimate.accept(recent.jobBytes());
-      recent.resume(inventory, batch.processed());
+      recent.resume(batch.resumeIdentity, batch.processed());
+      recent.checkPrevious(preferences, batch.processed());
       step = SyncStep.TRANSFER;
       long transferStarted = SystemClock.elapsedRealtime();
       long admissionDeadline = recent.startBatch(transferStarted, slots);
@@ -597,6 +681,7 @@ final class E2AutoSync {
               + " prep_ms="
               + (transferStarted - started));
       currentRate = recent;
+      publish(preferences, JobState.Kind.RUNNING, batch.ready, total, batch.failed, true);
       transferBatch(
           preferences,
           photos,
@@ -735,19 +820,29 @@ final class E2AutoSync {
           && !Thread.currentThread().isInterrupted()
           && ((batch != null && batch.lowSpace) || E2Archive.isLowSpace(e)))
         reportLowSpace(preferences);
-      publish(
+      publishInterruption(
           preferences,
-          stopped.getAsBoolean() || Thread.currentThread().isInterrupted()
-              ? JobState.Kind.PAUSED
-              : failureKind(batch),
-          batch == null ? 0 : batch.reportedReady,
+          step,
+          batch,
           total,
-          batch == null ? 0 : batch.reportedFailed,
-          batch != null);
+          stopped.getAsBoolean() || Thread.currentThread().isInterrupted());
       return FollowUp.NONE;
     } finally {
       currentRate = null;
     }
+  }
+
+  static void publishInterruption(
+      SharedPreferences preferences, SyncStep step, Batch batch, int total, boolean stopped) {
+    // Until validation succeeds the restored cursor is historical, even for a normal upload.
+    boolean known = batch != null && step != SyncStep.VALIDATE;
+    publish(
+        preferences,
+        stopped ? JobState.Kind.PAUSED : failureKind(known ? batch : null),
+        known ? batch.reportedReady : 0,
+        known ? total : 0,
+        known ? batch.reportedFailed : 0,
+        known);
   }
 
   interface SourcePublication {
@@ -780,6 +875,7 @@ final class E2AutoSync {
               .putStringSet(E2SourceVolumes.DEFERRED, missing)
               .putString("syncStep", SyncStep.SOURCE_WAIT.name())
               .putLong(E2SourceVolumes.SINCE, started);
+      E2SourceVolumes.rememberDisconnect(prefs, edit, known, ready, total, failed);
       if (batch != null) batch.save(edit);
       if (!edit.commit()) throw new IOException("同期の進捗を保存できません");
       publish(prefs, JobState.Kind.RUNNING, ready, total, failed, known);
@@ -1297,12 +1393,14 @@ final class E2AutoSync {
     JSONObject record = e2.settings.records.get(key);
     boolean verified = record != null && "verified".equals(record.optString("state"));
     if (!verified && !stopped.getAsBoolean()) {
+      if (recent != null && photo.size > 0) recent.beginUpload(SystemClock.elapsedRealtime());
       E2UploadProgress progress =
           recent == null || photo.size <= 0
               ? null
               : recent.observe(candidate, SystemClock.elapsedRealtime());
       long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash, progress);
-      if (recent != null) recent.verified(photo.size, putMs, SystemClock.elapsedRealtime());
+      if (recent != null)
+        recent.verified(photo.size, putMs, SystemClock.elapsedRealtime(), progress);
     }
     requireRunning(stopped);
   }
@@ -1361,7 +1459,7 @@ final class E2AutoSync {
     }
   }
 
-  private static void publish(
+  static void publish(
       SharedPreferences prefs,
       JobState.Kind kind,
       int ready,
@@ -1383,11 +1481,19 @@ final class E2AutoSync {
             .putInt("total", total)
             .putInt("failed", failed);
     String destination = prefs.getString("destination", "");
-    if (known && !destination.isEmpty())
-      edit.putString("lastCountBucket", destination)
-          .putInt("lastReady", ready)
-          .putInt("lastTotal", total)
-          .putInt("lastFailed", failed);
+    if (known && !destination.isEmpty()) {
+      // A review may span several jobs. Keep the previous count until new transfers or
+      // the final result. This display flag never authorizes skipping an original.
+      boolean reviewing =
+          (kind == JobState.Kind.RUNNING || (long) ready + failed < total)
+              && rechecking(prefs, destination) != null;
+      edit.putBoolean("batchReviewing", reviewing);
+      if (!reviewing)
+        edit.putString("lastCountBucket", destination)
+            .putInt("lastReady", ready)
+            .putInt("lastTotal", total)
+            .putInt("lastFailed", failed);
+    }
     edit.apply();
   }
 }
