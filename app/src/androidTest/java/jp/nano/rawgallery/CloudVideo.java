@@ -254,7 +254,9 @@ final class CloudVideo {
       hold("upload advancing",3100);
       worker.set(false);
       requested.setBoolean(null,false);
-      prefs.edit().putString("syncStep","SOURCE_WAIT").putStringSet(E2SourceVolumes.DEFERRED,Set.of(card)).putLong("scheduledAt",System.currentTimeMillis()+900000).commit();
+      var disconnect=prefs.edit().putString("syncStep","SOURCE_WAIT").putStringSet(E2SourceVolumes.DEFERRED,Set.of(card)).putLong("scheduledAt",System.currentTimeMillis()+900000);
+      E2SourceVolumes.rememberDisconnect(prefs,disconnect,true,5858,30000,2);
+      disconnect.commit();
       state(prefs,JobState.Kind.PAUSED,5858,false,"");
       prefs.edit().putInt("failed",2).commit();
       hold("longer interruption after timeout",4500);
