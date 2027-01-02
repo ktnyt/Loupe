@@ -12,6 +12,7 @@ import java.util.concurrent.Future;
 /** Foreground only. Leaving the screen invalidates the confirmation and stops new removals. */
 public final class E2SpaceActivity extends DiagnosticActivity {
   private final DiagnosticExecutor worker = new DiagnosticExecutor("E2Space", 1);
+  private final DiagnosticExecutor thumbnails = new DiagnosticExecutor("E2SpacePreview", 1);
   private LinearLayout actions;
   private TextView heading, status, detail;
   private boolean byCaptureDay;
@@ -65,6 +66,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
 
   @Override
   protected void onDestroy() {
+    thumbnails.shutdownNow();
     worker.shutdownNow();
     super.onDestroy();
   }
@@ -95,7 +97,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
 
   private void switchMode() {
     button(
-        byCaptureDay ? "通常の候補に戻る" : "撮影日で選ぶ",
+        byCaptureDay ? "通常の候補に戻る" : "最も古い撮影日から確認",
         () -> {
           byCaptureDay = !byCaptureDay;
           load();
@@ -104,7 +106,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
 
   private void load() {
     dateLabel = "";
-    heading.setText(byCaptureDay ? "撮影日で選ぶ" : "外部ストレージの容量を解放");
+    heading.setText(byCaptureDay ? "最も古い撮影日から確認" : "外部ストレージの容量を解放");
     var work = new E2Space(this, byCaptureDay);
     run(
         work,
@@ -122,7 +124,8 @@ public final class E2SpaceActivity extends DiagnosticActivity {
             ? DateTimeFormatter.ofPattern("uuuu/MM/dd 撮影", Locale.JAPAN)
                 .format(E2Space.day(items.get(0).date(), work.zone))
             : "";
-    heading.setText(byCaptureDay ? (dateLabel.isEmpty() ? "撮影日で選ぶ" : dateLabel) : "外部ストレージの容量を解放");
+    heading.setText(
+        byCaptureDay ? (dateLabel.isEmpty() ? "最も古い撮影日から確認" : dateLabel) : "外部ストレージの容量を解放");
     if (items.isEmpty()) {
       if (byCaptureDay) {
         message("解放の候補はありません", getString(R.string.e2_space_day_empty, work.days));
@@ -147,8 +150,17 @@ public final class E2SpaceActivity extends DiagnosticActivity {
               + photo.name);
     }
     list.clearChoices();
+    int token = generation;
+    var repo = new PhotoRepository(this);
     list.setAdapter(
-        new ArrayAdapter<>(this, android.R.layout.simple_list_item_multiple_choice, names));
+        new E2SpaceRows(
+            this,
+            names,
+            true,
+            thumbnails,
+            () -> generation != token,
+            (index, stopped) ->
+                repo.thumbnailForDisplay(items.get(index).gallery(), 256, stopped)));
     class Selection implements Runnable {
       public void run() {
         var selected = new ArrayList<E2Space.Item>();
@@ -197,28 +209,62 @@ public final class E2SpaceActivity extends DiagnosticActivity {
                   selected,
                   () -> generation != token,
                   message -> post(token, () -> status.setText(message)));
-          post(token, () -> showVerified(work, verified, selected.size()));
+          var omitted = new ArrayList<PhotoRepository.Photo>();
+          for (var item : selected)
+            if (verified.stream().noneMatch(row -> row.photo() == item.gallery()))
+              omitted.add(item.gallery());
+          post(token, () -> showVerified(work, verified, omitted));
         });
   }
 
-  void showVerified(E2Space work, List<PhotoRepository.Photo> verified, int requested) {
+  void showVerified(
+      E2Space work, List<E2Space.Verified> verified, List<PhotoRepository.Photo> omitted) {
     if (verified.isEmpty()) {
       reset("解放できる写真はありません", "復元一覧と保管記録が一致しない写真や、最近復元した写真は残します。");
       return;
     }
     long bytes = 0;
     var names = new ArrayList<String>();
-    for (var photo : verified) {
+    for (var entry : verified) {
+      var photo = entry.photo();
       names.add(photo.name + "\n" + photo.albumFolder());
       bytes += photo.size;
     }
     String amount = verified.size() + "枚 · " + size(bytes);
     status.setText(getString(R.string.e2_space_amount, amount));
-    detail.setText(getString(R.string.e2_space_ready, requested - verified.size()));
+    detail.setText(
+        omitted.isEmpty()
+            ? getString(R.string.e2_space_all_match, verified.size())
+            : getString(R.string.e2_space_ready, omitted.size()));
     list.setOnItemClickListener(null);
     list.setChoiceMode(ListView.CHOICE_MODE_NONE);
-    list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));
+    int token = generation;
+    list.setAdapter(
+        new E2SpaceRows(
+            this,
+            names,
+            false,
+            thumbnails,
+            () -> generation != token,
+            (index, stopped) -> {
+              byte[] image = verified.get(index).preview();
+              return android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length);
+            }));
     actions.removeAllViews();
+    if (!omitted.isEmpty()) {
+      button(
+          "対象外の写真を確認",
+          () -> {
+            var entries = new ArrayList<String>();
+            for (var photo : omitted) entries.add(photo.name + "\n" + photo.albumFolder());
+            dialog =
+                new GalleryUi.Sheet(this)
+                    .setTitle("解放せずに残す写真")
+                    .setMessage(String.join("\n\n", entries))
+                    .setPositiveButton("閉じる", null)
+                    .show();
+          });
+    }
     button("選び直す", this::load);
     button("解放の確認へ", () -> confirm(work, amount));
   }
