@@ -19,6 +19,8 @@ final class E2Space {
 
   record Item(E2AutoSync.Candidate candidate, Photo gallery, String key, long date) {}
 
+  record Verified(Photo photo, byte[] preview) {}
+
   static final class Problem extends IOException {
     Problem(String message) {
       super(message);
@@ -203,7 +205,7 @@ final class E2Space {
     return List.copyOf(batch);
   }
 
-  List<Photo> verify(List<Item> selected, BooleanSupplier stopped, Consumer<String> progress)
+  List<Verified> verify(List<Item> selected, BooleanSupplier stopped, Consumer<String> progress)
       throws Exception {
     checked = List.of();
     snapshot = null;
@@ -242,7 +244,7 @@ final class E2Space {
       checked = batch;
       snapshot = catalog;
       return checked.stream()
-          .map(E2Cleanup.Card::gallery)
+          .map(card -> new Verified(card.gallery(), card.preview()))
           .collect(java.util.stream.Collectors.toList());
     }
   }
