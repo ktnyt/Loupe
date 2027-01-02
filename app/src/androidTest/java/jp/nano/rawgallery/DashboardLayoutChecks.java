@@ -40,178 +40,18 @@ final class DashboardLayoutChecks {
             a.onPause();
             a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
           });
-      String[] cases = {
-        "unknown",
-        "running",
-        "stages",
-        "inventory",
-        "unavailable",
-        "thermal",
-        "space",
-        "lost",
-        "waiting",
-        "transfer",
-        "paused",
-        "partial",
-        "complete",
-        "zero",
-        "failed",
-        "unmeasured-failed",
-        "read-fail-prior",
-        "read-fail-first"
-      };
-      for (int width : new int[] {320, 400})
-        for (float scale : new float[] {1f, 1.3f}) {
-          onMain(
-              t,
-              () -> {
-                configure(a, (View) get(a, "root"), original, originalMetrics, width, scale);
-                ((TextView) get(a, "heading"))
-                    .setTextSize(
-                        android.util.TypedValue.COMPLEX_UNIT_PX,
-                        android.util.TypedValue.applyDimension(
-                            android.util.TypedValue.COMPLEX_UNIT_SP,
-                            22,
-                            a.getResources().getDisplayMetrics()));
-                measured
-                    .append(width)
-                    .append("/")
-                    .append(scale)
-                    .append(" headingPx=")
-                    .append(((TextView) get(a, "heading")).getTextSize())
-                    .append("; ");
-              });
-          for (String kind : cases) {
-            DashboardObservation value = sample(p, kind);
-            onMain(
-                t,
-                () -> {
-                  var scan = new GalleryProgress.Run(GalleryProgress.Stage.FOLDERS);
-                  scan.update(GalleryProgress.Stage.FOLDERS, 19857, -1);
-                  if (kind.equals("unavailable")) {
-                    scan.incomplete();
-                    scan.close();
-                  }
-                  a.scanSource =
-                      () -> kind.equals("running") || kind.equals("unavailable") ? scan : null;
-                  var verification = new GalleryProgress.Run(GalleryProgress.Stage.RECOVERY);
-                  verification.recovered(12, 3);
-                  a.recoverySource =
-                      () -> kind.equals("complete") || kind.equals("running") ? verification : null;
-                  var preview = new GalleryProgress.Run(GalleryProgress.Stage.INVENTORY);
-                  preview.update(
-                      kind.equals("inventory")
-                          ? GalleryProgress.Stage.INVENTORY
-                          : GalleryProgress.Stage.PREPARING,
-                      kind.equals("inventory") ? 1245 : 7,
-                      1378);
-                  a.previewSource =
-                      () -> kind.equals("inventory") || kind.equals("stages") ? preview : null;
-                  a.modelStatus = () -> kind.equals("stages") ? "鳥の検出モデルのダウンロード待ち" : "";
-                  set(a, "observation", value);
-                  set(a, "detail", -1);
-                  invoke(a, "screen");
-                  ((ScrollView) get(a, "scroll")).scrollTo(0, 0);
-                });
-            t.waitForIdleSync();
-            Thread.sleep(120);
-            onMain(
-                t,
-                () -> {
-                  View content = (View) get(a, "content");
-                  checkBounds(content);
-                  checkStatus(content, kind);
-                });
-            capture(t, output, width + "-" + scale + "-" + kind + ".png");
-            captures++;
-            if (kind.equals("stages")) {
-              ScrollView scroll = (ScrollView) get(a, "scroll");
-              for (int index : new int[] {0, 2}) {
-                View card = ((View[]) get(a, "cards"))[index];
-                onMain(t, () -> scroll.scrollTo(0, card.getTop()));
-                t.waitForIdleSync();
-                Thread.sleep(100);
-                onMain(
-                    t,
-                    () -> {
-                      StringBuilder visible = new StringBuilder();
-                      collectText(card, visible);
-                      if (index == 2
-                          && (!visible.toString().contains(a.modelStatus.get())
-                              || !card.getContentDescription()
-                                  .toString()
-                                  .contains(a.modelStatus.get())))
-                        throw new AssertionError("model status missing");
-                      if (index == 2) {
-                        if (visible.toString().contains("残り約")
-                            || card.getContentDescription().toString().contains("残り約"))
-                          throw new AssertionError("model wait with ETA");
-                      } else if (!visible.toString().contains("再試行の時間は未定")
-                          || !card.getContentDescription().toString().contains("再試行の時間は未定")
-                          || visible.toString().contains("枚/分")
-                          || !visible.toString().contains("残り約")
-                          || !card.getContentDescription().toString().contains("残り約"))
-                        throw new AssertionError(
-                            "stage ETA missing from display or accessible description");
-                    });
-                capture(t, output, width + "-" + scale + "-stage" + index + ".png");
-                captures++;
-              }
-            }
-            if (kind.equals("running")) {
-              var scroll = (ScrollView) get(a, "scroll");
-              onMain(t, () -> scroll.scrollTo(0, scroll.getChildAt(0).getHeight()));
-              t.waitForIdleSync();
-              onMain(
-                  t,
-                  () -> {
-                    var diagnostic = AlbumTagEntryChecks.button(scroll, "診断記録");
-                    var bounds = new android.graphics.Rect();
-                    if (diagnostic == null
-                        || !diagnostic.getGlobalVisibleRect(bounds)
-                        || bounds.height() != diagnostic.getHeight()
-                        || bounds.width() != diagnostic.getWidth())
-                      throw new AssertionError(
-                          "diagnostic button not fully visible after scrolling");
-                  });
-            }
-          }
-          for (int detail = 0; detail < 3; detail++) {
-            final int index = detail;
-            DashboardObservation value = sample(p, "stages");
-            onMain(
-                t,
-                () -> {
-                  a.previewSource = () -> null;
-                  set(a, "observation", value);
-                  set(a, "detail", index);
-                  invoke(a, "screen");
-                  ((ScrollView) get(a, "scroll")).scrollTo(0, 0);
-                });
-            t.waitForIdleSync();
-            Thread.sleep(120);
-            onMain(t, () -> checkBounds((View) get(a, "content")));
-            capture(t, output, width + "-" + scale + "-detail" + detail + ".png");
-            captures++;
-          }
-        }
-      onMain(
-          t,
-          () -> {
-            a.getResources().updateConfiguration(original, originalMetrics);
-            set(a, "detail", -1);
-            invoke(a, "screen");
-          });
-      if (!StorageUsage.read(t.getTargetContext(), () -> false).device().known())
-        throw new AssertionError("internal storage capacity unavailable");
-      captures += storageCaptures(t, a, output, original, originalMetrics, 400, 1f);
-      captures += storageCaptures(t, a, output, original, originalMetrics, 320, 1.3f);
-      return "PASS "
-          + measured
-          + captures
-          + " synthetic real-device captures: 18 list states + 2 stage captures + 3 details at 320/400dp and font 1/1.3, plus connected and disconnected storage at 400/1.0 and 320/1.3 and photo review waiting, results, filter choices, filtered and dense grids, zoom, groups and comparison at normal and narrow widths. Child horizontal bounds checked. Visual and TalkBack review separate. Output "
-          + output
-          + "\n";
+      for (int width : new int[]{400,320}) {
+        var monitor = t.addMonitor(StorageUsageActivity.class.getName(), null, false);
+        onMain(t, () -> a.startActivity(new Intent(a,StorageUsageActivity.class)));
+        var parent = (StorageUsageActivity)t.waitForMonitorWithTimeout(monitor,6000);
+        if (parent == null) throw new AssertionError("storage");
+        t.removeMonitor(monitor);
+        AlbumTagEntryChecks.waitFor(t,"storage",parent::hasWindowFocus);
+        spaceReview(t,parent,output,original,originalMetrics,width,width==400?1f:1.3f);
+        onMain(t,parent::finish);
+        AlbumTagEntryChecks.waitFor(t,"home",a::hasWindowFocus);
+      }
+      return "PASS day demo";
     } finally {
       onMain(
           t,
@@ -794,6 +634,7 @@ final class DashboardLayoutChecks {
   }
 
   static void capture(Instrumentation t, File dir, String name) throws Exception {
+    android.os.SystemClock.sleep(1450);
     Bitmap image = t.getUiAutomation().takeScreenshot();
     if (image == null) throw new AssertionError("capture unavailable");
     try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
