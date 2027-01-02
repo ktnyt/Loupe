@@ -46,11 +46,14 @@ final class E2AutoSync {
   private static int parallelism(Context context) {
     android.os.BatteryManager battery = context.getSystemService(android.os.BatteryManager.class);
     android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
-    return battery != null
-            && battery.isCharging()
-            && power != null
-            && !power.isPowerSaveMode()
-            && power.getCurrentThermalStatus() < android.os.PowerManager.THERMAL_STATUS_MODERATE
+    if (battery == null || power == null) return TRANSFERS;
+    boolean charging = battery.isCharging();
+    boolean saving = power.isPowerSaveMode();
+    int thermal = power.getCurrentThermalStatus();
+    Log.i(
+        "LoupeE2Flow",
+        "parallelism charging=" + charging + " saving=" + saving + " thermal=" + thermal);
+    return charging && !saving && thermal < android.os.PowerManager.THERMAL_STATUS_MODERATE
         ? CHARGING_TRANSFERS
         : TRANSFERS;
   }
@@ -383,12 +386,24 @@ final class E2AutoSync {
       else if (unknownCount > 0 && unknownTransfer(candidate)) unknownCount--;
     }
 
-    synchronized void verified(long bytes, long putMs, long now) {
+    void verified(long bytes, long putMs, long now) {
+      verified(bytes, putMs, now, null);
+    }
+
+    synchronized void verified(long bytes, long putMs, long now, E2UploadProgress progress) {
       if (putMs <= 0 || bytes <= 0) return;
       trim(now - WINDOW_MS);
       samples.addLast(new Sample(now, bytes));
       measuredAt = System.currentTimeMillis();
-      Log.i("LoupeE2Rate", "verified bytes=" + bytes + " put_ms=" + putMs + " elapsed_ms=" + now);
+      Log.i(
+          "LoupeE2Rate",
+          "verified bytes="
+              + bytes
+              + " put_ms="
+              + putMs
+              + " elapsed_ms="
+              + now
+              + (progress == null ? "" : progress.timing(now)));
     }
 
     synchronized Rate estimate(long now) {
@@ -1384,7 +1399,8 @@ final class E2AutoSync {
               ? null
               : recent.observe(candidate, SystemClock.elapsedRealtime());
       long putMs = e2.saveIndexed(candidate, key, bucket, fallbackHash, progress);
-      if (recent != null) recent.verified(photo.size, putMs, SystemClock.elapsedRealtime());
+      if (recent != null)
+        recent.verified(photo.size, putMs, SystemClock.elapsedRealtime(), progress);
     }
     requireRunning(stopped);
   }
