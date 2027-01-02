@@ -12,7 +12,7 @@ import jp.nano.rawgallery.E2TargetPlan.Pin;
 
 /**
  * One authorization, stored separately from both sync and recurring cleanup consent. A pending
- * ordinal is recorded before commitCard. A crash cannot advance past it.
+ * ordinal is recorded immediately before deletion. A crash cannot advance past it.
  */
 final class E2TargetStore extends SQLiteOpenHelper {
   static final String ACTIVE = " AND phase IN ('WAITING','RUNNING')";

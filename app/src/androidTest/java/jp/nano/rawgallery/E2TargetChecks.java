@@ -547,14 +547,20 @@ final class E2TargetChecks {
   }
 
   private void open() {
-    test.startActivitySync(
+    // A background task can return to its existing activity without creating a new one.
+    // Each caller awaits a specific UI control with a deadline, including on that path.
+    app.startActivity(
         new Intent(app, E2TargetActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   }
 
   private AccessibilityNodeInfo await(String label) {
-    return PhotoStorageChecks.awaitStorageControl(
-        test.getUiAutomation(),
-        node -> PhotoStorageChecks.hasText(node, label) && node.isEnabled());
+    try {
+      return PhotoStorageChecks.awaitStorageControl(
+          test.getUiAutomation(),
+          node -> PhotoStorageChecks.hasText(node, label) && node.isEnabled());
+    } catch (PhotoStorageChecks.CheckFailure absent) {
+      throw new PhotoStorageChecks.CheckFailure("Expected target control: " + label);
+    }
   }
 
   private void tap(String label) throws Exception {

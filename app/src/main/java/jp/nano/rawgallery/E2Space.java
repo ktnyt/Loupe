@@ -268,7 +268,7 @@ final class E2Space {
     };
   }
 
-  interface Boundary {
+  interface Boundary extends E2Cleanup.ReleaseProgress {
     boolean accepts(Item item, JSONObject receipt) throws Exception;
 
     void verified() throws Exception;
@@ -276,8 +276,6 @@ final class E2Space {
     boolean before(E2Cleanup.Card card) throws Exception;
 
     boolean allowed();
-
-    void after() throws Exception;
   }
 
   List<Verified> verify(List<Item> selected, BooleanSupplier stopped, Consumer<String> progress)
@@ -414,9 +412,7 @@ final class E2Space {
             days,
             () -> allowed(card.gallery(), stopped) && (boundary == null || boundary.allowed()),
             remote::confirm,
-            () -> {
-              if (boundary != null) boundary.after();
-            })) throw new Problem("写真または保護状態が変わったため、中止しました。");
+            boundary == null ? () -> {} : boundary)) throw new Problem("写真または保護状態が変わったため、中止しました。");
         removed++;
         freed += card.gallery().size;
       }

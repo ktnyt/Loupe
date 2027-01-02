@@ -337,7 +337,11 @@ run_instrumentation() {
     fi
     observation_boundary START "$timing_mode" "$timing_key" "$timing_value"
   fi
-  result=$("$adb" -s "$serial" shell am instrument -w -r "$@" < /dev/null 2>"$stderr_file") || status=$?
+  local -a budget=()
+  if [[ $timing_mode == e2-target-* ]]; then
+    budget=(timeout -k 5s 150s)
+  fi
+  result=$("${budget[@]}" "$adb" -s "$serial" shell am instrument -w -r "$@" < /dev/null 2>"$stderr_file") || status=$?
   if [[ "${segment:-all}" != all ]]; then
     observation_boundary END "$timing_mode" "$timing_key" "$timing_value"
   fi

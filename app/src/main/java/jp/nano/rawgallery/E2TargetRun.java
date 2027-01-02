@@ -103,7 +103,7 @@ final class E2TargetRun implements E2Space.Boundary {
       status = E2Target.status(run, Phase.RUNNING, "前回の結果を確認中", 0);
       pins = store.pins(run);
       if (run.pending()) {
-        if (released()) after();
+        if (released()) saved();
         else checkpoint(false);
       }
       if (finished()) return complete();
@@ -238,8 +238,21 @@ final class E2TargetRun implements E2Space.Boundary {
         || !matches(pins.get(done), card.receipt())
         || pins.get(done).bytes() > run.limit() - bytes) throw new E2Space.Problem(CHANGED);
     galleryTaken = card.gallery().taken;
-    checkpoint(true);
     return true;
+  }
+
+  private boolean deleting;
+
+  @Override
+  public void deleting() throws Exception {
+    checkpoint(true);
+    deleting = true;
+  }
+
+  @Override
+  public void retained() throws Exception {
+    checkpoint(false);
+    deleting = false;
   }
 
   @Override
@@ -250,7 +263,7 @@ final class E2TargetRun implements E2Space.Boundary {
       if (r == null
           || !token.equals(r.token())
           || !r.runnable()
-          || !r.pending()
+          || r.pending() != deleting
           || r.done() != done
           || r.checkedUntil() != checkedUntil
           || r.bytes() != bytes) return false;
@@ -272,7 +285,8 @@ final class E2TargetRun implements E2Space.Boundary {
   }
 
   @Override
-  public void after() throws Exception {
+  public void saved() throws Exception {
+    deleting = false;
     bytes = Math.addExact(bytes, pins.get(done).bytes());
     done++;
     // The durable receipt is already committed. A failed remount check must not lose that count.
@@ -337,11 +351,11 @@ final class E2TargetRun implements E2Space.Boundary {
                 && run.epoch().equals(record.getString("cleanupDb"))
                 && p.generation() == record.getLong("cleanupGeneration")
                 && p.row() == ContentUris.parseId(Uri.parse(record.getString("uri")));
-        if (exists
-            && row.getLong(0) == p.generation()
-            && row.getLong(1) == p.bytes()
-            && (intent || "verified".equals(record.getString("state")))) {
-          if (intent) records.put(record, "verified");
+        // A verified receipt has not crossed the deletion barrier. A changed row will fail
+        // the next eligibility check, but cannot strand this request as an unknown removal.
+        if (exists && "verified".equals(record.getString("state"))) return false;
+        if (exists && row.getLong(0) == p.generation() && row.getLong(1) == p.bytes() && intent) {
+          records.put(record, "verified");
           return false;
         }
         if (!exists
