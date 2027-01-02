@@ -187,6 +187,13 @@ public final class StorageUsageActivity extends DiagnosticActivity {
         records.addView(reviewCard, new LinearLayout.LayoutParams(-1, -2));
       }
     }
+    var target =
+        GalleryUi.button(
+            this,
+            "今回だけ空きを増やす・進捗を確認",
+            () -> startActivity(new android.content.Intent(this, E2TargetActivity.class)));
+    target.setMinimumHeight(dp(48));
+    body.addView(target, new LinearLayout.LayoutParams(-1, -2));
     if (photos != null && !photos.months().isEmpty()) {
       var months = panel("撮影月別");
       note(months, "撮影日がない写真は一覧の日付を使います。");

@@ -1,0 +1,7 @@
+<resources>
+    <string translatable="false" name="space_target_goal">目標　空き%1$d%%</string>
+    <string translatable="false" name="space_target_gap">目標 %1$s まであと %2$s</string>
+    <string translatable="false" name="space_target_current">%1$s　空き %2$s / %3$s</string>
+    <string translatable="false" name="space_target_progress">空き %1$s / 目標 %2$s（%3$d%%）\n解放済み　%4$s / %5$s\n解放した容量　%6$s / %7$s</string>
+    <string translatable="false" name="space_target_estimate">%1$s 撮影分\n%2$s</string>
+</resources>

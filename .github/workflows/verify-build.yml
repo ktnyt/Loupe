@@ -104,6 +104,15 @@ jobs:
           packages=('emulator' 'system-images;android-35;google_apis;x86_64')
           "$sdkmanager" "${packages[@]}" || "$sdkmanager" "${packages[@]}"
           LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 xvfb-run -a bash tests/ci-android-instrumentation.sh move
+      - name: Upload synthetic microSD target operations and full-display captures
+        if: inputs.checks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loupe-e2-target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2-target
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
       - name: Build and inspect the Debug pair
         if: ${{ !inputs.checks }}
         run: |

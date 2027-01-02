@@ -536,6 +536,11 @@ public final class ArchiveInstrumentation extends Instrumentation {
           || !report.contains("ArchiveInstrumentation.java:")) throw new AssertionError();
       Context context = getTargetContext();
       String mode = cameraPilotArguments.getString("mode", "");
+      if (mode.equals("e2-target-start") || mode.equals("e2-target-resume")) {
+        results.putString("stream", E2TargetChecks.run(this, cameraPilotArguments));
+        finish(-1, results);
+        return;
+      }
       String storageReport = StorageContractChecks.runIfRequested(this, mode);
       if (storageReport != null) {
         results.putString("stream", storageReport);

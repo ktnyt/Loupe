@@ -180,9 +180,8 @@ final class E2SpaceChecks {
     return Files.write(new File(dir, "original").toPath(), body).toFile();
   }
 
-  private static void verifyRecovery(
-      Context context, String key, PhotoRepository.Photo gallery, byte[] original, byte[] corrupt)
-      throws Exception {
+  static PhotoRepository.Photo verifyPreview(
+      Context context, String key, PhotoRepository.Photo gallery) throws Exception {
     var archived =
         new PhotoRepository(context)
             .scan("すべて").stream()
@@ -207,6 +206,14 @@ final class E2SpaceChecks {
     } finally {
       bitmap.recycle();
     }
+    return archived;
+  }
+
+  private static void verifyRecovery(
+      Context context, String key, PhotoRepository.Photo gallery, byte[] original, byte[] corrupt)
+      throws Exception {
+    var archived = verifyPreview(context, key, gallery);
+    var preview = E2Cleanup.preview(context, archived.uri);
     try {
       OriginalCache.obtain(
           context,
@@ -267,7 +274,7 @@ final class E2SpaceChecks {
     try {
       require(
           Arrays.equals(original, Files.readAllBytes(restored.toPath())),
-          "Identical restored JPEG");
+          "Restored bytes match the original");
     } finally {
       Files.deleteIfExists(restored.toPath());
     }

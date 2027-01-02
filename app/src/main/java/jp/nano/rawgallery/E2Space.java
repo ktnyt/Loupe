@@ -4,6 +4,7 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.os.Environment;
 import android.os.SystemClock;
+import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -126,6 +127,15 @@ final class E2Space {
   }
 
   List<Item> list(BooleanSupplier stopped) throws Exception {
+    return list(stopped, byCaptureDay);
+  }
+
+  List<Item> allDates(BooleanSupplier stopped) throws Exception {
+    if (!byCaptureDay) throw new IllegalStateException();
+    return list(stopped, false);
+  }
+
+  private List<Item> list(BooleanSupplier stopped, boolean oldestOnly) throws Exception {
     check(stopped);
     offered = Set.of();
     snapshot = null;
@@ -155,7 +165,7 @@ final class E2Space {
         if (keys.contains(key)) items.add(new Item(candidate, g, key, date));
       }
       items.sort(Comparator.comparingLong(Item::date));
-      if (byCaptureDay) {
+      if (oldestOnly) {
         items =
             oldestDay(
                 items,
@@ -228,7 +238,61 @@ final class E2Space {
     return List.copyOf(batch);
   }
 
+  interface Remote {
+    E2RecoveryCatalog.Storage catalog() throws Exception;
+
+    File fetch(JSONObject record) throws Exception;
+
+    void confirm(JSONObject record) throws Exception;
+  }
+
+  static Remote remote(E2Photos photos, String bucket) {
+    return new Remote() {
+      private E2Archive archive;
+
+      @Override
+      public E2Archive catalog() throws Exception {
+        if (archive == null) archive = photos.settings.archive(bucket);
+        return archive;
+      }
+
+      @Override
+      public File fetch(JSONObject record) throws Exception {
+        return photos.downloadRecord(record);
+      }
+
+      @Override
+      public void confirm(JSONObject record) throws Exception {
+        catalog().confirmOriginal(record);
+      }
+    };
+  }
+
+  interface Boundary {
+    boolean accepts(Item item, JSONObject receipt) throws Exception;
+
+    void verified() throws Exception;
+
+    boolean before(E2Cleanup.Card card) throws Exception;
+
+    boolean allowed();
+
+    void after() throws Exception;
+  }
+
   List<Verified> verify(List<Item> selected, BooleanSupplier stopped, Consumer<String> progress)
+      throws Exception {
+    try (var photos = new E2Photos(c)) {
+      return verify(selected, stopped, progress, remote(photos, bucket), null);
+    }
+  }
+
+  List<Verified> verify(
+      List<Item> selected,
+      BooleanSupplier stopped,
+      Consumer<String> progress,
+      Remote remote,
+      Boundary boundary)
       throws Exception {
     checked = List.of();
     snapshot = null;
@@ -237,8 +301,8 @@ final class E2Space {
     if (!offered.containsAll(selected) || new HashSet<>(selected).size() != selected.size())
       throw new Problem("候補を確認し直してください。");
     check(stopped);
-    try (var photos = new E2Photos(c)) {
-      var archive = photos.settings.archive(bucket);
+    try (var records = E2Settings.openRecords(c)) {
+      var archive = remote.catalog();
       var recorder = DiagnosticLog.currentRecorder();
       long started = SystemClock.elapsedRealtimeNanos();
       var catalog = E2RecoveryCatalog.latestForSpace(archive, bucket, stopped);
@@ -261,8 +325,9 @@ final class E2Space {
                 check(stopped);
                 if (!byCaptureDay) position.accept(selected.indexOf(item) + 1);
                 long begin = SystemClock.elapsedRealtimeNanos();
-                var record = photos.settings.records.get(item.key());
+                var record = records.get(item.key());
                 if (!matches(record, catalog.records().get(item.key()))
+                    || (boundary != null && !boundary.accepts(item, record))
                     || E2Cleanup.recentlyRestored(c, record.getString("sha"), days)
                     || (item.gallery().records != null
                         && !item.gallery().records.sha().equals(record.getString("sha"))))
@@ -280,7 +345,7 @@ final class E2Space {
               source -> {
                 check(stopped);
                 long begin = SystemClock.elapsedRealtimeNanos();
-                var original = photos.downloadRecord(source.receipt());
+                var original = remote.fetch(source.receipt());
                 times.download.addAndGet(SystemClock.elapsedRealtimeNanos() - begin);
                 return original;
               },
@@ -313,6 +378,7 @@ final class E2Space {
             times.download.get(),
             "preview_check_ns",
             times.verify);
+      if (boundary != null) boundary.verified();
       checked = batch;
       snapshot = catalog;
       return checked.stream()
@@ -322,23 +388,35 @@ final class E2Space {
   }
 
   void release(BooleanSupplier stopped, Consumer<String> progress) throws Exception {
+    try (var photos = new E2Photos(c)) {
+      release(stopped, progress, remote(photos, bucket), null);
+    }
+  }
+
+  void release(BooleanSupplier stopped, Consumer<String> progress, Remote remote, Boundary boundary)
+      throws Exception {
     check(stopped);
     if (checked.isEmpty() || snapshot == null) throw new Problem("照合した写真がありません。");
-    try (var photos = new E2Photos(c)) {
-      var archive = photos.settings.archive(bucket);
-      E2RecoveryCatalog.confirmLatestForSpace(archive, snapshot, stopped);
+    try (var records = E2Settings.openRecords(c)) {
+      E2RecoveryCatalog.confirmLatestForSpace(remote.catalog(), snapshot, stopped);
+      if (boundary != null) {
+        removed = 0;
+        freed = 0;
+      }
       for (var card : checked) {
         check(stopped);
         progress.accept("外部ストレージを解放中　" + removed + " / " + checked.size() + "枚");
+        if (boundary != null && !boundary.before(card)) return;
         if (!E2Cleanup.commitCard(
             c,
-            photos.settings.records,
+            records,
             card,
             days,
-            () -> allowed(card.gallery(), stopped),
-            archive::confirmOriginal)) throw new Problem("写真または保護状態が変わったため、中止しました。");
+            () -> allowed(card.gallery(), stopped) && (boundary == null || boundary.allowed()),
+            remote::confirm)) throw new Problem("写真または保護状態が変わったため、中止しました。");
         removed++;
         freed += card.gallery().size;
+        if (boundary != null) boundary.after();
       }
     } finally {
       snapshot = null;

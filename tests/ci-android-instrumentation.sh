@@ -349,6 +349,7 @@ run_instrumentation() {
   case "$timing_mode" in
     library-navigation) expected='INSTRUMENTATION_RESULT: stream=PASS library-tabs gallery-position'; exact=1 ;;
     burst-gap-millis) expected='INSTRUMENTATION_RESULT: stream=PASS burst-gap-millis numbered: ' ;;
+    e2-target-start|e2-target-resume) expected="INSTRUMENTATION_RESULT: stream=PASS $timing_mode ";;
     photo-storage-e2-space) expected='INSTRUMENTATION_RESULT: stream=PASS e2 space:' ;;
     photo-storage) expected='INSTRUMENTATION_RESULT: stream=PASS photo storage ' ;;
     photo-storage-legacy-folder) expected='INSTRUMENTATION_RESULT: stream=PASS legacy-folder ' ;;
@@ -465,6 +466,60 @@ if [[ "$segment" == move ]]; then
   done
   run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case success "$component" </dev/null
   run_instrumentation photo-storage-legacy-folder -e mode photo-storage-legacy-folder -e legacy_case journal "$component" </dev/null
+  # The freshly partitioned loop volume is the only allowed target. The app has no account.
+  package=jp.nano.rawgallery.sd162
+  card=$("$adb" -s "$serial" shell sm list-volumes public | tr -d '\r' |
+    awk -v volume="$virtual_volume" '$1 == volume && $2 == "mounted" {print tolower($3)}')
+  [[ "$card" =~ ^[a-f0-9]{4}-[a-f0-9]{4}$ ]]
+  "$adb" -s "$serial" shell appops set --uid "$package" MANAGE_EXTERNAL_STORAGE allow
+  "$adb" -s "$serial" shell svc wifi enable
+  "$adb" -s "$serial" shell svc power stayon false
+  "$adb" -s "$serial" shell dumpsys battery unplug
+  "$adb" -s "$serial" shell settings put system show_touches 1
+  evidence="${RUNNER_TEMP:-$work}/e2-target"
+  mkdir -p "$evidence"
+  for phase in start resume; do
+    "$adb" -s "$serial" shell am force-stop "$package"
+    if [[ $phase == resume ]]; then
+      "$adb" -s "$serial" shell wm size 960x1920
+      "$adb" -s "$serial" shell wm density 480
+      "$adb" -s "$serial" shell settings put system font_scale 1.3
+    fi
+
+    # Signal exactly our recorder and let it finalize the MP4 before pulling it.
+    movie="/data/local/tmp/e2-target-$phase.mp4"
+    "$adb" -s "$serial" shell "echo \$\$ > $movie.pid && exec screenrecord --size 540x1200 --bit-rate 3000000 --time-limit 120 $movie" &
+    recording=$!
+    deadline=$((SECONDS + 12))
+    until "$adb" -s "$serial" shell test -e "$movie"; do
+      if ! kill -0 "$recording" 2>/dev/null || (( SECONDS >= deadline )); then
+        echo 'Could not start synthetic target screen recording' >&2
+        exit 1
+      fi
+      sleep 1
+    done
+    run_instrumentation "e2-target-$phase" -e mode "e2-target-$phase" -e virtualCard "$card" "$component"
+    recorder=$("$adb" -s "$serial" shell cat "$movie.pid" | tr -d '\r')
+    [[ $recorder =~ ^[1-9][0-9]*$ ]]
+    "$adb" -s "$serial" shell kill -INT "$recorder"
+    wait "$recording"
+    "$adb" -s "$serial" pull "$movie" "$evidence/$phase.mp4"
+    python3 - "$evidence/$phase.mp4" <<'PYVIDEO'
+import pathlib, sys
+body = pathlib.Path(sys.argv[1]).read_bytes()
+if body[4:8] != b"ftyp" or b"moov" not in body or b"mdat" not in body:
+    raise SystemExit("Incomplete synthetic target screen recording")
+PYVIDEO
+    for state in review confirmation waiting paused; do
+      if [[ "$phase" == resume ]]; then break; fi
+      "$adb" -s "$serial" exec-out run-as "$package" cat "cache/target-$state.png" > "$evidence/$state.png"
+      [[ -s "$evidence/$state.png" ]]
+    done
+  done
+  for state in restarted complete; do
+    "$adb" -s "$serial" exec-out run-as "$package" cat "cache/target-$state.png" > "$evidence/$state.png"
+    [[ -s "$evidence/$state.png" ]]
+  done
   exit 0
 fi
 
