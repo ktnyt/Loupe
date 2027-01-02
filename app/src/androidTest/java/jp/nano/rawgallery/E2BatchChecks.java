@@ -269,6 +269,9 @@ final class E2BatchChecks {
             && reading.remainingSeconds() < 0,
         "Hide fast items and stale rates before network progress");
     a.bytesRead(first.photo().size);
+    check(
+        a.timing(android.os.SystemClock.elapsedRealtime()).isEmpty(),
+        "A partial trace must not invent timing data");
     a.startBytes(first.photo().size);
     a.bytesRead(120_000_000);
     var sending = active.estimate(now);
@@ -297,6 +300,14 @@ final class E2BatchChecks {
     check(
         active.estimate(now).uploads().get(0).stage() == E2UploadProgress.Stage.CHECKING_BYTES,
         "Read-back progress must not appear to be another upload");
+    version.bytesRead(first.photo().size);
+    long completedAt = android.os.SystemClock.elapsedRealtime();
+    String timing = a.timing(completedAt);
+    check(
+        timing.matches(
+            " stage_ms=[0-9]+ prepare_ms=[0-9]+ write_ms=[0-9]+ response_ms=[0-9]+ verify_ms=[0-9]+"),
+        "An upload must retain start and end markers across verification");
+    check(a.timing(completedAt - 100_000).isEmpty(), "Invalid time order must not be reported");
     active.finished(first);
     check(
         active.jobBytes() == 895_000_000
