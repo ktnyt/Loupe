@@ -202,14 +202,8 @@ final class E2TargetStore extends SQLiteOpenHelper {
     return update(id, v, condition);
   }
 
-  void checkpoint(
-      String token,
-      int done,
-      long bytes,
-      long elapsed,
-      long free,
-      int checkedUntil,
-      boolean pending)
+  boolean checkpoint(
+      Run run, int done, long bytes, long elapsed, long free, int checkedUntil, boolean pending)
       throws java.io.IOException {
     ContentValues values = new ContentValues();
     values.put("done", done);
@@ -218,6 +212,14 @@ final class E2TargetStore extends SQLiteOpenHelper {
     values.put("available", free);
     values.put("checkedUntil", checkedUntil);
     values.put("pending", pending ? 1 : 0);
-    if (!update(token, values, ACTIVE)) throw new java.io.InterruptedIOException();
+    // Goal and cursor are indivisible. A later loss of free space must never reopen the grant.
+    boolean reached = free >= run.goal();
+    boolean finished = !pending && (reached || done == run.count() || bytes >= run.limit());
+    if (finished) {
+      values.put("phase", Phase.COMPLETE.name());
+      values.put("message", reached ? "目標の空き容量に達しました" : "今回の対象をすべて解放しました。目標には届きませんでした。");
+    }
+    if (!update(run.token(), values, ACTIVE)) throw new java.io.InterruptedIOException();
+    return finished;
   }
 }

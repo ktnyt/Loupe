@@ -140,6 +140,37 @@ final class E2TargetChecks {
     // No scheduler or cloud credentials. A stale delivery must not act on a cancelled request.
     var remote = new Remote();
     try (var store = new E2TargetStore(app)) {
+      store.create("enough", proposal, 99);
+      var goal = store.read();
+      require(
+          store.checkpoint(goal, 1, proposal.pins.get(0).bytes(), 1200, goal.goal(), 1, false),
+          "Reaching the goal records a terminal state with the same write");
+      try (var reopened = new E2TargetStore(app)) {
+        require(
+            reopened.read().phase() == E2Target.Phase.COMPLETE
+                && !E2Target.execute(app, "enough", () -> false, remote)
+                && reopened.read().done() == 1,
+            "Lower free space does not reopen a completed request");
+      }
+      store.dismiss("enough");
+      var restricted =
+          new android.content.ContextWrapper(app) {
+            @Override
+            public int checkSelfPermission(String permission) {
+              return android.Manifest.permission.ACCESS_MEDIA_LOCATION.equals(permission)
+                  ? android.content.pm.PackageManager.PERMISSION_DENIED
+                  : super.checkSelfPermission(permission);
+            }
+          };
+      store.create("hidden", proposal, 99);
+      store.checkpoint(store.read(), 0, 0, 0, goal.free(), 1, true);
+      require(
+          !E2Target.execute(restricted, "hidden", () -> false, remote)
+              && store.read().phase() == E2Target.Phase.BLOCKED
+              && store.read().pending()
+              && store.read().done() == 0,
+          "A hidden media row cannot count as a release");
+      store.dismiss("hidden");
       store.create("cancel", proposal, 99);
       E2Target.cancel(app, "cancel");
       require(
@@ -229,12 +260,28 @@ final class E2TargetChecks {
         slider.performAction(
             AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), control),
         "Set free-space goal");
-    capture("review", "対象を確認");
-    tap("対象を確認");
+    capture("review", "解放条件を確認");
+    tap("解放条件を確認");
     capture("confirmation", "今回だけ開始");
     require(E2Target.status(app) == null, "Review must not grant approval");
     tap("今回だけ開始");
     capture("waiting", "一時停止");
+    tap("中止");
+    capture("cancel", "中止する");
+    tap("戻る");
+    tap("一時停止");
+    offScreen(
+        () -> {
+          long until = SystemClock.elapsedRealtime() + 5000;
+          while (E2Target.status(app).phase() != E2Target.Phase.PAUSED
+              && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
+          require(
+              E2Target.status(app).phase() == E2Target.Phase.PAUSED,
+              "Leaving immediately keeps pause");
+        });
+    open();
+    tap("再開");
+    await("一時停止");
     var run = E2Target.status(app);
     require(run.count() == 2 && run.done() == 0 && run.percent() == 99, "Exact approved inventory");
     verifyJob(run.id());
@@ -317,7 +364,7 @@ final class E2TargetChecks {
     try (var store = new E2TargetStore(app)) {
       var task = store.read();
       require(task.checkedUntil() == 1, "First verified group ended at the interrupted cursor");
-      store.checkpoint(resumed.id(), 0, 0, task.elapsed(), task.free(), 1, true);
+      store.checkpoint(task, 0, 0, task.elapsed(), task.free(), 1, true);
     }
     tap("閉じる");
     // Only the isolated build supplies this service factory. A normal APK cannot install a remote.

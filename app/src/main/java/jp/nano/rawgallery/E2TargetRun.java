@@ -31,7 +31,7 @@ final class E2TargetRun implements E2Space.Boundary {
   private final long started = SystemClock.elapsedRealtime();
   private volatile boolean cancelled;
   private long nextCheck;
-  private boolean goalReached;
+  private boolean goalReached, completed;
   private volatile Status status;
   private Run run;
   private List<Pin> pins;
@@ -188,22 +188,16 @@ final class E2TargetRun implements E2Space.Boundary {
   }
 
   private boolean finished() {
-    return free >= run.goal() || done == run.count() || bytes >= run.limit();
+    return completed || free >= run.goal() || done == run.count() || bytes >= run.limit();
   }
 
   private boolean complete() throws Exception {
-    checkpoint(false);
-    store.transition(
-        token,
-        Phase.COMPLETE,
-        free >= run.goal() ? "目標の空き容量に達しました" : "今回の対象をすべて解放しました。目標には届きませんでした。",
-        null,
-        E2TargetStore.ACTIVE);
+    if (!completed) checkpoint(false);
     return false;
   }
 
   private void checkpoint(boolean pending) throws Exception {
-    store.checkpoint(token, done, bytes, elapsed(), free, checkedUntil, pending);
+    completed = store.checkpoint(run, done, bytes, elapsed(), free, checkedUntil, pending);
   }
 
   private boolean matches(Pin pin, JSONObject receipt) throws Exception {
@@ -232,6 +226,7 @@ final class E2TargetRun implements E2Space.Boundary {
 
   @Override
   public boolean before(E2Cleanup.Card card) throws Exception {
+    if (completed) return false;
     check();
     free = available();
     if (finished()) return false;
@@ -281,9 +276,18 @@ final class E2TargetRun implements E2Space.Boundary {
     show("解放した写真を確認中");
   }
 
-  // A process may die between recording intent, deleting a row and saving the progress counter.
-  // Only an exact released receipt with its durable preview and no local row can advance it.
+  // A missing row is evidence only with a mounted card and full visibility.
+  private void requireVisibleCard() throws Exception {
+    check();
+    if (!android.os.Environment.isExternalStorageManager()
+        || !E2Settings.hasPhotoAccess(c)
+        || !MediaStore.getExternalVolumeNames(c).contains(run.volume()))
+      throw new E2Space.Problem("中断した写真を確認するには保存先の接続と写真・全ファイルへのアクセス権限が必要です。");
+    free = available();
+  }
+
   private void reconcile() throws Exception {
+    requireVisibleCard();
     if (!E2SyncJob.ORIGINALS.tryLock()) throw new InterruptedIOException();
     try (var records = E2Settings.openRecords(c)) {
       Pin p = pins.get(done);
@@ -295,6 +299,7 @@ final class E2TargetRun implements E2Space.Boundary {
               .query(uri, new String[] {"generation_modified", "_size"}, null, null, null)) {
         if (row == null) throw new E2Space.Problem(CHANGED);
         boolean exists = row.moveToFirst();
+        requireVisibleCard();
         boolean intent =
             E2Cleanup.RELEASING.equals(record.getString("state"))
                 && run.volume().equals(record.getString("cleanupVolume"))

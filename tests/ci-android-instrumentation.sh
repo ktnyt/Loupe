@@ -510,7 +510,7 @@ body = pathlib.Path(sys.argv[1]).read_bytes()
 if body[4:8] != b"ftyp" or b"moov" not in body or b"mdat" not in body:
     raise SystemExit("Incomplete synthetic target screen recording")
 PYVIDEO
-    for state in review confirmation waiting paused; do
+    for state in review confirmation waiting cancel paused; do
       if [[ "$phase" == resume ]]; then break; fi
       "$adb" -s "$serial" exec-out run-as "$package" cat "cache/target-$state.png" > "$evidence/$state.png"
       [[ -s "$evidence/$state.png" ]]
