@@ -102,7 +102,10 @@ final class E2TargetRun implements E2Space.Boundary {
       free = available();
       status = E2Target.status(run, Phase.RUNNING, "前回の結果を確認中", 0);
       pins = store.pins(run);
-      if (run.pending()) reconcile();
+      if (run.pending()) {
+        if (released()) after();
+        else checkpoint(false);
+      }
       if (finished()) return complete();
       show("セレクトと共有履歴を確認中");
       var space = new E2Space(c, true);
@@ -178,7 +181,8 @@ final class E2TargetRun implements E2Space.Boundary {
             bytes,
             run.limit(),
             estimate,
-            done < pins.size() ? pins.get(done).taken() : 0);
+            done < pins.size() ? pins.get(done).taken() : 0,
+            false);
   }
 
   private long available() throws Exception {
@@ -293,7 +297,18 @@ final class E2TargetRun implements E2Space.Boundary {
     free = available();
   }
 
-  private void reconcile() throws Exception {
+  // Stopped tasks may account for one outstanding receipt but cannot schedule or remove anything.
+  static void accountStopped(Context c, E2TargetStore store, Run r) throws Exception {
+    if (!r.finished() || !r.pending()) throw new IllegalArgumentException();
+    var check = new E2TargetRun(c, store, r.token(), () -> false);
+    check.run = r;
+    check.done = r.done();
+    check.pins = store.pins(r);
+    boolean removed = check.released();
+    store.resolveStopped(r, removed ? check.pins.get(check.done).bytes() : 0, check.free);
+  }
+
+  private boolean released() throws Exception {
     requireVisibleCard();
     if (!E2SyncJob.ORIGINALS.tryLock()) throw new InterruptedIOException();
     try (var records = E2Settings.openRecords(c)) {
@@ -301,12 +316,21 @@ final class E2TargetRun implements E2Space.Boundary {
       var record = records.get(p.key());
       if (!matches(p, record)) throw new E2Space.Problem(CHANGED);
       Uri uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri(run.volume()), p.row());
+      var args = new android.os.Bundle();
+      args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+      args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
       try (var row =
           c.getContentResolver()
-              .query(uri, new String[] {"generation_modified", "_size"}, null, null, null)) {
+              .query(
+                  uri,
+                  new String[] {"generation_modified", "_size", "is_pending", "is_trashed"},
+                  args,
+                  null)) {
         if (row == null) throw new E2Space.Problem(CHANGED);
         boolean exists = row.moveToFirst();
         requireVisibleCard();
+        if (exists && (row.getInt(2) != 0 || row.getInt(3) != 0))
+          throw new E2Space.Problem("写真が保留中またはゴミ箱にあります。元の場所に戻して確認してください。");
         boolean intent =
             E2Cleanup.RELEASING.equals(record.getString("state"))
                 && run.volume().equals(record.getString("cleanupVolume"))
@@ -318,8 +342,7 @@ final class E2TargetRun implements E2Space.Boundary {
             && row.getLong(1) == p.bytes()
             && (intent || "verified".equals(record.getString("state")))) {
           if (intent) records.put(record, "verified");
-          checkpoint(false);
-          return;
+          return false;
         }
         if (!exists
             && (intent || E2Cleanup.released(record))
@@ -330,8 +353,7 @@ final class E2TargetRun implements E2Space.Boundary {
           var preview = E2Cleanup.preview(c, E2Cleanup.galleryPhoto(record).uri);
           PhotoRepository.bitmap(preview, 256).recycle();
           if (intent) records.put(record, E2Cleanup.RELEASED);
-          after();
-          return;
+          return true;
         }
         throw new E2Space.Problem("中断時の解放結果を確定できません。保存先を確認してください。");
       }

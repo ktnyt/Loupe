@@ -287,7 +287,8 @@ public final class E2TargetActivity extends DiagnosticActivity {
     scroll.removeCallbacks(poll);
     if (displayed == null
         || !displayed.id().equals(status.id())
-        || displayed.phase() != status.phase()) {
+        || displayed.phase() != status.phase()
+        || displayed.unresolved() != status.unresolved()) {
       screen(
           switch (status.phase()) {
             case WAITING -> "開始条件を待っています";
@@ -317,7 +318,12 @@ public final class E2TargetActivity extends DiagnosticActivity {
         }
         default -> {
           text("空き容量が減っても自動では再開しません。", 14, GalleryUi.MUTED);
-          button("結果を閉じる", true, () -> perform("結果を閉じています…", () -> E2Target.dismiss(this, id)));
+          if (status.unresolved()) {
+            button("中断した1枚を再確認", true, () -> read(true));
+            button("閉じる", false, this::finish);
+          } else {
+            button("結果を閉じる", true, () -> perform("結果を閉じています…", () -> E2Target.dismiss(this, id)));
+          }
         }
       }
     }

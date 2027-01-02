@@ -50,7 +50,8 @@ final class E2Target {
       long bytes,
       long limit,
       long remainingMillis,
-      long day) {}
+      long day,
+      boolean unresolved) {}
 
   static final class Proposal {
     final String volume, bucket, epoch;
@@ -258,6 +259,19 @@ final class E2Target {
         String wait = E2TargetJob.waiting(c);
         return status(r, Phase.WAITING, wait == null ? "Androidの実行待ち" : wait, 0);
       }
+      if (r.finished() && r.pending()) {
+        try {
+          E2TargetRun.accountStopped(c, store, r);
+          r = store.read();
+          if (r == null) return null;
+        } catch (Exception unavailable) {
+          String reason =
+              unavailable instanceof E2Space.Problem
+                  ? unavailable.getMessage()
+                  : "カードの接続とアクセス権限を確認してください。";
+          return status(r, r.phase(), r.message() + "\n解放結果が未確認の写真が1枚あります。" + reason, 0);
+        }
+      }
       return status(r, r.phase(), r.message(), 0);
     }
   }
@@ -279,7 +293,8 @@ final class E2Target {
         r.bytes(),
         r.limit(),
         remaining,
-        day);
+        day,
+        r.pending() && r.finished());
   }
 
   static boolean execute(Context c, String token, BooleanSupplier stopped, E2Space.Remote remote)
