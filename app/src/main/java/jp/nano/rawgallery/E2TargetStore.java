@@ -215,11 +215,14 @@ final class E2TargetStore extends SQLiteOpenHelper {
     // Goal and cursor are indivisible. A later loss of free space must never reopen the grant.
     boolean reached = free >= run.goal();
     boolean finished = !pending && (reached || done == run.count() || bytes >= run.limit());
-    if (finished) {
+    if (free < 0) {
+      values.put("phase", Phase.BLOCKED.name());
+      values.put("message", "解放後の空き容量を確認できませんでした。保存先を接続してストレージを確認してください。");
+    } else if (finished) {
       values.put("phase", Phase.COMPLETE.name());
       values.put("message", reached ? "目標の空き容量に達しました" : "今回の対象をすべて解放しました。目標には届きませんでした。");
     }
     if (!update(run.token(), values, ACTIVE)) throw new java.io.InterruptedIOException();
-    return finished;
+    return free < 0 || finished;
   }
 }

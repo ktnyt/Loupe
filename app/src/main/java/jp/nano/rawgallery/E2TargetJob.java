@@ -244,7 +244,7 @@ public final class E2TargetJob extends JobService {
         status == null
             ? "容量解放の準備中"
             : "空き "
-                + Formatter.formatFileSize(c, status.free())
+                + (status.free() < 0 ? "未確認" : Formatter.formatFileSize(c, status.free()))
                 + " / 目標 "
                 + Formatter.formatFileSize(c, status.target())
                 + "（"

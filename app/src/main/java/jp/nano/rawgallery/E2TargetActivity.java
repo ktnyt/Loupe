@@ -327,7 +327,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
     progress.setText(
         getString(
             R.string.space_target_progress,
-            size(status.free()),
+            status.free() < 0 ? "未確認" : size(status.free()),
             size(status.target()),
             status.percent(),
             count(status.done()),
