@@ -256,11 +256,11 @@ for n in $(seq 1 300); do
   if ! kill -0 "$runner"; then cat "$out/result.txt"; exit 1; fi
   sleep 0.5
 done
-phone shell screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 130 /sdcard/cloud-status.mp4 > "$out/recorder.txt" 2>&1 &
+phone shell screenrecord --size 720x1600 --bit-rate 3000000 --time-limit 168 /sdcard/cloud-status.mp4 > "$out/recorder.txt" 2>&1 &
 rec=$!
-phone emu screenrecord start --time-limit 131 "$work/backup.webm" || true
+phone emu screenrecord start --time-limit 169 "$work/backup.webm" || true
 (
-  for n in $(seq 1 160);do
+  for n in $(seq 1 300);do
     if phone shell run-as jp.nano.rawgallery ls files/eject-ready >/dev/null 2>&1;then
       [[ "$virtual_volume" =~ ^public:7,[0-9]+$ ]] || exit 1
       phone shell sm unmount "$virtual_volume"
@@ -293,3 +293,6 @@ if ! ffprobe -v error "$out/cloud-status.mp4"; then
 fi
 ffmpeg -loglevel error -i "$out/cloud-status.mp4" -vf fps=2,scale=396:-2 -q:v 2 "$out/frames/%03d.jpg"
 grep 'PASS dashboard video' "$out/result.txt"
+
+phone shell am instrument -w -r -e mode e2-transfer-dashboard jp.nano.rawgallery.test/jp.nano.rawgallery.ArchiveInstrumentation | tee "$out/dashboard-checks.txt"
+grep 'PASS e2 transfer dashboard' "$out/dashboard-checks.txt"

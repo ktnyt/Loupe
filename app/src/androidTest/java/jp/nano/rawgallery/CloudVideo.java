@@ -126,16 +126,26 @@ final class CloudVideo {
       var changed=E2AutoSync.Batch.restore(prefs,BUCKET,data,E2AutoSync.batchIdentity(BUCKET,data));
       if(changed.processed()!=0)throw new AssertionError("stale checkpoint");
       var review=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),44_970_000_000L,0,SystemClock.elapsedRealtime()-35000);
-      prefs.edit().putInt("lastTotal",30000).putInt("lastReady",27001).commit();
+      prefs.edit().putInt("lastTotal",30000).putInt("lastReady",27001).putInt("lastFailed",0).commit();
       review.checkPrevious(prefs,0);
       ref.set(null,review);
       for(int i=0;i<=4;i++) {
-        prefs.edit().putInt("ready",i*6500).putInt("failed",i==0?0:2).commit();
-        hold("different inventory; review step "+i, 1850);
+        E2AutoSync.publish(prefs, JobState.Kind.RUNNING,i*6500,30000,i==0?0:2,true);
+        hold("different inventory; review step "+i, 1740);
+        if (i==2) {
+          ref.set(null,null);
+          E2AutoSync.publish(prefs, JobState.Kind.WAITING,13000,30000,2,true);
+          hold("waiting to resume receipt review",2750);
+          review=new E2AutoSync.RecentTransfers(BUCKET,new HashSet<>(),44_970_000_000L,0,SystemClock.elapsedRealtime()-35000);
+          review.checkPrevious(prefs,13002);
+          ref.set(null,review);
+          if(E2AutoSync.rechecking(prefs,BUCKET)==null||prefs.getInt("lastReady",0)!=27001)throw new AssertionError("lost review");
+        }
       }
       long upload=SystemClock.elapsedRealtime();
       prefs.edit().putInt("ready",27001).commit();
       review.beginUpload(upload);
+      E2AutoSync.publish(prefs,JobState.Kind.RUNNING,27001,30000,2,true);
       review.verified(18_000_000,1200,upload+700);
       review.verified(18_000_000,1300,upload+2300);
       hold("new uploads; no multi-hour ETA from inventory time",3700);
@@ -264,7 +274,15 @@ final class CloudVideo {
       prefs.edit().remove("syncStep").remove("scheduledAt").commit();
       state(prefs,JobState.Kind.RUNNING,240,false,"");
       prefs.edit().putInt("total",660).commit();
-      hold("connected subset only",3600);
+      manager.notify(2061,E2TransferNotice.notification(c,E2SyncJob.snapshot(c),false));
+      hold("connected subset only",2600);
+      try (var shade=t.getUiAutomation().executeShellCommand("cmd statusbar expand-notifications")) {
+        hold("connected subset notification",3500);
+      }
+      try (var hide=t.getUiAutomation().executeShellCommand("cmd statusbar collapse")) {
+        hold("return from subset notification",1300);
+      }
+      manager.cancel(2061);
       worker.set(false);
       state(prefs,JobState.Kind.PAUSED,660,false,"");
       prefs.edit().putInt("total",660).putString("syncStep","SOURCE_DEFERRED").putLong("scheduledAt",System.currentTimeMillis()+900000).commit();
