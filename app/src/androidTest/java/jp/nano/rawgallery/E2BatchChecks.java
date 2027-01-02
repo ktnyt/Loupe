@@ -141,8 +141,11 @@ final class E2BatchChecks {
       SharedPreferences.Editor cleared = preferences.edit();
       E2AutoSync.clearBatch(cleared);
       check(
-          cleared.commit() && new E2AutoSync.Batch(preferences, identity, total).processed() == 0,
+          cleared.commit()
+              && !preferences.contains("batchTotal")
+              && new E2AutoSync.Batch(preferences, identity, total).processed() == 0,
           "Reset must discard the old cursor");
+      appendedPhotos(preferences);
       emptyOriginals(preferences);
       fallback(preferences);
       outOfOrder(preferences);
@@ -153,6 +156,94 @@ final class E2BatchChecks {
     } finally {
       context.deleteSharedPreferences(name);
     }
+  }
+
+  private static E2AutoSync.Batch restore(
+      SharedPreferences preferences, String bucket, List<E2AutoSync.Candidate> photos)
+      throws Exception {
+    return E2AutoSync.Batch.restore(
+        preferences, bucket, photos, E2AutoSync.batchIdentity(bucket, photos));
+  }
+
+  private static void appendedPhotos(SharedPreferences preferences) throws Exception {
+    var first = candidate(1, 11);
+    var second = candidate(2, 12);
+    var third = candidate(3, 13);
+    var fourth = candidate(4, 14);
+    var fifth = candidate(5, 15);
+    var photos = List.of(first, second, third, fourth);
+    var extended = List.of(first, second, third, fourth, fifth);
+    var initial = restore(preferences, "fixture", photos);
+    check(initial.processed() == 0, "A new inventory must start at the first original");
+    initial.ready = 1;
+    initial.failed = 1;
+    var saved = preferences.edit();
+    initial.save(saved);
+    check(saved.commit(), "Save the incomplete inventory");
+    check(
+        restore(preferences, "fixture", photos).processed() == 2, "Resume an unchanged inventory");
+
+    for (var changed :
+        List.of(
+            List.of(candidate(1, 21), second, third, fourth, fifth),
+            List.of(first, second, third, candidate(4, 24), fifth),
+            List.of(first, second, fifth, third, fourth),
+            List.of(first, second, third))) {
+      check(
+          restore(preferences, "fixture", changed).processed() == 0,
+          "Changes anywhere in the old inventory must reset the cursor: " + changed);
+    }
+    check(
+        restore(preferences, "other", extended).processed() == 0,
+        "An append must not carry progress to another bucket");
+
+    var resumed = restore(preferences, "fixture", extended);
+    check(
+        resumed.ready == 1 && resumed.failed == 1 && resumed.reportedFailed == 1,
+        "Appending must preserve both successes and failures");
+    var previous = new E2AutoSync.RecentTransfers("fixture", Set.of(), 500, 0, 0);
+    previous.verified(250, 300, 1000);
+    previous.verified(250, 400, 2000);
+    previous.remember(initial.identity, 0);
+    var current = new E2AutoSync.RecentTransfers("fixture", Set.of(), 750, 0, 2000);
+    current.resume(resumed.resumeIdentity, resumed.processed());
+    check(
+        current.estimate(2000).remainingSeconds() == 3,
+        "An append must reuse the old rate with the new remaining bytes");
+
+    E2AutoSync.transferBatch(
+        preferences,
+        extended,
+        resumed,
+        () -> false,
+        () -> false,
+        ENOUGH_SPACE,
+        photo -> {
+          check(photo.equals(third), "Resume at the first unchecked original");
+          return new E2AutoSync.Transfer(true, null);
+        });
+    var updated = preferences.edit();
+    resumed.save(updated);
+    check(updated.commit(), "Save progress against the extended inventory");
+    var more = List.of(first, second, third, fourth, fifth, candidate(6, 16));
+    var next = restore(preferences, "fixture", more);
+    check(
+        next.ready == 2 && next.failed == 1 && next.resumeIdentity.equals(resumed.identity),
+        "The next batch must use the extended inventory and its new cursor");
+
+    for (int invalid : new int[] {-1, 3, 4, 7}) {
+      check(preferences.edit().putInt("batchTotal", invalid).commit(), "Set invalid total");
+      check(
+          restore(preferences, "fixture", more).processed() == 0,
+          "An invalid saved total must prevent append resume: " + invalid);
+    }
+    check(preferences.edit().remove("batchTotal").commit(), "Simulate a legacy checkpoint");
+    check(
+        restore(preferences, "fixture", more).processed() == 0,
+        "A legacy checkpoint cannot prove the previous inventory size after an append");
+    check(
+        restore(preferences, "fixture", extended).processed() == 3,
+        "An exact inventory match must still accept a legacy checkpoint");
   }
 
   private static void longUploads() {
@@ -600,9 +691,12 @@ final class E2BatchChecks {
         observing.estimate(android.os.SystemClock.elapsedRealtime() + 6000).uploads().isEmpty(),
         "Remove progress after validating the prefix");
     check(same.ready == 1, "Identical fallback bytes should keep the cursor");
-    E2AutoSync.Batch drift = new E2AutoSync.Batch(preferences, identity, photos.size());
+    var extended = new ArrayList<>(photos);
+    extended.add(candidate(4, 14));
+    var drift = restore(preferences, "fixture", extended);
+    check(drift.processed() == 1, "An append must still validate the saved fallback bytes");
     drift.validateFallback(
-        preferences, photos, candidate -> new ByteArrayInputStream(changed), () -> false);
+        preferences, extended, candidate -> new ByteArrayInputStream(changed), () -> false);
     check(
         drift.processed() == 0, "Changed bytes with identical metadata must invalidate the prefix");
     E2AutoSync.Batch unavailable = new E2AutoSync.Batch(preferences, identity, photos.size());
