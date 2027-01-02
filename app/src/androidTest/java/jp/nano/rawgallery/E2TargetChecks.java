@@ -153,6 +153,16 @@ final class E2TargetChecks {
             "Lower free space does not reopen a completed request");
       }
       store.dismiss("enough");
+      store.create("lost", proposal, 99);
+      var last = store.read();
+      require(
+          store.checkpoint(last, last.count(), last.limit(), 2000, -1, last.count(), false)
+              && store.read().phase() == E2Target.Phase.BLOCKED
+              && store.read().free() < 0
+              && store.read().done() == last.count()
+              && store.read().bytes() == last.limit(),
+          "A disconnect at the last commit must preserve progress with an unknown goal result");
+      store.dismiss("lost");
       var restricted =
           new android.content.ContextWrapper(app) {
             @Override

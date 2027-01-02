@@ -274,9 +274,12 @@ final class E2TargetRun implements E2Space.Boundary {
     // The durable receipt is already committed. A failed remount check must not lose that count.
     try {
       free = available();
-    } finally {
+    } catch (Exception unavailable) {
+      free = -1;
       checkpoint(false);
+      throw unavailable;
     }
+    checkpoint(false);
     show("解放した写真を確認中");
   }
 
