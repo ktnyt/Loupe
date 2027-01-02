@@ -34,7 +34,7 @@ final class E2Space {
   private Set<Item> offered = Set.of();
   private final long mount;
   private E2RecoveryCatalog.Snapshot snapshot;
-  private final List<E2Cleanup.Card> checked = new ArrayList<>();
+  private List<E2Cleanup.Card> checked = List.of();
   int removed;
   long freed;
 
@@ -72,22 +72,32 @@ final class E2Space {
         && SyncPolicy.eligible(added, now, days, true, true, true);
   }
 
-  static boolean oldCapture(long taken, long galleryTaken, long now, int days) {
+  static boolean oldCapture(long taken, long galleryTaken, long now, int days, ZoneId zone) {
     return taken > 0
-        && SyncPolicy.eligible(Math.max(taken, galleryTaken), now, days, true, true, true);
+        && SyncPolicy.eligible(Math.max(taken, galleryTaken), now, days, true, true, true)
+        && (galleryTaken <= 0 || day(taken, zone).equals(day(galleryTaken, zone)));
   }
 
   static LocalDate day(long time, ZoneId zone) {
     return Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
   }
 
-  // Calendar days in the same zone as the confirmation, including days with a clock change.
-  static List<Item> oldestDay(List<Item> sorted, ZoneId zone) {
-    if (sorted.isEmpty()) return List.of();
-    var date = day(sorted.get(0).date(), zone);
-    int end = 1;
-    while (end < sorted.size() && day(sorted.get(end).date(), zone).equals(date)) end++;
-    return List.copyOf(sorted.subList(0, end));
+  interface Restored {
+    boolean recently(Item item) throws Exception;
+  }
+
+  // A day containing only protected photos must not hide the next eligible day.
+  static List<Item> oldestDay(List<Item> sorted, ZoneId zone, Restored restored) throws Exception {
+    var result = new ArrayList<Item>();
+    LocalDate selected = null;
+    for (var item : sorted) {
+      var date = day(item.date(), zone);
+      if (selected != null && !selected.equals(date)) break;
+      if (restored.recently(item)) continue;
+      selected = date;
+      result.add(item);
+    }
+    return result;
   }
 
   private void check(BooleanSupplier stopped) throws Problem {
@@ -114,7 +124,7 @@ final class E2Space {
     check(stopped);
     offered = Set.of();
     snapshot = null;
-    checked.clear();
+    checked = List.of();
     var gallery = new HashMap<String, Photo>();
     for (var p : protection.eligible(stopped)) {
       String path = p.albumFolder() + p.name;
@@ -134,26 +144,23 @@ final class E2Space {
         if (g == null || !OriginalCache.supportsSize(p.size) || !samePath(candidate, g)) continue;
         long date = byCaptureDay ? p.taken : Math.max(p.taken, g.taken);
         if (byCaptureDay
-            ? !oldCapture(p.taken, g.taken, now, days)
+            ? !oldCapture(p.taken, g.taken, now, days, zone)
             : !old(date, Math.max(p.added, g.added), now, days)) continue;
         String key = E2AutoSync.key(candidate, bucket, Long.toString(candidate.generation()));
         if (keys.contains(key)) items.add(new Item(candidate, g, key, date));
       }
       items.sort(Comparator.comparingLong(Item::date));
       if (byCaptureDay) {
-        // An entirely protected day must not keep reappearing as the oldest day.
-        List<Item> remaining = items;
-        items = new ArrayList<>();
-        while (items.isEmpty() && !remaining.isEmpty()) {
-          var day = oldestDay(remaining, zone);
-          for (Item item : day) {
-            if (stopped.getAsBoolean()) throw new Problem("中止しました。");
-            var record = records.get(item.key());
-            if (record == null) throw new Problem("保管記録が変わりました。写真を確認し直してください。");
-            if (!E2Cleanup.recentlyRestored(c, record.getString("sha"), days)) items.add(item);
-          }
-          remaining = remaining.subList(day.size(), remaining.size());
-        }
+        items =
+            oldestDay(
+                items,
+                zone,
+                item -> {
+                  if (stopped.getAsBoolean()) throw new Problem("中止しました。");
+                  var record = records.get(item.key());
+                  if (record == null) throw new Problem("保管記録が変わりました。写真を確認し直してください。");
+                  return E2Cleanup.recentlyRestored(c, record.getString("sha"), days);
+                });
       }
     }
     check(stopped);
@@ -179,9 +186,26 @@ final class E2Space {
         && E2RecoveryCatalog.sameOriginal(local, remote);
   }
 
+  interface Prepare {
+    E2Cleanup.Card check(Item item, int ordinal) throws Exception;
+  }
+
+  // Return a batch only after its last item has been checked.
+  static List<E2Cleanup.Card> prepareBatch(
+      List<Item> selected, boolean byCaptureDay, Prepare prepare) throws Exception {
+    var batch = new ArrayList<E2Cleanup.Card>();
+    int count = 0;
+    for (var item : selected) {
+      var card = prepare.check(item, ++count);
+      if (card != null) batch.add(card);
+      else if (byCaptureDay) throw new Problem("保管記録または保護状態が変わりました。解放せずに中止しました。");
+    }
+    return List.copyOf(batch);
+  }
+
   List<Photo> verify(List<Item> selected, BooleanSupplier stopped, Consumer<String> progress)
       throws Exception {
-    checked.clear();
+    checked = List.of();
     snapshot = null;
     if (selected.isEmpty() || selected.size() > LIMIT)
       throw new Problem("1〜" + LIMIT + "枚を選んでください。");
@@ -192,29 +216,30 @@ final class E2Space {
       var archive = photos.settings.archive(bucket);
       var catalog = E2RecoveryCatalog.latestForSpace(archive, bucket, stopped);
       if (catalog.previous() || catalog.index() == null) throw new Problem("最新の復元一覧を確認できません。");
-      int count = 0;
-      for (Item item : selected) {
-        check(stopped);
-        progress.accept("原本を復元して照合中　" + (++count) + " / " + selected.size() + "枚");
-        var record = photos.settings.records.get(item.key());
-        if (!matches(record, catalog.records().get(item.key()))
-            || E2Cleanup.recentlyRestored(c, record.getString("sha"), days)
-            || (item.gallery().records != null
-                && !item.gallery().records.sha().equals(record.getString("sha")))) {
-          if (byCaptureDay) throw new Problem("保管記録または保護状態が変わりました。解放せずに中止しました。");
-          continue;
-        }
-        checked.add(
-            E2Cleanup.prepareCard(
-                c,
-                item.candidate(),
-                item.gallery(),
-                record,
-                () -> allowed(item.gallery(), stopped),
-                photos::downloadRecord));
-      }
+      var batch =
+          prepareBatch(
+              selected,
+              byCaptureDay,
+              (item, ordinal) -> {
+                check(stopped);
+                progress.accept("原本を復元して照合中　" + ordinal + " / " + selected.size() + "枚");
+                var record = photos.settings.records.get(item.key());
+                if (!matches(record, catalog.records().get(item.key()))
+                    || E2Cleanup.recentlyRestored(c, record.getString("sha"), days)
+                    || (item.gallery().records != null
+                        && !item.gallery().records.sha().equals(record.getString("sha"))))
+                  return null;
+                return E2Cleanup.prepareCard(
+                    c,
+                    item.candidate(),
+                    item.gallery(),
+                    record,
+                    () -> allowed(item.gallery(), stopped),
+                    photos::downloadRecord);
+              });
       check(stopped);
       if (!protection.unchanged()) throw new Problem("写真の保護状態が変わりました。");
+      checked = batch;
       snapshot = catalog;
       return checked.stream()
           .map(E2Cleanup.Card::gallery)
@@ -243,7 +268,7 @@ final class E2Space {
       }
     } finally {
       snapshot = null;
-      checked.clear();
+      checked = List.of();
     }
   }
 }
