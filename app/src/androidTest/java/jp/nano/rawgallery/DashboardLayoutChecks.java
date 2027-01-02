@@ -320,8 +320,10 @@ final class DashboardLayoutChecks {
           storageFrame(t, scroll, false);
           PhotoReviewChecks.run(t, screen, output);
           captures += 10;
-          spaceReview(t, screen, output);
-          captures += 3;
+        }
+        if (connected) {
+          spaceReview(t, screen, output, original, metrics, width, scale);
+          captures += width == 400 ? 9 : 6;
         }
       }
       return captures;
@@ -341,7 +343,14 @@ final class DashboardLayoutChecks {
     }
   }
 
-  private static void spaceReview(Instrumentation t, StorageUsageActivity parent, File output)
+  private static void spaceReview(
+      Instrumentation t,
+      StorageUsageActivity parent,
+      File output,
+      Configuration original,
+      DisplayMetrics metrics,
+      int width,
+      float scale)
       throws Exception {
     var monitor = t.addMonitor(E2SpaceActivity.class.getName(), null, false);
     E2SpaceActivity opened = null;
@@ -356,61 +365,177 @@ final class DashboardLayoutChecks {
           "empty review",
           () -> screen.hasWindowFocus() && AlbumTagEntryChecks.button(root, "もう一度確認") != null);
       var items = new java.util.ArrayList<E2Space.Item>();
-      var photos = new java.util.ArrayList<PhotoRepository.Photo>();
+      var photos = new java.util.ArrayList<E2Space.Verified>();
       for (int i = 0; i < 6; i++) {
+        var source = new File(output, "day-test-" + i + ".jpg");
+        try (var input =
+            t.getContext()
+                .getAssets()
+                .open(i % 2 == 0 ? "bird-review/bird.jpg" : "bird-review/empty.jpg")) {
+          java.nio.file.Files.copy(
+              input, source.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
         long date = 1700000000000L + i * 60000L;
         var photo =
             new PhotoRepository.Photo(
-                android.net.Uri.parse("content://media/abcd-1234/file/" + i),
-                "P108000" + i + ".ORF",
-                "Pictures/CameraSync/",
-                18000000,
-                1,
+                android.net.Uri.fromFile(source),
+                "P108000" + (i == 3 ? 1 : i) + ".JPG",
+                i == 3 ? "Pictures/CardB/" : "Pictures/CameraSync/",
+                source.length(),
+                source.lastModified() / 1000,
                 date);
-        photos.add(photo);
+        photos.add(new E2Space.Verified(photo, java.nio.file.Files.readAllBytes(source.toPath())));
         items.add(new E2Space.Item(null, photo, "fixture" + i, date));
       }
-      var work = new E2Space(screen, "abcd-1234", "sample-photos");
+      var work = new E2Space(screen, "abcd-1234", "sample-photos", false);
+      if (width == 400) {
+        onMain(
+            t,
+            () -> {
+              screen.showList(work, items);
+              var all = AlbumTagEntryChecks.button(root, "古い順に6枚選ぶ");
+              if (all == null || !all.performClick())
+                throw new AssertionError("choose oldest photos");
+            });
+        ConsistencyLayoutChecks.frame(t, root);
+        capture(t, output, "e2-space-choice.png");
+        onMain(
+            t,
+            () -> {
+              if (AlbumTagEntryChecks.button(root, "選んだ写真を照合") == null)
+                throw new AssertionError("selection failed");
+              var omitted =
+                  new PhotoRepository.Photo(
+                      android.net.Uri.EMPTY, "P1080006.JPG", "Pictures/CameraSync/", 1000, 1, 1);
+              screen.showVerified(work, photos, List.of(omitted));
+            });
+        ConsistencyLayoutChecks.frame(t, root);
+        onMain(
+            t,
+            () -> {
+              ListView rows = ExpressiveUiChecks.find(root, ListView.class);
+              if (rows == null || rows.getChildCount() == 0)
+                throw new AssertionError("verified list missing");
+              rows.performItemClick(rows.getChildAt(0), 0, 0);
+            });
+        capture(t, output, "e2-space-verified.png");
+        onMain(t, () -> AlbumTagEntryChecks.button(root, "対象外の写真を確認").performClick());
+        AlbumTagEntryChecks.waitFor(t, "omitted photos", () -> !screen.hasWindowFocus());
+        t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        AlbumTagEntryChecks.waitFor(t, "close omitted photos", screen::hasWindowFocus);
+        onMain(t, () -> AlbumTagEntryChecks.button(root, "解放の確認へ").performClick());
+        AlbumTagEntryChecks.waitFor(t, "manual confirmation", () -> !screen.hasWindowFocus());
+        t.waitForIdleSync();
+        android.os.SystemClock.sleep(300);
+        capture(t, output, "e2-space-confirm.png");
+        t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        AlbumTagEntryChecks.waitFor(t, "cancel manual confirmation", screen::hasWindowFocus);
+        if (work.removed != 0) throw new AssertionError("cancel removed photos");
+        onMain(
+            t,
+            () -> {
+              screen.showVerified(work, List.of(), List.of(photos.get(0).photo()));
+              if (AlbumTagEntryChecks.button(root, "解放の確認へ") != null
+                  || !AlbumTagEntryChecks.button(root, "対象外の写真を確認").performClick())
+                throw new AssertionError("all omitted must only allow review");
+            });
+        AlbumTagEntryChecks.waitFor(t, "all photos omitted", () -> !screen.hasWindowFocus());
+        t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        AlbumTagEntryChecks.waitFor(t, "close all omitted photos", screen::hasWindowFocus);
+      }
+      ViewGroup content = screen.findViewById(android.R.id.content);
+      var day = new E2Space(screen, "abcd-1234", "sample-photos", true);
+      String prefix = "e2-day-" + width + "-";
       onMain(
           t,
           () -> {
-            screen.showList(work, items);
-            var all = AlbumTagEntryChecks.button(root, "古い順に6枚選ぶ");
-            if (all == null || !all.performClick())
-              throw new AssertionError("choose oldest photos");
+            ViewGroup column = (ViewGroup) content.getChildAt(0);
+            float previous = screen.getResources().getDisplayMetrics().scaledDensity;
+            configure(screen, column, original, metrics, width, scale);
+            for (int n = 0; n < column.getChildCount(); n++) {
+              if (column.getChildAt(n) instanceof TextView text)
+                text.setTextSize(text.getTextSize() / previous);
+            }
+            screen.showList(work, List.of());
+            if (AlbumTagEntryChecks.button(root, "最も古い撮影日から確認") == null)
+              throw new AssertionError("missing explicit day entry");
           });
       ConsistencyLayoutChecks.frame(t, root);
-      capture(t, output, "e2-space-choice.png");
+      capture(t, output, prefix + "entry.png");
       onMain(
           t,
           () -> {
-            if (AlbumTagEntryChecks.button(root, "選んだ写真を照合") == null)
-              throw new AssertionError("selection failed");
-            screen.showVerified(work, photos, 7);
+            screen.showList(day, items);
+            var rows = ExpressiveUiChecks.find(root, ListView.class);
+            if (!rows.getItemAtPosition(1).toString().contains("CameraSync/")
+                || !rows.getItemAtPosition(3).toString().contains("CardB/"))
+              throw new AssertionError("same-name originals need a folder");
+            if (AlbumTagEntryChecks.button(root, "通常の候補に戻る") == null)
+              throw new AssertionError("missing normal mode entry");
           });
       ConsistencyLayoutChecks.frame(t, root);
+      awaitPhoto(t, root);
+      capture(t, output, prefix + "list.png");
       onMain(
           t,
           () -> {
-            ListView rows = ExpressiveUiChecks.find(root, ListView.class);
-            if (rows == null || rows.getChildCount() == 0)
-              throw new AssertionError("verified list missing");
-            rows.performItemClick(rows.getChildAt(0), 0, 0);
+            if (!AlbumTagEntryChecks.button(root, "古い順に6枚選ぶ").performClick()
+                || AlbumTagEntryChecks.button(root, "選んだ写真を照合") == null)
+              throw new AssertionError("day selection");
           });
-      capture(t, output, "e2-space-verified.png");
+      ConsistencyLayoutChecks.frame(t, root);
+      capture(t, output, prefix + "choice.png");
+      onMain(t, () -> screen.showVerified(day, photos, List.of()));
+      ConsistencyLayoutChecks.frame(t, root);
+      awaitPhoto(t, root);
+      capture(t, output, prefix + "verified.png");
       onMain(t, () -> AlbumTagEntryChecks.button(root, "解放の確認へ").performClick());
-      AlbumTagEntryChecks.waitFor(t, "manual confirmation", () -> !screen.hasWindowFocus());
+      AlbumTagEntryChecks.waitFor(t, "day confirmation", () -> !screen.hasWindowFocus());
       t.waitForIdleSync();
       android.os.SystemClock.sleep(300);
-      capture(t, output, "e2-space-confirm.png");
+      capture(t, output, prefix + "confirm.png");
       t.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-      AlbumTagEntryChecks.waitFor(t, "cancel manual confirmation", screen::hasWindowFocus);
-      if (work.removed != 0) throw new AssertionError("cancel removed photos");
+      AlbumTagEntryChecks.waitFor(t, "cancel day confirmation", screen::hasWindowFocus);
+      if (day.removed != 0) throw new AssertionError("cancel removed photos");
+      onMain(
+          t,
+          () -> {
+            day.removed = 6;
+            day.freed = photos.stream().mapToLong(row -> row.photo().size).sum();
+            screen.complete(day);
+            if (AlbumTagEntryChecks.button(root, "次の候補を確認") == null
+                || AlbumTagEntryChecks.button(root, "解放の確認へ") != null)
+              throw new AssertionError("next batch requires review");
+          });
+      ConsistencyLayoutChecks.frame(t, root);
+      capture(t, output, prefix + "complete.png");
     } finally {
       t.removeMonitor(monitor);
-      if (opened != null) onMain(t, opened::finish);
+      if (opened != null) {
+        var closing = opened;
+        onMain(
+            t,
+            () -> {
+              closing.getResources().updateConfiguration(original, metrics);
+              closing.finish();
+            });
+      }
       AlbumTagEntryChecks.waitFor(t, "back from space review", parent::hasWindowFocus);
     }
+  }
+
+  private static void awaitPhoto(Instrumentation t, View root) throws Exception {
+    AlbumTagEntryChecks.waitFor(
+        t,
+        "first storage preview",
+        () -> {
+          var list = ExpressiveUiChecks.find(root, ListView.class);
+          return list != null
+              && list.getChildCount() > 0
+              && list.getChildAt(0) instanceof TextView row
+              && row.getCompoundDrawablesRelative()[0]
+                  instanceof android.graphics.drawable.InsetDrawable;
+        });
   }
 
   private static void storageFrame(Instrumentation t, ScrollView scroll, boolean bottom)

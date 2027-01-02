@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -500,10 +501,18 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   }
 
   static void confirmLatest(Storage archive, Snapshot snapshot) throws Exception {
+    confirmLatestForSpace(archive, snapshot, null);
+  }
+
+  static void confirmLatestForSpace(Storage archive, Snapshot snapshot, BooleanSupplier stopped)
+      throws Exception {
+    E2CatalogReads.check(stopped);
     if (snapshot.previous() || snapshot.index() == null) throw new InvalidCatalog();
     // Re-read every pinned part. The root can remain unchanged while a part becomes unavailable.
-    decode(archive, snapshot.bucket(), INDEX, snapshot.index(), false, snapshot.records());
+    decode(archive, snapshot.bucket(), INDEX, snapshot.index(), false, snapshot.records(), stopped);
+    E2CatalogReads.check(stopped);
     E2Archive.CatalogObject current = archive.readCatalog(INDEX, "");
+    E2CatalogReads.check(stopped);
     if (current == null
         || !snapshot.index().version().equals(current.version())
         || !Arrays.equals(snapshot.index().body(), current.body()))
@@ -585,18 +594,32 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   }
 
   static Snapshot latest(Storage archive, String bucket) throws Exception {
-    Snapshot snapshot = generation(archive, bucket, INDEX, false);
-    if (snapshot == null) snapshot = generation(archive, bucket, LEGACY, false);
+    return latestForSpace(archive, bucket, null);
+  }
+
+  static Snapshot latestForSpace(Storage archive, String bucket, BooleanSupplier stopped)
+      throws Exception {
+    Snapshot snapshot = generation(archive, bucket, INDEX, false, stopped);
+    if (snapshot == null) snapshot = generation(archive, bucket, LEGACY, false, stopped);
+    E2CatalogReads.check(stopped);
     if (snapshot == null) throw new IOException("最新の復元一覧がありません");
     return snapshot;
   }
 
   private static Snapshot generation(Storage archive, String bucket, String root, boolean recover)
       throws Exception {
+    return generation(archive, bucket, root, recover, null);
+  }
+
+  private static Snapshot generation(
+      Storage archive, String bucket, String root, boolean recover, BooleanSupplier stopped)
+      throws Exception {
+    E2CatalogReads.check(stopped);
     E2Archive.CatalogObject latest = archive.readCatalog(root, "");
+    E2CatalogReads.check(stopped);
     if (latest != null) {
       try {
-        return decode(archive, bucket, root, latest, false);
+        return decode(archive, bucket, root, latest, false, null, stopped);
       } catch (InvalidCatalog invalid) {
         if (!recover) throw invalid;
       }
@@ -623,7 +646,7 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
   private static Snapshot decode(
       Storage archive, String bucket, String root, E2Archive.CatalogObject obj, boolean previous)
       throws Exception {
-    return decode(archive, bucket, root, obj, previous, null);
+    return decode(archive, bucket, root, obj, previous, null, null);
   }
 
   // On readback compare each normalized record as it arrives. The verified snapshot
@@ -634,7 +657,8 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
       String root,
       E2Archive.CatalogObject obj,
       boolean previous,
-      Rows expected)
+      Rows expected,
+      BooleanSupplier stopped)
       throws Exception {
     if (LEGACY.equals(root)) return decodeLegacy(bucket, obj.body(), previous);
     JSONObject doc = payload(bucket, 2, obj.body());
@@ -668,27 +692,34 @@ final class E2RecoveryCatalog extends SQLiteOpenHelper {
     }
     Rows records = expected == null ? new Rows(bucket) : expected;
     Iterator<Row> original = expected == null ? null : expected.rows.values().iterator();
-    for (Part part : parts) {
-      E2Archive.CatalogObject piece = archive.readCatalog(partKey(part.sha()), part.version());
-      if (piece == null
-          || !part.version().equals(piece.version())
-          || piece.body().length > PART_BYTES
-          || !part.sha().equals(E2Archive.sha256(piece.body()))) throw new InvalidCatalog();
-      try {
-        String json = new String(piece.body(), StandardCharsets.UTF_8);
-        validateJson(json);
-        JSONArray rows = new JSONArray(json);
-        if (rows.length() != part.count()) throw new InvalidCatalog();
-        for (int i = 0; i < rows.length(); i++) {
-          JSONObject row = rows.getJSONObject(i);
-          if (original == null) records.add(row);
-          else if (!original.next().equals(normalize(bucket, row))) throw new InvalidCatalog();
-        }
-      } catch (Exception invalid) {
-        throw new InvalidCatalog();
-      }
-    }
+    E2CatalogReads.inOrder(
+        parts,
+        stopped,
+        part -> archive.readCatalog(partKey(part.sha()), part.version()),
+        (part, piece) -> verifyPart(bucket, records, original, part, piece));
     return new Snapshot(bucket, created, records, previous, obj, parts);
+  }
+
+  private static void verifyPart(
+      String bucket, Rows records, Iterator<Row> original, Part part, E2Archive.CatalogObject piece)
+      throws Exception {
+    if (piece == null
+        || !part.version().equals(piece.version())
+        || piece.body().length > PART_BYTES
+        || !part.sha().equals(E2Archive.sha256(piece.body()))) throw new InvalidCatalog();
+    try {
+      String json = new String(piece.body(), StandardCharsets.UTF_8);
+      validateJson(json);
+      JSONArray rows = new JSONArray(json);
+      if (rows.length() != part.count()) throw new InvalidCatalog();
+      for (int i = 0; i < rows.length(); i++) {
+        JSONObject row = rows.getJSONObject(i);
+        if (original == null) records.add(row);
+        else if (!original.next().equals(normalize(bucket, row))) throw new InvalidCatalog();
+      }
+    } catch (Exception invalid) {
+      throw new InvalidCatalog();
+    }
   }
 
   private static Snapshot decodeLegacy(String bucket, byte[] encoded, boolean previous)
