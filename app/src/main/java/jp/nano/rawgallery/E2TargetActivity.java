@@ -132,7 +132,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
     int token = generation;
     worker.execute(
         () -> {
-          if (generation != token) return;
+          // A confirmed control is independent of the Activity lifecycle. Only UI callbacks expire.
           try {
             action.run();
             runOnUiThread(
@@ -177,7 +177,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
     var scope = text("", 15, GalleryUi.MUTED);
     var result = text("", 15, GalleryUi.TEXT);
     result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-    var review = button("対象を確認", true, () -> confirm(proposal, percent));
+    var review = button("解放条件を確認", true, () -> confirm(proposal, percent));
     Runnable update =
         () -> {
           var e = proposal.preview(percent);
@@ -239,9 +239,9 @@ public final class E2TargetActivity extends DiagnosticActivity {
         + "（"
         + size(e.bytes())
         + "）"
-        + "\n通信量　約"
+        + "\n原本の取得　約"
         + size(e.bytes())
-        + "（再試行で増えます）";
+        + "\n一覧の取得・追加の照合・再試行で通信量が増えます。";
   }
 
   private void confirm(E2Target.Proposal proposal, int selected) {
@@ -261,7 +261,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
                     + size(e.target())
                     + "）\n"
                     + candidates(e)
-                    + "\n上限　"
+                    + "\n削除する原本の合計上限　"
                     + String.format(Locale.JAPAN, "%,d バイト", e.bytes())
                     + "\n\n原本はクラウド（"
                     + e.bucket()
@@ -298,6 +298,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
             case CANCELLED -> "中止しました";
           });
       displayed = status;
+      text("対象のうち解放した枚数", 14, GalleryUi.MUTED);
       bar = new LinearProgressIndicator(this);
       bar.setMax(1000);
       bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -311,6 +312,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
             button("再開", true, () -> perform("再開中…", () -> E2Target.resume(this, id)));
           else button("一時停止", true, () -> perform("一時停止しています…", () -> E2Target.pause(this, id)));
           button("中止", false, () -> confirmCancel(id));
+          text("中止すると再開できません。解放済みの原本はクラウドに残ります。", 14, GalleryUi.MUTED);
           button("閉じる", false, this::finish);
         }
         default -> {
@@ -321,7 +323,7 @@ public final class E2TargetActivity extends DiagnosticActivity {
     }
     if (!android.text.TextUtils.equals(message.getText(), status.message()))
       message.setText(status.message());
-    bar.setProgress((int) Math.min(1000, status.free() * 1000.0 / Math.max(1, status.target())));
+    bar.setProgress((int) (1000L * status.done() / Math.max(1, status.count())));
     progress.setText(
         getString(
             R.string.space_target_progress,
