@@ -197,6 +197,7 @@ final class E2AutoSync {
         .remove(E2SourceVolumes.BATCH)
         .remove("batchIdentity")
         .remove("batchTotal")
+        .remove("batchReviewing")
         .remove("batchReady")
         .remove("batchFailed")
         .remove("batchFallbackIdentity")
@@ -271,9 +272,23 @@ final class E2AutoSync {
 
   record PreviousCounts(int ready, int total, int failed) {}
 
-  static PreviousCounts rechecking(String bucket) {
+  private static PreviousCounts previousCounts(SharedPreferences preferences, String bucket) {
+    if (bucket.isEmpty() || !bucket.equals(preferences.getString("lastCountBucket", "")))
+      return null;
+    int ready = preferences.getInt("lastReady", 0);
+    int total = preferences.getInt("lastTotal", 0);
+    int failed = preferences.getInt("lastFailed", 0);
+    return ready > 0 && failed >= 0 && (long) ready + failed <= total
+        ? new PreviousCounts(ready, total, failed)
+        : null;
+  }
+
+  static PreviousCounts rechecking(SharedPreferences preferences, String bucket) {
     RecentTransfers current = currentRate;
-    return current != null && current.bucket.equals(bucket) ? current.reviewing : null;
+    if (current != null) return current.bucket.equals(bucket) ? current.reviewing : null;
+    return preferences.getBoolean("batchReviewing", false)
+        ? previousCounts(preferences, bucket)
+        : null;
   }
 
   static final class RecentTransfers {
@@ -323,12 +338,8 @@ final class E2AutoSync {
     }
 
     void checkPrevious(SharedPreferences preferences, int processed) {
-      if (processed != 0 || !bucket.equals(preferences.getString("lastCountBucket", ""))) return;
-      int ready = preferences.getInt("lastReady", 0);
-      int total = preferences.getInt("lastTotal", 0);
-      int failed = preferences.getInt("lastFailed", 0);
-      if (ready > 0 && failed >= 0 && (long) ready + failed <= total)
-        reviewing = new PreviousCounts(ready, total, failed);
+      if (processed == 0 || preferences.getBoolean("batchReviewing", false))
+        reviewing = previousCounts(preferences, bucket);
     }
 
     synchronized void beginUpload(long now) {
@@ -1422,7 +1433,7 @@ final class E2AutoSync {
     }
   }
 
-  private static void publish(
+  static void publish(
       SharedPreferences prefs,
       JobState.Kind kind,
       int ready,
@@ -1444,13 +1455,19 @@ final class E2AutoSync {
             .putInt("total", total)
             .putInt("failed", failed);
     String destination = prefs.getString("destination", "");
-    if (known
-        && !destination.isEmpty()
-        && (kind != JobState.Kind.RUNNING || rechecking(destination) == null))
-      edit.putString("lastCountBucket", destination)
-          .putInt("lastReady", ready)
-          .putInt("lastTotal", total)
-          .putInt("lastFailed", failed);
+    if (known && !destination.isEmpty()) {
+      // A review may span several jobs. Keep the previous count until new transfers or
+      // the final result. This display flag never authorizes skipping an original.
+      boolean reviewing =
+          (kind == JobState.Kind.RUNNING || (long) ready + failed < total)
+              && rechecking(prefs, destination) != null;
+      edit.putBoolean("batchReviewing", reviewing);
+      if (!reviewing)
+        edit.putString("lastCountBucket", destination)
+            .putInt("lastReady", ready)
+            .putInt("lastTotal", total)
+            .putInt("lastFailed", failed);
+    }
     edit.apply();
   }
 }
