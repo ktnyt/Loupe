@@ -55,7 +55,7 @@ final class E2TargetChecks {
       return "PASS e2-target-start approval, JobScheduler, screen-off interruption after one release, pause";
     }
     check.resume();
-    return "PASS e2-target-resume screen-off JobService after force-stop, exact JPEG and synthetic RAW recovery, dispatch="
+    return "PASS e2-target-resume screen-off JobService after force-stop, exact JPEG and synthetic RAW restore, document readback and retention, dispatch="
         + (check.requestedWake ? "shell-requested" : "automatic");
   }
 
@@ -411,6 +411,10 @@ final class E2TargetChecks {
           require(
               Arrays.equals(remote.original(row), Files.readAllBytes(local.toPath())),
               "All restored bytes match " + picture.name);
+          E2ExportDiagnosticChecks.restoreReleased(
+              app,
+              new E2Photos.PreparedRestore(local, row.getLong("size"), row.getString("sha")),
+              remote.original(row));
         } finally {
           Files.deleteIfExists(local.toPath());
         }

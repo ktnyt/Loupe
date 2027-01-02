@@ -138,7 +138,12 @@ final class E2SpaceChecks {
               prepared,
               7,
               () -> true,
-              row -> require(VERSION.equals(row.getString("version")), "remote version")),
+              row -> require(VERSION.equals(row.getString("version")), "remote version"),
+              () ->
+                  require(
+                      Thread.holdsLock(E2Settings.DESTINATION_LOCK)
+                          && E2Cleanup.released(records.get(key)),
+                      "Account for the committed release before pause or cancellation can acquire the lock")),
           "Release verified card JPEG");
       require(
           f.rows(f.secondary).isEmpty(), "Released original left no pending or trashed card row");

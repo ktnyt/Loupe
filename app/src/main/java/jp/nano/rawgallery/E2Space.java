@@ -413,10 +413,12 @@ final class E2Space {
             card,
             days,
             () -> allowed(card.gallery(), stopped) && (boundary == null || boundary.allowed()),
-            remote::confirm)) throw new Problem("写真または保護状態が変わったため、中止しました。");
+            remote::confirm,
+            () -> {
+              if (boundary != null) boundary.after();
+            })) throw new Problem("写真または保護状態が変わったため、中止しました。");
         removed++;
         freed += card.gallery().size;
-        if (boundary != null) boundary.after();
       }
     } finally {
       snapshot = null;

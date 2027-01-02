@@ -612,6 +612,10 @@ final class E2Cleanup {
     void check(JSONObject receipt) throws Exception;
   }
 
+  interface AfterRelease {
+    void saved() throws Exception;
+  }
+
   static boolean commitCard(
       Context c,
       ArchiveStore records,
@@ -619,6 +623,18 @@ final class E2Cleanup {
       int retention,
       BooleanSupplier allowed,
       ConfirmOriginal remote)
+      throws Exception {
+    return commitCard(c, records, card, retention, allowed, remote, () -> {});
+  }
+
+  static boolean commitCard(
+      Context c,
+      ArchiveStore records,
+      Card card,
+      int retention,
+      BooleanSupplier allowed,
+      ConfirmOriginal remote,
+      AfterRelease progress)
       throws Exception {
     var candidate = card.candidate();
     var photo = candidate.photo();
@@ -682,6 +698,8 @@ final class E2Cleanup {
             throw new IOException("保存先の原本が変わりました");
           }
           records.put(record, RELEASED);
+          // Pause and cancel acquire the same lock. They must observe the committed cursor.
+          progress.saved();
         }
         return true;
       } finally {

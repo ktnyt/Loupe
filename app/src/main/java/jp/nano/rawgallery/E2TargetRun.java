@@ -271,8 +271,12 @@ final class E2TargetRun implements E2Space.Boundary {
   public void after() throws Exception {
     bytes = Math.addExact(bytes, pins.get(done).bytes());
     done++;
-    free = available();
-    checkpoint(false);
+    // The durable receipt is already committed. A failed remount check must not lose that count.
+    try {
+      free = available();
+    } finally {
+      checkpoint(false);
+    }
     show("解放した写真を確認中");
   }
 
