@@ -544,29 +544,29 @@ final class E2Panel {
                               default -> "待機中";
                             };
     updateText(transferBucket, target.isEmpty() ? "IDrive e2 未接続" : "IDrive e2 · " + target);
-    boolean connectedDone = connectedOnly && known && ready == total;
+    boolean connectedDone = connectedOnly && known && ready == total && recheck == null;
     boolean showPrior = previous && current && state.kind == JobState.Kind.RUNNING;
     backup.render(
         recheck != null ? "保管記録を確認中" : backupState,
         current && state.kind == JobState.Kind.RUNNING && !known && !showPrior,
-        recheck != null ? recheck.ready() : ready,
-        recheck != null ? recheck.total() : !connectedDone && (known || showPrior) ? total : 0);
+        recheck != null ? ready + failed : ready,
+        !connectedDone && (known || showPrior) ? total : 0);
     String counts = "";
     if (recheck != null) {
       counts =
-          "前回の確認済み "
+          (connectedOnly ? "接続中の一覧を " : "現在の一覧を ")
+              + number(ready + failed)
+              + " / "
+              + number(total)
+              + "件確認"
+              + "\n転送が必要な原本を確かめています"
+              + "\n前回の確認済み "
               + number(recheck.ready())
               + " / "
               + number(recheck.total())
               + "件 · 失敗 "
               + number(recheck.failed())
-              + "件"
-              + "\n現在の一覧を "
-              + number(ready + failed)
-              + " / "
-              + number(total)
-              + "件確認"
-              + "\n転送が必要な原本を確かめています";
+              + "件";
     } else if (known || previous) {
       counts =
           (previous ? "前回の計測 · " : "")
@@ -581,6 +581,20 @@ final class E2Panel {
               + "件";
     }
     if (connectedDone) counts = "接続中の原本は" + number(ready) + "件すべて確認済み";
+    if (connectedOnly && known) {
+      var before = E2SourceVolumes.beforeDisconnect(preferences);
+      if (before != null) {
+        counts +=
+            "\n切断前の全体 · 確認済み "
+                + number(before.ready())
+                + " / "
+                + number(before.total())
+                + "件 · 失敗 "
+                + number(before.failed())
+                + "件";
+      }
+      counts += "\n全体の残り件数は再接続後に確認します";
+    }
     if (sourceWait && publishing) {
       counts += "\n転送は保留し、確認済みの原本を復元一覧に反映します";
     } else if (sourceWait && running && state.kind == JobState.Kind.RUNNING) {

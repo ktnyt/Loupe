@@ -411,7 +411,20 @@ final class E2TransferDashboardChecks {
       requireText(test, activity, "自動バックアップ · 保管記録を確認中", false);
       requireText(test, activity, "前回の確認済み 6,000 / 7,000件 · 失敗 2件", false);
       requireText(test, activity, "現在の一覧を 1,126 / 7,021件確認", false);
-      if (hasText(test, activity, "残り 5,895件", false)
+      AlbumTagEntryChecks.main(
+          test,
+          () -> {
+            Object panel = AlbumTagEntryChecks.field(activity, "panel");
+            Object backup = AlbumTagEntryChecks.field(panel, "backup");
+            var progress =
+                (android.widget.ProgressBar) AlbumTagEntryChecks.field(backup, "indicator");
+            if (progress.isIndeterminate()
+                || progress.getProgress() != 1126 * progress.getMax() / 7021)
+              throw new AssertionError("Receipt review bar must match the current list");
+            return true;
+          });
+      if (hasText(test, activity, "切断前の全体", false)
+          || hasText(test, activity, "残り 5,895件", false)
           || hasText(test, activity, "転送速度を計測中", false)
           || E2AutoSync.rechecking("other") != null)
         throw new AssertionError("A receipt review is not an upload backlog");
@@ -555,6 +568,16 @@ final class E2TransferDashboardChecks {
           }
           return true;
         });
+    prefs
+        .edit()
+        .putString("syncStep", "SOURCE_DEFERRED")
+        .putInt("ready", 660)
+        .putInt("total", 660)
+        .putInt("failed", 0)
+        .commit();
+    requireText(test, activity, "接続中の原本は660件すべて確認済み", false);
+    requireText(test, activity, "切断前の全体 · 確認済み 1,124 / 7,021件 · 失敗 2件", false);
+    requireText(test, activity, "全体の残り件数は再接続後に確認します", false);
     var edit = prefs.edit().remove(E2SourceVolumes.DEFERRED).remove("syncStep");
     E2AutoSync.clearBatch(edit);
     edit.commit();

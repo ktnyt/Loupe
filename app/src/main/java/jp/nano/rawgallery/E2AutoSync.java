@@ -839,6 +839,7 @@ final class E2AutoSync {
               .putStringSet(E2SourceVolumes.DEFERRED, missing)
               .putString("syncStep", SyncStep.SOURCE_WAIT.name())
               .putLong(E2SourceVolumes.SINCE, started);
+      E2SourceVolumes.rememberDisconnect(prefs, edit, known, ready, total, failed);
       if (batch != null) batch.save(edit);
       if (!edit.commit()) throw new IOException("同期の進捗を保存できません");
       publish(prefs, JobState.Kind.RUNNING, ready, total, failed, known);
