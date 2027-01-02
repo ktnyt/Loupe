@@ -490,6 +490,9 @@ if [[ "$segment" == move ]]; then
       "$adb" -s "$serial" shell settings put system font_scale 1.3
     fi
 
+    "$adb" -s "$serial" shell input keyevent KEYCODE_WAKEUP
+    "$adb" -s "$serial" shell wm dismiss-keyguard
+
     # Signal exactly our recorder and let it finalize the MP4 before pulling it.
     movie="/data/local/tmp/e2-target-$phase.mp4"
     "$adb" -s "$serial" shell "echo \$\$ > $movie.pid && exec screenrecord --size 540x1200 --bit-rate 3000000 --time-limit 120 $movie" &
@@ -502,10 +505,13 @@ if [[ "$segment" == move ]]; then
       fi
       sleep 1
     done
-    run_instrumentation "e2-target-$phase" -e mode "e2-target-$phase" -e virtualCard "$card" "$component"
+    outcome=0
+    run_instrumentation "e2-target-$phase" -e mode "e2-target-$phase" -e virtualCard "$card" "$component" || outcome=$?
     recorder=$("$adb" -s "$serial" shell cat "$movie.pid" | tr -d '\r')
     [[ $recorder =~ ^[1-9][0-9]*$ ]]
-    "$adb" -s "$serial" shell kill -INT "$recorder"
+    if kill -0 "$recording" 2>/dev/null; then
+      "$adb" -s "$serial" shell kill -INT "$recorder"
+    fi
     wait "$recording"
     "$adb" -s "$serial" pull "$movie" "$evidence/$phase.mp4"
     python3 - "$evidence/$phase.mp4" <<'PYVIDEO'
@@ -514,6 +520,7 @@ body = pathlib.Path(sys.argv[1]).read_bytes()
 if body[4:8] != b"ftyp" or b"moov" not in body or b"mdat" not in body:
     raise SystemExit("Incomplete synthetic target screen recording")
 PYVIDEO
+    if (( outcome != 0 )); then exit "$outcome"; fi
     for state in review confirmation waiting cancel paused; do
       if [[ "$phase" == resume ]]; then break; fi
       "$adb" -s "$serial" exec-out run-as "$package" cat "cache/target-$state.png" > "$evidence/$state.png"
