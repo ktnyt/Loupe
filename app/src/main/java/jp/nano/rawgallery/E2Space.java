@@ -128,7 +128,7 @@ final class E2Space {
     snapshot = null;
     checked = List.of();
     var gallery = new HashMap<String, Photo>();
-    for (var p : protection.eligible(stopped)) {
+    for (var p : protection.eligibleForSpace(stopped)) {
       String path = p.albumFolder() + p.name;
       if (gallery.containsKey(path)) gallery.put(path, null);
       else gallery.put(path, p);
