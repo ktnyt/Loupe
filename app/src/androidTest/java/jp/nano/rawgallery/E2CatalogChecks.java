@@ -574,13 +574,21 @@ final class E2CatalogChecks {
     check(
         E2RecoveryCatalog.latest(bucket, BUCKET).records().size() == 2503,
         "Strict roundtrip failed");
+    var manual = E2RecoveryCatalog.latestForSpace(bucket, BUCKET, () -> false);
+    check(manual.records().size() == 2503, "Manual review dropped records");
+    E2RecoveryCatalog.confirmLatestForSpace(bucket, manual, () -> false);
+    rejected(() -> E2RecoveryCatalog.confirmLatestForSpace(bucket, first, () -> false));
+    rejected(() -> E2RecoveryCatalog.latestForSpace(bucket, BUCKET, () -> true));
     String tail = partKey(second, second.parts().size() - 1);
     bucket.corrupt = tail;
+    rejected(() -> E2RecoveryCatalog.latestForSpace(bucket, BUCKET, () -> false));
+    rejected(() -> E2RecoveryCatalog.confirmLatestForSpace(bucket, manual, () -> false));
     rejected(() -> E2RecoveryCatalog.confirmLatest(bucket, second));
     check(E2RecoveryCatalog.remote(bucket, BUCKET).previous(), "Corrupt latest part accepted");
     rejected(() -> E2RecoveryCatalog.latest(bucket, BUCKET));
     bucket.corrupt = "";
     bucket.hidden = tail;
+    rejected(() -> E2RecoveryCatalog.confirmLatestForSpace(bucket, manual, () -> false));
     rejected(() -> E2RecoveryCatalog.confirmLatest(bucket, second));
     E2RecoveryCatalog.Snapshot fallback = E2RecoveryCatalog.remote(bucket, BUCKET);
     check(fallback.previous() && fallback.records().size() == 2502, "Wrong previous generation");

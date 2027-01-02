@@ -5,6 +5,7 @@ import android.text.format.Formatter;
 import android.view.*;
 import android.widget.*;
 import androidx.appcompat.app.AlertDialog;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.Future;
 
@@ -12,7 +13,9 @@ import java.util.concurrent.Future;
 public final class E2SpaceActivity extends DiagnosticActivity {
   private final DiagnosticExecutor worker = new DiagnosticExecutor("E2Space", 1);
   private LinearLayout actions;
-  private TextView status, detail;
+  private TextView heading, status, detail;
+  private boolean byCaptureDay;
+  private String dateLabel = "";
   private ListView list;
   private volatile int generation;
   private Future<?> task;
@@ -32,9 +35,8 @@ public final class E2SpaceActivity extends DiagnosticActivity {
               safe.left + dp(16), safe.top + dp(12), safe.right + dp(16), safe.bottom + dp(8));
           return insets;
         });
-    var title = text(root, 22, GalleryUi.TEXT);
-    title.setText("外部ストレージの容量を解放");
-    title.setAccessibilityHeading(true);
+    heading = text(root, 22, GalleryUi.TEXT);
+    heading.setAccessibilityHeading(true);
     status = text(root, 17, GalleryUi.ACCENT);
     status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     detail = text(root, 14, GalleryUi.MUTED);
@@ -74,20 +76,36 @@ public final class E2SpaceActivity extends DiagnosticActivity {
     task = null;
   }
 
-  private void reset(String title, String more) {
+  private void message(String title, String more) {
     cancel();
+    list.setOnItemClickListener(null);
     list.clearChoices();
     list.setAdapter(null);
     status.setText(title);
     detail.setText(more);
     actions.removeAllViews();
+  }
+
+  private void reset(String title, String more) {
+    message(title, more);
     button(
         "クラウド同期の状況", () -> startActivity(new android.content.Intent(this, E2SyncActivity.class)));
     button("もう一度確認", this::load);
   }
 
+  private void switchMode() {
+    button(
+        byCaptureDay ? "通常の候補に戻る" : "撮影日で選ぶ",
+        () -> {
+          byCaptureDay = !byCaptureDay;
+          load();
+        });
+  }
+
   private void load() {
-    var work = new E2Space(this);
+    dateLabel = "";
+    heading.setText(byCaptureDay ? "撮影日で選ぶ" : "外部ストレージの容量を解放");
+    var work = new E2Space(this, byCaptureDay);
     run(
         work,
         "保存先の写真と保管記録を確認中",
@@ -98,21 +116,32 @@ public final class E2SpaceActivity extends DiagnosticActivity {
   }
 
   void showList(E2Space work, List<E2Space.Item> items) {
+    byCaptureDay = work.byCaptureDay;
+    dateLabel =
+        byCaptureDay && !items.isEmpty()
+            ? DateTimeFormatter.ofPattern("uuuu/MM/dd 撮影", Locale.JAPAN)
+                .format(E2Space.day(items.get(0).date(), work.zone))
+            : "";
+    heading.setText(byCaptureDay ? (dateLabel.isEmpty() ? "撮影日で選ぶ" : dateLabel) : "外部ストレージの容量を解放");
     if (items.isEmpty()) {
-      reset(
-          "解放の候補はありません",
-          "保存期間（" + work.days + "日）を過ぎた写真のうち、保管記録が一致するものが対象です。セレクト済み・共有済み・転送中の写真は残します。");
+      if (byCaptureDay) {
+        message("解放の候補はありません", getString(R.string.e2_space_day_empty, work.days));
+        button("もう一度確認", this::load);
+      } else {
+        reset("解放の候補はありません", getString(R.string.e2_space_normal_empty, work.days));
+      }
+      switchMode();
       return;
     }
     actions.removeAllViews();
-    detail.setText(getString(R.string.e2_space_days, work.days));
+    detail.setText(
+        getString(byCaptureDay ? R.string.e2_space_day : R.string.e2_space_days, work.days));
     list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
     var names = new ArrayList<String>();
     for (var item : items) {
       var photo = item.gallery();
       names.add(
-          android.text.format.DateFormat.format("yyyy/M/d", item.date())
-              + "　"
+          (byCaptureDay ? "" : android.text.format.DateFormat.format("yyyy/M/d", item.date()) + "　")
               + size(photo.size)
               + "\n"
               + photo.name);
@@ -134,7 +163,8 @@ public final class E2SpaceActivity extends DiagnosticActivity {
         status.setText(
             getString(R.string.e2_space_selected, items.size(), selected.size(), size(bytes)));
         actions.removeAllViews();
-        if (selected.isEmpty())
+        if (selected.isEmpty()) {
+          switchMode();
           button(
               "古い順に" + Math.min(E2Space.LIMIT, items.size()) + "枚選ぶ",
               () -> {
@@ -142,7 +172,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
                   list.setItemChecked(i, true);
                 run();
               });
-        else button("選んだ写真を照合", () -> verify(work, selected));
+        } else button("選んだ写真を照合", () -> verify(work, selected));
       }
     }
     var update = new Selection();
@@ -198,12 +228,14 @@ public final class E2SpaceActivity extends DiagnosticActivity {
         new GalleryUi.Sheet(this)
             .setTitle("外部ストレージから原本を削除しますか？")
             .setMessage(
-                PhotoStorage.label(this, work.volume)
+                (work.byCaptureDay ? dateLabel + "\n" : "")
+                    + PhotoStorage.label(this, work.volume)
                     + "　"
                     + amount
                     + "\nIDrive e2（"
                     + work.bucket
-                    + "）に原本を残し、端末にプレビューを残します。")
+                    + "）に原本を残し、端末にプレビューを残します。"
+                    + (work.byCaptureDay ? "\n拡大・編集・共有には通信が必要です。" : ""))
             .setNegativeButton("キャンセル", null)
             .setPositiveButton(
                 "原本を削除",
@@ -215,9 +247,19 @@ public final class E2SpaceActivity extends DiagnosticActivity {
                           work.release(
                               () -> token != generation,
                               message -> post(token, () -> status.setText(message)));
-                          post(token, () -> reset("容量を解放しました", result(work)));
+                          post(token, () -> complete(work));
                         }))
             .show();
+  }
+
+  void complete(E2Space work) {
+    if (!work.byCaptureDay) {
+      reset("容量を解放しました", result(work));
+      return;
+    }
+    message("容量を解放しました", result(work));
+    switchMode();
+    button("次の候補を確認", this::load);
   }
 
   private String result(E2Space work) {
@@ -230,6 +272,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
 
   private void run(E2Space work, String message, Step step) {
     int token = ++generation;
+    list.setOnItemClickListener(null);
     list.clearChoices();
     list.setAdapter(null);
     list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);

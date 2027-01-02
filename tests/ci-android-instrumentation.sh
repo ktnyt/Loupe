@@ -419,6 +419,7 @@ run_instrumentation() {
         captures+=(dashboard-checks/{320-1.3,400-1.0}-storage-{connected,disconnected}{,-bottom}.png)
         captures+=(dashboard-checks/{320-1.3,400-1.0}-{stages,inventory,unavailable,stage0,stage2,thermal,space,detail2}.png)
         captures+=(dashboard-checks/e2-space-{choice,verified,confirm}.png)
+        captures+=(dashboard-checks/e2-day-{320,400}-{entry,list,choice,verified,confirm,complete}.png)
         captures+=(dashboard-checks/photo-review-{waiting,results,filter,filtered,zoom,groups,compare,compare-narrow,many,grid-narrow}.png)
         ;;
       settings/diagnostic-failures) captures=(diagnostics-source-busy.png) ;;

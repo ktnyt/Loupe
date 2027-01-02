@@ -4,4 +4,7 @@
     <string translatable="false" name="e2_space_selected">候補 %1$d枚　選択 %2$d枚 · %3$s</string>
     <string translatable="false" name="e2_space_amount">解放できる容量　%1$s</string>
     <string translatable="false" name="e2_space_ready">復元して原本の一致を確認しました。選択から除外した写真は%1$d枚です。解放後も一覧に残り、拡大・編集・共有には通信が必要です。</string>
+    <string translatable="false" name="e2_space_normal_empty">撮影と登録から%1$d日以上たった保管済みの写真が対象です。最近登録した写真も含めるには「撮影日で選ぶ」を押してください。</string>
+    <string translatable="false" name="e2_space_day_empty">撮影から%1$d日以上たった保管済みの写真が対象です。撮影日不明、セレクト済み、共有済み、転送中、最近復元した写真は残します。</string>
+    <string translatable="false" name="e2_space_day">撮影から%1$d日以上。登録日にかかわらず、最も古い撮影日の候補を表示します。セレクト済み・共有済み・転送中は残します。照合時に原本をダウンロードします。</string>
 </resources>
