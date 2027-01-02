@@ -41,7 +41,7 @@ SDの取り込み履歴は、JVMの `CameraImportHistoryPlanTest` で本番の�
 
 `album-library` と `library-navigation` はそれぞれ、空のAVDに合成JPEG 72枚と24アルバムを作り、実際の索引を使う。後者は `library-tabs` と `gallery-position` で写真と索引を共有し、画面は個別に起動する。いずれも `libraryFixture true` を指定して単独でも検査できる。セル8／上端-37px（アルバム）とセル27／上端-49px（3列の写真一覧）の位置復帰、アルバムと写真のセルから開いたビューアの往復、索引を再読込したあとの位置を検査する。CIは素材不足で検査が省略された場合に失敗する。各モードの終了時に作成した写真を削除し、索引を更新する。
 
-`media-observer-lifecycle` は前面での一覧更新、画面を離れたときの更新予約の解除と実行中の更新の完了、復帰時の反映を確かめる。画面の一時停止中や破棄後にMediaStore通知が届いても新たに一覧を更新しないことも確認する。
+`media-observer-lifecycle` は前面での一覧更新、画面を離れたときの更新予約の解除と未着手の通常更新の取り消し、復帰時の反映と手動移動の監視再開を確かめる。画面の一時停止中や破棄後にMediaStore通知が届いても新たに一覧を更新しないことも確認する。
 
 `import-latency`、`import-deferred`、`import-interruption`、`import-pause-interruption` は、合成RAWを使って新規入力の表示と中断を確認する。処理速度を比較する場合は、端末、画面、画像、診断の条件をそろえて測定する。[取り込みから一覧反映まで](diagnostics.md#新規取り込みから一覧反映まで)
 
