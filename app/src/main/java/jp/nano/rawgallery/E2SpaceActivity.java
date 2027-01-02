@@ -141,13 +141,19 @@ public final class E2SpaceActivity extends DiagnosticActivity {
         getString(byCaptureDay ? R.string.e2_space_day : R.string.e2_space_days, work.days));
     list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
     var names = new ArrayList<String>();
+    var seen = new HashSet<String>();
+    var repeated = new HashSet<String>();
+    for (var item : items) {
+      if (!seen.add(item.gallery().name)) repeated.add(item.gallery().name);
+    }
     for (var item : items) {
       var photo = item.gallery();
       names.add(
           (byCaptureDay ? "" : android.text.format.DateFormat.format("yyyy/M/d", item.date()) + "　")
               + size(photo.size)
               + "\n"
-              + photo.name);
+              + photo.name
+              + (repeated.contains(photo.name) ? "\n" + photo.albumFolder() : ""));
     }
     list.clearChoices();
     int token = generation;
@@ -221,6 +227,7 @@ public final class E2SpaceActivity extends DiagnosticActivity {
       E2Space work, List<E2Space.Verified> verified, List<PhotoRepository.Photo> omitted) {
     if (verified.isEmpty()) {
       reset("解放できる写真はありません", "復元一覧と保管記録が一致しない写真や、最近復元した写真は残します。");
+      showOmitted(omitted);
       return;
     }
     long bytes = 0;
@@ -251,6 +258,12 @@ public final class E2SpaceActivity extends DiagnosticActivity {
               return android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length);
             }));
     actions.removeAllViews();
+    showOmitted(omitted);
+    button("選び直す", this::load);
+    button("解放の確認へ", () -> confirm(work, amount));
+  }
+
+  private void showOmitted(List<PhotoRepository.Photo> omitted) {
     if (!omitted.isEmpty()) {
       button(
           "対象外の写真を確認",
@@ -265,8 +278,6 @@ public final class E2SpaceActivity extends DiagnosticActivity {
                     .show();
           });
     }
-    button("選び直す", this::load);
-    button("解放の確認へ", () -> confirm(work, amount));
   }
 
   void confirm(E2Space work, String amount) {
