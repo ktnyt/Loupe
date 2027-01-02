@@ -299,7 +299,8 @@ final class E2TargetChecks {
               E2Target.status(app).phase() == E2Target.Phase.PAUSED,
               "Leaving immediately keeps pause");
         });
-    open();
+    // Returning to the existing task need not create a new activity.
+    app.startActivity(intent());
     tap("再開");
     await("一時停止");
     var run = E2Target.status(app);
@@ -543,27 +544,45 @@ final class E2TargetChecks {
     } finally {
       shell(test, "input keyevent KEYCODE_WAKEUP");
       shell(test, "wm dismiss-keyguard");
+      var keyguard = app.getSystemService(android.app.KeyguardManager.class);
+      long until = SystemClock.elapsedRealtime() + 5000;
+      while ((!power.isInteractive() || keyguard.isKeyguardLocked())
+          && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
+      require(power.isInteractive() && !keyguard.isKeyguardLocked(), "Disposable AVD awake");
     }
   }
 
-  private void open() {
-    // A background task can return to its existing activity without creating a new one.
-    // Each caller awaits a specific UI control with a deadline, including on that path.
-    app.startActivity(
-        new Intent(app, E2TargetActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  private Intent intent() {
+    return new Intent(app, E2TargetActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
   }
 
-  private AccessibilityNodeInfo await(String label) {
+  private void open() {
+    test.startActivitySync(intent());
+  }
+
+  private AccessibilityNodeInfo await(String label) throws Exception {
     try {
       return PhotoStorageChecks.awaitStorageControl(
           test.getUiAutomation(),
-          node -> PhotoStorageChecks.hasText(node, label) && node.isEnabled());
+          node ->
+              PhotoStorageChecks.hasText(node, label)
+                  && node.isEnabled()
+                  && node.isVisibleToUser());
     } catch (PhotoStorageChecks.CheckFailure absent) {
-      throw new PhotoStorageChecks.CheckFailure("Expected target control: " + label);
+      var state = E2Target.status(app);
+      throw new PhotoStorageChecks.CheckFailure(
+          "Expected target control: "
+              + label
+              + ", phase="
+              + (state == null ? "none" : state.phase())
+              + ", awake="
+              + power.isInteractive());
     }
   }
 
   private void tap(String label) throws Exception {
+    await(label);
+    test.getUiAutomation().waitForIdle(200, 4000);
     var node = await(label);
     var bounds = new Rect();
     node.getBoundsInScreen(bounds);
@@ -575,13 +594,35 @@ final class E2TargetChecks {
     await(action);
     SystemClock.sleep(850);
     await(action);
-    Bitmap screen = test.getUiAutomation().takeScreenshot();
+    // The accessibility window can precede the composited frame on a cold start.
+    long deadline = SystemClock.elapsedRealtime() + 6000;
+    Bitmap screen;
+    while (true) {
+      screen = test.getUiAutomation().takeScreenshot();
+      if (screen != null && painted(screen)) break;
+      if (screen != null) screen.recycle();
+      if (SystemClock.elapsedRealtime() >= deadline)
+        throw new PhotoStorageChecks.CheckFailure("Missing rendered frame: " + name);
+      SystemClock.sleep(150);
+      await(action);
+    }
     try (var out = new FileOutputStream(new File(app.getCacheDir(), "target-" + name + ".png"))) {
       require(
           screen.compress(Bitmap.CompressFormat.PNG, 100, out), "Composed display capture " + name);
     } finally {
       screen.recycle();
     }
+  }
+
+  private static boolean painted(Bitmap frame) {
+    int dark = 0, light = 0;
+    for (int y = frame.getHeight() / 10; y < frame.getHeight() * 9 / 10; y += 8)
+      for (int x = frame.getWidth() / 10; x < frame.getWidth() * 9 / 10; x += 8) {
+        int v = android.graphics.Color.green(frame.getPixel(x, y));
+        if (v < 90) dark++;
+        if (v > 150) light++;
+      }
+    return dark > 50 && light > 50;
   }
 
   private static String shell(Instrumentation test, String command) throws Exception {
