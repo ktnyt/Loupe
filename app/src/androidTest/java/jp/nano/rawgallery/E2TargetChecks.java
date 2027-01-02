@@ -180,6 +180,16 @@ final class E2TargetChecks {
               && store.read().pending()
               && store.read().done() == 0,
           "A hidden media row cannot count as a release");
+      require(E2Target.status(restricted).unresolved(), "Unconfirmed result remains visible");
+      try {
+        store.dismiss("hidden");
+        throw new AssertionError("Unconfirmed result cannot be erased");
+      } catch (IllegalStateException expected) {
+        require(store.read().pending(), "Pending receipt survives dismissal");
+      }
+      require(
+          !E2Target.status(app).unresolved() && store.read().done() == 0,
+          "Visible original is retained");
       store.dismiss("hidden");
       store.create("cancel", proposal, 99);
       E2Target.cancel(app, "cancel");
@@ -430,7 +440,36 @@ final class E2TargetChecks {
         }
       }
     }
-    tap("結果を閉じる");
+    try (var store = new E2TargetStore(app)) {
+      var finished = store.read();
+      var proposal =
+          new E2Target.Proposal(
+              finished.volume(),
+              finished.epoch(),
+              finished.bucket(),
+              java.time.ZoneId.of(finished.zone()),
+              finished.days(),
+              finished.total(),
+              0,
+              store.pins(finished));
+      tap("結果を閉じる");
+      var until = SystemClock.elapsedRealtime() + 5000;
+      while (store.read() != null && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
+      // Model process death after the receipt is durable and cancellation before rescheduling.
+      store.create("cancel-pending", proposal, 99);
+      store.checkpoint(store.read(), 0, 0, 0, 0, 1, true);
+      E2Target.cancel(app, "cancel-pending");
+      var resultAfterCancel = E2Target.status(app);
+      require(
+          resultAfterCancel.phase() == E2Target.Phase.CANCELLED
+              && !resultAfterCancel.unresolved()
+              && resultAfterCancel.done() == 1
+              && resultAfterCancel.bytes() == proposal.pins.get(0).bytes()
+              && !E2Target.execute(app, "cancel-pending", () -> false, remote)
+              && E2Target.status(app).done() == 1,
+          "Cancellation reconciles the single pending release without restarting");
+      store.dismiss("cancel-pending");
+    }
   }
 
   private void verifyJob(String token) {

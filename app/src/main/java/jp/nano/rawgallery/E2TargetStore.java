@@ -175,12 +175,23 @@ final class E2TargetStore extends SQLiteOpenHelper {
     return list;
   }
 
+  void resolveStopped(Run r, long removed, long free) {
+    ContentValues v = new ContentValues();
+    v.put("done", r.done() + (removed > 0 ? 1 : 0));
+    v.put("bytes", Math.addExact(r.bytes(), removed));
+    v.put("available", free);
+    v.put("pending", 0);
+    update(r.token(), v, " AND pending=1 AND phase IN ('CANCELLED','BLOCKED')");
+  }
+
   void dismiss(String id) {
     var db = getWritableDatabase();
     db.beginTransaction();
     try {
       if (db.delete(
-              "task", "token=? AND phase IN ('CANCELLED','BLOCKED','COMPLETE')", new String[] {id})
+              "task",
+              "token=? AND pending=0 AND phase IN ('CANCELLED','BLOCKED','COMPLETE')",
+              new String[] {id})
           != 1) throw new IllegalStateException();
       db.delete("pins", null, null);
       db.setTransactionSuccessful();
