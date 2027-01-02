@@ -319,7 +319,12 @@ final class E2TransferDashboardChecks {
       upload.edit().putLong("scheduledAt", System.currentTimeMillis()).commit();
       requireText(test, activity, "自動バックアップ · 待機中", false);
       requireText(test, activity, "前回の計測 · 原本 · 確認済み 7,021 / 7,021件", false);
-      requireText(test, activity, "実行条件が整い次第", false);
+      var network =
+          context.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork();
+      boolean unmetered = E2Archive.unmetered(context, network);
+      requireText(test, activity, unmetered ? "Androidの自動実行待ちです" : "従量制でない回線への接続を待っています", false);
+      if (!unmetered && hasText(test, activity, "Androidの自動実行待ちです", false))
+        throw new AssertionError("Do not suggest an immediate transfer on a metered network");
       upload.edit().putLong("scheduledAt", 1).commit();
       requireText(test, activity, "自動バックアップ · 完了", false);
       upload.edit().remove("scheduledAt").commit();
