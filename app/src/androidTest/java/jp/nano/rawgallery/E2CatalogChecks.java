@@ -26,7 +26,7 @@ final class E2CatalogChecks {
   private static final String LEGACY = E2RecoveryCatalog.LEGACY;
   private static final String INDEX = E2RecoveryCatalog.INDEX;
 
-  private static class Bucket implements E2RecoveryCatalog.Storage {
+  static class Bucket implements E2RecoveryCatalog.Storage {
     final Map<String, LinkedHashMap<String, E2Archive.CatalogObject>> objects = new HashMap<>();
     final List<String> originals = new ArrayList<>();
     int writes;

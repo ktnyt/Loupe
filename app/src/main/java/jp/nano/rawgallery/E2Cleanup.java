@@ -612,6 +612,14 @@ final class E2Cleanup {
     void check(JSONObject receipt) throws Exception;
   }
 
+  interface ReleaseProgress {
+    default void deleting() throws Exception {}
+
+    default void retained() throws Exception {}
+
+    void saved() throws Exception;
+  }
+
   static boolean commitCard(
       Context c,
       ArchiveStore records,
@@ -619,6 +627,18 @@ final class E2Cleanup {
       int retention,
       BooleanSupplier allowed,
       ConfirmOriginal remote)
+      throws Exception {
+    return commitCard(c, records, card, retention, allowed, remote, () -> {});
+  }
+
+  static boolean commitCard(
+      Context c,
+      ArchiveStore records,
+      Card card,
+      int retention,
+      BooleanSupplier allowed,
+      ConfirmOriginal remote,
+      ReleaseProgress progress)
       throws Exception {
     var candidate = card.candidate();
     var photo = candidate.photo();
@@ -659,9 +679,12 @@ final class E2Cleanup {
               android.content.ContentUris.withAppendedId(
                   MediaStore.Files.getContentUri(candidate.volume()),
                   android.content.ContentUris.parseId(photo.uri));
+          // No pending deletion exists during a download or a failed preflight.
+          progress.deleting();
           records.put(record, RELEASING);
           if (!allowed.getAsBoolean()) {
             records.put(record, "verified");
+            progress.retained();
             return false;
           }
           int changed =
@@ -678,10 +701,15 @@ final class E2Cleanup {
                         Long.toString(photo.modified)
                       });
           if (changed != 1) {
-            if (changed == 0) records.put(record, "verified");
+            if (changed == 0) {
+              records.put(record, "verified");
+              progress.retained();
+            }
             throw new IOException("保存先の原本が変わりました");
           }
           records.put(record, RELEASED);
+          // Pause and cancel acquire the same lock. They must observe the committed cursor.
+          progress.saved();
         }
         return true;
       } finally {

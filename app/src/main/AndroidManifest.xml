@@ -61,6 +61,9 @@
         <activity android:name=".DashboardActivity" android:exported="false" />
         <activity android:name=".PhotoReviewActivity" android:exported="false" />
         <activity android:name=".E2SpaceActivity" android:exported="false" />
+        <activity android:name=".E2TargetActivity" android:exported="false" />
+        <service android:name=".E2TargetJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
+        <receiver android:name=".E2TargetJob$Control" android:exported="false" />
         <activity android:name=".StorageUsageActivity" android:exported="false" />
         <service android:name=".NanoBananaService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Old task entries return to browsing without submitting an old request. -->
