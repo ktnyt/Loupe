@@ -29,6 +29,8 @@ session、seq、request、parent、threadで関連を追う。イベント書込
 repository の lock 待ちは、取得試行から前景の生成枠または背景ロックを得るまで。
 cacheのhitはファイル対の存在を表す。破損して再生成された場合は後続のsource/compactイベントで判別する。
 
+手動の容量解放では、原本の確認が完了した組ごとに `e2_space.verify` を記録する。復元一覧の読み込み開始から確認完了までの経過時間が `elapsed_ns`、一覧取得が `catalog_ns`、端末の原本と保管記録の照合が `local_ns`、取得した原本の再照合とプレビュー作成が `preview_check_ns`。各原本の取得と一時保存にかかった時間の合計が `download_sum_ns`。並行した時間が重複するため、これらの合計は経過時間と一致しない。削除の最終確認と実行は含まない。
+
 ## 保持と回収
 
 アプリ内部の`files/diagnostics/events.jsonl`と`previous.jsonl`の2ファイル、各最大2MiB。

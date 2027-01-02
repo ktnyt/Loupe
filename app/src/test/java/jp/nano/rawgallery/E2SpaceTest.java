@@ -2,12 +2,16 @@ package jp.nano.rawgallery;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class E2SpaceTest {
   @Test
@@ -97,35 +101,59 @@ class E2SpaceTest {
   }
 
   @Test
-  void anyMismatchAbortsTheEntireDayBatchBeforeConfirmation() throws Exception {
+  void anyMismatchAbortsTheEntireDayBatchBeforeConfirmation(@TempDir Path folder) throws Exception {
     var first = new E2Space.Item(null, null, "first", 1);
     var second = new E2Space.Item(null, null, "second", 2);
     var third = new E2Space.Item(null, null, "third", 3);
     var items = List.of(first, second, third);
     var card = new E2Cleanup.Card(null, null, null, null);
     var visited = new ArrayList<E2Space.Item>();
+    E2SpaceDownloads.Prepare<E2Space.Item, E2Space.Item> bind =
+        item -> {
+          visited.add(item);
+          return item == second ? null : item;
+        };
+    E2SpaceDownloads.Fetch<E2Space.Item> fetch =
+        item ->
+            Files.createFile(Files.createTempDirectory(folder, "e2-export-").resolve("original"))
+                .toFile();
     assertThrows(
         E2Space.Problem.class,
-        () ->
-            E2Space.prepareBatch(
-                items,
-                true,
-                (item, number) -> {
-                  visited.add(item);
-                  return number == 2 ? null : card;
-                }));
+        () -> E2Space.prepareBatch(items, true, () -> false, bind, fetch, (row, file, n) -> card));
     assertEquals(List.of(first, second), visited);
     assertThrows(
-        java.io.IOException.class,
+        IOException.class,
         () ->
             E2Space.prepareBatch(
                 items,
                 true,
-                (item, n) -> {
-                  if (n == 2) throw new java.io.IOException("download failed");
-                  return card;
-                }));
+                () -> false,
+                item -> item,
+                item -> {
+                  if (item == second) throw new IOException("download failed");
+                  return fetch.fetch(item);
+                },
+                (row, file, n) -> card));
+    var caller = Thread.currentThread();
+    var ordinals = new ArrayList<Integer>();
     assertEquals(
-        List.of(card, card), E2Space.prepareBatch(items, false, (item, n) -> n == 2 ? null : card));
+        List.of(card, card),
+        E2Space.prepareBatch(
+            items,
+            false,
+            () -> false,
+            bind,
+            item -> {
+              assertSame(caller, Thread.currentThread());
+              return fetch.fetch(item);
+            },
+            (row, file, n) -> {
+              ordinals.add(n);
+              return card;
+            }));
+    assertEquals(List.of(1, 3), ordinals);
+    try (var paths = Files.list(folder)) {
+      assertEquals(0, paths.count());
+    }
   }
 }
