@@ -417,6 +417,26 @@ final class E2TransferDashboardChecks {
       rate.set(null, null);
       E2AutoSync.publish(prefs, JobState.Kind.WAITING, 1, 7021, 0, true);
       requireText(test, activity, "保管記録の確認待ち", false);
+      var validating =
+          new E2AutoSync.RecentTransfers(bucket, new java.util.HashSet<>(), 0, -1, now);
+      rate.set(null, validating);
+      var interrupted = new E2AutoSync.Batch(prefs, "review", 7021);
+      interrupted.ready = interrupted.reportedReady = 1;
+      try {
+        interrupted.validateFallback(
+            prefs,
+            java.util.List.of(fixture("preview.ORF", PhotoStorage.PRIMARY, 0, 512)),
+            item -> {
+              throw new java.io.InterruptedIOException("fixture stop");
+            },
+            () -> false,
+            validating);
+        throw new AssertionError("Fallback check was not interrupted");
+      } catch (java.io.InterruptedIOException expected) {
+        E2AutoSync.publish(prefs, JobState.Kind.PAUSED, interrupted.ready, 7021, 0, true);
+        if (!prefs.getBoolean("batchReviewing", false) || prefs.getInt("lastReady", 0) != 6000)
+          throw new AssertionError("An interrupted fallback lost the previous receipt count");
+      }
       checking =
           new E2AutoSync.RecentTransfers(
               bucket, new java.util.HashSet<>(), 50_000_000_000L, 0, now - 45000);

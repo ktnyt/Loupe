@@ -149,6 +149,8 @@ final class E2AutoSync {
         RecentTransfers recent)
         throws Exception {
       int prefix = processed();
+      // A stop while reading the fallback bytes must preserve the preceding review.
+      if (recent != null) recent.checkPrevious(preferences, prefix);
       for (int i = 0; i < prefix; i++) {
         Candidate photo = photos.get(i);
         if (photo.generation() > 0) continue;
