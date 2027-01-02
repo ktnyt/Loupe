@@ -149,8 +149,6 @@ final class E2AutoSync {
         RecentTransfers recent)
         throws Exception {
       int prefix = processed();
-      // A stop while reading the fallback bytes must preserve the preceding review.
-      if (recent != null) recent.checkPrevious(preferences, prefix);
       for (int i = 0; i < prefix; i++) {
         Candidate photo = photos.get(i);
         if (photo.generation() > 0) continue;
@@ -807,19 +805,29 @@ final class E2AutoSync {
           && !Thread.currentThread().isInterrupted()
           && ((batch != null && batch.lowSpace) || E2Archive.isLowSpace(e)))
         reportLowSpace(preferences);
-      publish(
+      publishInterruption(
           preferences,
-          stopped.getAsBoolean() || Thread.currentThread().isInterrupted()
-              ? JobState.Kind.PAUSED
-              : failureKind(batch),
-          batch == null ? 0 : batch.reportedReady,
+          step,
+          batch,
           total,
-          batch == null ? 0 : batch.reportedFailed,
-          batch != null);
+          stopped.getAsBoolean() || Thread.currentThread().isInterrupted());
       return FollowUp.NONE;
     } finally {
       currentRate = null;
     }
+  }
+
+  static void publishInterruption(
+      SharedPreferences preferences, SyncStep step, Batch batch, int total, boolean stopped) {
+    // Until validation succeeds the restored cursor is historical, even for a normal upload.
+    boolean known = batch != null && step != SyncStep.VALIDATE;
+    publish(
+        preferences,
+        stopped ? JobState.Kind.PAUSED : failureKind(known ? batch : null),
+        known ? batch.reportedReady : 0,
+        known ? total : 0,
+        known ? batch.reportedFailed : 0,
+        known);
   }
 
   interface SourcePublication {
